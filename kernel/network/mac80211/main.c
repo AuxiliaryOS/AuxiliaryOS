@@ -120,10 +120,17 @@ int ieee80211_unregister_hw(struct ieee80211_hw*hw){
 	struct ieee80211_local*l=hw_to_local(hw);
 	int r;
 	if(l->wdev.netdev&&l->wdev.netdev->registered){
-		r=netdev_unregister(l->wdev.netdev);
+		/* Stop while the wireless object is still published.  Remove the
+		 * netdev only after wiphy_unregister so discovery cannot observe a
+		 * State object for a device that has already left netdev_list. */
+		r=netdev_set_up(l->wdev.netdev,false);
 		if(r)return r;
 	}
 	wiphy_unregister(hw->wiphy);
+	if(l->wdev.netdev&&l->wdev.netdev->registered){
+		r=netdev_unregister(l->wdev.netdev);
+		if(r)return r;
+	}
 	uintn_t flags=spinlock_lock_irqsave(&l->rx_queue.lock);
 	l->accepting=false;
 	spinlock_unlock_irqrestore(&l->rx_queue.lock,flags);
