@@ -234,8 +234,24 @@ void efi_input_test_layout(efi_input_test_context*context){
 }
 #endif
 
+/* Translated directly: a power key event would also reach whoever turns the machine off. */
+static void side_button_test(void){
+	efi_input_key up,down,power;
+	efi_input_test_check(
+		efi_keyboard_translate(KEY_VOLUMEUP,false,false,false,&up)&&up.scan_code==SCAN_UP&&!up.unicode_char&&
+		efi_keyboard_translate(KEY_VOLUMEDOWN,false,false,false,&down)&&down.scan_code==SCAN_DOWN&&!down.unicode_char&&
+		efi_keyboard_translate(KEY_POWER,false,false,false,&power)&&power.unicode_char==CHAR_CARRIAGE_RETURN&&!power.scan_code,
+		"the volume keys move through a boot menu and the power key selects"
+	);
+	efi_input_test_check(
+		efi_keyboard_code_supported(KEY_VOLUMEUP)&&efi_keyboard_code_supported(KEY_VOLUMEDOWN)&&efi_keyboard_code_supported(KEY_POWER),
+		"a device with nothing but side buttons is a keyboard"
+	);
+}
+
 void efi_input_test_keyboard(efi_input_test_context*context){
 	efi_input_key key={0};
+	side_button_test();
 	efi_input_test_check(
 		efi_input_test_read(context,EFI_INPUT_TEST_A,EFI_INPUT_TEST_KEYBOARD,EFI_INPUT_BASIC_READ,&key,sizeof(key))==EFI_NOT_READY,
 		"new physical keyboard is quiet until actual input arrives"
