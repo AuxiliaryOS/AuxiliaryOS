@@ -372,8 +372,9 @@ found at the jump:
   then the bits; a set bit is unusable, and a /memory page outside the
   ranges is unusable too. `jump()` cleans the staged page to PoC.
 - `/chosen auxiliaryos,shared-memory` lists the memory the secure world may
-  still write while AuxOS can access it: version 1, count, then a base and
-  a length (0: unknown) per entry, big-endian. The module reads it at the
+  still write while AuxOS can access it: version 2, count, the CRC-32 of the
+  whole property with this field as zero, a zero, then a base and a length
+  (0: unknown) per entry, big-endian. The module reads it at the
   jump from the drivers' own records: the buffers registered with the
   secure world, its log, and the memory shared with other VMs, which must
   be none. It assumes no driver's structure: each word of a record that is
@@ -382,9 +383,12 @@ found at the jump:
   why (`shared_why` in kexec-into-auxos-shared.c), and AuxOS takes no
   marked page back. The bitmap marks these pages either way.
 - `/chosen auxiliaryos,remotes` lists the enabled remote processors: version
-  1, count, then phandle, state (0 off, 1 started by the firmware, 2
-  running) and flags per entry, big-endian, zeroes to the end. Version 0
-  means that no list could be made. AuxOS asks its own driver first; one it
+  2, count, the same checksum, then phandle, state (0 off, 1 started by the
+  firmware, 2 running) and flags per entry, big-endian, zeroes to the end.
+  Version 0 means that no list could be made. A remote processor is a node
+  with a compatible that ends in -pas, -pil, -rproc or -remoteproc, with a
+  glink-edge or smd-edge child, or named remoteproc; both sides ask the same.
+  AuxOS asks its own driver first; one it
   has no driver for must have every flag, or no marked page is taken back,
   and one that is not listed counts as running. Being off is not enough: a
   processor the bootloader started and no driver took over reads as off, so
@@ -392,7 +396,8 @@ found at the jump:
   not to exist while the driver has the processor off. Each flag is
   something the module found to hold, from the tree and a list of drivers
   it knows, never from the board's name:
-  bit 0, each memory-region is placed and no-map; bit 1, only those are
+  bit 0, each memory-region is placed, of one part and no-map; bit 1, only
+  those are
   assigned to it; bit 2, it has no message channel, or every heap its
   clients hold buffers of is either no-map or listed whole as shared
   memory; bit 3, no other user gives it memory that may be RAM. A user is a
@@ -404,7 +409,33 @@ found at the jump:
   Known risks, which only the pattern check before a page is taken back
   covers: the firmware's own behaviour, a path around the SMMU, and a buffer
   a client passed on and closed again whose heap it no longer holds open.
-  That the fence driver maps its table alone was read from a shipped module.
+  The security processor acts on a request only, and nobody is left to send
+  it one. That the fence driver maps its table alone was read from a shipped
+  module.
+- Everything else that masters the bus must be behind an IOMMU, or AuxOS
+  takes no marked page back. `iommu_drop_previous()` cuts every stream no
+  driver of AuxOS attached, once each enabled IOMMU serves AuxOS. A DMA
+  engine without one is refused if an enabled node names it in `dmas`, a PCI
+  host without one unless AuxOS started it again. The tree cannot tell of a
+  device with a DMA of its own, so what has no `iommus` was read through for
+  the SM8750, in the live tree of a tablet:
+
+  | node | why it writes no page AuxOS may take |
+  |---|---|
+  | the five remote processors | the list above |
+  | `bamdma@6c04000` | its one user, the SLIMbus controller, is disabled |
+  | GIC and ITS | AuxOS takes them over, with the tables they write |
+  | GPU, display, camera, video, CVP | their streams are the `iommus` of other nodes |
+  | PCIe | `iommu-map` |
+  | GPI users, serial engines | through the engine or wrapper, which has `iommus` |
+  | `qupv3_i2c_geni_se@9c0000` | the I2C hub has no DMA |
+  | `tmc-modem` | the modem's trace, off until someone turns it on; its buffer is one run from a reusable region, and no run of 64 pages or more is taken |
+  | other virtual machines | only their stage 2: a page lent aborts, one shared is listed |
+  | DCC, minidump, ramoops, dump tables | their own SRAM or regions, and only at a crash |
+  | clocks, interconnects, RSC, PDC, sensors, PMICs, PHYs | registers only |
+
+  This was read from the tree and from Linux's drivers, not checked on the
+  hardware; the pattern check is what finds a device it misjudges.
 - AuxOS reads it before anything maps or reserves RAM, a firmware RAM
   source included (the Qualcomm native one never runs after a handover:
   the firmware's boot tables describe a past boot). With the marker, a
