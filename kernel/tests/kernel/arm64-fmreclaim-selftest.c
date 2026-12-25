@@ -7,11 +7,13 @@
 #include<stdbool.h>
 #include<stdlib.h>
 #include<string.h>
+#include<mmu.h>
 #include<libfdt.h>
 #include<kernel/core/fdt.h>
 #include<kernel/core/log.h>
 #include<kernel/core/sections.h>
 #include<kernel/mm/memory.h>
+#include<kernel/mm/page.h>
 #include<kernel/mm/fault.h>
 #include<kernel/mm/tlb.h>
 #include<kernel/mm/unusable.h>
@@ -36,10 +38,13 @@ static void check(bool ok,const char*what){
 	else failed++,log_error("FAIL: %s",what);
 }
 
+static unsigned fake_spoil;	/* at which mapping someone writes to page 7 */
+
 static int fake_map(void*window,uint64_t phys,size_t len,bool device){
 	(void)device;
 	fake_maps++;
 	if(fake_fail_map&&fake_maps==fake_fail_map)return ENOMEM;
+	if(fake_spoil&&fake_maps==fake_spoil)fake_memory[7*WORDS]=1;
 	fake_mapped=phys;
 	memcpy(window,(uint8_t*)fake_memory+(phys-FAKE_BASE),len);
 	return 0;
@@ -76,7 +81,19 @@ static void fake_clean(void*window,size_t len){
 	(void)window;(void)len;
 }
 
+static size_t fake_taken;
+static bool fake_taken_dirty,fake_fail_take;
+
+static int fake_take(uint64_t phys,size_t len){
+	if(fake_fail_take)return ENOMEM;
+	fake_taken+=len/PAGE_SIZE;
+	for(size_t i=0;i<len/sizeof(uint64_t);i++)
+		fake_taken_dirty|=fake_memory[(phys-FAKE_BASE)/sizeof(uint64_t)+i]!=0;
+	return 0;
+}
+
 static const fmr_ops fake_ops={
+	.take=fake_take,
 	.map=fake_map,.unmap=fake_unmap,.read=fake_read,.write=fake_write,
 	.expected_abort=fake_expected,.clean_invalidate=fake_clean,
 };
@@ -130,6 +147,9 @@ static void fresh(fmr_run*run,fmr_hole*holes,size_t count){
 	for(size_t i=0;i<FAKE_PAGES*WORDS;i++)fake_memory[i]=~(uint64_t)i;
 	memzero(fake_page,sizeof(fake_page));
 	fake_maps=fake_fail_map=0;
+	fake_taken=0;
+	fake_taken_dirty=fake_fail_take=false;
+	fake_spoil=0;
 }
 
 static bool is_pattern(unsigned page){
@@ -187,11 +207,97 @@ static void stops(void){
 	check(run.stopped&&holes[0].state==FMR_UNTRIED&&is_untouched(0),"a hole without its pattern is not held");
 }
 
-/* On a handover: the holes of this boot, and the run fmreclaim=1 made. */
+static void takes(void){
+	fmr_hole holes[]={HOLE(0,3),HOLE(4,2),HOLE(7,1)};
+	uint8_t list[8];
+	fmr_run run;
+	make_list(list,FMR_SHARED_VERSION,0,0,0);
+	fresh(&run,holes,ARRAY_SIZE(holes));
+	fake_page[5]=PAGE_LENT;
+	fmr_try(&run,list,0);
+	check(fmr_take(&run)==4&&fake_taken==4&&!fake_taken_dirty&&holes[0].state==FMR_TAKEN&&holes[2].state==FMR_TAKEN,
+		"held holes are taken back, zeroed");
+	check(holes[1].state==FMR_LENT&&is_untouched(4)&&is_untouched(5),"a lent one is not");
+	check(!fmr_take(&run)&&!fmr_verify(&run)&&fake_taken==4,"and that happens once");
+	for(size_t i=0;i<ARRAY_SIZE(holes);i++)holes[i].state=FMR_UNTRIED;
+	fresh(&run,holes,ARRAY_SIZE(holes));
+	fmr_try(&run,list,0);
+	fake_memory[7*WORDS+1]=1;
+	check(!fmr_take(&run)&&!fake_taken&&run.stopped&&is_pattern(0)&&is_pattern(4),
+		"one changed word keeps every hole out");
+	for(size_t i=0;i<ARRAY_SIZE(holes);i++)holes[i].state=FMR_UNTRIED;
+	fresh(&run,holes,ARRAY_SIZE(holes));
+	fmr_try(&run,list,0);
+	fake_fail_take=true;
+	check(!fmr_take(&run)&&run.stopped&&holes[0].state==FMR_UNTRIED&&holes[1].state==FMR_HELD,
+		"a hole that cannot be taken back ends it");
+	check(!fmr_verify(&run)&&(fake_memory[7*WORDS]=1)&&fmr_verify(&run)==1,"the others are cleared, and still checked");
+	holes[2].state=FMR_UNTRIED,run.stopped=NULL,run.changed=0,fake_fail_take=false;
+	check(fmr_take(&run)==2&&fake_taken==2&&!fake_taken_dirty,"and can still be taken back");
+	/* trying and filling took six mappings; checking takes one each, twice */
+	for(unsigned bad=7;bad<13;bad++){
+		for(size_t i=0;i<ARRAY_SIZE(holes);i++)holes[i].state=FMR_UNTRIED;
+		fresh(&run,holes,ARRAY_SIZE(holes));
+		fmr_try(&run,list,0);
+		fake_fail_map=bad;
+		check(!fmr_take(&run)&&!fake_taken&&run.stopped&&!run.changed,"one hole that cannot be checked again keeps every other out");
+	}
+	for(size_t i=0;i<ARRAY_SIZE(holes);i++)holes[i].state=FMR_UNTRIED;
+	fresh(&run,holes,ARRAY_SIZE(holes));
+	fmr_try(&run,list,0);
+	fake_spoil=11;	/* every hole was checked once, and the first is cleared */
+	check(!fmr_take(&run)&&!fake_taken&&run.stopped&&run.changed==1&&holes[0].state==FMR_UNTRIED&&
+		holes[1].state==FMR_UNTRIED&&holes[2].state==FMR_WRITTEN,"a write while the holes are cleared keeps them all out");
+	check(!fmr_verify(&run),"and what has no pattern left is not checked for one");
+	for(size_t i=0;i<ARRAY_SIZE(holes);i++)holes[i].state=FMR_UNTRIED;
+	fresh(&run,holes,ARRAY_SIZE(holes));
+	fake_page[4]=PAGE_ODD;
+	fmr_try(&run,list,0);
+	check(run.stopped&&!fmr_take(&run)&&!fake_taken&&is_pattern(0),"a run that ended early takes nothing back");
+}
+
+/* fmreclaim=2: every hole but the shared one is RAM again, for the allocator and for the next OS's map. */
+static void handover_take(fmr_run*run,size_t pages){
+	size_t before=mm_page_total_count(),taken,left=1;
+	bool mapped=true,marked=false;
+#ifdef CONFIG_FULL_SELFTEST
+	fmr_hole*first=run->holes;
+	while(first->state!=FMR_HELD)first++;
+	fmr_test_unmapped=true;
+	taken=fmr_take_now();
+	fmr_test_unmapped=false;
+	marked=true;
+	for(unsigned p=0;p<first->pages;p++){
+		uintn_t phys=(uintn_t)first->base+p*PAGE_SIZE;
+		marked&=mm_range_marked(phys,PAGE_SIZE)&&!mmu_lookup_map(mm_phys_to_virt(phys),NULL);
+	}
+	check(!taken&&run->stopped&&marked&&mm_page_total_count()==before&&fmr_find(fdt_address,NULL,0)==run->count,
+		"a hole that does not get its mapping is marked again, unmapped, and nothing is given out");
+	/* go on without that hole */
+	run->stopped=NULL,marked=false;
+	pages-=first->pages,left++;
+#endif
+	taken=fmr_take_now();
+	check(taken==pages&&!run->stopped,"every held page of the handover is taken back");
+	check(mm_page_total_count()-before==taken,"the allocator has exactly those more");
+	for(size_t i=0;i<run->count;i++){
+		if(run->holes[i].state!=FMR_TAKEN)continue;
+		for(unsigned p=0;p<run->holes[i].pages;p++){
+			uintn_t phys=(uintn_t)run->holes[i].base+p*PAGE_SIZE;
+			marked|=mm_range_marked(phys,PAGE_SIZE);
+			mapped&=mm_virt_to_phys(mm_phys_to_virt(phys))==phys&&mmu_lookup_map(mm_phys_to_virt(phys),NULL);
+		}
+	}
+	check(!marked&&mapped,"they are mapped, and marked no more");
+	check(fmr_find(fdt_address,NULL,0)==left,"no small hole is left but the shared one, and the one that failed");
+	check(!fmr_take_now(),"nothing is left to take");
+}
+
+/* On a handover: the holes of this boot, and the run fmreclaim= made. */
 static void handover(void){
 	memory_map_flags flags={.num=MEM_FLAG_RW};
 	fmr_run*run=fmr_measure_now();
-	size_t count,held=0,shared=0,other=0;
+	size_t count,held=0,pages=0,shared=0,other=0;
 	volatile uint64_t*page;
 	fmr_hole*holes;
 	bool marked=true;
@@ -214,11 +320,16 @@ static void handover(void){
 	if(!run)goto out;
 	for(size_t i=0;i<run->count;i++){
 		held+=run->holes[i].state==FMR_HELD;
+		if(run->holes[i].state==FMR_HELD)pages+=run->holes[i].pages;
 		shared+=run->holes[i].state==FMR_SHARED;
 		other+=run->holes[i].state!=FMR_HELD&&run->holes[i].state!=FMR_SHARED;
 	}
 	check(!run->stopped&&held&&shared==1&&!other,"every hole but the listed one is accessible");
 	check(!fmr_verify(run),"nobody wrote to them since");
+	if(run->take){
+		handover_take(run,pages);
+		goto out;
+	}
 	for(size_t i=0;i<run->count;i++){
 		if(run->holes[i].state!=FMR_HELD)continue;
 		flags.num|=MEM_FLAG_UNCACHED;
@@ -229,7 +340,11 @@ static void handover(void){
 		check(fmr_verify(run)==1&&run->holes[i].state==FMR_WRITTEN,"a write to a held page is found");
 		break;
 	}
-	check(mm_range_marked(run->holes[0].base,PAGE_SIZE),"measuring takes no page back");
+	/* a handoff now offers none of them: the next system's map comes from the same marks */
+	marked=true;
+	for(size_t i=0;i<run->count;i++)for(unsigned p=0;p<run->holes[i].pages;p++)
+		marked&=mm_range_marked((uintn_t)run->holes[i].base+p*PAGE_SIZE,PAGE_SIZE);
+	check(marked&&fmr_find(fdt_address,NULL,0)==run->count,"measuring takes no page back, whatever it wrote there");
 out:
 	vfree((void*)page);
 }
@@ -242,6 +357,7 @@ static int fmreclaim_selftest(void){
 	lists();
 	outcomes();
 	stops();
+	takes();
 	handover();
 	vfree(fake_memory),vfree(fake_window);
 	log_info("fmreclaim probe: %u passed, %u failed",passed,failed);

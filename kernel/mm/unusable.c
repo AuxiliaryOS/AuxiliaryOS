@@ -15,6 +15,7 @@
 #include<kernel/core/sections.h>
 #include<kernel/core/log.h>
 #include<kernel/mm/memory.h>
+#include<kernel/mm/fault.h>
 #include<kernel/mm/unusable.h>
 
 typedef struct unusable_range{
@@ -28,12 +29,9 @@ static unusable_range unusable_ranges[MM_UNUSABLE_MAX_RANGES];
 static unsigned unusable_count;
 static uint64_t unusable_marked;
 
-#define MM_UNUSABLE_RELEASE_MAX 16384U
-typedef struct unusable_released_range{
-	uint64_t first_bit,end_bit;
-}unusable_released_range;
-static unusable_released_range unusable_released[MM_UNUSABLE_RELEASE_MAX];
-static unsigned unusable_released_count;
+/* Our copy of the bits, once a page was released: the tree's stay as the old system wrote them. */
+static uint8_t*unusable_copy;
+static size_t unusable_size;
 
 static uint32_t be32(const uint8_t*p){
 	return (uint32_t)p[0]<<24|(uint32_t)p[1]<<16|(uint32_t)p[2]<<8|p[3];
@@ -80,7 +78,6 @@ static void unusable_adopt(const uint8_t*bytes){
 	uint64_t bit=0;
 	unusable_count=0;
 	unusable_marked=0;
-	__atomic_store_n(&unusable_released_count,0U,__ATOMIC_RELEASE);
 	for(uint32_t i=0;i<count;i++){
 		uint64_t base=be64(bytes+MM_UNUSABLE_HEADER+i*16U);
 		uint64_t bits=be64(bytes+MM_UNUSABLE_HEADER+i*16U+8U);
@@ -93,6 +90,7 @@ static void unusable_adopt(const uint8_t*bytes){
 	}
 	unusable_bits=bytes+MM_UNUSABLE_HEADER+(size_t)count*16U;
 	unusable_count=count;
+	unusable_size=(size_t)((bit+7U)/8U);
 	for(uint64_t i=0;i<(bit+7U)/8U;i++){
 		uint8_t b=unusable_bits[i];
 		if(i==bit/8U&&bit%8U)b&=(uint8_t)((1U<<(bit%8U))-1U);
@@ -196,60 +194,43 @@ static const unusable_range*range_of(uintn_t pfn){
 }
 
 static bool bit_set(uint64_t bit){
-	if(!((unusable_bits[bit/8U]>>(bit%8U))&1U))return false;
-	unsigned count=__atomic_load_n(&unusable_released_count,__ATOMIC_ACQUIRE);
-	for(unsigned i=0;i<count;i++)
-		if(bit>=unusable_released[i].first_bit&&bit<unusable_released[i].end_bit)
-			return false;
-	return true;
-}
-
-static bool released_intersects(uint64_t first,uint64_t end){
-	unsigned count=__atomic_load_n(&unusable_released_count,__ATOMIC_ACQUIRE);
-	for(unsigned i=0;i<count;i++)
-		if(first<unusable_released[i].end_bit&&
-			unusable_released[i].first_bit<end)return true;
-	return false;
+	const uint8_t*bits=__atomic_load_n(&unusable_bits,__ATOMIC_ACQUIRE);
+	return (__atomic_load_n(&bits[bit/8U],__ATOMIC_RELAXED)>>(bit%8U))&1U;
 }
 
 int mm_unusable_release(uintn_t base,size_t len){
-	uintn_t end;
-	uint64_t first=0,last=0;
-	unsigned segments=0,count=__atomic_load_n(&unusable_released_count,__ATOMIC_ACQUIRE);
-	unsigned out=count;
-	bool active=false;
+	uintn_t first=base>>PAGE_SIZE_BITS,end=first+(len>>PAGE_SIZE_BITS);
 	if(!len||base%PAGE_SIZE||len%PAGE_SIZE||len>UINTN_MAX-base)RET(EINVAL);
 	if(unusable_refused)RET(ENOTSUP);
-	if(!unusable_bits)return 0;
-	end=base+len;
-	for(uintn_t phys=base;phys<end;phys+=PAGE_SIZE){
-		const unusable_range*r=range_of(phys>>PAGE_SIZE_BITS);
+	for(uintn_t pfn=first;pfn<end;pfn++){
+		const unusable_range*r=range_of(pfn);
 		if(!r)RET(ENOENT);
-		uint64_t bit=r->first_bit+((phys>>PAGE_SIZE_BITS)-r->start_pfn);
-		if(!((unusable_bits[bit/8U]>>(bit%8U))&1U))RET(EALREADY);
-		for(unsigned i=0;i<count;i++)
-			if(bit>=unusable_released[i].first_bit&&bit<unusable_released[i].end_bit)
-				RET(EALREADY);
-		if(!active||bit!=last)segments++;
-		active=true;
-		last=bit+1U;
+		if(!bit_set(r->first_bit+(pfn-r->start_pfn)))RET(EALREADY);
 	}
-	if(segments>MM_UNUSABLE_RELEASE_MAX-count)RET(ENOSPC);
-	active=false;
-	for(uintn_t phys=base;phys<end;phys+=PAGE_SIZE){
-		const unusable_range*r=range_of(phys>>PAGE_SIZE_BITS);
-		uint64_t bit=r->first_bit+((phys>>PAGE_SIZE_BITS)-r->start_pfn);
-		if(!active||bit!=last){
-			if(active)unusable_released[out-1].end_bit=last;
-			first=bit;
-			unusable_released[out++].first_bit=first;
-			active=true;
-		}
-		last=bit+1U;
+	if(!unusable_copy){
+		uint8_t*copy=vmalloc(unusable_size);
+		if(!copy)RET(ENOMEM);
+		memcpy(copy,unusable_bits,unusable_size);
+		unusable_copy=copy;
+		__atomic_store_n(&unusable_bits,copy,__ATOMIC_RELEASE);
 	}
-	unusable_released[out-1].end_bit=last;
-	__atomic_store_n(&unusable_released_count,out,__ATOMIC_RELEASE);
+	for(uintn_t pfn=first;pfn<end;pfn++){
+		const unusable_range*r=range_of(pfn);
+		uint64_t bit=r->first_bit+(pfn-r->start_pfn);
+		__atomic_fetch_and(&unusable_copy[bit/8U],(uint8_t)~(1U<<(bit%8U)),__ATOMIC_RELEASE);
+	}
+	unusable_marked-=len;
 	return 0;
+}
+
+void mm_unusable_restore(uintn_t base,size_t len){
+	uintn_t first=base>>PAGE_SIZE_BITS,end=first+(len>>PAGE_SIZE_BITS);
+	for(uintn_t pfn=first;pfn<end;pfn++){
+		const unusable_range*r=range_of(pfn);
+		uint64_t bit=r->first_bit+(pfn-r->start_pfn);
+		__atomic_fetch_or(&unusable_copy[bit/8U],(uint8_t)(1U<<(bit%8U)),__ATOMIC_RELEASE);
+	}
+	unusable_marked+=len;
 }
 
 bool mm_page_unusable(uintn_t pfn){
@@ -268,8 +249,8 @@ static uintn_t scan_to(const unusable_range*r,uintn_t pfn,uintn_t end,bool want_
 		uint64_t bit=r->first_bit+(pfn-r->start_pfn);
 		/* a whole byte at once where it cannot hold the change */
 		if(!(bit&7U)&&pfn+8U<=stop){
-			uint8_t b=unusable_bits[bit/8U];
-			if(b==(want_set?0x00U:0xffU)&&!released_intersects(bit,bit+8U)){
+			uint8_t b=__atomic_load_n(&unusable_bits[bit/8U],__ATOMIC_RELAXED);
+			if(b==(want_set?0x00U:0xffU)){
 				pfn+=8U;
 				continue;
 			}
@@ -396,16 +377,17 @@ void mm_unusable_test_refuse(bool refused){
 }
 
 int mm_unusable_test_set(const void*data,size_t len){
+	uint8_t*copy=unusable_copy;
 	int r;
-	if(!data){
+	if(data&&(r=mm_unusable_check(data,len)))return r;
+	unusable_copy=NULL;
+	if(data)unusable_adopt(data);
+	else{
 		unusable_bits=NULL;
 		unusable_count=0;
 		unusable_marked=0;
-		__atomic_store_n(&unusable_released_count,0U,__ATOMIC_RELEASE);
-		return 0;
 	}
-	if((r=mm_unusable_check(data,len)))return r;
-	unusable_adopt(data);
+	vfree(copy);
 	return 0;
 }
 #endif

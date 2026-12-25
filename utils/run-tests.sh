@@ -322,7 +322,7 @@ GROUP_CASES=()
 KNOWN_CASE_NAMES='all-kernel-smp1 all-smp1 all-smp4 efi-net nomap-smp1 nomap-smp4 nomap-failure-smp1
 fmreclaim-smp1
 stack-overflow stack-pages-smp4 kexec-unusable-smp1 kexec-unusable-dense kexec-unusable-single kexec-unusable-fmreclaim
-kexec-unusable-marker kexec-unusable-badcrc
+kexec-unusable-fmtake kexec-unusable-marker kexec-unusable-badcrc
 arm64-register-smp1 arm64-register-smp4 arm64-register-no-pmu arm64-pan
 arm64-pan-feat0 gunyah-smp4 gunyah-rpc-smp4 gunyah-backend-smp4 gunyah-vmm-model
 gunyah-kvm-isolation riscv-task-irq-smp1 riscv-task-irq-smp4 smccc-smp1 smccc-smp4
@@ -868,8 +868,9 @@ group_runs_case(){
 		arm64-mitigation-smp1|arm64-mitigation-smp4|arm64-mitigation-a72|arm64-mitigation-a710|arm64-mitigation-max)group_matches_case arm64-mitigation;;
 		arm64-register-smp1|arm64-register-smp4|arm64-register-no-pmu)group_matches_case arm64-register;;
 		nomap-smp1|nomap-smp4)group_matches_case nomap;;
-		kexec-unusable-smp1|kexec-unusable-dense|kexec-unusable-single|kexec-unusable-fmreclaim|kexec-unusable-marker|kexec-unusable-badcrc)
+		kexec-unusable-smp1|kexec-unusable-dense|kexec-unusable-single|kexec-unusable-fmreclaim|kexec-unusable-fmtake)
 			group_matches_case kexec-unusable;;
+		kexec-unusable-marker|kexec-unusable-badcrc)group_matches_case kexec-unusable;;
 		stack-overflow|stack-pages-*)group_matches_case stack;;
 		gui-lvgl|registry-editor|file-manager|log-viewer)group_matches_case recycler; return;;
 		gui-css|gui-window-client|gui-accessibility|ff-focus-buttons|gui-gfx2d|gui-xml|gui-rotation|gui-cutout|ff-tablet-policy)group_matches_case gui&&return 0;;
@@ -4591,6 +4592,7 @@ queue_case "kexec-unusable-dense" 4 yes \
 	"loglevel=6 driver_selftest=thermal-status-fixture esysmgr_test tombstone_test_allow_tmpfs smbios_dtb=/smbios-test.dtb" esysmgr
 queue_case "kexec-unusable-single" 4 yes "loglevel=6 esysmgr_test tombstone_test_allow_tmpfs smbios_dtb=/smbios-test.dtb"
 queue_case "stack-pages-smp4" 4 yes "loglevel=6 stack_pages_test mm_selftest sched_selftest driver_selftest=exception-cost kernel_only_test"
+queue_case "kexec-unusable-fmtake" 1 yes "loglevel=6 fmreclaim=2 driver_selftest=fmreclaim kernel_only_test"
 flush_cases
 run_stack_overflow_case
 run_nomap_failure_case
@@ -4611,6 +4613,9 @@ expect_in "fmreclaim-smp1" "$LOGDIR/fmreclaim-smp1.log" \
 expect_in "kexec-unusable-fmreclaim" "$LOGDIR/kexec-unusable-fmreclaim.log" \
 	'fmreclaim probe: [1-9][0-9]* passed, 0 failed' \
 	"the small holes of a fragmented handover are tried and kept"
+expect_in "kexec-unusable-fmtake" "$LOGDIR/kexec-unusable-fmtake.log" \
+	'fmreclaim probe: [1-9][0-9]* passed, 0 failed' \
+	"the small holes of a fragmented handover are taken back"
 expect_in "fmreclaim-smp1" "$LOGDIR/fmreclaim-smp1.log" \
 	'kernel-only tests finished, powering off' "fmreclaim tests reach orderly shutdown"
 expect_in "kexec-unusable-smp1" "$LOGDIR/kexec-unusable-smp1.log" \

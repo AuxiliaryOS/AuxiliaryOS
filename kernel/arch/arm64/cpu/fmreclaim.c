@@ -21,6 +21,10 @@
  * the holes can be taken back. Any abort but the expected one ends the run.
  * On /kernel/mm/reclaim, Measure tries again where an IOMMU was not ready to
  * let go, Verify checks the pattern again, and State says what they found.
+ *
+ * With fmreclaim=2, Take gives the holes back, after it checked all of this
+ * once more, and that no master of the old system runs without an IOMMU
+ * (previous-masters.h). Taken lists what it gave.
  */
 #define TAG "fmreclaim"
 #include<defines.h>
@@ -32,6 +36,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<platform.h>
+#include<mmu.h>
 #include<libfdt.h>
 #include<kernel/core/fdt.h>
 #include<kernel/core/boot.h>
@@ -43,6 +48,7 @@
 #include<kernel/core/sections.h>
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/mm/memory.h>
+#include<kernel/mm/page.h>
 #include<kernel/mm/fault.h>
 #include<kernel/mm/cache.h>
 #include<kernel/mm/tlb.h>
@@ -53,6 +59,7 @@
 #include<kernel/time/timer.h>
 #include<probe-access.h>
 #include"fmreclaim-internal.h"
+#include"previous-masters.h"
 
 #define FMR_SEED UINT64_C(0x9e3779b97f4a7c15)
 #define FMR_WINDOW ((size_t)FMR_HOLE_PAGES*PAGE_SIZE)
@@ -63,7 +70,7 @@
 #define ESR_DFSC_EXTERNAL_ABORT 0x10U
 
 static const char*const state_name[FMR_STATES]={
-	"held","shared","lent","read_only","written","untried",
+	"held","shared","lent","read_only","written","untried","taken",
 };
 
 static uint32_t fmreclaim_on;
@@ -71,7 +78,7 @@ static uint32_t fmreclaim_on;
 REGISTER_CMDLINE(fmreclaim){
 	.key="fmreclaim=",.type=cmd_cb_unsigned,
 	.target.uint32=&fmreclaim_on,.val_len=sizeof(fmreclaim_on),
-	.min.uint32=0,.max.uint32=1,
+	.min.uint32=0,.max.uint32=2,
 };
 
 static fmr_run*current_run;
@@ -93,7 +100,45 @@ static bool hardware_expected_abort(const volatile uint64_t*addr){
 		((esr&ESR_FNV)||arm64_probe_last_far==(uint64_t)(uintptr_t)addr);
 }
 
+#ifdef CONFIG_FULL_SELFTEST
+bool fmr_test_unmapped;
+#endif
+
+/* Whether the kernel's tables lead from the page's linear address to it. */
+static bool linear_mapped(uintn_t phys){
+	uintn_t virt=mm_phys_to_virt(phys),size;
+	uint8_t level;
+	table_desc*desc=mmu_lookup_map(virt,&level);
+#ifdef CONFIG_FULL_SELFTEST
+	if(fmr_test_unmapped)return false;
+#endif
+	if(!desc||level>3U)return false;
+	size=(uintn_t)PAGE_SIZE<<(9U*(3U-level));
+	return (ADDR_FROM_PAGE(desc->page)&~(size-1U))+(virt&(size-1U))==phys;
+}
+
+static int hardware_take(uint64_t phys,size_t len){
+	memory_map part;
+	int r;
+	/* the bank's entry covers its holes: only the mapping and the allocator lack them */
+	if(!mm_lookup_phy_map_item(&part,phys))return ENOENT;
+	/* nothing marked is ever mapped, so the mark goes first and comes back if this fails */
+	if((r=mm_unusable_release((uintn_t)phys,len)))return r;
+	part.base=phys;
+	part.size=len;
+	mm_mmu_update(&part);
+	for(size_t off=0;off<len;off+=PAGE_SIZE)if(!linear_mapped((uintn_t)phys+off)){
+		part.flags.bits.nomap=true;
+		mm_mmu_update(&part);
+		mm_unusable_restore((uintn_t)phys,len);
+		return EFAULT;
+	}
+	mm_page_add_range((uintn_t)phys,len);
+	return 0;
+}
+
 static const fmr_ops hardware={
+	.take=hardware_take,
 	.map=hardware_map,
 	.unmap=hardware_unmap,
 	.read=arm64_probe_read64,
@@ -223,32 +268,73 @@ void fmr_try(fmr_run*run,const void*shared,uint32_t shared_count){
 	}
 }
 
-size_t fmr_verify(fmr_run*run){
+/* Checks a held hole's pattern, and zeroes it if it is whole and the caller asks. Gives the pages found changed. */
+static size_t check_hole(fmr_run*run,fmr_hole*hole,bool zero){
 	const fmr_ops*ops=run->ops;
-	size_t found=0;
-	for(size_t i=0;i<run->count;i++){
-		fmr_hole*hole=&run->holes[i];
-		size_t len=(size_t)hole->pages*PAGE_SIZE;
-		const volatile uint64_t*words=run->window;
-		bool changed=false;
-		if(hole->state!=FMR_HELD)continue;
-		if(ops->map(run->window,hole->base,len,false))continue;
-		for(size_t w=0;w<len/sizeof(*words);w++){
-			uint64_t phys=hole->base+w*sizeof(*words),value=words[w];
-			if(value==fmr_pattern(phys))continue;
-			if(run->changed<FMR_CHANGES)run->changes[run->changed]=(fmr_change){
-				.phys=phys,.value=value,.seconds=timer_read_milliseconds()/1000U,
-			};
-			run->changed++;
-			found++;
-			changed=true;
-			/* one word a page is enough */
-			w|=PAGE_SIZE/sizeof(*words)-1U;
-		}
-		ops->unmap(run->window,len);
-		if(changed)hole->state=FMR_WRITTEN;
+	size_t len=(size_t)hole->pages*PAGE_SIZE,found=0;
+	volatile uint64_t*words=run->window;
+	if(ops->map(run->window,hole->base,len,false)){
+		hole->state=FMR_UNTRIED;
+		return 0;
 	}
+	for(size_t w=0;w<len/sizeof(*words);w++){
+		uint64_t phys=hole->base+w*sizeof(*words),value=words[w];
+		if(value==(run->cleared?0:fmr_pattern(phys)))continue;
+		if(run->changed<FMR_CHANGES)run->changes[run->changed]=(fmr_change){
+			.phys=phys,.value=value,.seconds=timer_read_milliseconds()/1000U,
+		};
+		run->changed++;
+		found++;
+		/* one word a page is enough */
+		w|=PAGE_SIZE/sizeof(*words)-1U;
+	}
+	if(zero&&!found){
+		for(size_t w=0;w<len/sizeof(*words);w++)words[w]=0;
+		mem_barrier();
+	}
+	ops->unmap(run->window,len);
+	if(found)hole->state=FMR_WRITTEN;
 	return found;
+}
+
+size_t fmr_verify(fmr_run*run){
+	size_t found=0;
+	for(size_t i=0;i<run->count;i++)
+		if(run->holes[i].state==FMR_HELD)found+=check_hole(run,&run->holes[i],false);
+	return found;
+}
+
+size_t fmr_take(fmr_run*run){
+	size_t taken=0,held=0,checked=0,cleared=0;
+	if(run->stopped)return 0;
+	/* every hole first, and all of them or none: one that cannot be checked is missing evidence */
+	for(size_t i=0;i<run->count;i++)held+=run->holes[i].state==FMR_HELD;
+	(void)fmr_verify(run);
+	for(size_t i=0;i<run->count;i++)checked+=run->holes[i].state==FMR_HELD;
+	if(!run->changed&&checked!=held)run->stopped="a hole could not be checked again";
+	/* then each again as it is cleared, still before the first is given out */
+	for(;!run->changed&&!run->stopped&&cleared<run->count;cleared++){
+		fmr_hole*hole=&run->holes[cleared];
+		if(hole->state!=FMR_HELD||check_hole(run,hole,true))continue;
+		if(hole->state!=FMR_HELD)run->stopped="a hole could not be checked again";
+	}
+	if(run->changed&&!run->stopped)run->stopped="someone wrote to a hole";
+	/* some cleared, some not: nothing is given, and those have no pattern left to check */
+	if(run->stopped&&!run->cleared)for(size_t i=0;i<cleared;i++)
+		if(run->holes[i].state==FMR_HELD)run->holes[i].state=FMR_UNTRIED;
+	if(!run->stopped)run->cleared=true;
+	for(size_t i=0;!run->stopped&&i<run->count;i++){
+		fmr_hole*hole=&run->holes[i];
+		if(hole->state!=FMR_HELD)continue;
+		if(run->ops->take(hole->base,(size_t)hole->pages*PAGE_SIZE)){
+			hole->state=FMR_UNTRIED;
+			run->stopped="a hole could not be taken back";
+			break;
+		}
+		hole->state=FMR_TAKEN;
+		taken+=hole->pages;
+	}
+	return taken;
 }
 
 /* The first enabled IOMMU without a driver, or NULL: until each has one, a stream may still pass. */
@@ -305,6 +391,34 @@ static int write_changes(ipcbus_writer*w,const fmr_run*run){
 	return r?:ipcbus_write_array_end(w);
 }
 
+/* The devices behind an IOMMU that none here attached: iommu_drop_previous() cut their streams. */
+static int write_cut(ipcbus_writer*w,fdt tree){
+	int depth=0,r=ipcbus_write_array_begin(w);
+	for(int node=fdt_next_node(tree,-1,&depth);!r&&node>=0;node=fdt_next_node(tree,node,&depth)){
+		device*dev;
+		if(!fdt_getprop(tree,node,"iommus",NULL)||!fdt_is_enabled(tree,node))continue;
+		dev=device_find_by_node(tree,node);
+		if(!dev||!iommu_device_is_attached(dev))r=ipcbus_write_string(w,fdt_get_name(tree,node,NULL));
+	}
+	return r?:ipcbus_write_array_end(w);
+}
+
+/* What was given out, to compare the address of a later fault with. */
+static int write_taken(ipcbus_writer*w,const fmr_run*run){
+	size_t left=FMR_TAKEN_SHOWN;
+	int r=ipcbus_write_array_begin(w);
+	for(size_t i=0;!r&&left&&i<run->count;i++){
+		const fmr_hole*hole=&run->holes[i];
+		if(hole->state!=FMR_TAKEN)continue;
+		if((r=ipcbus_write_array_begin(w)))break;
+		if((r=ipcbus_write_int(w,(int64_t)hole->base)))break;
+		if((r=ipcbus_write_int(w,(int64_t)hole->pages)))break;
+		r=ipcbus_write_array_end(w);
+		left--;
+	}
+	return r?:ipcbus_write_array_end(w);
+}
+
 static int read_state(ipcbus_writer*w,const ipcbus_kread*read,void*private){
 	fmr_run*run=private;
 	int r;
@@ -321,6 +435,10 @@ static int read_state(ipcbus_writer*w,const ipcbus_kread*read,void*private){
 	if((r=ipcbus_write_int(w,(int64_t)run->changed)))goto out;
 	if((r=ipcbus_write_key(w,"changes")))goto out;
 	if((r=write_changes(w,run)))goto out;
+	if(run->tried){
+		if((r=ipcbus_write_key(w,"cut")))goto out;
+		if((r=write_cut(w,fdt_address)))goto out;
+	}
 	r=ipcbus_write_map_end(w);
 out:
 	mutex_unlock(&run_lock);
@@ -349,6 +467,23 @@ static const char*still_served(void){
 	return iommu_drop_previous()?"an IOMMU still serves the old system":NULL;
 }
 
+size_t fmr_take_now(void){
+	fmr_run*run=fmr_measure_now();
+	const char*reason;
+	size_t taken=0;
+	if(!run)return 0;
+	mutex_lock_uninterruptible(&run_lock);
+	/* a reason that may pass is not kept: the next call asks again */
+	if(!(reason=run->stopped)&&!(reason=still_served())&&!(reason=previous_masters_running())){
+		taken=fmr_take(run);
+		reason=run->stopped;
+	}
+	if(reason)log_warn("holes stay out of use: %s (%"FMT_S" pages changed)",reason,run->changed);
+	if(taken)log_info("%"FMT_S" pages of small holes taken back",taken);
+	mutex_unlock(&run_lock);
+	return taken;
+}
+
 static int call_measure(ipcbus_kcall*call,void*priv){
 	(void)call;(void)priv;
 	(void)fmr_measure_now();
@@ -365,6 +500,28 @@ static int call_verify(ipcbus_kcall*call,void*priv){
 	return 0;
 }
 
+static int call_take(ipcbus_kcall*call,void*priv){
+	(void)call;(void)priv;
+	(void)fmr_take_now();
+	return 0;
+}
+
+/* A method, as a property cannot be that long. */
+static int call_taken(ipcbus_kcall*call,void*priv){
+	ipcbus_writer writer;
+	const void*data;
+	size_t length;
+	int r;
+	ipcbus_writer_init(&writer,NULL,0);
+	mutex_lock_uninterruptible(&run_lock);
+	r=write_taken(&writer,priv);
+	mutex_unlock(&run_lock);
+	if(!r)r=ipcbus_writer_finish(&writer,&data,&length);
+	if(!r)r=ipcbus_kcall_reply(call,data,length);
+	ipcbus_writer_fini(&writer);
+	return r;
+}
+
 static fmr_run*create_run(void){
 	ipcbus_kproperty*property;
 	ipcbus_kmethod*method;
@@ -373,6 +530,7 @@ static fmr_run*create_run(void){
 	if(!fmreclaim_on||!mm_unusable_active()||!fdt_address||fdt_check_header(fdt_address))return NULL;
 	if(!(run=zalloc(sizeof(*run))))return NULL;
 	run->ops=&hardware;
+	run->take=fmreclaim_on>1;
 	run->count=fmr_find(fdt_address,NULL,0);
 	/* address space only: nothing touches the window but through a hole's mapping */
 	if(!(run->window=vmalloc(FMR_WINDOW))||(run->count&&!(run->holes=vzalloc(run->count*sizeof(*run->holes))))){
@@ -384,7 +542,9 @@ static fmr_run*create_run(void){
 	if((r=ipcbus_kproperty_create_lazy("/kernel/mm/reclaim","State",IPCBUS_PROP_READONLY,
 		IPCBUS_SYSTEM_ONLY|0400,NULL,read_state,run,&property))||
 		(r=ipcbus_kmethod_create_group("/kernel/mm/reclaim","Measure",0,0,0700,call_measure,NULL,&method))||
-		(r=ipcbus_kmethod_create_group("/kernel/mm/reclaim","Verify",0,0,0700,call_verify,run,&method)))
+		(r=ipcbus_kmethod_create_group("/kernel/mm/reclaim","Verify",0,0,0700,call_verify,run,&method))||
+		(run->take&&(r=ipcbus_kmethod_create_group("/kernel/mm/reclaim","Take",0,0,0700,call_take,NULL,&method)))||
+		(run->take&&(r=ipcbus_kmethod_create_group("/kernel/mm/reclaim","Taken",0,0,0700,call_taken,run,&method))))
 		log_error("reclaim state unavailable: %s",strerror(r));
 	return run;
 }
@@ -401,7 +561,8 @@ fmr_run*fmr_measure_now(void){
 		shared=fdt_getprop(fdt_address,chosen,FMR_SHARED_PROP,&len);
 	if((r=fmr_shared_check(shared,len,&shared_count)))
 		run->stopped=r==ENOENT?"the old system gave no list of shared memory":"the list of shared memory is damaged";
-	else if(!(run->stopped=still_served())){
+	/* fmreclaim=1 is there to find a master that still writes; with 2 the pattern is not to meet one */
+	else if(!(run->stopped=still_served())&&!(run->take&&(run->stopped=previous_masters_running()))){
 		run->tried=true;
 		fmr_try(run,shared,shared_count);
 		if(run->stopped)run->abort_esr=arm64_probe_last_esr;

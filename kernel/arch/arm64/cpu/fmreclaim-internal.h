@@ -29,6 +29,7 @@ typedef enum fmr_state{
 	FMR_READ_ONLY,	/* a page of it aborted on a write only */
 	FMR_WRITTEN,	/* held, and then changed by someone else */
 	FMR_UNTRIED,	/* the run stopped before it */
+	FMR_TAKEN,	/* zeroed, and RAM like any other */
 	FMR_STATES
 }fmr_state;
 
@@ -48,6 +49,8 @@ typedef struct fmr_ops{
 	/* whether the last abort is what a page outside our stage 2 gives */
 	bool(*expected_abort)(const volatile uint64_t*addr);
 	void(*clean_invalidate)(void*window,size_t len);
+	/* Makes a zeroed hole RAM like any other. */
+	int(*take)(uint64_t phys,size_t len);
 }fmr_ops;
 
 typedef struct fmr_change{
@@ -56,6 +59,8 @@ typedef struct fmr_change{
 	uint64_t seconds;
 }fmr_change;
 #define FMR_CHANGES 32U
+/* holes one answer lists: at most 24 bytes each, of IPCBUS_PAYLOAD_MAX */
+#define FMR_TAKEN_SHOWN 32768U
 
 typedef struct fmr_run{
 	const fmr_ops*ops;
@@ -67,6 +72,8 @@ typedef struct fmr_run{
 	fmr_change changes[FMR_CHANGES];
 	size_t changed;		/* pages, also those past the array */
 	bool tried;		/* else stopped says what to wait for */
+	bool take;		/* fmreclaim=2: the holes may be taken back */
+	bool cleared;		/* the held ones read as zero now, not as their pattern */
 }fmr_run;
 
 /* 0 with a list (also an empty one), ENOENT without, EBADMSG when it does not hold together. */
@@ -77,6 +84,18 @@ extern uint64_t fmr_pattern(uint64_t phys);
 extern void fmr_try(fmr_run*run,const void*shared,uint32_t shared_count);
 /* Checks the pattern of the held holes; gives the pages found changed this time. */
 extern size_t fmr_verify(fmr_run*run);
+/*
+ * Checks every held hole once more, then zeroes them and gives them back;
+ * gives the pages taken. One changed word, ever, says a writer is left that
+ * nobody knows of: no hole is taken then.
+ */
+extern size_t fmr_take(fmr_run*run);
+/* fmr_take() on this boot's run; does nothing the second time. */
+extern size_t fmr_take_now(void);
+#ifdef CONFIG_FULL_SELFTEST
+/* test: a hole's pages do not get their mapping */
+extern bool fmr_test_unmapped;
+#endif
 /* The holes under FMR_HOLE_PAGES in the tree's banks; NULL holes only counts them. */
 extern size_t fmr_find(fdt tree,fmr_hole*holes,size_t cap);
 /* This boot's run, tried now if it was not yet; NULL without fmreclaim= or a handover. */

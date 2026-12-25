@@ -63,8 +63,14 @@ extern bool mm_unusable_active(void);
 
 /* Whether AuxOS must leave the page at pfn alone. */
 extern bool mm_page_unusable(uintn_t pfn);
-/* Release a verified, page-aligned old-system reservation to new RAM. */
+/*
+ * No longer mark [base, base+len), every page of which is marked: AuxOS
+ * proved that nobody uses it any more. It becomes RAM like any other, still
+ * unmapped and not in the page allocator. One caller at a time.
+ */
 extern int mm_unusable_release(uintn_t base,size_t len);
+/* Marks again exactly what the last mm_unusable_release() gave, before anyone used it. */
+extern void mm_unusable_restore(uintn_t base,size_t len);
 
 /*
  * The first run of usable pages in [*base, end): moves *base to its start

@@ -175,6 +175,21 @@ static void unusable_queries(void){
 		first==PG(FIX_BASE1,4)&&last==PG(FIX_BASE1,16),"unusable bitmap: a stretch stays inside one range");
 	check(mm_unusable_same_range(PG(FIX_BASE0,2),PG(FIX_BASE0,19))&&!mm_unusable_same_range(PG(FIX_BASE0,2),FIX_BASE1),
 		"unusable bitmap: pages of different ranges are told apart");
+	check(mm_unusable_release(PG(FIX_BASE0,3),2*PAGE_SIZE)==EALREADY&&mm_unusable_release(PG(FIX_BASE0,-1),PAGE_SIZE)==ENOENT&&
+		mm_unusable_bytes()==14*PAGE_SIZE&&mm_page_unusable(PG(FIX_BASE0,4)>>PAGE_SIZE_BITS),
+		"unusable bitmap: a release that holds any other page changes nothing");
+	check(!mm_unusable_release(PG(FIX_BASE0,4),8*PAGE_SIZE)&&mm_unusable_bytes()==6*PAGE_SIZE,
+		"unusable bitmap: marked pages are released");
+	at=FIX_BASE0;
+	run=mm_usable_next(&at,PG(FIX_BASE0,20));
+	check(at==PG(FIX_BASE0,2)&&run==18*PAGE_SIZE&&mm_page_unusable(PG(FIX_BASE0,1)>>PAGE_SIZE_BITS)&&
+		mm_page_unusable(PG(FIX_BASE1,3)>>PAGE_SIZE_BITS),"unusable bitmap: they join the runs around them, and no other page does");
+	check(mm_unusable_release(PG(FIX_BASE0,4),PAGE_SIZE)==EALREADY,"unusable bitmap: a page is released once");
+	mm_unusable_restore(PG(FIX_BASE0,4),8*PAGE_SIZE);
+	at=FIX_BASE0;
+	run=mm_usable_next(&at,PG(FIX_BASE0,20));
+	check(at==PG(FIX_BASE0,2)&&run==2*PAGE_SIZE&&mm_unusable_bytes()==14*PAGE_SIZE,"unusable bitmap: a release can be undone");
+	check(!mm_unusable_check(buf,len),"unusable bitmap: the old system's bits stay as they were");
 	mm_unusable_test_set(NULL,0);
 	/* A bank split does not make an otherwise covered page unusable. */
 	put_be64(buf+MM_UNUSABLE_HEADER+16,PG(FIX_BASE0,20));
