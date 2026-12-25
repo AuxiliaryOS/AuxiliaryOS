@@ -344,17 +344,28 @@ int main(void)
 	bus_props[1].name = "#size-cells";
 	nodes[SOC_MEM].properties = reg.next;
 	nodes[SOC].full_name = "secondary@a3380000";
-	check(flags(SOC) == -1 && written[1] == 2, "a node of another name that says nothing is none");
+	check(flags(SOC) == (int)all && written[1] == 3, "one with a driver is listed, though the tree does not tell");
+	nodes[SOC].phandle = 0;
+	check(jump() && !written[0] && written[1] == 4, "without a phandle for it no list is given");
+	nodes[SOC].phandle = HANDLE(SOC);
+	/* what the tree tells of one counts where a property may name several */
+	const struct property heap = props[HEAP][1];
+	props[HEAP][1] = (struct property){ heap.next, "listeners", 8, (const __be32[]){ HANDLE(DSP), HANDLE(SOC) } };
+	check(flags(DSP) == (int)(all & ~channel & ~users), "a list of remote processors has one only its driver tells of");
+	driver[SOC] = NULL;
+	check(flags(DSP) == (int)(all & ~channel) && written[1] == 2, "a node of another name that says nothing is none");
 	props[SOC][2] = (struct property){ nodes[SOC].properties, "compatible", sizeof("vendor,soc\0vendor,chip-soc-pas"),
 		"vendor,soc\0vendor,chip-soc-pas" };
 	nodes[SOC].properties = &props[SOC][2];
-	check(flags(SOC) == (int)all, "one is found by its compatible, whatever the node is called");
+	check(flags(DSP) == (int)(all & ~channel & ~users), "one is found by its compatible, whatever the node is called");
 	props[SOC][2].value = "vendor,soc\0vendor,chip-soc-pam";
-	check(flags(SOC) == -1, "by its ending, and nothing like it");
+	check(flags(DSP) == (int)(all & ~channel), "by its ending, and nothing like it");
 	nodes[SOC].properties = props[SOC][2].next;
 	nodes[SOC].children = &dsp_channel;
-	check(flags(SOC) == (int)(all & ~channel), "or by the channel to it");
+	check(flags(DSP) == (int)(all & ~channel & ~users), "or by the channel to it");
 	nodes[SOC].children = NULL;
+	driver[SOC] = "qcom_q6v5_pas";
+	props[HEAP][1] = heap;
 	nodes[SOC].full_name = "remoteproc-soc@a3380000";
 	check(jump() && sealed() && written[2], "the list has its checksum");
 	driver[SOC] = "other";

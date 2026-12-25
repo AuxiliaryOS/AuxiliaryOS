@@ -388,6 +388,8 @@ found at the jump:
   Version 0 means that no list could be made. A remote processor is a node
   with a compatible that ends in -pas, -pil, -rproc or -remoteproc, with a
   glink-edge or smd-edge child, or named remoteproc; both sides ask the same.
+  The module also lists whatever a driver of remote processors is bound to,
+  and gives no list if such a one has no phandle.
   AuxOS asks its own driver first; one it
   has no driver for must have every flag, or no marked page is taken back,
   and one that is not listed counts as running. Being off is not enough: a
@@ -411,7 +413,12 @@ found at the jump:
   a client passed on and closed again whose heap it no longer holds open.
   The security processor acts on a request only, and nobody is left to send
   it one. That the fence driver maps its table alone was read from a shipped
-  module.
+  module. A CPU's trace or profiling buffer that a higher exception level
+  owns (the P bit of TRBIDR_EL1 or PMBIDR_EL1) cannot be read here and is
+  passed as off; Android does not turn one on.
+- The memory-region of an enabled device without an IOMMU before it is never
+  taken back, whole, as nobody here stopped that device. If one of them has
+  no known place, or a reg that does not read to its end, no marked page is.
 - Everything else that masters the bus must be behind an IOMMU, or AuxOS
   takes no marked page back. `iommu_drop_previous()` cuts every stream no
   driver of AuxOS attached, once each enabled IOMMU serves AuxOS. A DMA
@@ -429,7 +436,7 @@ found at the jump:
   | PCIe | `iommu-map` |
   | GPI users, serial engines | through the engine or wrapper, which has `iommus` |
   | `qupv3_i2c_geni_se@9c0000` | the I2C hub has no DMA |
-  | `tmc-modem` | the modem's trace, off until someone turns it on; its buffer is one run from a reusable region, and no run of 64 pages or more is taken |
+  | `tmc-modem` | the modem's trace; its buffer lies in its memory-region, which is never taken back |
   | other virtual machines | only their stage 2: a page lent aborts, one shared is listed |
   | DCC, minidump, ramoops, dump tables | their own SRAM or regions, and only at a crash |
   | clocks, interconnects, RSC, PDC, sensors, PMICs, PHYs | registers only |

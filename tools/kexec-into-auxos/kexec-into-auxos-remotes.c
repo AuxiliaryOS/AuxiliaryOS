@@ -28,6 +28,7 @@ static struct remote {
 } remotes[KEXEC_INTO_AUXOS_REMOTES_MAX];
 static unsigned int remotes_count;
 static bool remotes_full;
+static bool remotes_nameless;
 
 /* Where a part of the region lies, once it has a place: from its reg, or where the kernel put it. */
 static bool region_at(struct device_node *np, int part, u64 *base, u64 *size)
@@ -250,6 +251,18 @@ static bool user_harmless(struct device_node *np, const char *property, bool apa
 	return false;
 }
 
+/* Whether a driver of remote processors runs it, whatever the tree says of it. */
+static bool remote_bound(struct device_node *np)
+{
+	unsigned long state;
+	void *held;
+
+	if (!remote_driver(np, &state, &held))
+		return false;
+	remote_put(held);
+	return true;
+}
+
 /*
  * Whether the property may name the processor. A single cell of its value
  * does, as a number that happens to be equal is no loss. Among several cells
@@ -272,7 +285,7 @@ static bool names_remote(const struct property *pp, u32 phandle)
 	for (unsigned int i = 0; only && i < cells; i++) {
 		struct device_node *np = of_find_node_by_phandle(be32_to_cpup(cell + i));
 
-		only = np && remote_described(np);
+		only = np && (remote_described(np) || remote_bound(np));
 		of_node_put(np);
 	}
 	return only;
@@ -330,6 +343,7 @@ void remotes_release(void)
 	while (remotes_count)
 		remote_put(remotes[--remotes_count].held);
 	remotes_full = false;
+	remotes_nameless = false;
 }
 
 /* When the plan is armed: the tree, and who uses what. The state is read at the jump. */
@@ -343,11 +357,15 @@ void remotes_find(void)
 		struct remote *r = &remotes[remotes_count];
 		const char *driver;
 
-		if (!of_device_is_available(np) || !remote_described(np))
+		/* one described that has no driver to know its state is left out: AuxOS finds it missing */
+		if (!of_device_is_available(np) || !(driver = remote_driver(np, &r->state, &r->held)))
 			continue;
-		/* left out, AuxOS finds it missing: no phandle, or no driver that knows its state */
-		if (!np->phandle || !(driver = remote_driver(np, &r->state, &r->held)))
+		if (!np->phandle) {
+			/* and so it does one without a phandle, but not what only its driver tells */
+			remotes_nameless |= !remote_described(np);
+			remote_put(r->held);
 			continue;
+		}
 		if (remotes_count == ARRAY_SIZE(remotes) - 1) {
 			remote_put(r->held);
 			remotes_full = true;
@@ -365,7 +383,7 @@ void remotes_find(void)
 bool remotes_write(void)
 {
 	static __be32 data[KEXEC_INTO_AUXOS_REMOTES_BYTES / 4];
-	bool good = !remotes_full && !heaps_changed;
+	bool good = !remotes_full && !remotes_nameless && !heaps_changed;
 
 	if (!remotes_wanted)
 		return true;
@@ -383,8 +401,8 @@ bool remotes_write(void)
 	if (!good)
 		memset(data, 0, sizeof(data));
 	data[0] = cpu_to_be32(good ? KEXEC_INTO_AUXOS_REMOTES_VERSION : 0);
-	/* without a list: why, 1 no room, 2 a state that cannot be read, 3 a heap that came later */
-	data[1] = cpu_to_be32(good ? remotes_count : remotes_full ? 1 : heaps_changed ? 3 : 2);
+	/* without a list: why, 1 no room, 2 a state that cannot be read, 3 a heap that came later, 4 one with no phandle */
+	data[1] = cpu_to_be32(good ? remotes_count : remotes_full ? 1 : remotes_nameless ? 4 : heaps_changed ? 3 : 2);
 	if (good)
 		list_seal(data, sizeof(data));
 	return staged_write(full_mem_bitmap_reg + remotes_offset, data, sizeof(data));
