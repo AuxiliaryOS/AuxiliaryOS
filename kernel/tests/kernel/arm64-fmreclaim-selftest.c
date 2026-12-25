@@ -279,6 +279,36 @@ static void takes(void){
 	check(run.stopped&&!fmr_take(&run)&&!fake_taken&&is_pattern(0),"a run that ended early takes nothing back");
 }
 
+/* The list of shared memory names another page once the holes were tried, or is spoiled: nothing is given then. */
+static void list_changes(fmr_run*run){
+	uint8_t kept[ENTRY(1)];
+	size_t size=fdt_totalsize(fdt_address);
+	/* the tree itself is read-only, and between so many holes no run is free for its copy */
+	fdt real=fdt_address,copy=kvmalloc(size);
+	int len=0,chosen=fdt_path_offset(real,"/chosen");
+	uint8_t*list;
+	fmr_hole*hole=run->holes;
+	if(copy)memcpy(copy,real,size);
+	list=!copy||chosen<0?NULL:fdt_getprop_w(copy,chosen,FMR_SHARED_PROP,&len);
+	check(list&&len==(int)sizeof(kept),"find the list of the handover");
+	if(!list||len!=(int)sizeof(kept)){
+		kvfree(copy);
+		return;
+	}
+	fdt_address=copy;
+	memcpy(kept,list,sizeof(kept));
+	while(hole->state!=FMR_HELD)hole++;
+	put64(list+ENTRY(0),hole->base);
+	seal(list,sizeof(kept));
+	check(!fmr_take_now()&&hole->state==FMR_HELD,"a list that now names a held hole lets nothing be taken");
+	memcpy(list,kept,sizeof(kept));
+	list[ENTRY(0)+7]^=1;
+	check(!fmr_take_now()&&hole->state==FMR_HELD,"nor does one that was spoiled since");
+	fdt_address=real;
+	kvfree(copy);
+	check(!run->stopped&&!run->changed,"and neither ends the run for good");
+}
+
 /* fmreclaim=2: every hole but the shared one is RAM again, for the allocator and for the next OS's map. */
 static void handover_take(fmr_run*run,size_t pages){
 	size_t before=mm_page_total_count(),taken,left=1;
@@ -353,6 +383,7 @@ static void handover(void){
 	check(!run->stopped&&held&&shared==1&&!other,"every hole but the listed one and a device's is accessible");
 	check(!fmr_verify(run),"nobody wrote to them since");
 	if(run->take){
+		list_changes(run);
 		handover_take(run,pages);
 		goto out;
 	}
