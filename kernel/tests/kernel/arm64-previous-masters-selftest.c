@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #define TAG "previous-masters-test"
+#include<crc.h>
 #include<defines.h>
 #include<errno.h>
 #include<string.h>
@@ -49,6 +50,8 @@ static void buffers(void){
 	check(traces(SPE,0,0,0,1)&&!fake_reads[PREVIOUS_TRACE_ID],"each buffer is asked for by its own feature");
 	check(!traces(TRBE|SPE,OWNED_ABOVE,1,OWNED_ABOVE,1)&&!fake_reads[PREVIOUS_TRACE_LIMIT]&&
 		!fake_reads[PREVIOUS_PROFILE_LIMIT],"a buffer of a higher exception level is not touched");
+	check(!traces(2*TRBE|6*SPE,0,0,0,0),"the latest versions known are asked");
+	check(traces(3*TRBE,0,0,0,0)&&traces(7*SPE,0,0,0,0),"a later version counts as on");
 }
 
 static size_t tracing_cpu;
@@ -137,13 +140,21 @@ static bool remotes_wait(fdt tree,previous_remote first,previous_remote second,p
 #define ATTACHED PREVIOUS_REMOTE_LISTED_ATTACHED
 #define RUNNING PREVIOUS_REMOTE_LISTED_RUNNING
 
+#define V PREVIOUS_REMOTES_VERSION
+
+/* Writes version, count and what follows, with the checksum after them; spoil changes one bit of that. */
+static bool list_write(fdt tree,const uint32_t*cells,size_t count,uint32_t spoil){
+	fdt32_t raw[20]={0};
+	size_t size=(MIN(count,(size_t)2)+(count>1?1U+count-2U:0U))*sizeof(*raw);
+	int chosen=fdt_path_offset(tree,"/chosen");
+	for(size_t i=0;i<count;i++)raw[i<2?i:i+1]=cpu_to_fdt32(cells[i]);
+	if(count>1)raw[2]=cpu_to_fdt32(crc32_update(0,(const uint8_t*)raw,size)^spoil);
+	return chosen>=0&&!fdt_setprop(tree,chosen,PREVIOUS_REMOTES_PROP,raw,(int)size);
+}
+
 /* Whether REMOTE, which has no driver, is refused with this list; the others are stopped. */
 static bool list_refused(fdt tree,const uint32_t*cells,size_t count){
-	fdt32_t raw[16];
-	int chosen;
-	for(size_t i=0;i<count;i++)raw[i]=cpu_to_fdt32(cells[i]);
-	if((chosen=fdt_path_offset(tree,"/chosen"))<0||
-		fdt_setprop(tree,chosen,PREVIOUS_REMOTES_PROP,raw,(int)(count*sizeof(*raw)))){
+	if(!list_write(tree,cells,count,0)){
 		check(false,"write a list of remote processors");
 		return false;
 	}
@@ -152,40 +163,141 @@ static bool list_refused(fdt tree,const uint32_t*cells,size_t count){
 #define REFUSED(...) list_refused(tree,(const uint32_t[]){__VA_ARGS__},ARRAY_SIZE(((const uint32_t[]){__VA_ARGS__})))
 
 static void listed(fdt tree){
-	check(!REFUSED(1,1,REMOTE,RUNNING,ALL),"one without a driver passes when listed as contained");
-	check(!REFUSED(1,1,REMOTE,ATTACHED,ALL),"so does one the previous system only attached to");
-	check(!REFUSED(1,1,REMOTE,OFFLINE,ALL),"and one it did not start");
+	check(!REFUSED(V,1,REMOTE,RUNNING,ALL),"one without a driver passes when listed as contained");
+	check(!REFUSED(V,1,REMOTE,ATTACHED,ALL),"so does one the previous system only attached to");
+	check(!REFUSED(V,1,REMOTE,OFFLINE,ALL),"and one it did not start");
 	for(unsigned bit=0;bit<4;bit++){
-		check(REFUSED(1,1,REMOTE,RUNNING,ALL&~BIT(bit)),"each fact must be confirmed");
-		check(REFUSED(1,1,REMOTE,OFFLINE,ALL&~BIT(bit)),"offline does not make up for a fact");
+		check(REFUSED(V,1,REMOTE,RUNNING,ALL&~BIT(bit)),"each fact must be confirmed");
+		check(REFUSED(V,1,REMOTE,OFFLINE,ALL&~BIT(bit)),"offline does not make up for a fact");
 	}
-	check(REFUSED(1,1,REMOTE,ATTACHED,0),"attached without flags is refused");
-	check(REFUSED(1,1,REMOTE,RUNNING,ALL|BIT(4)),"an unknown flag is refused");
-	check(REFUSED(1,1,REMOTE,3,ALL),"an unknown state is refused");
-	check(REFUSED(1,0),"one that is not listed is refused");
-	check(REFUSED(1,1,REMOTE_DSP,RUNNING,ALL),"a list of others does not help");
+	check(REFUSED(V,1,REMOTE,ATTACHED,0),"attached without flags is refused");
+	check(REFUSED(V,1,REMOTE,RUNNING,ALL|BIT(4)),"an unknown flag is refused");
+	check(REFUSED(V,1,REMOTE,3,ALL),"an unknown state is refused");
+	check(REFUSED(V,0),"one that is not listed is refused");
+	check(REFUSED(V,1,REMOTE_DSP,RUNNING,ALL),"a list of others does not help");
 	check(REFUSED(0,1,REMOTE,RUNNING,ALL),"a list that could not be made is refused");
-	check(REFUSED(2,1,REMOTE,RUNNING,ALL),"a version not known here is refused");
-	check(REFUSED(1),"a list without a count is refused");
-	check(REFUSED(1,2,REMOTE,RUNNING,ALL),"a list shorter than its count is refused");
-	check(!REFUSED(1,1,REMOTE,RUNNING,ALL,0,0,0,0,0,0),"room left for more remotes is passed");
-	check(REFUSED(1,1,REMOTE,RUNNING,ALL,0,0,0,0,0,1),"room that is not empty is refused");
-	check(REFUSED(1,1,REMOTE,RUNNING,ALL,REMOTE_DSP,OFFLINE,0),"an entry beyond the count is refused");
-	check(REFUSED(1,1,REMOTE,RUNNING,ALL,0),"room for a part of an entry is refused");
+	check(REFUSED(V+1,1,REMOTE,RUNNING,ALL),"a version not known here is refused");
+	check(REFUSED(V),"a list without a count is refused");
+	check(REFUSED(V,2,REMOTE,RUNNING,ALL),"a list shorter than its count is refused");
+	check(!REFUSED(V,1,REMOTE,RUNNING,ALL,0,0,0,0,0,0),"room left for more remotes is passed");
+	check(REFUSED(V,1,REMOTE,RUNNING,ALL,0,0,0,0,0,1),"room that is not empty is refused");
+	check(REFUSED(V,1,REMOTE,RUNNING,ALL,REMOTE_DSP,OFFLINE,0),"an entry beyond the count is refused");
+	check(REFUSED(V,1,REMOTE,RUNNING,ALL,0),"room for a part of an entry is refused");
 	check(REFUSED(0,0,0,0,0,0,0,0),"room that was never filled is refused");
-	check(REFUSED(1,2,REMOTE,OFFLINE,ALL,REMOTE,RUNNING,ALL),"a remote listed twice is refused");
-	check(REFUSED(1,2,REMOTE,RUNNING,ALL,99,OFFLINE,ALL),"a remote the tree does not have is refused");
-	check(REFUSED(1,2,REMOTE,RUNNING,ALL,SERIAL,RUNNING,0),"a listed one counts whatever its node is called");
-	check(REFUSED(1,2,REMOTE,RUNNING,ALL,REMOTE_DISABLED,OFFLINE,ALL),"a listed one is asked even if the tree disables it");
-	check(!REFUSED(1,2,REMOTE,RUNNING,ALL,REMOTE_DSP,RUNNING,0),"a remote started again here needs no flags");
-	check(!REFUSED(1,1,REMOTE,RUNNING,ALL)&&
+	check(REFUSED(V,2,REMOTE,OFFLINE,ALL,REMOTE,RUNNING,ALL),"a remote listed twice is refused");
+	check(REFUSED(V,2,REMOTE,RUNNING,ALL,99,OFFLINE,ALL),"a remote the tree does not have is refused");
+	check(REFUSED(V,2,REMOTE,RUNNING,ALL,SERIAL,RUNNING,0),"a listed one counts whatever its node is called");
+	check(REFUSED(V,2,REMOTE,RUNNING,ALL,REMOTE_DISABLED,OFFLINE,ALL),"a listed one is asked even if the tree disables it");
+	check(!REFUSED(V,2,REMOTE,RUNNING,ALL,REMOTE_DSP,RUNNING,0),"a remote started again here needs no flags");
+	check(!REFUSED(V,1,REMOTE,RUNNING,ALL)&&
 		remotes_wait(tree,PREVIOUS_REMOTE_NONE,PREVIOUS_REMOTE_RUNNING,PREVIOUS_REMOTE_STOPPED),
 		"a list does not speak for a driver that says running");
+	const uint32_t good[]={V,1,REMOTE,RUNNING,ALL};
+	check(list_write(tree,good,ARRAY_SIZE(good),1)&&
+		remotes_wait(tree,PREVIOUS_REMOTE_NONE,PREVIOUS_REMOTE_STOPPED,PREVIOUS_REMOTE_STOPPED),
+		"a list that does not match its checksum is refused");
+}
+
+/* A tree of one node under /soc, and a list of no remote processors. */
+static int one_node(fdt tree,size_t size,const char*name){
+	const uint32_t none[]={V,0};
+	int soc;
+	if(fdt_create_empty_tree(tree,(int)size)||fdt_add_subnode(tree,0,"chosen")<0||
+		!list_write(tree,none,ARRAY_SIZE(none),0)||(soc=fdt_add_subnode(tree,0,"soc"))<0)return -1;
+	return fdt_add_subnode(tree,soc,name);
+}
+
+/* Whatever a node is called: a remote processor by what it is compatible with, or by its channel. */
+static void described(void){
+	static uint64_t storage[128];
+	static const char pas[]="vendor,chip-adsp-pas",two[]="vendor,chip-dsp\0vendor,dsp-pil",info[]="vendor,pil-reloc-info";
+	fdt tree=storage;
+	int node;
+	node=one_node(tree,sizeof(storage),"dsp@1000");
+	check(node>=0&&!previous_remotes_check(tree,fake_look),"a node that says nothing of a remote processor is passed");
+	check(node>=0&&!fdt_setprop(tree,node,"compatible",info,sizeof(info))&&!previous_remotes_check(tree,fake_look),
+		"nor does one that only speaks of them");
+	check(node>=0&&!fdt_setprop(tree,node,"compatible",pas,sizeof(pas))&&previous_remotes_check(tree,fake_look),
+		"one of another name is found by its compatible");
+	check(node>=0&&!fdt_setprop(tree,node,"compatible",two,sizeof(two))&&previous_remotes_check(tree,fake_look),
+		"by any of them");
+	node=one_node(tree,sizeof(storage),"dsp@1000");
+	check(node>=0&&fdt_add_subnode(tree,node,"glink-edge")>=0&&previous_remotes_check(tree,fake_look),
+		"or by the channel to it");
+}
+
+static bool fake_driver;
+
+static bool fake_driven(fdt tree,int node){
+	(void)tree,(void)node;
+	return fake_driver;
+}
+
+/* An engine at phandle 9 with one cell, and a node that names it. */
+static void engines(void){
+	static uint64_t storage[128];
+	const fdt32_t dmas[]={cpu_to_fdt32(9),cpu_to_fdt32(3),cpu_to_fdt32(9),cpu_to_fdt32(4)},behind=cpu_to_fdt32(7);
+	fdt tree=storage;
+	int node=one_node(tree,sizeof(storage),"dma@1000"),user;
+	bool made=node>=0&&!fdt_setprop_u32(tree,node,"phandle",9)&&!fdt_setprop_u32(tree,node,"#dma-cells",1);
+	check(made&&!previous_dma_check(tree,fake_driven),"an engine nobody names was never told to write");
+	made=made&&(user=fdt_add_subnode(tree,fdt_path_offset(tree,"/soc"),"spi@2000"))>=0&&
+		!fdt_setprop(tree,user,"dmas",dmas,sizeof(dmas));
+	check(made&&previous_dma_check(tree,fake_driven),"one with a user and no IOMMU may still write");
+	check(made&&!fdt_setprop_string(tree,fdt_path_offset(tree,"/soc/spi@2000"),"status","disabled")&&
+		!previous_dma_check(tree,fake_driven),"a disabled user is none");
+	made=made&&!fdt_setprop_string(tree,fdt_path_offset(tree,"/soc/spi@2000"),"status","okay");
+	check(made&&!fdt_setprop(tree,fdt_path_offset(tree,"/soc/spi@2000"),"dmas",dmas,sizeof(dmas[0]))&&
+		previous_dma_check(tree,fake_driven),"a list of engines that ends early is refused");
+	made=made&&!fdt_setprop(tree,fdt_path_offset(tree,"/soc/spi@2000"),"dmas",dmas,sizeof(dmas));
+	check(made&&!fdt_setprop(tree,fdt_path_offset(tree,"/soc/dma@1000"),"iommus",&behind,sizeof(behind))&&
+		!previous_dma_check(tree,fake_driven),"an engine behind an IOMMU is that one's matter");
+	node=one_node(tree,sizeof(storage),"pcie@3000");
+	made=node>=0&&!fdt_setprop_string(tree,node,"device_type","pci");
+	fake_driver=false;
+	check(made&&previous_dma_check(tree,fake_driven),"a PCI host with neither IOMMU nor driver may still pass writes");
+	fake_driver=true;
+	check(made&&!previous_dma_check(tree,fake_driven),"its driver here started it again");
+	fake_driver=false;
+	check(made&&!fdt_setprop(tree,node,"iommu-map",&behind,sizeof(behind))&&!previous_dma_check(tree,fake_driven),
+		"and one behind an IOMMU is that one's matter");
+}
+
+/* A device that names two regions, one of two parts, and an empty place between them. */
+static void regions(void){
+	static uint64_t storage[128];
+	const fdt32_t named[]={cpu_to_fdt32(5),0,cpu_to_fdt32(6)},one=cpu_to_fdt32(7);
+	const fdt32_t first[]={cpu_to_fdt32(0x1000),cpu_to_fdt32(0x2000),cpu_to_fdt32(0x8000),cpu_to_fdt32(0x1000)},
+		second[]={cpu_to_fdt32(0x20000),cpu_to_fdt32(0x4000)};
+	previous_region found[PREVIOUS_REGIONS_MAX];
+	size_t count=1;
+	fdt tree=storage;
+	int node=one_node(tree,sizeof(storage),"trace@1000"),region;
+	bool made=node>=0&&!fdt_setprop(tree,node,"memory-region",named,sizeof(named));
+	node=made?fdt_add_subnode(tree,0,"reserved-memory"):-1;
+	made=node>=0&&!fdt_setprop_u32(tree,node,"#address-cells",1)&&!fdt_setprop_u32(tree,node,"#size-cells",1)&&
+		(region=fdt_add_subnode(tree,node,"a@1000"))>=0&&!fdt_setprop_u32(tree,region,"phandle",5)&&
+		!fdt_setprop(tree,region,"reg",first,sizeof(first))&&
+		(region=fdt_add_subnode(tree,fdt_path_offset(tree,"/reserved-memory"),"b"))>=0&&
+		!fdt_setprop_u32(tree,region,"phandle",6);
+	check(made&&previous_regions_find(tree,found,&count),"a region that names no place is refused");
+	made=made&&!fdt_setprop(tree,fdt_path_offset(tree,"/reserved-memory/b"),"reg",second,sizeof(second));
+	check(made&&!previous_regions_find(tree,found,&count)&&count==3&&found[0].base==0x1000&&found[0].size==0x2000&&
+		found[1].base==0x8000&&found[2].base==0x20000&&found[2].size==0x4000,"every part of every region is found");
+	made=made&&(node=fdt_add_subnode(tree,fdt_path_offset(tree,"/soc"),"other@2000"))>=0&&
+		!fdt_setprop(tree,node,"memory-region",named,sizeof(named));
+	check(made&&!previous_regions_find(tree,found,&count)&&count==3,"and once, however many name it");
+	made=made&&!fdt_setprop(tree,fdt_path_offset(tree,"/soc/other@2000"),"memory-region",&one,sizeof(one));
+	check(made&&previous_regions_find(tree,found,&count),"a region the tree does not have is refused");
+	made=made&&!fdt_setprop_string(tree,fdt_path_offset(tree,"/soc/other@2000"),"status","disabled");
+	check(made&&!previous_regions_find(tree,found,&count)&&count==3,"but not for a disabled device");
+	made=made&&!fdt_setprop(tree,fdt_path_offset(tree,"/soc/trace@1000"),"iommus",&one,sizeof(one));
+	check(made&&!previous_regions_find(tree,found,&count)&&!count,"nor are those of a device behind an IOMMU listed");
 }
 
 static void remotes(void){
 	static uint64_t storage[256];
-	const fdt32_t empty[]={cpu_to_fdt32(PREVIOUS_REMOTES_VERSION),0};
+	const uint32_t empty[]={V,0};
 	fdt tree=storage;
 	const previous_remote none=PREVIOUS_REMOTE_NONE,stopped=PREVIOUS_REMOTE_STOPPED,running=PREVIOUS_REMOTE_RUNNING;
 	int soc,node;
@@ -200,7 +312,7 @@ static void remotes(void){
 	check(remotes_wait(tree,stopped,stopped,stopped),"a system before that has no chosen node is refused");
 	made=(node=fdt_add_subnode(tree,0,"chosen"))>=0;
 	check(made&&remotes_wait(tree,stopped,stopped,stopped),"and so is one that made no list");
-	made=made&&!fdt_setprop(tree,node,PREVIOUS_REMOTES_PROP,empty,sizeof(empty));
+	made=made&&list_write(tree,empty,ARRAY_SIZE(empty),0);
 	check(made,"write a list without remotes");
 	if(!made)return;
 	check(!remotes_wait(tree,stopped,stopped,stopped)&&remote_asked[1]&&remote_asked[2]&&remote_asked[3],
@@ -220,6 +332,9 @@ static int previous_masters_selftest(void){
 	every_cpu();
 	late_cpu();
 	remotes();
+	described();
+	engines();
+	regions();
 	why=previous_masters_running();
 	log_info("on this machine: %s",why?:"none");
 	log_info("previous masters probe: %u passed, %u failed",passed,failed);

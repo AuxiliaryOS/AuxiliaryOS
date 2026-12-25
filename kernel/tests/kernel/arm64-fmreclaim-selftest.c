@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #define TAG "fmreclaim-test"
+#include<crc.h>
 #include<defines.h>
 #include<errno.h>
 #include<stdint.h>
@@ -9,8 +10,10 @@
 #include<string.h>
 #include<mmu.h>
 #include<libfdt.h>
+#include<kernel/core/driver.h>
 #include<kernel/core/fdt.h>
 #include<kernel/core/log.h>
+#include<kernel/soc/iommu.h>
 #include<kernel/core/sections.h>
 #include<kernel/mm/memory.h>
 #include<kernel/mm/page.h>
@@ -19,6 +22,7 @@
 #include<kernel/mm/unusable.h>
 #include<kernel/tests/selftest.h>
 #include"../../arch/arm64/cpu/fmreclaim-internal.h"
+#include"../../arch/arm64/cpu/previous-masters.h"
 
 #define FAKE_BASE UINT64_C(0x90000000)
 #define FAKE_PAGES 32U
@@ -106,15 +110,24 @@ static void put64(uint8_t*p,uint64_t v){
 	put32(p,(uint32_t)(v>>32)),put32(p+4,(uint32_t)v);
 }
 
+/* Where an entry of a list is, and the checksum of a list of len bytes. */
+#define ENTRY(_i) (FMR_SHARED_HEADER+(_i)*16U)
+
+static int seal(uint8_t*list,size_t len){
+	put32(list+8,0);
+	put32(list+8,crc32_update(0,list,len));
+	return (int)len;
+}
+
 /* A list of count entries at base and len each; gives its length. */
 static int make_list(uint8_t*list,uint32_t version,uint32_t count,uint64_t base,uint64_t len){
 	put32(list,version),put32(list+4,count);
-	for(uint32_t i=0;i<count;i++)put64(list+8+i*16,base+i*2U*PAGE_SIZE),put64(list+16+i*16,len);
-	return (int)(8+count*16);
+	for(uint32_t i=0;i<count;i++)put64(list+ENTRY(i),base+i*2U*PAGE_SIZE),put64(list+ENTRY(i)+8,len);
+	return seal(list,ENTRY(count));
 }
 
 static void lists(void){
-	uint8_t list[8+2*16];
+	uint8_t list[ENTRY(2)+64]={0};
 	uint32_t count=7;
 	int len;
 	check(fmr_shared_check(NULL,0,&count)==ENOENT,"no list says nothing about shared memory");
@@ -123,16 +136,22 @@ static void lists(void){
 	len=make_list(list,FMR_SHARED_VERSION+1,1,FAKE_BASE,PAGE_SIZE);
 	check(fmr_shared_check(list,len,&count)==ENOENT,"a list of an unknown version is no list");
 	len=make_list(list,FMR_SHARED_VERSION,2,FAKE_BASE,PAGE_SIZE);
-	check(fmr_shared_check(list,7,&count)==EBADMSG&&fmr_shared_check(list,len-1,&count)==EBADMSG,
+	check(!fmr_shared_check(list,len,&count)&&count==2,"a list that is whole is read");
+	for(int at=0;at<len;at++){
+		list[at]^=0x10;
+		check(fmr_shared_check(list,len,&count)!=0,"one changed bit anywhere is found");
+		list[at]^=0x10;
+	}
+	check(fmr_shared_check(list,7,&count)==EBADMSG&&fmr_shared_check(list,seal(list,(size_t)len-1),&count)==EBADMSG,
 		"a list shorter than it says is damaged");
-	check(!fmr_shared_check(list,len+64,&count)&&count==2,"room after the entries is allowed");
-	put64(list+8+16,FAKE_BASE+PAGE_SIZE-1);
-	check(fmr_shared_check(list,len,&count)==EBADMSG,"two entries that overlap make the list damaged");
-	put64(list+8+16,FAKE_BASE+PAGE_SIZE);
-	check(!fmr_shared_check(list,len,&count),"two that only touch do not");
-	put64(list+8+16,FAKE_BASE),put64(list+16,0),put64(list+16+16,0);
-	check(fmr_shared_check(list,len,&count)==EBADMSG,"nor may an address without a length come twice");
-	make_list(list,FMR_SHARED_VERSION,1,UINT64_MAX-1,PAGE_SIZE);
+	check(!fmr_shared_check(list,seal(list,(size_t)len+64),&count)&&count==2,"room after the entries is allowed");
+	put64(list+ENTRY(1),FAKE_BASE+PAGE_SIZE-1);
+	check(fmr_shared_check(list,seal(list,(size_t)len),&count)==EBADMSG,"two entries that overlap make the list damaged");
+	put64(list+ENTRY(1),FAKE_BASE+PAGE_SIZE);
+	check(!fmr_shared_check(list,seal(list,(size_t)len),&count),"two that only touch do not");
+	put64(list+ENTRY(1),FAKE_BASE),put64(list+ENTRY(0)+8,0),put64(list+ENTRY(1)+8,0);
+	check(fmr_shared_check(list,seal(list,(size_t)len),&count)==EBADMSG,"nor may an address without a length come twice");
+	len=make_list(list,FMR_SHARED_VERSION,1,UINT64_MAX-1,PAGE_SIZE);
 	check(fmr_shared_check(list,len,&count)==EBADMSG,"an entry past the address space is damaged");
 	make_list(list,FMR_SHARED_VERSION,1,FAKE_BASE+PAGE_SIZE+8,0);
 	check(!fmr_shared_hit(list,1,FAKE_BASE,PAGE_SIZE)&&fmr_shared_hit(list,1,FAKE_BASE,2*PAGE_SIZE)&&
@@ -167,10 +186,12 @@ static bool is_untouched(unsigned page){
 #define HOLE(_page,_pages) {.base=FAKE_BASE+(_page)*PAGE_SIZE,.pages=(_pages),.state=FMR_UNTRIED}
 
 static void outcomes(void){
-	fmr_hole holes[]={HOLE(0,3),HOLE(4,2),HOLE(7,1),HOLE(9,4),HOLE(14,1)};
-	uint8_t list[24];
+	fmr_hole holes[]={HOLE(0,3),HOLE(4,2),HOLE(7,1),HOLE(9,4),HOLE(14,1),HOLE(17,2),HOLE(20,1)};
+	const previous_region region={.base=FAKE_BASE+18*PAGE_SIZE,.size=2*PAGE_SIZE};
+	uint8_t list[ENTRY(1)];
 	fmr_run run;
 	fresh(&run,holes,ARRAY_SIZE(holes));
+	run.regions=&region,run.region_count=1;
 	fake_page[5]=PAGE_LENT,fake_page[7]=PAGE_READ_ONLY;
 	make_list(list,FMR_SHARED_VERSION,1,FAKE_BASE+11*PAGE_SIZE+64,0);
 	fmr_try(&run,list,1);
@@ -182,6 +203,8 @@ static void outcomes(void){
 	check(holes[3].state==FMR_SHARED&&is_untouched(9)&&is_untouched(11),"a listed hole is kept out whole");
 	check(holes[4].state==FMR_HELD&&is_pattern(14)&&is_untouched(3)&&is_untouched(8)&&is_untouched(15),
 		"the holes after it are tried, the pages between them left alone");
+	check(holes[5].state==FMR_DEVICE&&is_untouched(17)&&is_untouched(18)&&holes[6].state==FMR_HELD&&is_pattern(20),
+		"a hole that reaches into a device's region is kept out whole, one right after it is not");
 	check(!fmr_verify(&run)&&!run.changed,"an unchanged pattern is no change");
 	fake_memory[1*WORDS+5]=0x1234,fake_memory[1*WORDS+9]=0x5678;
 	check(fmr_verify(&run)==1&&run.changed==1&&holes[0].state==FMR_WRITTEN&&
@@ -192,7 +215,7 @@ static void outcomes(void){
 
 static void stops(void){
 	fmr_hole holes[]={HOLE(0,1),HOLE(2,2),HOLE(5,1)};
-	uint8_t list[8];
+	uint8_t list[ENTRY(0)];
 	fmr_run run;
 	make_list(list,FMR_SHARED_VERSION,0,0,0);
 	fresh(&run,holes,ARRAY_SIZE(holes));
@@ -209,7 +232,7 @@ static void stops(void){
 
 static void takes(void){
 	fmr_hole holes[]={HOLE(0,3),HOLE(4,2),HOLE(7,1)};
-	uint8_t list[8];
+	uint8_t list[ENTRY(0)];
 	fmr_run run;
 	make_list(list,FMR_SHARED_VERSION,0,0,0);
 	fresh(&run,holes,ARRAY_SIZE(holes));
@@ -260,6 +283,7 @@ static void takes(void){
 static void handover_take(fmr_run*run,size_t pages){
 	size_t before=mm_page_total_count(),taken,left=1;
 	bool mapped=true,marked=false;
+	for(size_t i=0;i<run->count;i++)left+=run->holes[i].state==FMR_DEVICE;
 #ifdef CONFIG_FULL_SELFTEST
 	fmr_hole*first=run->holes;
 	while(first->state!=FMR_HELD)first++;
@@ -289,7 +313,7 @@ static void handover_take(fmr_run*run,size_t pages){
 		}
 	}
 	check(!marked&&mapped,"they are mapped, and marked no more");
-	check(fmr_find(fdt_address,NULL,0)==left,"no small hole is left but the shared one, and the one that failed");
+	check(fmr_find(fdt_address,NULL,0)==left,"no small hole is left but the shared one, a device's, and the one that failed");
 	check(!fmr_take_now(),"nothing is left to take");
 }
 
@@ -297,7 +321,7 @@ static void handover_take(fmr_run*run,size_t pages){
 static void handover(void){
 	memory_map_flags flags={.num=MEM_FLAG_RW};
 	fmr_run*run=fmr_measure_now();
-	size_t count,held=0,pages=0,shared=0,other=0;
+	size_t count,held=0,pages=0,shared=0,device=0,other=0;
 	volatile uint64_t*page;
 	fmr_hole*holes;
 	bool marked=true;
@@ -322,9 +346,11 @@ static void handover(void){
 		held+=run->holes[i].state==FMR_HELD;
 		if(run->holes[i].state==FMR_HELD)pages+=run->holes[i].pages;
 		shared+=run->holes[i].state==FMR_SHARED;
-		other+=run->holes[i].state!=FMR_HELD&&run->holes[i].state!=FMR_SHARED;
+		device+=run->holes[i].state==FMR_DEVICE;
+		other+=run->holes[i].state!=FMR_HELD&&run->holes[i].state!=FMR_SHARED&&run->holes[i].state!=FMR_DEVICE;
 	}
-	check(!run->stopped&&held&&shared==1&&!other,"every hole but the listed one is accessible");
+	log_info("%"FMT_S" holes lie in the regions of devices",device);
+	check(!run->stopped&&held&&shared==1&&!other,"every hole but the listed one and a device's is accessible");
 	check(!fmr_verify(run),"nobody wrote to them since");
 	if(run->take){
 		handover_take(run,pages);
@@ -349,6 +375,56 @@ out:
 	vfree((void*)page);
 }
 
+static iommu_domain*no_domain(iommu_provider*provider,device*consumer,const iommu_fwspec*specs,unsigned count){
+	(void)provider,(void)consumer,(void)specs,(void)count;
+	return NULL;
+}
+static void no_domain_free(iommu_domain*domain){(void)domain;}
+static int no_attach(iommu_domain*domain,device*consumer,const iommu_fwspec*specs,unsigned count){
+	(void)domain,(void)consumer,(void)specs,(void)count;
+	return ENODEV;
+}
+static int no_detach(iommu_domain*domain,device*consumer){(void)domain,(void)consumer;return ENOENT;}
+static int no_map(iommu_domain*domain,uint64_t iova,uint64_t paddr,size_t size,unsigned prot){
+	(void)domain,(void)iova,(void)paddr,(void)size,(void)prot;
+	return ENODEV;
+}
+static size_t no_unmap(iommu_domain*domain,uint64_t iova,size_t size){(void)domain,(void)iova,(void)size;return 0;}
+static const iommu_ops no_iommu={
+	.domain_alloc=no_domain,.domain_free=no_domain_free,.attach_dev=no_attach,.detach_dev=no_detach,
+	.map=no_map,.unmap=no_unmap,
+};
+
+/* An IOMMU whose driver failed, deferred, or has not registered it yet serves nobody. */
+static void iommus(void){
+	static const driver smmu_driver={.id="fmr-test-smmu",.name="fmreclaim test SMMU",.type=DRIVER_GENERIC};
+	static uint64_t storage[64];
+	static fdt tree;
+	iommu_provider provider={.ops=&no_iommu,.iommu_cells=1};
+	device*dev=device_create_by_driver(&smmu_driver);
+	int node=-1;
+	tree=storage;
+	if(!fdt_create_empty_tree(tree,sizeof(storage)))node=fdt_add_subnode(tree,0,"iommu@1000");
+	check(dev&&node>=0&&!fmr_unclaimed_iommu(tree),"a tree without an IOMMU has none unclaimed");
+	if(!dev||node<0||fdt_setprop_u32(tree,node,"#iommu-cells",1)){check(false,"make a tree with an IOMMU");return;}
+	check(fmr_unclaimed_iommu(tree)!=NULL,"one without a device is unclaimed");
+	strlcpy(dev->id,"fmr-test-smmu",sizeof(dev->id));
+	dev->of=(of_node){.fdt=&tree,.node=node};
+	if(device_register(drv_system,dev)){check(false,"register the IOMMU's device");return;}
+	dev->status=DEVICE_FAILED;
+	check(fmr_unclaimed_iommu(tree)!=NULL,"one whose driver failed is unclaimed");
+	dev->status=DEVICE_DEFERRED;
+	check(fmr_unclaimed_iommu(tree)!=NULL,"so is one whose driver waits");
+	dev->status=DEVICE_STARTED;
+	check(fmr_unclaimed_iommu(tree)!=NULL,"and one whose driver serves no streams");
+	provider.dev=dev;
+	check(!iommu_provider_register(&provider)&&!fmr_unclaimed_iommu(tree),"one that serves here is claimed");
+	dev->status=DEVICE_FAILED;
+	check(fmr_unclaimed_iommu(tree)!=NULL,"unless it failed later");
+	check(!iommu_provider_unregister(&provider),"let go of the IOMMU");
+	(void)device_unregister(dev);
+}
+
 static int fmreclaim_selftest(void){
 	passed=failed=0;
 	fake_memory=vmalloc(FAKE_PAGES*PAGE_SIZE);
@@ -358,6 +434,8 @@ static int fmreclaim_selftest(void){
 	outcomes();
 	stops();
 	takes();
+	/* before the handover's own check, which asks for every IOMMU there is */
+	iommus();
 	handover();
 	vfree(fake_memory),vfree(fake_window);
 	log_info("fmreclaim probe: %u passed, %u failed",passed,failed);

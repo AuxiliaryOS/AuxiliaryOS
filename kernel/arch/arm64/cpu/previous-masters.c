@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #define TAG "previous-masters"
+#include<crc.h>
 #include<defines.h>
 #include<errno.h>
 #include<stdlib.h>
@@ -17,7 +18,9 @@
 
 #define DFR0_FIELD(_id,_shift) (((_id)>>(_shift))&0xfU)
 #define DFR0_PMSVER_SHIFT 32U
+#define DFR0_PMSVER_KNOWN 6U /* FEAT_SPEv1p5 */
 #define DFR0_TRACE_BUFFER_SHIFT 44U
+#define DFR0_TRACE_BUFFER_KNOWN 2U /* TRBEv1p1 */
 /* TRBIDR_EL1.P and PMBIDR_EL1.P: a higher exception level has the buffer, and traps the rest. */
 #define BUFFER_ID_P BIT(4)
 #define BUFFER_LIMIT_E BIT(0)
@@ -32,9 +35,12 @@ typedef struct trace_check{
 
 bool previous_cpu_traces(previous_sysreg_read read){
 	uint64_t features=read(PREVIOUS_DEBUG_FEATURES);
-	if(DFR0_FIELD(features,DFR0_TRACE_BUFFER_SHIFT)&&!(read(PREVIOUS_TRACE_ID)&BUFFER_ID_P)&&
+	unsigned trace=DFR0_FIELD(features,DFR0_TRACE_BUFFER_SHIFT),profile=DFR0_FIELD(features,DFR0_PMSVER_SHIFT);
+	/* what a later version adds is not known here, so it counts as on */
+	if(trace>DFR0_TRACE_BUFFER_KNOWN||profile>DFR0_PMSVER_KNOWN)return true;
+	if(trace&&!(read(PREVIOUS_TRACE_ID)&BUFFER_ID_P)&&
 		(read(PREVIOUS_TRACE_LIMIT)&BUFFER_LIMIT_E))return true;
-	return DFR0_FIELD(features,DFR0_PMSVER_SHIFT)&&!(read(PREVIOUS_PROFILE_ID)&BUFFER_ID_P)&&
+	return profile&&!(read(PREVIOUS_PROFILE_ID)&BUFFER_ID_P)&&
 		(read(PREVIOUS_PROFILE_LIMIT)&BUFFER_LIMIT_E);
 }
 
@@ -99,6 +105,16 @@ const char*previous_cpus_check(previous_sysreg_read read){
 	return NULL;
 }
 
+bool previous_list_whole(const void*list,size_t size){
+	const uint8_t*bytes=list,zero[4]={0};
+	uint32_t crc;
+	if(size<PREVIOUS_LIST_HEADER)return false;
+	crc=crc32_update(0,bytes,8);
+	crc=crc32_update(crc,zero,sizeof(zero));
+	crc=crc32_update(crc,bytes+PREVIOUS_LIST_HEADER,size-PREVIOUS_LIST_HEADER);
+	return crc==fdt32_ld((const fdt32_t*)(bytes+8));
+}
+
 typedef struct remote_list{
 	const fdt32_t*entries;
 	uint32_t count;
@@ -122,6 +138,10 @@ static const char*list_open(fdt tree,remote_list*list){
 	version=fdt32_ld(cells),count=fdt32_ld(cells+1);
 	if(version!=PREVIOUS_REMOTES_VERSION){
 		log_warn("list of remote processors has version %u, count %u",version,count);
+		return why;
+	}
+	if(!previous_list_whole(cells,(size_t)size)){
+		log_warn("list of remote processors does not match its checksum");
 		return why;
 	}
 	if(count>PREVIOUS_REMOTES_MAX||(size_t)size<header+count*entry){
@@ -171,6 +191,106 @@ static const char*list_check(fdt tree,const remote_list*list,previous_remote_loo
 	return NULL;
 }
 
+/*
+ * Whether the tree describes a remote processor: by what the bindings call
+ * one, by the channel to it, or by the generic name of the node. A node is
+ * named as its author likes, so the name alone does not do.
+ */
+static bool remote_described(fdt tree,int node,const char*name){
+	static const char*const endings[]={"-pas","-pil","-rproc","-remoteproc"};
+	static const char*const channels[]={"glink-edge","smd-edge"};
+	const char*compatible;
+	int length;
+	if(!strncmp(name,"remoteproc",strlen("remoteproc")))return true;
+	for(unsigned i=0;i<ARRAY_SIZE(channels);i++)if(fdt_subnode_offset(tree,node,channels[i])>=0)return true;
+	for(int at=0;(compatible=fdt_stringlist_get(tree,node,"compatible",at,&length));at++)
+		for(unsigned i=0;i<ARRAY_SIZE(endings);i++){
+			int ending=(int)strlen(endings[i]);
+			if(length>ending&&!strcmp(compatible+length-ending,endings[i]))return true;
+		}
+	return false;
+}
+
+/* An IOMMU before this node, or before the bus that holds it. */
+static bool behind_iommu(fdt tree,int node){
+	for(;node>=0;node=fdt_parent_offset(tree,node))
+		if(fdt_getprop(tree,node,"iommus",NULL)||fdt_getprop(tree,node,"iommu-map",NULL))return true;
+	return false;
+}
+
+static const char*region_add(previous_region*regions,size_t*count,uint64_t base,uint64_t size){
+	for(size_t i=0;i<*count;i++)if(regions[i].base==base&&regions[i].size==size)return NULL;
+	if(size>UINT64_MAX-base)return "a device's memory region cannot be read";
+	if(*count==PREVIOUS_REGIONS_MAX)return "more memory regions of devices than can be kept";
+	regions[(*count)++]=(previous_region){.base=base,.size=size};
+	return NULL;
+}
+
+/* A region that names no place was put somewhere by the system before, and nothing here tells where. */
+static const char*regions_of(fdt tree,int node,previous_region*regions,size_t*count){
+	int size=0;
+	const fdt32_t*named=fdt_getprop(tree,node,"memory-region",&size);
+	const char*why=NULL;
+	if(size%(int)sizeof(*named))return "a device's memory region cannot be read";
+	for(int i=0;!why&&i<size/(int)sizeof(*named);i++){
+		uint32_t phandle=fdt32_ld(named+i);
+		int region=phandle?fdt_node_offset_by_phandle(tree,phandle):-1,part=0;
+		uint64_t base,length;
+		if(!phandle)continue;
+		for(;!why&&region>=0&&fdt_get_reg(tree,region,part,&base,&length);part++)why=region_add(regions,count,base,length);
+		if(!why&&!part)why="a device's memory region has no known place";
+	}
+	return why;
+}
+
+const char*previous_regions_find(fdt tree,previous_region*regions,size_t*count){
+	int depth=0;
+	*count=0;
+	for(int node=fdt_next_node(tree,-1,&depth);node>=0;node=fdt_next_node(tree,node,&depth)){
+		const char*why;
+		if(!fdt_getprop(tree,node,"memory-region",NULL)||!fdt_is_enabled(tree,node)||behind_iommu(tree,node))continue;
+		if((why=regions_of(tree,node,regions,count))){
+			log_warn("%s: %s",fdt_get_name(tree,node,NULL),why);
+			return why;
+		}
+	}
+	return NULL;
+}
+
+/*
+ * A DMA engine writes where its last user told it to. One with no IOMMU before
+ * it is passed only if no enabled device names it: then nobody ever told it.
+ * The same goes for a PCI host, whose devices write for themselves, unless its
+ * driver here has started it anew.
+ */
+const char*previous_dma_check(fdt tree,previous_dma_driven driven){
+	int depth=0;
+	for(int node=fdt_next_node(tree,-1,&depth);node>=0;node=fdt_next_node(tree,node,&depth)){
+		const char*name=fdt_get_name(tree,node,NULL),*type=fdt_getprop(tree,node,"device_type",NULL);
+		int size=0;
+		const fdt32_t*dmas=fdt_getprop(tree,node,"dmas",&size);
+		if(!name||!fdt_is_enabled(tree,node))continue;
+		if(type&&!strcmp(type,"pci")&&!behind_iommu(tree,node)&&!driven(tree,node)){
+			log_warn("%s has no IOMMU and no driver: its devices may still write",name);
+			return "a PCI host without an IOMMU was not started again";
+		}
+		for(int at=0,count=size/(int)sizeof(*dmas);dmas&&at<count;){
+			int engine=fdt_node_offset_by_phandle(tree,fdt32_ld(dmas+at)),length=0;
+			const fdt32_t*cells=engine<0?NULL:fdt_getprop(tree,engine,"#dma-cells",&length);
+			if(!cells||length!=(int)sizeof(*cells)||fdt32_ld(cells)>=(uint32_t)(count-at)){
+				log_warn("%s names a DMA engine that cannot be read",name);
+				return "a DMA engine cannot be told";
+			}
+			if(!behind_iommu(tree,engine)){
+				log_warn("%s may write for %s with no IOMMU before it",fdt_get_name(tree,engine,NULL),name);
+				return "a DMA engine without an IOMMU may still write";
+			}
+			at+=1+(int)fdt32_ld(cells);
+		}
+	}
+	return NULL;
+}
+
 const char*previous_remotes_check(fdt tree,previous_remote_look look){
 	int depth=0;
 	remote_list list;
@@ -183,8 +303,8 @@ const char*previous_remotes_check(fdt tree,previous_remote_look look){
 		remote=look(tree,node);
 		if(remote==PREVIOUS_REMOTE_STOPPED)continue;
 		if(remote==PREVIOUS_REMOTE_RUNNING)return remote_runs(name);
-		/* The generic name of the binding: one nothing here can ask. */
-		if(!strncmp(name,"remoteproc",strlen("remoteproc"))&&!list_has(&list,list.count,fdt_get_phandle(tree,node))){
+		/* One nothing here can ask. */
+		if(remote_described(tree,node,name)&&!list_has(&list,list.count,fdt_get_phandle(tree,node))){
 			log_warn("%s has no driver and is not listed",name);
 			return "a remote processor has no driver and is not listed";
 		}
@@ -214,9 +334,14 @@ static previous_remote hardware_look(fdt tree,int node){
 	return remote;
 }
 
+static bool hardware_driven(fdt tree,int node){
+	device*dev=device_find_by_node(tree,node);
+	return dev&&dev->status==DEVICE_STARTED;
+}
+
 const char*previous_masters_running(void){
 	const char*why;
 	if(!fdt_address||fdt_check_header(fdt_address))return "no device tree lists the remote processors";
-	if((why=previous_cpus_check(hardware_read)))return why;
+	if((why=previous_cpus_check(hardware_read))||(why=previous_dma_check(fdt_address,hardware_driven)))return why;
 	return previous_remotes_check(fdt_address,hardware_look);
 }

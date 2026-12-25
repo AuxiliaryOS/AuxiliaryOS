@@ -29,16 +29,16 @@ typedef previous_remote(*previous_remote_look)(fdt tree,int node);
 
 /*
  * /chosen auxiliaryos,remotes, from whoever handed the machine over: big-endian
- * u32 version and count, then a phandle, a state and flags for every remote
- * processor, then zeros to the end of the room made for it. A flag is a
+ * u32 version, count and checksum, then a phandle, a state and flags for every
+ * remote processor, then zeros to the end of the room made for it. A flag is a
  * confirmed fact, whatever the state; version 0 is a list that could not be
  * made. Without a list nothing passes. It answers only for remotes without a
  * driver here: one that gets a driver is asked through that, and refused until
  * the driver stops what the system before started.
  */
 #define PREVIOUS_REMOTES_PROP "auxiliaryos,remotes"
-#define PREVIOUS_REMOTES_VERSION 1U
-#define PREVIOUS_REMOTES_HEADER_CELLS 2U
+#define PREVIOUS_REMOTES_VERSION 2U
+#define PREVIOUS_REMOTES_HEADER_CELLS 3U
 #define PREVIOUS_REMOTES_ENTRY_CELLS 3U
 #define PREVIOUS_REMOTES_MAX 64U
 #define PREVIOUS_REMOTE_LISTED_OFFLINE 0U
@@ -51,12 +51,31 @@ typedef previous_remote(*previous_remote_look)(fdt tree,int node);
 #define PREVIOUS_REMOTE_CONTAINED (PREVIOUS_REMOTE_OWN_REGIONS|PREVIOUS_REMOTE_NOT_ASSIGNED|\
 	PREVIOUS_REMOTE_NOT_SENT|PREVIOUS_REMOTE_NOT_LENT)
 
+/*
+ * A list of the system before starts with a version, a count and the CRC-32
+ * (IEEE) of the whole property with that field as zero: whether it is whole.
+ */
+#define PREVIOUS_LIST_HEADER 12U
+extern bool previous_list_whole(const void*list,size_t size);
 /* Whether this CPU's own trace or profiling buffer is on. */
 extern bool previous_cpu_traces(previous_sysreg_read read);
 /* The same on every running CPU: why one may write memory, or NULL. */
 extern const char*previous_cpus_check(previous_sysreg_read read);
 /* Every enabled remote processor of the tree: why one may write memory, or NULL. */
 extern const char*previous_remotes_check(fdt tree,previous_remote_look look);
-/* Both, on this machine. Only to be asked after a handover. May sleep. */
+/* Every DMA engine and PCI host with no IOMMU before it: why one may write memory, or NULL. */
+typedef bool(*previous_dma_driven)(fdt tree,int node);
+extern const char*previous_dma_check(fdt tree,previous_dma_driven driven);
+/*
+ * The memory regions of the enabled devices with no IOMMU before them, which
+ * may go on writing there: none of it is to be given out. count is told also
+ * when it fails, which says why.
+ */
+#define PREVIOUS_REGIONS_MAX 64U
+typedef struct previous_region{
+	uint64_t base,size;
+}previous_region;
+extern const char*previous_regions_find(fdt tree,previous_region*regions,size_t*count);
+/* All of them, on this machine. Only to be asked after a handover. May sleep. */
 extern const char*previous_masters_running(void);
 #endif

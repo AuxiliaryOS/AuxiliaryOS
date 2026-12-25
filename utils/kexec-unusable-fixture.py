@@ -67,6 +67,13 @@ def bitmap(banks, keep, flip, stride):
     return bytes(blob)
 
 
+def handover_list(tree, name, count, *cells):
+    """A list of the old system: version, count, CRC-32 of it all with this field as zero, entries."""
+    body = [struct.pack(">%dI" % len(c), *c) for c in ((2, count), cells)]
+    crc = zlib.crc32(body[0] + b"\0" * 4 + body[1])
+    fdtput(tree, "-t", "x", "/chosen", name, *("%x" % c for c in (2, count, crc, *cells)))
+
+
 def main():
     mode, tree, kernel, initrd = sys.argv[1:5]
     banks = memory(tree)
@@ -99,10 +106,9 @@ def main():
     acpi = ram + ram_size // 2
     fdtput(tree, "-t", "x", "/", "auxiliaryos,acpi-root", "%x" % (acpi >> 32), "%x" % (acpi & 0xffffffff))
     # the list of memory the old system shares: that page, by an address in it alone
-    fdtput(tree, "-t", "x", "/chosen", "auxiliaryos,shared-memory", "1", "1",
-           "%x" % (acpi >> 32), "%x" % ((acpi & 0xffffffff) + 0x40), "0", "0")
+    handover_list(tree, "auxiliaryos,shared-memory", 1, 0, acpi >> 32, (acpi & 0xffffffff) + 0x40, 0, 0)
     # and its remote processors: none
-    fdtput(tree, "-t", "x", "/chosen", "auxiliaryos,remotes", "1", "0")
+    handover_list(tree, "auxiliaryos,remotes", 0)
     # reserved nodes inside the fragmented RAM: their marked pages stay unmapped
     hole = ram + ram_size // 2 + 64 * MiB
     fdtput(tree, "-p", "-c", "/reserved-memory")

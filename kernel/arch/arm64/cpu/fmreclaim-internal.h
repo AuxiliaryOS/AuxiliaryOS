@@ -6,17 +6,20 @@
 #include<stddef.h>
 #include<stdbool.h>
 #include<libfdt.h>
+#include"previous-masters.h"
 
 /*
  * /chosen auxiliaryos,shared-memory, from whoever handed the machine over:
  * the memory another owner (the secure world, another VM) may write while
  * AuxOS can access it too, which no access can tell. Big-endian: u32
- * version, u32 count, then per entry u64 base and u64 length in bytes, 0
- * where only the address is known. An empty list says there is none; no
- * property, or a version this kernel does not know, says nothing.
+ * version, u32 count, u32 checksum (previous_list_whole()), u32 zero, then
+ * per entry u64 base and u64 length in bytes, 0 where only the address is
+ * known. An empty list says there is none; no property, or a version this
+ * kernel does not know, says nothing.
  */
 #define FMR_SHARED_PROP "auxiliaryos,shared-memory"
-#define FMR_SHARED_VERSION 1U
+#define FMR_SHARED_VERSION 2U
+#define FMR_SHARED_HEADER 16U
 #define FMR_SHARED_MAX 1024U
 
 /* A hole of this many pages or more stays: it takes one entry of the next OS's map. */
@@ -25,6 +28,7 @@
 typedef enum fmr_state{
 	FMR_HELD,	/* accessible, holds the pattern */
 	FMR_SHARED,	/* on the old system's list */
+	FMR_DEVICE,	/* in the memory region of a device with no IOMMU */
 	FMR_LENT,	/* a page of it aborted on a read: not in our stage 2 */
 	FMR_READ_ONLY,	/* a page of it aborted on a write only */
 	FMR_WRITTEN,	/* held, and then changed by someone else */
@@ -67,6 +71,8 @@ typedef struct fmr_run{
 	void*window;	/* FMR_HOLE_PAGES of address space */
 	fmr_hole*holes;
 	size_t count;
+	const previous_region*regions;	/* never to be touched */
+	size_t region_count;
 	const char*stopped;	/* why nothing, or nothing more, was tried */
 	uint64_t abort_esr;
 	fmr_change changes[FMR_CHANGES];
@@ -96,6 +102,8 @@ extern size_t fmr_take_now(void);
 /* test: a hole's pages do not get their mapping */
 extern bool fmr_test_unmapped;
 #endif
+/* The first enabled IOMMU of the tree that does not serve here, or NULL. */
+extern const char*fmr_unclaimed_iommu(fdt tree);
 /* The holes under FMR_HOLE_PAGES in the tree's banks; NULL holes only counts them. */
 extern size_t fmr_find(fdt tree,fmr_hole*holes,size_t cap);
 /* This boot's run, tried now if it was not yet; NULL without fmreclaim= or a handover. */

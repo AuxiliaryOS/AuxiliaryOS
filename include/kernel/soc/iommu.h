@@ -118,6 +118,8 @@ extern int iommu_detach_device(device*consumer);
 extern int iommu_handoff_release(device*consumer);
 extern int iommu_handoff_restore(device*consumer);
 extern bool iommu_device_is_attached(device*consumer);
+/* Whether the device's driver has started it as an IOMMU; a failed or deferred one has not. */
+extern bool iommu_provider_ready(device*dev);
 /* Whether any provider was taken over from a system that jumped here. */
 extern bool iommu_previous_system(void);
 /*

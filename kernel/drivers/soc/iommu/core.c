@@ -310,6 +310,16 @@ bool iommu_device_is_attached(device*consumer){
 	return found;
 }
 
+bool iommu_provider_ready(device*dev){
+	bool ready;
+	uintn_t flags;
+	if(!dev||dev->status!=DEVICE_STARTED)return false;
+	flags=spinlock_lock_irqsave(&iommu_lock);
+	ready=find_provider_locked(dev)!=NULL;
+	spinlock_unlock_irqrestore(&iommu_lock,flags);
+	return ready;
+}
+
 bool iommu_previous_system(void){
 	bool found=false;
 	uintn_t flags=spinlock_lock_irqsave(&iommu_lock);

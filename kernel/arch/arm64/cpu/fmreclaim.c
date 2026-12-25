@@ -70,7 +70,7 @@
 #define ESR_DFSC_EXTERNAL_ABORT 0x10U
 
 static const char*const state_name[FMR_STATES]={
-	"held","shared","lent","read_only","written","untried","taken",
+	"held","shared","device","lent","read_only","written","untried","taken",
 };
 
 static uint32_t fmreclaim_on;
@@ -82,6 +82,7 @@ REGISTER_CMDLINE(fmreclaim){
 };
 
 static fmr_run*current_run;
+static previous_region device_regions[PREVIOUS_REGIONS_MAX];
 static mutex run_lock=mutex_initiator("fmreclaim");
 
 static int hardware_map(void*window,uint64_t phys,size_t len,bool device){
@@ -159,16 +160,17 @@ int fmr_shared_check(const void*prop,int len,uint32_t*count){
 	const uint8_t*p=prop;
 	uint32_t n;
 	if(!p)return ENOENT;
-	if(len<8)return EBADMSG;
+	if(len<(int)FMR_SHARED_HEADER)return EBADMSG;
 	if(be32(p)!=FMR_SHARED_VERSION)return ENOENT;
-	n=be32(p+4);
-	if(n>FMR_SHARED_MAX||(uint32_t)len<8U+n*16U)return EBADMSG;
+	if(!previous_list_whole(p,(size_t)len))return EBADMSG;
+	n=be32(p+4),p+=FMR_SHARED_HEADER;
+	if(n>FMR_SHARED_MAX||(uint32_t)len<FMR_SHARED_HEADER+n*16U)return EBADMSG;
 	for(uint32_t i=0;i<n;i++){
-		uint64_t base=be64(p+8U+i*16U),len=be64(p+16U+i*16U);
+		uint64_t base=be64(p+i*16U),len=be64(p+8U+i*16U);
 		if(len>UINT64_MAX-base)return EBADMSG;
 		/* whoever makes the list names each buffer once: two that meet say it is not what it seems */
 		for(uint32_t k=0;k<i;k++){
-			uint64_t other=be64(p+8U+k*16U),size=be64(p+16U+k*16U);
+			uint64_t other=be64(p+k*16U),size=be64(p+8U+k*16U);
 			if(base-other<(size?:1U)||other-base<(len?:1U))return EBADMSG;
 		}
 	}
@@ -177,7 +179,7 @@ int fmr_shared_check(const void*prop,int len,uint32_t*count){
 }
 
 bool fmr_shared_hit(const void*prop,uint32_t count,uint64_t base,uint64_t len){
-	const uint8_t*p=(const uint8_t*)prop+8;
+	const uint8_t*p=(const uint8_t*)prop+FMR_SHARED_HEADER;
 	for(uint32_t i=0;i<count;i++,p+=16){
 		uint64_t at=be64(p),size=be64(p+8);
 		if(at<base+len&&base<at+(size?:1U))return true;
@@ -253,9 +255,22 @@ static bool fill_hole(fmr_run*run,const fmr_hole*hole){
 	return true;
 }
 
+static bool region_hit(const fmr_run*run,const fmr_hole*hole){
+	uint64_t end=hole->base+(uint64_t)hole->pages*PAGE_SIZE;
+	for(size_t i=0;i<run->region_count;i++){
+		const previous_region*region=&run->regions[i];
+		if(region->base<end&&hole->base<region->base+region->size)return true;
+	}
+	return false;
+}
+
 void fmr_try(fmr_run*run,const void*shared,uint32_t shared_count){
 	for(size_t i=0;i<run->count;i++){
 		fmr_hole*hole=&run->holes[i];
+		if(region_hit(run,hole)){
+			hole->state=FMR_DEVICE;
+			continue;
+		}
 		if(fmr_shared_hit(shared,shared_count,hole->base,(uint64_t)hole->pages*PAGE_SIZE)){
 			hole->state=FMR_SHARED;
 			continue;
@@ -337,14 +352,15 @@ size_t fmr_take(fmr_run*run){
 	return taken;
 }
 
-/* The first enabled IOMMU without a driver, or NULL: until each has one, a stream may still pass. */
-static const char*unclaimed_iommu(fdt tree){
+/*
+ * The first enabled IOMMU that does not serve here, or NULL: until each does,
+ * a stream may still pass. A driver that failed or deferred is none.
+ */
+const char*fmr_unclaimed_iommu(fdt tree){
 	int depth=0;
 	for(int node=fdt_next_node(tree,-1,&depth);node>=0;node=fdt_next_node(tree,node,&depth)){
-		device*dev;
 		if(!fdt_getprop(tree,node,"#iommu-cells",NULL)||!fdt_is_enabled(tree,node))continue;
-		dev=device_find_by_node(tree,node);
-		if(!dev||!dev->driver)return fdt_get_name(tree,node,NULL);
+		if(!iommu_provider_ready(device_find_by_node(tree,node)))return fdt_get_name(tree,node,NULL);
 	}
 	return NULL;
 }
@@ -450,8 +466,8 @@ static void report(const fmr_run*run){
 	count_pages(run,holes,pages);
 	if(run->stopped)log_warn("holes stay out of use: %s (syndrome 0x%llx)",run->stopped,
 		(unsigned long long)run->abort_esr);
-	log_info("%"FMT_S" small holes: %"FMT_S" pages accessible, %"FMT_S" shared, %"FMT_S" lent, %"FMT_S" read-only, %"FMT_S" not tried",
-		run->count,pages[FMR_HELD],pages[FMR_SHARED],pages[FMR_LENT],pages[FMR_READ_ONLY],pages[FMR_UNTRIED]);
+	log_info("%"FMT_S" small holes: %"FMT_S" pages accessible, %"FMT_S" shared, %"FMT_S" a device's, %"FMT_S" lent, %"FMT_S" read-only, %"FMT_S" not tried",
+		run->count,pages[FMR_HELD],pages[FMR_SHARED],pages[FMR_DEVICE],pages[FMR_LENT],pages[FMR_READ_ONLY],pages[FMR_UNTRIED]);
 }
 
 /* Why a device or an IOMMU may still use the old system's memory, or NULL. */
@@ -460,11 +476,31 @@ static const char*still_served(void){
 	/* a driver that deferred attaches in the pass this waits for */
 	device_schedule_deferred_probe();
 	device_flush_deferred_probe();
-	if((iommu=unclaimed_iommu(fdt_address))){
-		log_warn("%s has no driver",iommu);
-		return "an IOMMU has no driver";
+	if((iommu=fmr_unclaimed_iommu(fdt_address))){
+		log_warn("%s is not driven here",iommu);
+		return "an IOMMU is not driven here";
 	}
 	return iommu_drop_previous()?"an IOMMU still serves the old system":NULL;
+}
+
+static const char*read_shared(const void**shared,uint32_t*count){
+	int len=0,chosen=fdt_path_offset(fdt_address,"/chosen"),r;
+	*shared=chosen<0?NULL:fdt_getprop(fdt_address,chosen,FMR_SHARED_PROP,&len);
+	if(!(r=fmr_shared_check(*shared,len,count)))return NULL;
+	return r==ENOENT?"the old system gave no list of shared memory":"the list of shared memory is damaged";
+}
+
+/* The list must still say what it said when the holes were tried. */
+static const char*shared_again(const fmr_run*run){
+	const void*shared;
+	uint32_t count=0;
+	const char*why=read_shared(&shared,&count);
+	for(size_t i=0;!why&&i<run->count;i++){
+		const fmr_hole*hole=&run->holes[i];
+		if((hole->state==FMR_SHARED)!=fmr_shared_hit(shared,count,hole->base,(uint64_t)hole->pages*PAGE_SIZE)&&
+			(hole->state==FMR_HELD||hole->state==FMR_SHARED))why="the list of shared memory has changed";
+	}
+	return why;
 }
 
 size_t fmr_take_now(void){
@@ -474,7 +510,7 @@ size_t fmr_take_now(void){
 	if(!run)return 0;
 	mutex_lock_uninterruptible(&run_lock);
 	/* a reason that may pass is not kept: the next call asks again */
-	if(!(reason=run->stopped)&&!(reason=still_served())&&!(reason=previous_masters_running())){
+	if(!(reason=run->stopped)&&!(reason=still_served())&&!(reason=previous_masters_running())&&!(reason=shared_again(run))){
 		taken=fmr_take(run);
 		reason=run->stopped;
 	}
@@ -530,6 +566,7 @@ static fmr_run*create_run(void){
 	if(!fmreclaim_on||!mm_unusable_active()||!fdt_address||fdt_check_header(fdt_address))return NULL;
 	if(!(run=zalloc(sizeof(*run))))return NULL;
 	run->ops=&hardware;
+	run->regions=device_regions;
 	run->take=fmreclaim_on>1;
 	run->count=fmr_find(fdt_address,NULL,0);
 	/* address space only: nothing touches the window but through a hole's mapping */
@@ -552,17 +589,14 @@ static fmr_run*create_run(void){
 fmr_run*fmr_measure_now(void){
 	const void*shared=NULL;
 	uint32_t shared_count=0;
-	int chosen,len=0,r;
 	fmr_run*run;
 	mutex_lock_uninterruptible(&run_lock);
 	if(!current_run)current_run=create_run();
 	if(!(run=current_run)||run->tried)goto out;
-	if((chosen=fdt_path_offset(fdt_address,"/chosen"))>=0)
-		shared=fdt_getprop(fdt_address,chosen,FMR_SHARED_PROP,&len);
-	if((r=fmr_shared_check(shared,len,&shared_count)))
-		run->stopped=r==ENOENT?"the old system gave no list of shared memory":"the list of shared memory is damaged";
 	/* fmreclaim=1 is there to find a master that still writes; with 2 the pattern is not to meet one */
-	else if(!(run->stopped=still_served())&&!(run->take&&(run->stopped=previous_masters_running()))){
+	if(!(run->stopped=read_shared(&shared,&shared_count))&&!(run->stopped=still_served())&&
+		!(run->stopped=previous_regions_find(fdt_address,device_regions,&run->region_count))&&
+		!(run->take&&(run->stopped=previous_masters_running()))){
 		run->tried=true;
 		fmr_try(run,shared,shared_count);
 		if(run->stopped)run->abort_esr=arm64_probe_last_esr;
