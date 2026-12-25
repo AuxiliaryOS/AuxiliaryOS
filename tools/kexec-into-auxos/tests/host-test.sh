@@ -261,6 +261,8 @@ assert 24 + 64 * 16 < room <= 24 + 64 * 16 + (32 << 30) // 4096 // 8 and room % 
 assert len(get(dtb, "/chosen", "auxiliaryos,unusable-memory")) * 4 == room, "the bitmap property is its room"
 shared = get(dtb, "/chosen", "auxiliaryos,shared-memory")
 assert len(shared) * 4 == 8 + 255 * 16 and not any(int(c, 16) for c in shared), "the list of shared memory has its room, zeroed: no list yet"
+remotes = get(dtb, "/chosen", "auxiliaryos,remotes")
+assert len(remotes) * 4 == 8 + 16 * 12 and not any(int(c, 16) for c in remotes), "so has the list of remote processors"
 assert get(dtb, "/chosen", "auxiliaryos,hotplug-memory") is None and get(dtb, "/chosen", "auxiliaryos,hotplug-bitmap") is None, "no hotplug list or bitmap"
 EOF
 check "-R tree: /memory kept, marker and the unusable-memory bitmap room" python3 "$work/fullmem.py" "$work/out" "$work/out.dtb" "$work/base.dtb"

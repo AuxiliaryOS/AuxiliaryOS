@@ -235,6 +235,28 @@ extern bool shared_wanted;	/* the tree has room for the list ... */
 extern s64 shared_offset;	/* ... this far from the bitmap's data */
 extern void shared_find(void);
 extern bool shared_write(void);
+/* list a whole region as well, until the next shared_find() */
+extern bool shared_region_add(u64 base, u64 size);
+
+/* kexec-into-auxos-remotes.c: the remote processors, as the shared memory */
+extern bool remotes_wanted;
+extern s64 remotes_offset;
+extern void remotes_find(void);
+extern void remotes_recheck(void);
+extern void remotes_release(void);
+extern bool remotes_write(void);
+
+/* kexec-into-auxos-holders.c */
+struct device_node;
+struct remote_heaps {
+	char name[16][32];
+	unsigned int count;
+	bool full;
+};
+extern const char *remote_driver(struct device_node *np, unsigned long *state, void **held);
+extern void remote_put(void *held);
+extern bool remote_state(unsigned long at, u32 *state);
+extern bool remote_heaps_held(struct remote_heaps *heaps);
 
 /* kexec-into-auxos-late.c */
 extern char late_why[96];

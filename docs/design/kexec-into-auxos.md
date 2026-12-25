@@ -85,6 +85,8 @@ tools/kexec-into-auxos/
 	kexec-into-auxos-scan.c                             the full-memory scan's page decisions
 	kexec-into-auxos-bitmap.c                           the unusable-memory bitmap
 	kexec-into-auxos-shared.c                           the list of memory the secure world may write
+	kexec-into-auxos-remotes.c                          the remote processors that go on running
+	kexec-into-auxos-holders.c                          their drivers and states, and the buffers held for them
 	kexec-into-auxos-late.c                             placing the ranges at the jump
 	kexec-into-auxos-debug.c                            the survey parameters
 	kexec-into-auxos-internal.h                         what those files share
@@ -103,6 +105,7 @@ tools/kexec-into-auxos/
 	build-gki.sh                                        the module once per KMI, in the DDK
 	tests/host-test.sh                                  the loader's plans, on the host
 	tests/shared-test.sh                                the list of shared memory, on the host
+	tests/remotes-test.sh                               the list of remote processors, on the host
 	tests/genl-test.c                                   the netlink family, on a device
 agents/device-runners/run-kexec.sh, device-ksu-load.sh  the handheld runner
 ```
@@ -378,6 +381,30 @@ found at the jump:
   room is too small, the version stays 0, the count says which record and
   why (`shared_why` in kexec-into-auxos-shared.c), and AuxOS takes no
   marked page back. The bitmap marks these pages either way.
+- `/chosen auxiliaryos,remotes` lists the enabled remote processors: version
+  1, count, then phandle, state (0 off, 1 started by the firmware, 2
+  running) and flags per entry, big-endian, zeroes to the end. Version 0
+  means that no list could be made. AuxOS asks its own driver first; one it
+  has no driver for must have every flag, or no marked page is taken back,
+  and one that is not listed counts as running. Being off is not enough: a
+  processor the bootloader started and no driver took over reads as off, so
+  the flags are found whatever the state. Only a message channel is known
+  not to exist while the driver has the processor off. Each flag is
+  something the module found to hold, from the tree and a list of drivers
+  it knows, never from the board's name:
+  bit 0, each memory-region is placed and no-map; bit 1, only those are
+  assigned to it; bit 2, it has no message channel, or every heap its
+  clients hold buffers of is either no-map or listed whole as shared
+  memory; bit 3, no other user gives it memory that may be RAM. A user is a
+  node with a property that names the processor: one cell of its phandle, a
+  name with rproc in it, or a list of nothing but remote processors.
+  Android's programs have ended when the jump begins, and so released their
+  buffers; should one still hold a heap the plan did not see, no list is
+  given.
+  Known risks, which only the pattern check before a page is taken back
+  covers: the firmware's own behaviour, a path around the SMMU, and a buffer
+  a client passed on and closed again whose heap it no longer holds open.
+  That the fence driver maps its table alone was read from a shipped module.
 - AuxOS reads it before anything maps or reserves RAM, a firmware RAM
   source included (the Qualcomm native one never runs after a handover:
   the firmware's boot tables describe a past boot). With the marker, a

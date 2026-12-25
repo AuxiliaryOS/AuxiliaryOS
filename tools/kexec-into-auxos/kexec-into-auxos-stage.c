@@ -55,6 +55,7 @@ void free_all(void)
 {
 	struct page *page, *tmp;
 
+	remotes_release();
 	release_claims();
 	list_for_each_entry_safe(page, tmp, &owned_pages, lru) {
 		list_del(&page->lru);
@@ -81,6 +82,7 @@ void free_all(void)
 	full_mem_bitmap_reg = 0;
 	full_mem_bitmap_len = 0;
 	shared_wanted = false;
+	remotes_wanted = false;
 	full_mem_avoid_n = 0;
 	late = false;
 	late_initrd_start = 0;
@@ -254,6 +256,14 @@ int add_segment(const struct kexec_into_auxos_segment *seg, struct file *src)
 	    overlaps(seg->shared_reg, (u64)seg->shared_reg + KEXEC_INTO_AUXOS_SHARED_BYTES,
 		     seg->bitmap_reg, seg->bitmap_reg + seg->bitmap_len)))
 		return -EINVAL;
+	/* the list of remotes is of no use without that of shared memory */
+	if (seg->remotes_reg && (!seg->shared_reg || seg->remotes_reg & 3 || seg->remotes_reg > len ||
+	    len - seg->remotes_reg < KEXEC_INTO_AUXOS_REMOTES_BYTES ||
+	    overlaps(seg->remotes_reg, (u64)seg->remotes_reg + KEXEC_INTO_AUXOS_REMOTES_BYTES,
+		     seg->shared_reg, (u64)seg->shared_reg + KEXEC_INTO_AUXOS_SHARED_BYTES) ||
+	    overlaps(seg->remotes_reg, (u64)seg->remotes_reg + KEXEC_INTO_AUXOS_REMOTES_BYTES,
+		     seg->bitmap_reg, seg->bitmap_reg + seg->bitmap_len)))
+		return -EINVAL;
 	if ((seg->initrd_start || seg->initrd_end) &&
 	    (!late || late_initrd_start || !seg->initrd_start || !seg->initrd_end ||
 	     seg->initrd_start > len || len - seg->initrd_start < 8 ||
@@ -268,6 +278,8 @@ int add_segment(const struct kexec_into_auxos_segment *seg, struct file *src)
 		full_mem_bitmap_len = seg->bitmap_len;
 		shared_wanted = seg->shared_reg != 0;
 		shared_offset = (s64)seg->shared_reg - (s64)seg->bitmap_reg;
+		remotes_wanted = seg->remotes_reg != 0;
+		remotes_offset = (s64)seg->remotes_reg - (s64)seg->bitmap_reg;
 	}
 	range->filled = true;
 	while (done < len) {
@@ -366,6 +378,7 @@ int do_arm(const struct kexec_into_auxos_arm *req)
 		else if ((full_mem_vm_bits = full_mem_vm_alloc(&full_mem_vm_npfn)))
 			full_mem_own_bits = full_mem_vm_alloc(&full_mem_vm_npfn);
 		shared_find();
+		remotes_find();
 	}
 	if (!r) {
 		find_boot_blocks();

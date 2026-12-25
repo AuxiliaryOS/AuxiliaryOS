@@ -37,8 +37,13 @@ u8 *full_mem_bitmap;
 u64 full_mem_bitmap_reg;
 u32 full_mem_bitmap_len;
 
-/* the list of shared memory has a test of its own */
+/* the lists of shared memory and of remote processors have tests of their own */
 bool shared_write(void)
+{
+	return true;
+}
+
+bool remotes_write(void)
 {
 	return true;
 }

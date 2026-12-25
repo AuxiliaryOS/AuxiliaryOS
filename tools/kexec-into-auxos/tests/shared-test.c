@@ -158,6 +158,14 @@ int main(void)
 	enc_tzlog_info.paddr = 0x82000040;
 	check(jump() == 4 && listed(0x80400000) && listed(0x80500000) && listed(0x81000000) && listed(0x82000000),
 	      "each buffer once, by its page, wherever its record keeps it");
+	shared_find();
+	check(shared_region_add(0x80400000, 0x100000) && shared_region_add(0x80400000, 0x100000) &&
+	      !shared_region_add(0x90000000, 0x800), "a region is taken once, and whole pages only");
+	shared_wanted = true;
+	check(shared_write() && ((__be32 *)written)[1] == 4 && ((__be64 *)written)[1] == 0x80400000 &&
+	      ((__be64 *)written)[2] == 0x100000 && !listed(0x80400000) && listed(0x80500000),
+	      "it comes first, with its length, and no buffer in it is listed again");
+	check(jump() == 4 && listed(0x80400000), "until the list is looked for anew");
 	unloaded = "tz_log_dlkm";
 	check(jump() == 2 && !listed(0x81000000), "a driver that is not loaded has registered nothing");
 	unloaded = "qcom_scm";

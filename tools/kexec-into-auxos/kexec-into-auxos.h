@@ -39,6 +39,22 @@
 #define KEXEC_INTO_AUXOS_SHARED_BYTES (8 + 255 * 16)
 
 /*
+ * /chosen auxiliaryos,remotes, big-endian: u32 version, u32 count, then per
+ * remote processor u32 phandle, u32 state and u32 flags, and zeroes. Room
+ * and version 0 as above. Each flag is something found to hold.
+ */
+#define KEXEC_INTO_AUXOS_REMOTES_VERSION 1U
+#define KEXEC_INTO_AUXOS_REMOTES_MAX 16
+#define KEXEC_INTO_AUXOS_REMOTES_BYTES (8 + KEXEC_INTO_AUXOS_REMOTES_MAX * 12)
+#define KEXEC_INTO_AUXOS_REMOTE_OFFLINE 0U
+#define KEXEC_INTO_AUXOS_REMOTE_ATTACHED 1U	/* the firmware started it */
+#define KEXEC_INTO_AUXOS_REMOTE_RUNNING 2U	/* or not known to be off */
+#define KEXEC_INTO_AUXOS_REMOTE_REGIONS (1U << 0)	/* its memory-regions are placed and no-map */
+#define KEXEC_INTO_AUXOS_REMOTE_ASSIGNED (1U << 1)	/* only they are assigned to it */
+#define KEXEC_INTO_AUXOS_REMOTE_CHANNEL (1U << 2)	/* no message gave it memory not listed as shared */
+#define KEXEC_INTO_AUXOS_REMOTE_USERS (1U << 3)	/* nor did another driver */
+
+/*
  * Give AuxOS every page the running kernel provably owns, found at the jump
  * once only CPU 0 is left: the tree carries a zeroed unusable-memory bitmap
  * for it (struct kexec_into_auxos_segment) and keeps its /memory.
@@ -99,6 +115,9 @@ struct kexec_into_auxos_segment {
 	__u32 bitmap_len;
 	/* The same for its auxiliaryos,shared-memory, KEXEC_INTO_AUXOS_SHARED_BYTES long; 0 without. */
 	__u32 shared_reg;
+	/* And for its auxiliaryos,remotes, KEXEC_INTO_AUXOS_REMOTES_BYTES long; 0 without. */
+	__u32 remotes_reg;
+	__u32 pad;
 	/*
 	 * The tree's segment under KEXEC_INTO_AUXOS_PLAN_LATE: the offsets of
 	 * the 64-bit values of /chosen linux,initrd-start and linux,initrd-end,
@@ -177,6 +196,7 @@ enum kexec_into_auxos_attr {
 	KEXEC_INTO_AUXOS_A_INITRD_START,	/* u64 */
 	KEXEC_INTO_AUXOS_A_INITRD_END,	/* u64 */
 	KEXEC_INTO_AUXOS_A_SHARED_REG,	/* u32 */
+	KEXEC_INTO_AUXOS_A_REMOTES_REG,	/* u32 */
 	__KEXEC_INTO_AUXOS_A_MAX,
 };
 #define KEXEC_INTO_AUXOS_A_MAX (__KEXEC_INTO_AUXOS_A_MAX - 1)

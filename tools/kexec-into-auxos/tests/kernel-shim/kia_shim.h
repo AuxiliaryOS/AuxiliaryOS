@@ -75,7 +75,12 @@ struct folio { int dummy; };
 struct resource { u64 start, end; };
 static inline u64 resource_size(const struct resource *res) { return res->end - res->start + 1; }
 struct reserved_mem { u64 base, size; };
-struct property { struct property *next; };
+struct property {
+	struct property *next;
+	const char *name;
+	int length;
+	const void *value;
+};
 struct device_node {
 	const char *full_name;
 	struct device_node *children, *sibling;
@@ -83,6 +88,7 @@ struct device_node {
 	struct reserved_mem *rmem;
 	struct resource res;
 	bool has_res;
+	u32 phandle;
 };
 struct hlist_head { int dummy; };
 struct hlist_bl_head { int dummy; };

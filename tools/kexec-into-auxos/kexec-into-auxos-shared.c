@@ -73,6 +73,9 @@ static enum shared_why {
 	SHARED_NOT_EMPTY,
 	SHARED_NO_ROOM,
 } shared_why;
+/* whole regions another owner takes its buffers from (kexec-into-auxos-remotes.c) */
+static struct kexec_into_auxos_run shared_region[4];
+static unsigned int shared_regions;
 static u32 shared_missing;	/* the reason shared_find() already knows */
 static __be64 shared_data[KEXEC_INTO_AUXOS_SHARED_BYTES / 8];
 static unsigned int shared_count;
@@ -83,6 +86,7 @@ void shared_find(void)
 	char name[KSYM_NAME_LEN];
 
 	shared_missing = 0;
+	shared_regions = 0;
 	for (unsigned int i = 0; i < ARRAY_SIZE(shared_from); i++) {
 		enum shared_why why = SHARED_FINE;
 		unsigned long offset;
@@ -107,6 +111,18 @@ void shared_find(void)
 	}
 }
 
+/* Regions do not overlap, so one is either here already or apart from the others. */
+bool shared_region_add(u64 base, u64 size)
+{
+	for (unsigned int i = 0; i < shared_regions; i++)
+		if (shared_region[i].start == base && shared_region[i].end == base + size)
+			return true;
+	if (shared_regions == ARRAY_SIZE(shared_region) || (base | size) & ~PAGE_MASK)
+		return false;
+	shared_region[shared_regions++] = (struct kexec_into_auxos_run){ base, base + size };
+	return true;
+}
+
 static bool shared_no(enum shared_why why)
 {
 	shared_why = why;
@@ -118,6 +134,10 @@ static bool shared_add(u64 pa)
 	__be64 *entry = shared_data + 1;
 
 	pa &= PAGE_MASK;
+	/* no entry may lie in another */
+	for (unsigned int i = 0; i < shared_regions; i++)
+		if (pa >= shared_region[i].start && pa < shared_region[i].end)
+			return true;
 	for (unsigned int i = 0; i < shared_count; i++)
 		if (entry[i * 2] == cpu_to_be64(pa))
 			return true;
@@ -187,7 +207,11 @@ bool shared_write(void)
 	if (!shared_wanted)
 		return true;
 	memset(shared_data, 0, sizeof(shared_data));
-	shared_count = 0;
+	for (shared_count = 0; shared_count < shared_regions; shared_count++) {
+		shared_data[1 + shared_count * 2] = cpu_to_be64(shared_region[shared_count].start);
+		shared_data[2 + shared_count * 2] =
+			cpu_to_be64(shared_region[shared_count].end - shared_region[shared_count].start);
+	}
 	for (unsigned int i = 0; !missing && i < ARRAY_SIZE(shared_from); i++) {
 		bool good = true;
 

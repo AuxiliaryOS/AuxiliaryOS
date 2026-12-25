@@ -20,6 +20,7 @@
 #define RESTRICT_SLOTS (KEXEC_INTO_AUXOS_MAX_RAM + KEXEC_INTO_AUXOS_MAX_SEGMENTS)
 #define UNUSABLE_PROP "auxiliaryos,unusable-memory"
 #define SHARED_PROP "auxiliaryos,shared-memory"
+#define REMOTES_PROP "auxiliaryos,remotes"
 #define HANDOVER_PROP "auxiliaryos,kexec-handover"
 
 static int open_param_stream(const char *path, FILE **out)
@@ -304,9 +305,10 @@ size_t bitmap_room(const char *iomem)
  * marker and a zeroed unusable-memory bitmap of room bytes the module fills
  * in at the jump. Gives the bitmap data's offset in the packed tree.
  */
-int full_memory(void *fdt, size_t bufsize, size_t room, size_t *bitmap_off, size_t *shared_off)
+int full_memory(void *fdt, size_t bufsize, size_t room, size_t *bitmap_off, size_t *shared_off,
+		size_t *remotes_off)
 {
-	const void *bitmap, *shared;
+	const void *bitmap, *shared, *remotes;
 	void *cells, *list;
 	int chosen;
 
@@ -320,18 +322,23 @@ int full_memory(void *fdt, size_t bufsize, size_t room, size_t *bitmap_off, size
 	if (fdt_setprop_placeholder(fdt, chosen, UNUSABLE_PROP, room, &cells))
 		return -1;
 	memset(cells, 0, room);
-	/* and the room of the list of shared memory, filled in then too */
+	/* and the rooms of the lists of shared memory and of remote processors, filled in then too */
 	if (fdt_setprop_placeholder(fdt, chosen, SHARED_PROP, KEXEC_INTO_AUXOS_SHARED_BYTES, &list))
 		return -1;
 	memset(list, 0, KEXEC_INTO_AUXOS_SHARED_BYTES);
+	if (fdt_setprop_placeholder(fdt, chosen, REMOTES_PROP, KEXEC_INTO_AUXOS_REMOTES_BYTES, &list))
+		return -1;
+	memset(list, 0, KEXEC_INTO_AUXOS_REMOTES_BYTES);
 	fdt_pack(fdt);
 	chosen = fdt_path_offset(fdt, "/chosen");
 	bitmap = chosen < 0 ? NULL : fdt_getprop(fdt, chosen, UNUSABLE_PROP, NULL);
 	shared = chosen < 0 ? NULL : fdt_getprop(fdt, chosen, SHARED_PROP, NULL);
-	if (!bitmap || !shared)
+	remotes = chosen < 0 ? NULL : fdt_getprop(fdt, chosen, REMOTES_PROP, NULL);
+	if (!bitmap || !shared || !remotes)
 		return -1;
 	*bitmap_off = (const char *)bitmap - (const char *)fdt;
 	*shared_off = (const char *)shared - (const char *)fdt;
+	*remotes_off = (const char *)remotes - (const char *)fdt;
 	return 0;
 }
 

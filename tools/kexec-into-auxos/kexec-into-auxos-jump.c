@@ -341,8 +341,10 @@ static int kexec_into_auxos_reboot(struct notifier_block *nb, unsigned long acti
 	 */
 	system_state = SYSTEM_RESTART;
 	usermodehelper_disable();
-	if (full_mem)
+	if (full_mem) {
+		remotes_recheck();
 		drop_caches();
+	}
 	device_shutdown();
 	migrate_to_reboot_cpu();
 	syscore_shutdown();
