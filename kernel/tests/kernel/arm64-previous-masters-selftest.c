@@ -284,6 +284,11 @@ static void regions(void){
 	made=made&&!fdt_setprop(tree,fdt_path_offset(tree,"/reserved-memory/b"),"reg",second,sizeof(second));
 	check(made&&!previous_regions_find(tree,found,&count)&&count==3&&found[0].base==0x1000&&found[0].size==0x2000&&
 		found[1].base==0x8000&&found[2].base==0x20000&&found[2].size==0x4000,"every part of every region is found");
+	made=made&&!fdt_setprop(tree,fdt_path_offset(tree,"/reserved-memory/a@1000"),"reg",first,sizeof(first)-sizeof(*first));
+	check(made&&previous_regions_find(tree,found,&count),"a region whose last part is cut short is refused");
+	made=made&&!fdt_setprop(tree,fdt_path_offset(tree,"/reserved-memory/a@1000"),"reg",first,0);
+	check(made&&previous_regions_find(tree,found,&count),"and one of no parts");
+	made=made&&!fdt_setprop(tree,fdt_path_offset(tree,"/reserved-memory/a@1000"),"reg",first,sizeof(first));
 	made=made&&(node=fdt_add_subnode(tree,fdt_path_offset(tree,"/soc"),"other@2000"))>=0&&
 		!fdt_setprop(tree,node,"memory-region",named,sizeof(named));
 	check(made&&!previous_regions_find(tree,found,&count)&&count==3,"and once, however many name it");

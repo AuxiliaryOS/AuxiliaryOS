@@ -226,6 +226,13 @@ static const char*region_add(previous_region*regions,size_t*count,uint64_t base,
 	return NULL;
 }
 
+/* Whether these many parts are all that the node's reg has, to its last cell. */
+static bool reg_ends(fdt tree,int node,int parts){
+	int size=0,parent=fdt_parent_offset(tree,node);
+	if(parent<0||!fdt_getprop(tree,node,"reg",&size))return false;
+	return size==parts*(fdt_get_address_cells(tree,parent)+fdt_get_size_cells(tree,parent))*(int)sizeof(fdt32_t);
+}
+
 /* A region that names no place was put somewhere by the system before, and nothing here tells where. */
 static const char*regions_of(fdt tree,int node,previous_region*regions,size_t*count){
 	int size=0;
@@ -239,6 +246,7 @@ static const char*regions_of(fdt tree,int node,previous_region*regions,size_t*co
 		if(!phandle)continue;
 		for(;!why&&region>=0&&fdt_get_reg(tree,region,part,&base,&length);part++)why=region_add(regions,count,base,length);
 		if(!why&&!part)why="a device's memory region has no known place";
+		if(!why&&!reg_ends(tree,region,part))why="a device's memory region cannot be read";
 	}
 	return why;
 }
