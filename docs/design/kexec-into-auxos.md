@@ -390,7 +390,8 @@ found at the jump:
   glink-edge or smd-edge child, or named remoteproc; both sides ask the same.
   The module also lists whatever a driver of remote processors is bound to,
   and gives no list if such a one has no phandle.
-  AuxOS asks its own driver first; one it
+  AuxOS asks its own driver first: one the driver shut down or started again
+  passes, one it only reads as off must be off in the list as well; one it
   has no driver for must have every flag, or no marked page is taken back,
   and one that is not listed counts as running. Being off is not enough: a
   processor the bootloader started and no driver took over reads as off, so
