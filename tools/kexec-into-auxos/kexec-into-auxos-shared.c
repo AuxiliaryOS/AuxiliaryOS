@@ -6,7 +6,7 @@
  * No page flag tells, and AuxOS cannot find out by an access: the drivers'
  * own records are the only source, read at the jump and written over the
  * placeholder of /chosen auxiliaryos,shared-memory:
- *   u32 version (1), u32 count, then per entry u64 base and u64 length,
+ *   u32 version (2), u32 count, u32 checksum, u32 zero, then per entry u64 base and u64 length,
  *   0 where only an address in the buffer is known. Big-endian.
  *
  * The list is complete or it is not given: without the driver every buffer
@@ -20,6 +20,7 @@
  * are addresses in RAM, and each counts as shared: one too many keeps a few
  * free pages out, and nothing depends on where a build puts a field.
  */
+#include <linux/crc32.h>
 #include <linux/kallsyms.h>
 #include <linux/list.h>
 #include <linux/mm.h>
@@ -51,7 +52,7 @@ static const struct {
 	{ "mem_buf", "mem_buf_xfer_mem_list", SHARED_EMPTY },
 };
 
-#define SHARED_ENTRIES ((KEXEC_INTO_AUXOS_SHARED_BYTES - 8) / 16)
+#define SHARED_ENTRIES ((KEXEC_INTO_AUXOS_SHARED_BYTES - KEXEC_INTO_AUXOS_SHARED_HEADER) / 16)
 #define SHARED_LIST_MAX 4096
 /* what of a list entry is searched, around its list head */
 #define SHARED_BEFORE 128
@@ -78,7 +79,17 @@ static struct kexec_into_auxos_run shared_region[4];
 static unsigned int shared_regions;
 static u32 shared_missing;	/* the reason shared_find() already knows */
 static __be64 shared_data[KEXEC_INTO_AUXOS_SHARED_BYTES / 8];
+#define SHARED_FIRST (KEXEC_INTO_AUXOS_SHARED_HEADER / 8)
 static unsigned int shared_count;
+
+/* The checksum in a list's third word, over all of it with that word as zero. */
+void list_seal(void *list, size_t size)
+{
+	__be32 *head = list;
+
+	head[2] = 0;
+	head[2] = cpu_to_be32(crc32_le(~0U, list, size) ^ ~0U);
+}
 
 /* When the plan is armed, while symbols may still be looked up. */
 void shared_find(void)
@@ -131,7 +142,7 @@ static bool shared_no(enum shared_why why)
 
 static bool shared_add(u64 pa)
 {
-	__be64 *entry = shared_data + 1;
+	__be64 *entry = shared_data + SHARED_FIRST;
 
 	pa &= PAGE_MASK;
 	/* no entry may lie in another */
@@ -208,8 +219,8 @@ bool shared_write(void)
 		return true;
 	memset(shared_data, 0, sizeof(shared_data));
 	for (shared_count = 0; shared_count < shared_regions; shared_count++) {
-		shared_data[1 + shared_count * 2] = cpu_to_be64(shared_region[shared_count].start);
-		shared_data[2 + shared_count * 2] =
+		shared_data[SHARED_FIRST + shared_count * 2] = cpu_to_be64(shared_region[shared_count].start);
+		shared_data[SHARED_FIRST + 1 + shared_count * 2] =
 			cpu_to_be64(shared_region[shared_count].end - shared_region[shared_count].start);
 	}
 	for (unsigned int i = 0; !missing && i < ARRAY_SIZE(shared_from); i++) {
@@ -239,6 +250,8 @@ bool shared_write(void)
 		memset(shared_data, 0, sizeof(shared_data));
 	head[0] = cpu_to_be32(missing ? 0 : KEXEC_INTO_AUXOS_SHARED_VERSION);
 	head[1] = cpu_to_be32(missing ?: shared_count);
+	if (!missing)
+		list_seal(shared_data, sizeof(shared_data));
 	/* a late placement moves the bitmap's address, and the list lies in the same tree */
 	return staged_write(full_mem_bitmap_reg + shared_offset, shared_data, sizeof(shared_data));
 }

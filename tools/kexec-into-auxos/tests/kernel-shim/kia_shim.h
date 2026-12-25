@@ -83,7 +83,7 @@ struct property {
 };
 struct device_node {
 	const char *full_name;
-	struct device_node *children, *sibling;
+	struct device_node *parent, *children, *sibling;
 	struct property *properties;
 	struct reserved_mem *rmem;
 	struct resource res;
@@ -127,12 +127,14 @@ static inline pte_t *pte_offset_kernel(pmd_t *pmd, unsigned long addr) { (void)p
 #define pmd_addr_end(a, b) (b)
 
 static inline int ilog2(unsigned long v) { return v ? 63 - __builtin_clzll(v) : 0; }
-static inline unsigned long crc32_le(unsigned long crc, const unsigned char *p, size_t len)
+static inline u32 crc32_le(u32 crc, const void *data, size_t len)
 {
-	(void)crc;
-	(void)p;
-	(void)len;
-	return 0;
+	for (const unsigned char *p = data; len--; p++) {
+		crc ^= *p;
+		for (int bit = 0; bit < 8; bit++)
+			crc = crc >> 1 ^ (crc & 1 ? 0xedb88320U : 0);
+	}
+	return crc;
 }
 static inline int fdt_totalsize(const void *fdt) { (void)fdt; return 0; }
 static inline unsigned long of_read_number(const __be32 *p, int size)

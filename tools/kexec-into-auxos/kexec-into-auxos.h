@@ -30,22 +30,26 @@
 
 /*
  * /chosen auxiliaryos,shared-memory, big-endian: u32 version, u32 count,
+ * u32 CRC-32 (IEEE) of the whole property with this field as zero, u32 zero,
  * then per entry u64 base and u64 length (0: only an address in it is
  * known). The memory another owner, such as the secure world, may write
  * while AuxOS can access it too. The loader leaves zeroed room, and a
  * version still 0 after the jump says that no complete list could be made.
  */
-#define KEXEC_INTO_AUXOS_SHARED_VERSION 1U
-#define KEXEC_INTO_AUXOS_SHARED_BYTES (8 + 255 * 16)
+#define KEXEC_INTO_AUXOS_SHARED_VERSION 2U
+#define KEXEC_INTO_AUXOS_SHARED_HEADER 16
+#define KEXEC_INTO_AUXOS_SHARED_BYTES (KEXEC_INTO_AUXOS_SHARED_HEADER + 255 * 16)
 
 /*
- * /chosen auxiliaryos,remotes, big-endian: u32 version, u32 count, then per
- * remote processor u32 phandle, u32 state and u32 flags, and zeroes. Room
- * and version 0 as above. Each flag is something found to hold.
+ * /chosen auxiliaryos,remotes, big-endian: u32 version, u32 count, u32
+ * CRC-32 as above, then per remote processor u32 phandle, u32 state and u32
+ * flags, and zeroes. Room and version 0 as above. Each flag is something
+ * found to hold.
  */
-#define KEXEC_INTO_AUXOS_REMOTES_VERSION 1U
+#define KEXEC_INTO_AUXOS_REMOTES_VERSION 2U
 #define KEXEC_INTO_AUXOS_REMOTES_MAX 16
-#define KEXEC_INTO_AUXOS_REMOTES_BYTES (8 + KEXEC_INTO_AUXOS_REMOTES_MAX * 12)
+#define KEXEC_INTO_AUXOS_REMOTES_HEADER 12
+#define KEXEC_INTO_AUXOS_REMOTES_BYTES (KEXEC_INTO_AUXOS_REMOTES_HEADER + KEXEC_INTO_AUXOS_REMOTES_MAX * 12)
 #define KEXEC_INTO_AUXOS_REMOTE_OFFLINE 0U
 #define KEXEC_INTO_AUXOS_REMOTE_ATTACHED 1U	/* the firmware started it */
 #define KEXEC_INTO_AUXOS_REMOTE_RUNNING 2U	/* or not known to be off */

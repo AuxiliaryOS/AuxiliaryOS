@@ -206,8 +206,32 @@ bool shared_region_add(u64 base, u64 size)
 
 u64 full_mem_bitmap_reg = 0x1000;
 static __be32 written[KEXEC_INTO_AUXOS_REMOTES_BYTES / 4];
+#define FIRST (KEXEC_INTO_AUXOS_REMOTES_HEADER / 4)
 static u64 written_at;
 static unsigned int passed, failed;
+
+/* The rule is kexec-into-auxos-shared.c's, which is not in this test. */
+void list_seal(void *list, size_t size)
+{
+	__be32 *head = list;
+
+	head[2] = 0;
+	head[2] = cpu_to_be32(crc32_le(~0U, list, size) ^ ~0U);
+}
+
+static bool sealed(void)
+{
+	__be32 copy[ARRAY_SIZE(written)];
+
+	memcpy(copy, written, sizeof(copy));
+	list_seal(copy, sizeof(copy));
+	return !memcmp(copy, written, sizeof(copy));
+}
+
+/* /reserved-memory, and a reg to give one of its regions */
+static struct property bus_props[] = { CELL("#address-cells", 2), CELL("#size-cells", 2) };
+static struct device_node bus = { .full_name = "reserved-memory", .properties = bus_props };
+static struct property reg = { NULL, "reg", 16, "" };
 
 bool staged_write(u64 dst, const void *buf, size_t len)
 {
@@ -238,8 +262,8 @@ static int flags(int node)
 	if (!jump() || written[0] != KEXEC_INTO_AUXOS_REMOTES_VERSION)
 		return -1;
 	for (unsigned int i = 0; i < written[1]; i++)
-		if (written[2 + i * 3] == (u32)HANDLE(node))
-			return written[3 + i * 3] == states[node] ? (int)written[4 + i * 3] : -2;
+		if (written[FIRST + i * 3] == (u32)HANDLE(node))
+			return written[FIRST + 1 + i * 3] == states[node] ? (int)written[FIRST + 2 + i * 3] : -2;
 	return -1;
 }
 
@@ -266,6 +290,9 @@ int main(void)
 			}
 	}
 	fence_props[0].next = &fence_props[1];
+	bus_props[0].next = &bus_props[1];
+	for (int i = SEC_MEM; i <= DSP_MEM; i++)
+		nodes[i].parent = &bus;
 	driver[SEC] = "qcom_spss";
 	driver[SOC] = driver[DSP] = driver[OFF] = "qcom_q6v5_pas";
 	states[SEC] = KEXEC_INTO_AUXOS_REMOTE_ATTACHED;
@@ -287,7 +314,7 @@ int main(void)
 	states[DSP] = KEXEC_INTO_AUXOS_REMOTE_RUNNING;
 	states[SEC] = KEXEC_INTO_AUXOS_REMOTE_ATTACHED;
 	check(flags(OFF) == -1 && written[1] == 3, "none that is disabled is listed");
-	check(!written[2 + 3 * 3] && !written[ARRAY_SIZE(written) - 1], "and zeroes follow");
+	check(!written[FIRST + 3 * 3] && !written[ARRAY_SIZE(written) - 1], "and zeroes follow");
 
 	WITHOUT(&props[SOC_MEM][0], flags(SOC) == (int)(all & ~(regions_ok | assigned)), "a region that is RAM");
 	WITHOUT(&props[SOC][0], flags(SOC) == (int)(all & ~(regions_ok | assigned)), "no region at all");
@@ -302,6 +329,34 @@ int main(void)
 	nodes[SOC_MEM].has_res = false;
 	check(flags(SOC) == (int)(all & ~(regions_ok | assigned)), "a region without a place");
 	nodes[SOC_MEM].has_res = true;
+	reg.next = nodes[SOC_MEM].properties;
+	nodes[SOC_MEM].properties = &reg;
+	check(flags(SOC) == (int)all, "a region of one part by its reg");
+	reg.length = 32;
+	check(flags(SOC) == (int)(all & ~(regions_ok | assigned)), "not one of two parts");
+	reg.length = 20;
+	check(flags(SOC) == (int)(all & ~(regions_ok | assigned)), "nor one whose reg has a cell too many");
+	reg.length = 0;
+	check(flags(SOC) == (int)(all & ~(regions_ok | assigned)), "or no cells at all");
+	reg.length = 16;
+	bus_props[1].name = "hidden";
+	check(flags(SOC) == (int)(all & ~(regions_ok | assigned)), "nor one whose cells cannot be told apart");
+	bus_props[1].name = "#size-cells";
+	nodes[SOC_MEM].properties = reg.next;
+	nodes[SOC].full_name = "secondary@a3380000";
+	check(flags(SOC) == -1 && written[1] == 2, "a node of another name that says nothing is none");
+	props[SOC][2] = (struct property){ nodes[SOC].properties, "compatible", sizeof("vendor,soc\0vendor,chip-soc-pas"),
+		"vendor,soc\0vendor,chip-soc-pas" };
+	nodes[SOC].properties = &props[SOC][2];
+	check(flags(SOC) == (int)all, "one is found by its compatible, whatever the node is called");
+	props[SOC][2].value = "vendor,soc\0vendor,chip-soc-pam";
+	check(flags(SOC) == -1, "by its ending, and nothing like it");
+	nodes[SOC].properties = props[SOC][2].next;
+	nodes[SOC].children = &dsp_channel;
+	check(flags(SOC) == (int)(all & ~channel), "or by the channel to it");
+	nodes[SOC].children = NULL;
+	nodes[SOC].full_name = "remoteproc-soc@a3380000";
+	check(jump() && sealed() && written[2], "the list has its checksum");
 	driver[SOC] = "other";
 	check(flags(SOC) == (int)(regions_ok | users), "a driver that may assign or tell it more");
 	driver[SOC] = NULL;
@@ -320,8 +375,14 @@ int main(void)
 	nodes[SEC_HEAP_MEM].res = (struct resource){ 0xf2800000, 0xf2ffffff };
 	nodes[SEC_HEAP_MEM].has_res = true;
 	two_parts = &nodes[SEC_HEAP_MEM];
+	reg.length = 32;
+	reg.next = nodes[SEC_HEAP_MEM].properties;
+	nodes[SEC_HEAP_MEM].properties = &reg;
 	check(flags(SEC) == (int)all && regions == 2 && region.start == 0xf3000000 && region.end == 0xf3800000,
 	      "every part of a heap's region is listed");
+	reg.length = 48;
+	check(flags(SEC) == (int)(regions_ok | assigned), "and one that cannot be found leaves the heap unknown");
+	nodes[SEC_HEAP_MEM].properties = reg.next;
 	nodes[SEC_HEAP_MEM].has_res = false;
 	two_parts = NULL;
 	check(jump() && devices_held == 3, "the devices are held once");
@@ -355,22 +416,22 @@ int main(void)
 	remotes_find();
 	held.count = 1;
 	remotes_recheck();
-	check(remotes_write() && written[0] == 1, "clients that ended or kept their heaps until the jump");
+	check(remotes_write() && written[0] == KEXEC_INTO_AUXOS_REMOTES_VERSION, "clients that ended or kept their heaps until the jump");
 	held.count = 2;
 	strcpy(held.name[1], "system");
 	remotes_recheck();
-	check(remotes_write() && !written[0] && written[1] == 3 && !written[2], "a heap that came after the plan: no list");
+	check(remotes_write() && !written[0] && written[1] == 3 && !written[FIRST], "a heap that came after the plan: no list");
 	strcpy(held.name[1], "sec-tz");
 	held_known = false;
 	remotes_recheck();
 	check(remotes_write() && !written[0] && written[1] == 3, "nor when they cannot be told any more");
 	held_known = true;
-	check(jump() && written[0] == 1, "and a new plan starts anew");
+	check(jump() && written[0] == KEXEC_INTO_AUXOS_REMOTES_VERSION, "and a new plan starts anew");
 	held.count = 0;
 	check(flags(SEC) == (int)all && !regions, "without a client nothing is shared");
 
 	unreadable = SOC;
-	check(jump() && !written[0] && written[1] == 2 && !written[2], "a state that cannot be read: no list");
+	check(jump() && !written[0] && written[1] == 2 && !written[FIRST], "a state that cannot be read: no list");
 	unreadable = -1;
 	remotes_wanted = false;
 	written_at = 0;

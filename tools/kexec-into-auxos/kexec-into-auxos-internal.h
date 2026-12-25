@@ -237,6 +237,7 @@ extern void shared_find(void);
 extern bool shared_write(void);
 /* list a whole region as well, until the next shared_find() */
 extern bool shared_region_add(u64 base, u64 size);
+extern void list_seal(void *list, size_t size);
 
 /* kexec-into-auxos-remotes.c: the remote processors, as the shared memory */
 extern bool remotes_wanted;

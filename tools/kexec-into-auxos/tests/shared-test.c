@@ -116,10 +116,24 @@ static bool refused(u32 record, enum shared_why why)
 	return true;
 }
 
+#define FIRST (KEXEC_INTO_AUXOS_SHARED_HEADER / 8)
+
+/* Whether the third word is the CRC-32 of the rest, and the fourth zero. */
+static bool sealed(void)
+{
+	__be32 copy[sizeof(written) / 4];
+	u32 crc;
+
+	memcpy(copy, written, sizeof(copy));
+	crc = copy[2];
+	copy[2] = 0;
+	return crc == (crc32_le(~0U, copy, sizeof(copy)) ^ ~0U) && !copy[3];
+}
+
 static bool listed(u64 pa)
 {
 	for (unsigned int i = 0; i < ((__be32 *)written)[1]; i++)
-		if (((__be64 *)written)[1 + i * 2] == pa && !((__be64 *)written)[2 + i * 2])
+		if (((__be64 *)written)[FIRST + i * 2] == pa && !((__be64 *)written)[FIRST + 1 + i * 2])
 			return true;
 	return false;
 }
@@ -149,7 +163,9 @@ int main(void)
 	INIT_LIST_HEAD(&bridge_list_head);
 	INIT_LIST_HEAD(&mem_buf_list);
 	INIT_LIST_HEAD(&mem_buf_xfer_mem_list);
+	check((crc32_le(~0U, "123456789", 9) ^ ~0U) == 0xcbf43926U, "the checksum is the usual one");
 	check(jump() == 0 && written_at == 0x1040, "nothing registered: an empty list, written where the tree has room");
+	check(sealed(), "with its checksum");
 	bridge_add(0x80400000);
 	b = bridge_add(0x80500000);
 	bridge_add(0x80400000);
@@ -162,8 +178,8 @@ int main(void)
 	check(shared_region_add(0x80400000, 0x100000) && shared_region_add(0x80400000, 0x100000) &&
 	      !shared_region_add(0x90000000, 0x800), "a region is taken once, and whole pages only");
 	shared_wanted = true;
-	check(shared_write() && ((__be32 *)written)[1] == 4 && ((__be64 *)written)[1] == 0x80400000 &&
-	      ((__be64 *)written)[2] == 0x100000 && !listed(0x80400000) && listed(0x80500000),
+	check(shared_write() && ((__be32 *)written)[1] == 4 && ((__be64 *)written)[FIRST] == 0x80400000 &&
+	      ((__be64 *)written)[FIRST + 1] == 0x100000 && !listed(0x80400000) && listed(0x80500000),
 	      "it comes first, with its length, and no buffer in it is listed again");
 	check(jump() == 4 && listed(0x80400000), "until the list is looked for anew");
 	unloaded = "tz_log_dlkm";

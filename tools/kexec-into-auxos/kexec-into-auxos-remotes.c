@@ -5,7 +5,7 @@
  * not stop: it must know that they keep to memory it never uses. The tree
  * and the drivers here tell, and /chosen auxiliaryos,remotes, a placeholder
  * until the jump, takes it to AuxOS:
- *   u32 version (1), u32 count, then per processor u32 phandle, u32 state
+ *   u32 version (2), u32 count, u32 checksum, then per processor u32 phandle, u32 state
  *   and u32 flags (kexec-into-auxos.h), and zeroes to the end. Big-endian.
  *
  * A flag says that something was found to hold. What is not known, a driver
@@ -50,12 +50,39 @@ static bool region_at(struct device_node *np, int part, u64 *base, u64 *size)
 	return *size != 0;
 }
 
-/* Whether np's property names, by one phandle, a region no system uses as RAM. */
+static u32 bus_cells(struct device_node *np, const char *name)
+{
+	int len = 0;
+	const __be32 *cells = np->parent ? of_get_property(np->parent, name, &len) : NULL;
+	u32 count = cells && len == 4 ? be32_to_cpup(cells) : 0;
+
+	return count <= 2 ? count : 0;
+}
+
+/* The parts of the region's reg: 0 when it has none and the kernel placed it, -1 when it does not add up. */
+static int region_parts(struct device_node *region)
+{
+	int len = 0, part = (bus_cells(region, "#address-cells") + bus_cells(region, "#size-cells")) * 4;
+
+	if (!of_get_property(region, "reg", &len))
+		return 0;
+	if (!bus_cells(region, "#address-cells") || !bus_cells(region, "#size-cells") || !len || len % part)
+		return -1;
+	return len / part;
+}
+
+/*
+ * Whether np's property names, by one phandle, a region no system uses as
+ * RAM. Drivers take a region for one piece: one of several is refused, as
+ * what they do with the others is not known.
+ */
 static bool region_fixed(struct device_node *np, const char *name, int index)
 {
 	struct device_node *region = of_parse_phandle(np, name, index);
+	int parts = region ? region_parts(region) : -1;
 	u64 base, size;
-	bool fixed = region && of_get_property(region, "no-map", NULL) && region_at(region, 0, &base, &size);
+	bool fixed = (!parts || parts == 1) && of_get_property(region, "no-map", NULL) &&
+		     region_at(region, 0, &base, &size);
 
 	of_node_put(region);
 	return fixed;
@@ -81,16 +108,50 @@ static bool all_regions_fixed(struct device_node *np, const char *name)
 	return named;
 }
 
-/* Every part of a region that is RAM goes into the list of shared memory. */
+/* Every part of a region that is RAM goes into the list of shared memory, or none is known to. */
 static bool region_shared(struct device_node *region)
 {
+	int parts = region_parts(region);
 	u64 base, size;
-	int part = 0;
 
-	for (; region_at(region, part, &base, &size); part++)
-		if (!shared_region_add(base, size))
+	if (parts < 0)
+		return false;
+	for (int part = 0; part < (parts ?: 1); part++)
+		if (!region_at(region, part, &base, &size) || !shared_region_add(base, size))
 			return false;
-	return part != 0;
+	return true;
+}
+
+static bool has_child(struct device_node *np, const char *name)
+{
+	struct device_node *child = of_get_child_by_name(np, name);
+
+	of_node_put(child);
+	return child != NULL;
+}
+
+/*
+ * Whether the tree describes a remote processor: by what the bindings call
+ * one, by the channel to it, or by the generic name of the node. AuxOS asks
+ * the same (previous-masters.c) and refuses one that is not on the list.
+ */
+static bool remote_described(struct device_node *np)
+{
+	static const char *const endings[] = { "-pas", "-pil", "-rproc", "-remoteproc" };
+	int len = 0;
+	const char *at = (const char *)of_get_property(np, "compatible", &len), *end = at + len;
+
+	if (of_node_name_prefix(np, "remoteproc") || has_child(np, "glink-edge") || has_child(np, "smd-edge"))
+		return true;
+	for (; at && at < end; at += strnlen(at, end - at) + 1) {
+		size_t size = strnlen(at, end - at);
+
+		for (unsigned int i = 0; i < ARRAY_SIZE(endings); i++)
+			if (size > strlen(endings[i]) &&
+			    !strncmp(at + size - strlen(endings[i]), endings[i], strlen(endings[i])))
+				return true;
+	}
+	return false;
 }
 
 /*
@@ -211,7 +272,7 @@ static bool names_remote(const struct property *pp, u32 phandle)
 	for (unsigned int i = 0; only && i < cells; i++) {
 		struct device_node *np = of_find_node_by_phandle(be32_to_cpup(cell + i));
 
-		only = np && of_node_name_prefix(np, "remoteproc");
+		only = np && remote_described(np);
 		of_node_put(np);
 	}
 	return only;
@@ -237,14 +298,6 @@ static bool users_harmless(u32 phandle, bool apart)
 		}
 	}
 	return true;
-}
-
-static bool has_child(struct device_node *np, const char *name)
-{
-	struct device_node *child = of_get_child_by_name(np, name);
-
-	of_node_put(child);
-	return child != NULL;
 }
 
 /* Nothing here depends on the state: one the bootloader started counts as off, but runs. */
@@ -290,7 +343,7 @@ void remotes_find(void)
 		struct remote *r = &remotes[remotes_count];
 		const char *driver;
 
-		if (!of_node_name_prefix(np, "remoteproc") || !of_device_is_available(np))
+		if (!of_device_is_available(np) || !remote_described(np))
 			continue;
 		/* left out, AuxOS finds it missing: no phandle, or no driver that knows its state */
 		if (!np->phandle || !(driver = remote_driver(np, &r->state, &r->held)))
@@ -318,7 +371,7 @@ bool remotes_write(void)
 		return true;
 	memset(data, 0, sizeof(data));
 	for (unsigned int i = 0; good && i < remotes_count; i++) {
-		__be32 *entry = data + 2 + i * 3;
+		__be32 *entry = data + KEXEC_INTO_AUXOS_REMOTES_HEADER / 4 + i * 3;
 		u32 state;
 
 		good = remote_state(remotes[i].state, &state);
@@ -332,5 +385,7 @@ bool remotes_write(void)
 	data[0] = cpu_to_be32(good ? KEXEC_INTO_AUXOS_REMOTES_VERSION : 0);
 	/* without a list: why, 1 no room, 2 a state that cannot be read, 3 a heap that came later */
 	data[1] = cpu_to_be32(good ? remotes_count : remotes_full ? 1 : heaps_changed ? 3 : 2);
+	if (good)
+		list_seal(data, sizeof(data));
 	return staged_write(full_mem_bitmap_reg + remotes_offset, data, sizeof(data));
 }
