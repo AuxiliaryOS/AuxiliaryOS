@@ -181,6 +181,11 @@ static const char*list_check(fdt tree,const remote_list*list,previous_remote_loo
 		}
 		if((remote=look(tree,node))==PREVIOUS_REMOTE_RUNNING)return remote_runs(name);
 		if(remote==PREVIOUS_REMOTE_STOPPED)continue;
+		if(remote==PREVIOUS_REMOTE_OFF){
+			if(state==PREVIOUS_REMOTE_LISTED_OFFLINE)continue;
+			log_warn("%s reads as off, but the list has it in state %u, and nothing here stopped it",name,state);
+			return "a remote processor reads as off, but ran for the old system";
+		}
 		/* Offline there only says that system did not start it: a boot loader may have. */
 		if(flags!=PREVIOUS_REMOTE_CONTAINED){
 			log_warn("%s has no driver and may write other memory: state %u, flags %#x",name,state,flags);
@@ -220,7 +225,7 @@ static bool behind_iommu(fdt tree,int node){
 
 static const char*region_add(previous_region*regions,size_t*count,uint64_t base,uint64_t size){
 	for(size_t i=0;i<*count;i++)if(regions[i].base==base&&regions[i].size==size)return NULL;
-	if(size>UINT64_MAX-base)return "a device's memory region cannot be read";
+	if(!size||size>UINT64_MAX-base)return "a device's memory region cannot be read";
 	if(*count==PREVIOUS_REGIONS_MAX)return "more memory regions of devices than can be kept";
 	regions[(*count)++]=(previous_region){.base=base,.size=size};
 	return NULL;
@@ -311,11 +316,15 @@ const char*previous_remotes_check(fdt tree,previous_remote_look look){
 		remote=look(tree,node);
 		if(remote==PREVIOUS_REMOTE_STOPPED)continue;
 		if(remote==PREVIOUS_REMOTE_RUNNING)return remote_runs(name);
-		/* One nothing here can ask. */
-		if(remote_described(tree,node,name)&&!list_has(&list,list.count,fdt_get_phandle(tree,node))){
-			log_warn("%s has no driver and is not listed",name);
-			return "a remote processor has no driver and is not listed";
+		if((remote!=PREVIOUS_REMOTE_OFF&&!remote_described(tree,node,name))||
+			list_has(&list,list.count,fdt_get_phandle(tree,node)))continue;
+		if(remote==PREVIOUS_REMOTE_OFF){
+			log_warn("%s reads as off, but is not listed, and nothing here stopped it",name);
+			return "a remote processor reads as off, but is not listed";
 		}
+		/* One nothing here can ask. */
+		log_warn("%s has no driver and is not listed",name);
+		return "a remote processor has no driver and is not listed";
 	}
 	return NULL;
 }
@@ -336,8 +345,10 @@ static previous_remote hardware_look(fdt tree,int node){
 	device*dev=device_find_by_node(tree,node);
 	remoteproc*rproc=dev?remoteproc_get_by_device(dev):NULL;
 	previous_remote remote=PREVIOUS_REMOTE_NONE;
+	bool ended;
 	if(!rproc)return remote;
-	remote=remoteproc_previous_running(rproc)?PREVIOUS_REMOTE_RUNNING:PREVIOUS_REMOTE_STOPPED;
+	if(remoteproc_previous_running(rproc,&ended))remote=PREVIOUS_REMOTE_RUNNING;
+	else remote=ended?PREVIOUS_REMOTE_STOPPED:PREVIOUS_REMOTE_OFF;
 	remoteproc_put(rproc);
 	return remote;
 }

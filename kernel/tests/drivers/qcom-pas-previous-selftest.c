@@ -299,7 +299,9 @@ static void ready_line_cases(struct previous_fixture*f){
 /* Whether what the previous system started may still run, as asked before its memory is used. */
 static void previous_running_cases(struct previous_fixture*f){
 	static const qcom_pas_data silent_desc={.pas_id=1,.no_q6v5=true};
-	static const remoteproc_ops asked={.previous_running=qcom_pas_previous_running},silent={0};
+	static const remoteproc_ops asked={.previous_running=qcom_pas_previous_running,
+		.previous_ended=qcom_pas_previous_ended},silent={0};
+	bool ended;
 	int r;
 	fixture_init(f,&plain_desc,true);
 	check(qcom_pas_previous_running(&f->pas.rproc),"a remote whose ready is up may still run the old image");
@@ -323,15 +325,31 @@ static void previous_running_cases(struct previous_fixture*f){
 	r=qcom_pas_stop_previous(&f->pas);
 	check(!r&&qcom_pas_previous_running(&f->pas.rproc),"until it was started here");
 
+	fixture_init(f,&plain_desc,true);
+	r=qcom_pas_stop_previous(&f->pas);
+	check(!r&&qcom_pas_previous_ended(&f->pas.rproc),"a remote shut down here was ended here");
+	fixture_init(f,&plain_desc,false);
+	r=qcom_pas_stop_previous(&f->pas);
+	check(!r&&!qcom_pas_previous_running(&f->pas.rproc)&&!qcom_pas_previous_ended(&f->pas.rproc),
+		"one whose ready was low was not, though its regions were taken back");
+	f->pas.started_here=true;
+	check(qcom_pas_previous_ended(&f->pas.rproc),"until it was started here");
+	fixture_init(f,&plain_desc,true);
+	f->main_errors[0]=EIO;
+	r=qcom_pas_stop_previous(&f->pas);
+	check(r==EIO&&!qcom_pas_previous_ended(&f->pas.rproc),"nor was one that refused its shutdown");
+
 	fixture_init(f,&plain_desc,false);
 	f->pas.rproc.ops=&asked;
 	mutex_init(&f->pas.rproc.operation_lock,"pas-previous-test");
-	check(!remoteproc_previous_running(&f->pas.rproc),"the core passes the driver's answer on");
-	check(!mutex_trylock(&f->pas.rproc.operation_lock)&&remoteproc_previous_running(&f->pas.rproc),
+	check(!remoteproc_previous_running(&f->pas.rproc,&ended)&&!ended,"the core passes the driver's answer on");
+	f->pas.started_here=true;
+	check(!remoteproc_previous_running(&f->pas.rproc,&ended)&&ended,"and with it whether the driver ended it");
+	check(!mutex_trylock(&f->pas.rproc.operation_lock)&&remoteproc_previous_running(&f->pas.rproc,&ended)&&!ended,
 		"a remote being started or stopped counts as running");
 	mutex_unlock(&f->pas.rproc.operation_lock);
 	f->pas.rproc.ops=&silent;
-	check(remoteproc_previous_running(&f->pas.rproc),"a driver that cannot tell counts as running");
+	check(remoteproc_previous_running(&f->pas.rproc,&ended)&&!ended,"a driver that cannot tell counts as running");
 }
 
 static int qcom_pas_previous_selftest(void){

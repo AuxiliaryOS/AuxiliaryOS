@@ -22,7 +22,8 @@ typedef uint64_t(*previous_sysreg_read)(previous_sysreg reg);
 
 typedef enum previous_remote{
 	PREVIOUS_REMOTE_NONE,		/* nothing here drives this node as one */
-	PREVIOUS_REMOTE_STOPPED,	/* off, or started again by this system */
+	PREVIOUS_REMOTE_STOPPED,	/* shut down or started again by this system */
+	PREVIOUS_REMOTE_OFF,		/* its driver reads it as off, and did nothing to it */
 	PREVIOUS_REMOTE_RUNNING,	/* the previous system's, or not known */
 }previous_remote;
 typedef previous_remote(*previous_remote_look)(fdt tree,int node);
@@ -32,9 +33,10 @@ typedef previous_remote(*previous_remote_look)(fdt tree,int node);
  * u32 version, count and checksum, then a phandle, a state and flags for every
  * remote processor, then zeros to the end of the room made for it. A flag is a
  * confirmed fact, whatever the state; version 0 is a list that could not be
- * made. Without a list nothing passes. It answers only for remotes without a
- * driver here: one that gets a driver is asked through that, and refused until
- * the driver stops what the system before started.
+ * made. Without a list nothing passes. The flags answer only for remotes
+ * without a driver here: one that gets a driver is asked through that, and
+ * refused until the driver stops what the system before started. One the driver
+ * only reads as off must be offline in the list as well.
  */
 #define PREVIOUS_REMOTES_PROP "auxiliaryos,remotes"
 #define PREVIOUS_REMOTES_VERSION 2U

@@ -531,10 +531,12 @@ remoteproc_state remoteproc_get_state(remoteproc*rproc){
 	return state;
 }
 
-bool remoteproc_previous_running(remoteproc*rproc){
+bool remoteproc_previous_running(remoteproc*rproc,bool*ended){
 	bool running;
+	*ended=false;
 	if(!rproc||!rproc->ops||!rproc->ops->previous_running||mutex_trylock(&rproc->operation_lock)!=0)return true;
 	running=rproc->ops->previous_running(rproc);
+	if(!running&&rproc->ops->previous_ended)*ended=rproc->ops->previous_ended(rproc);
 	mutex_unlock(&rproc->operation_lock);
 	return running;
 }

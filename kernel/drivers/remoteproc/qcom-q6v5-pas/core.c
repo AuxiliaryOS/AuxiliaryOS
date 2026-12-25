@@ -684,6 +684,7 @@ int qcom_pas_stop_previous(qcom_pas*pas){
 			return r;
 		}
 		pas->previous_main_pending=false;
+		pas->previous_shut_down=true;
 		if((r=ops->release_smem(pas))!=0)
 			dev_warn(pas->dev,"PAS %u SMEM lock release failed: %s",pas->desc->pas_id,strerror(r));
 	}
@@ -719,6 +720,12 @@ bool qcom_pas_previous_running(remoteproc*rproc){
 	/* Shut down here: a remote leaves its ready up. */
 	if(pas->previous_reclaimed)return false;
 	return ops->left_running(pas,&running)!=0||running;
+}
+
+/* The caller holds the operation lock. A ready that is low, with nothing shut down, is no proof. */
+bool qcom_pas_previous_ended(remoteproc*rproc){
+	qcom_pas*pas=rproc->private;
+	return pas->started_here||(pas->previous_shut_down&&!pas->previous_main_pending&&!pas->previous_dtb_pending);
 }
 
 int qcom_pas_load(remoteproc*rproc,const firmware*fw){

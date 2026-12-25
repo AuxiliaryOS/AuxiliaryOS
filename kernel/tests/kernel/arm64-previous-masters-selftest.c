@@ -192,6 +192,23 @@ static void listed(fdt tree){
 	check(!REFUSED(V,1,REMOTE,RUNNING,ALL)&&
 		remotes_wait(tree,PREVIOUS_REMOTE_NONE,PREVIOUS_REMOTE_RUNNING,PREVIOUS_REMOTE_STOPPED),
 		"a list does not speak for a driver that says running");
+	const uint32_t off[]={V,2,REMOTE,RUNNING,ALL,REMOTE_DSP,OFFLINE,0},ran[]={V,2,REMOTE,RUNNING,ALL,REMOTE_DSP,RUNNING,ALL},
+		held[]={V,2,REMOTE,RUNNING,ALL,REMOTE_DSP,ATTACHED,ALL},missing[]={V,1,REMOTE,RUNNING,ALL};
+	check(list_write(tree,off,ARRAY_SIZE(off),0)&&
+		!remotes_wait(tree,PREVIOUS_REMOTE_NONE,PREVIOUS_REMOTE_OFF,PREVIOUS_REMOTE_STOPPED),
+		"one its driver reads as off passes if the list says so too");
+	check(list_write(tree,ran,ARRAY_SIZE(ran),0)&&
+		remotes_wait(tree,PREVIOUS_REMOTE_NONE,PREVIOUS_REMOTE_OFF,PREVIOUS_REMOTE_STOPPED),
+		"but not if it ran at the jump, whatever its flags");
+	check(list_write(tree,held,ARRAY_SIZE(held),0)&&
+		remotes_wait(tree,PREVIOUS_REMOTE_NONE,PREVIOUS_REMOTE_OFF,PREVIOUS_REMOTE_STOPPED),
+		"nor if the firmware had started it");
+	check(list_write(tree,missing,ARRAY_SIZE(missing),0)&&
+		remotes_wait(tree,PREVIOUS_REMOTE_NONE,PREVIOUS_REMOTE_OFF,PREVIOUS_REMOTE_STOPPED),
+		"nor if the list does not have it");
+	check(list_write(tree,ran,ARRAY_SIZE(ran),0)&&
+		!remotes_wait(tree,PREVIOUS_REMOTE_NONE,PREVIOUS_REMOTE_STOPPED,PREVIOUS_REMOTE_STOPPED),
+		"one its driver here stopped passes though it ran at the jump");
 	const uint32_t good[]={V,1,REMOTE,RUNNING,ALL};
 	check(list_write(tree,good,ARRAY_SIZE(good),1)&&
 		remotes_wait(tree,PREVIOUS_REMOTE_NONE,PREVIOUS_REMOTE_STOPPED,PREVIOUS_REMOTE_STOPPED),
@@ -268,7 +285,7 @@ static void regions(void){
 	static uint64_t storage[128];
 	const fdt32_t named[]={cpu_to_fdt32(5),0,cpu_to_fdt32(6)},one=cpu_to_fdt32(7);
 	const fdt32_t first[]={cpu_to_fdt32(0x1000),cpu_to_fdt32(0x2000),cpu_to_fdt32(0x8000),cpu_to_fdt32(0x1000)},
-		second[]={cpu_to_fdt32(0x20000),cpu_to_fdt32(0x4000)};
+		second[]={cpu_to_fdt32(0x20000),cpu_to_fdt32(0x4000)},nothing[]={cpu_to_fdt32(0x1000),0};
 	previous_region found[PREVIOUS_REGIONS_MAX];
 	size_t count=1;
 	fdt tree=storage;
@@ -288,6 +305,8 @@ static void regions(void){
 	check(made&&previous_regions_find(tree,found,&count),"a region whose last part is cut short is refused");
 	made=made&&!fdt_setprop(tree,fdt_path_offset(tree,"/reserved-memory/a@1000"),"reg",first,0);
 	check(made&&previous_regions_find(tree,found,&count),"and one of no parts");
+	made=made&&!fdt_setprop(tree,fdt_path_offset(tree,"/reserved-memory/a@1000"),"reg",nothing,sizeof(nothing));
+	check(made&&previous_regions_find(tree,found,&count),"or whose part has no length");
 	made=made&&!fdt_setprop(tree,fdt_path_offset(tree,"/reserved-memory/a@1000"),"reg",first,sizeof(first));
 	made=made&&(node=fdt_add_subnode(tree,fdt_path_offset(tree,"/soc"),"other@2000"))>=0&&
 		!fdt_setprop(tree,node,"memory-region",named,sizeof(named));

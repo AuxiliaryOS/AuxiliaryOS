@@ -142,6 +142,8 @@ typedef struct qcom_pas{
 	/* A previous system's image this system has yet to shut down. */
 	bool previous_main_pending;
 	bool previous_dtb_pending;
+	/* One was, by this system. */
+	bool previous_shut_down;
 	/* This system has started the remote at least once. */
 	bool started_here;
 	/* Regions a previous system left with the remote were taken back. */
@@ -179,6 +181,7 @@ extern int qcom_pas_iommu_unmap(qcom_pas*pas,uint64_t physical,size_t size,bool*
 extern void qcom_pas_release_metadata(remoteproc*rproc);
 extern int qcom_pas_stop_previous(qcom_pas*pas);
 extern bool qcom_pas_previous_running(remoteproc*rproc);
+extern bool qcom_pas_previous_ended(remoteproc*rproc);
 extern int qcom_pas_scm_shutdown(qcom_pas*pas,uint32_t pas_id);
 extern bool qcom_pas_holds_resources(remoteproc*rproc);
 extern bool qcom_pas_holds_only_kept_resources(remoteproc*rproc);
