@@ -18,6 +18,7 @@
 #include<kernel/task/fs.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/task-api.h>
+#include<kernel/task/wait-event.h>
 #include<kernel/time/timer.h>
 #include<kernel/storage/block-registry.h>
 
@@ -2001,6 +2002,9 @@ static int filesystem_sync_one(filesystem*fs){
 #define REBOOT_SYNC_STALL_MS 30000U
 #define REBOOT_SYNC_DISKLESS_STALL_MS 300000U
 
+/* Woken as a request finishes and as a domain is cut, either of which ends a wait for it. */
+static wait_queue mount_sync_done=wait_queue_initiator("mount-sync");
+
 static void mount_sync_put(writeback_sync_request*item){
 	filesystem*fs=item->owner;
 	writeback_domain*domain=item->domain;
@@ -2014,10 +2018,15 @@ static void mount_sync_put(writeback_sync_request*item){
 
 static void mount_sync_work(work_struct*work){
 	writeback_sync_request*item=container_of(work,writeback_sync_request,work);
-	if(__atomic_load_n(&item->cancelled,__ATOMIC_ACQUIRE))item->result=ETIMEDOUT;
+	if(writeback_is_cut(item->domain))item->result=ETIMEDOUT;
 	else item->result=item->owner?filesystem_sync_one(item->owner):writeback_sync(item->domain);
-	complete(&item->done);
+	__atomic_store_n(&item->finished,true,__ATOMIC_RELEASE);
+	(void)wait_queue_wake_all(&mount_sync_done);
 	mount_sync_put(item);
+}
+
+static bool mount_sync_over(const writeback_sync_request*item){
+	return __atomic_load_n(&item->finished,__ATOMIC_ACQUIRE)||writeback_is_cut(item->domain);
 }
 
 /* One more asker of an item which an earlier reboot left queued or running. */
@@ -2038,7 +2047,6 @@ static bool mount_sync_queue(writeback_sync_request***tail,writeback_domain*doma
 	const bool waiting=reboot&&mount_sync_join(item);
 	item->next=NULL;
 	item->skipped=false;
-	__atomic_store_n(&item->cancelled,false,__ATOMIC_RELEASE);
 	if(!waiting){
 		item->domain=domain;
 		item->owner=fs;
@@ -2046,7 +2054,7 @@ static bool mount_sync_queue(writeback_sync_request***tail,writeback_domain*doma
 		item->refs=2;
 		if(fs)(void)filesystem_ref(fs);
 		else writeback_bdi_hold(domain);
-		completion_init(&item->done,"mount-sync");
+		item->finished=false;
 		INIT_WORK(&item->work,mount_sync_work);
 	}
 	**tail=item,*tail=&item->next;
@@ -2073,12 +2081,12 @@ static uint64_t writeback_progress(writeback_domain*wb){
  */
 static bool mount_sync_wait(writeback_sync_request*item,uint32_t stall_ms){
 	if(!stall_ms){
-		(void)wait_for_completion_uninterruptible(&item->done);
+		(void)wait_event_uninterruptible(&mount_sync_done,mount_sync_over(item));
 		return true;
 	}
 	uint64_t last=writeback_progress(item->domain);
 	uint32_t idle=0;
-	while(wait_for_completion_uninterruptible_timeout(&item->done,SYNC_STALL_CHECK_MS)==ETIMEDOUT){
+	while(wait_event_uninterruptible_timeout(&mount_sync_done,mount_sync_over(item),SYNC_STALL_CHECK_MS)==ETIMEDOUT){
 		const uint64_t now=writeback_progress(item->domain);
 		if(now!=last)last=now,idle=0;
 		else if((idle+=SYNC_STALL_CHECK_MS)>=stall_ms)return false;
@@ -2117,6 +2125,10 @@ static int filesystem_sync_devices(filesystem**mounted,size_t used,uint32_t stal
 	int first=shared?0:ENOMEM,r;
 	if(shared&&!(reboot&&mount_sync_queue(&tail,shared,NULL,true)))first=writeback_sync(shared);
 	for(writeback_domain*wb=NULL;(wb=writeback_bdi_next(wb));){
+		if(writeback_is_cut(wb)){
+			if(!first)first=ETIMEDOUT;
+			continue;
+		}
 		if(mount_sync_queue(&tail,wb,NULL,reboot))continue;
 		if((r=writeback_sync(wb))&&!first)first=r;
 	}
@@ -2128,6 +2140,10 @@ static int filesystem_sync_devices(filesystem**mounted,size_t used,uint32_t stal
 		if(seen)continue;
 		writeback_domain*wb=NULL;
 		if(fs->drv&&fs->drv->fs_sync)wb=filesystem_writeback_domain(fs)?:reboot?shared:NULL;
+		if(wb&&writeback_is_cut(wb)){
+			if(!first)first=ETIMEDOUT;
+			continue;
+		}
 		if(wb&&mount_sync_queue(&tail,wb,fs,reboot))continue;
 		if((r=filesystem_sync_one(fs))&&!first)first=r;
 	}
@@ -2136,15 +2152,19 @@ static int filesystem_sync_devices(filesystem**mounted,size_t used,uint32_t stal
 		const uint32_t limit=mount_sync_limit(item,stall_ms);
 		if(!item->skipped&&!mount_sync_wait(item,limit)){
 			mount_sync_report_skip(item,limit);
-			/* The rest of its device waits behind it: it is not to start after the reboot went on. */
+			/*
+			 * Nothing more of the device is to be written, asked by this reboot or by a sync beside it,
+			 * whose callers wake now.
+			 */
+			writeback_cut(item->domain);
+			(void)wait_queue_wake_all(&mount_sync_done);
 			for(writeback_sync_request*same=item;same;same=same->next){
 				if(same->domain!=item->domain)continue;
 				same->skipped=true;
-				__atomic_store_n(&same->cancelled,true,__ATOMIC_RELEASE);
 				filesystem_writeback_failed(same->owner,ETIMEDOUT);
 			}
 		}
-		r=item->skipped?ETIMEDOUT:item->result;
+		r=item->skipped||!__atomic_load_n(&item->finished,__ATOMIC_ACQUIRE)?ETIMEDOUT:item->result;
 		if(r&&!first)first=r;
 		mount_sync_put(item);
 	}

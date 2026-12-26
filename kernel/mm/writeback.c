@@ -23,6 +23,8 @@ static workqueue*writeback_queue;
 static list*domains,*devices;
 /* Dirty pages of the shared domain and the devices' together, and how many domains that is. */
 static unsigned shared_pages,shared_domains;
+/* Which reboot attempt is under way: a domain cut in an earlier one is written back again. */
+static unsigned cut_attempt=1;
 /* Domains of file systems without a disk, under devices_lock. */
 static unsigned diskless_domains;
 #define WRITEBACK_MAX_DISKLESS 8U
@@ -327,6 +329,7 @@ static void writeback_work(work_struct*work){
 	generation=wb->generation;
 	mutex_unlock(&wb->lock);
 	for(;;){
+		if(writeback_is_cut(wb))return;
 		uint64_t now=timer_read_milliseconds();
 		mutex_lock_uninterruptible(&wb->lock);
 		writeback_entry*entry=pick_entry_locked(wb,now,false,
@@ -469,6 +472,20 @@ void writeback_bdi_hold(writeback_domain*wb){
 
 writeback_domain*writeback_shared_domain(void){
 	return writeback_global_ensure()?NULL:&global_domain;
+}
+
+bool writeback_is_cut(const writeback_domain*wb){
+	return __atomic_load_n(&wb->cut,__ATOMIC_ACQUIRE)==__atomic_load_n(&cut_attempt,__ATOMIC_ACQUIRE);
+}
+
+void writeback_cut(writeback_domain*wb){
+	__atomic_store_n(&wb->cut,__atomic_load_n(&cut_attempt,__ATOMIC_ACQUIRE),__ATOMIC_RELEASE);
+	(void)wait_queue_wake_all(&wb->written);
+}
+
+void writeback_cut_end(void){
+	__atomic_add_fetch(&cut_attempt,1,__ATOMIC_ACQ_REL);
+	writeback_rearm_all();
 }
 
 writeback_domain*writeback_bdi_next(writeback_domain*previous){
@@ -676,6 +693,10 @@ static int writeback_sync_match(writeback_domain*wb,writeback_match_fn match,voi
 		mutex_unlock(&wb->lock);
 		return 0;
 	}
+	if(writeback_is_cut(wb)){
+		mutex_unlock(&wb->lock);
+		return ETIMEDOUT;
+	}
 	wb->syncers++;
 	/* An explicit sync is also the production recovery point for terminal I/O. */
 	uint64_t retry_now=timer_read_milliseconds();
@@ -697,6 +718,12 @@ static int writeback_sync_match(writeback_domain*wb,writeback_match_fn match,voi
 			bool writing=false;
 			int terminal=0;
 			mutex_lock_uninterruptible(&wb->lock);
+			/* A reboot gave up on the device meanwhile: issue nothing more. */
+			if(writeback_is_cut(wb)){
+				wb->syncers--;
+				mutex_unlock(&wb->lock);
+				return ETIMEDOUT;
+			}
 			for(list*node=wb->dirty.head;node;node=node->next){
 				writeback_entry*item=container_of(node,writeback_entry,node);
 				if(!item->queued)continue;
@@ -726,7 +753,7 @@ static int writeback_sync_match(writeback_domain*wb,writeback_match_fn match,voi
 			}
 			if(writing){
 				(void)wait_event_uninterruptible(&wb->written,
-					__atomic_load_n(&wb->finished,__ATOMIC_ACQUIRE)!=finished);
+					__atomic_load_n(&wb->finished,__ATOMIC_ACQUIRE)!=finished||writeback_is_cut(wb));
 				mutex_lock_uninterruptible(&wb->lock);
 				wb->waiters--;
 				mutex_unlock(&wb->lock);

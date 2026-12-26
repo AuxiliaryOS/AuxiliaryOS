@@ -247,6 +247,7 @@ static int reboot_request(kern_reboot_mode mode, const void *arg, size_t len,
 	reboot_trace("final action returned",0,NULL);
 	if(!action){
 		if(mode==REBOOT_SUSPEND){
+			writeback_cut_end();
 			__atomic_store_n(&reboot_exec,0,__ATOMIC_RELEASE);
 			if(inhibited)suspend_allow();
 			RET(ENOTSUP);
@@ -256,6 +257,7 @@ static int reboot_request(kern_reboot_mode mode, const void *arg, size_t len,
 	if(mode==REBOOT_SUSPEND){
 		int suspend_error=__atomic_load_n(&reboot_suspend_error,__ATOMIC_ACQUIRE);
 		/* PSCI returns here after wake; keep the running system alive. */
+		writeback_cut_end();
 		__atomic_store_n(&reboot_exec,0,__ATOMIC_RELEASE);
 		if(inhibited)suspend_allow();
 		RET(suspend_error);

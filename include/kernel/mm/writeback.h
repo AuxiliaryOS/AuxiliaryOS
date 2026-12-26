@@ -45,15 +45,12 @@ typedef struct writeback_entry{
 typedef struct writeback_sync_request{
 	struct writeback_sync_request*next;
 	work_struct work;
-	completion done;
 	struct writeback_domain*domain;
 	void*owner;
 	int result;
 	/* The asker and the worker, 0 once both are done with it. */
 	unsigned refs;
-	/* The asker gave up on the device: the worker leaves what it has not started. */
-	bool cancelled;
-	bool skipped,allocated;
+	bool finished,skipped,allocated;
 }writeback_sync_request;
 
 /* One address space or backing device's delayed writeback domain. */
@@ -86,6 +83,8 @@ typedef struct writeback_domain{
 	unsigned refs;
 	work_struct destroy;
 	writeback_sync_request reboot;
+	/* The reboot attempt which gave up on the domain, if it is the current one. */
+	unsigned cut;
 }writeback_domain;
 
 #define WRITEBACK_DEFAULT_EXPIRE_MSECS 2000U
@@ -126,6 +125,13 @@ extern void writeback_bdi_put(writeback_domain*wb);
 extern writeback_domain*writeback_bdi_next(writeback_domain*previous);
 /* The domain of what belongs to no device; NULL when it cannot be made. */
 extern writeback_domain*writeback_shared_domain(void);
+/*
+ * A reboot gives up on a domain: nothing more is written back from it and whoever syncs it gets ETIMEDOUT,
+ * until writeback_cut_end() says that the system goes on running after all.
+ */
+extern void writeback_cut(writeback_domain*wb);
+extern bool writeback_is_cut(const writeback_domain*wb);
+extern void writeback_cut_end(void);
 /* Dirty an entry in a device's domain, or in the shared one when wb is NULL. */
 extern int writeback_domain_mark_dirty_scope(writeback_domain*wb,writeback_entry*entry,
 	unsigned pages,writeback_fn write,void*private,void*scope);
