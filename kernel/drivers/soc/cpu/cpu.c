@@ -356,10 +356,11 @@ static void cpus_publish_startup_state(void){
 /* It takes a few. After this many it is asked to again, and then each so many. */
 #define CPU_START_LATE_MS 50U
 #define CPU_START_ASK_MS 500U
+/* One each millisecond, and then the system goes on without it. */
+#define CPU_START_LOOKS 5000U
 
 /* The CPUs nobody waits for any more, but which may still come. */
-static uint64_t cpus_late;
-static_assert(CPU_MAX_COUNT<=64U,"a bit for each CPU");
+static cpu*cpus_late[CPU_MAX_COUNT];
 
 static void cpu_tell_online(cpu*c){
 	FOREACH_INITDATA(INITDATA_CPU_ONLINE,item){
@@ -370,10 +371,10 @@ static void cpu_tell_online(cpu*c){
 
 static void cpus_late_worker(work_struct*work){
 	(void)work;
-	for(size_t i=0;i<ARRAYLEN(cpus_virt_map);i++){
-		cpu*c=cpus_virt_map[i];
+	for(size_t i=0;i<ARRAYLEN(cpus_late);i++){
+		cpu*c=__atomic_load_n(&cpus_late[i],__ATOMIC_SEQ_CST);
 		if(!c||__atomic_load_n(&c->status,__ATOMIC_SEQ_CST)!=CPU_RUNNING)continue;
-		if(!(__atomic_fetch_and(&cpus_late,~(1ULL<<c->index),__ATOMIC_SEQ_CST)&(1ULL<<c->index)))continue;
+		if(!__atomic_exchange_n(&cpus_late[i],NULL,__ATOMIC_SEQ_CST))continue;
 		log_warn("cpu %"FMT_UN" came late, and is used from now on",c->index);
 		cpu_tell_online(c);
 	}
@@ -382,43 +383,21 @@ static DECLARE_WORK(cpus_late_work,cpus_late_worker);
 
 /* On the CPU itself, once it runs tasks: who started it may have given up. */
 void cpu_joined(const cpu*c){
-	if(unlikely(__atomic_load_n(&cpus_late,__ATOMIC_SEQ_CST)&(1ULL<<c->index)))schedule_work(&cpus_late_work);
+	if(unlikely(__atomic_load_n(&cpus_late[c->index],__ATOMIC_SEQ_CST)))schedule_work(&cpus_late_work);
 }
 
-int cpu_start(cpu*c){
-	int r;
-	uint64_t asked,answered,looked,longest=0;
-	cpu_ops*ops;
-	size_t i;
-	if(unlikely(!c||!c->ops[0]||!c->stack_size))RET(EINVAL);
-	if(unlikely(!(ops=cpu_ops_lookup(c->ops))||!ops->cpu_on))RET(ENOTSUP);
-	if(__atomic_exchange_n(&cpu_start_busy,true,__ATOMIC_ACQUIRE))RET(EBUSY);
-	cpu_status stopped=CPU_STOPPED;
-	r=__atomic_compare_exchange_n(&c->status,&stopped,CPU_STARTING,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)?0:EBUSY;
-	if(r){
-		r=EBUSY;
-		goto out;
-	}
-	irq_prepare_cpu((unsigned)c->index);
-	/* CPU_STARTING shares a cache line with the physical stack pointer. */
-	cache_wb_data(c,sizeof(*c));
-	#if defined(__aarch64__)
-	arm64_secondary_prepare(c);
-	#endif
-	asked=timer_read_milliseconds();
-	r=ops->cpu_on(c);
-	answered=looked=timer_read_milliseconds();
-	if(unlikely(r!=0)){
-		__atomic_store_n(&c->status,CPU_FAILED,__ATOMIC_RELEASE);
-		goto out;
-	}
-	/*
-	 * Match Linux ARM64 bring-up ordering: do not issue CPU_ON for another
-	 * target until this one has acknowledged that it reached the kernel. This
-	 * keeps only one PSCI request and early boot handshake in flight at once.
-	 */
+/* It may have been stopped before anyone was told of it: who starts it anew sees to that. */
+static void cpu_forget_late(const cpu*c){
+	__atomic_store_n(&cpus_late[c->index],NULL,__ATOMIC_SEQ_CST);
+}
+
+/* The firmware was asked for it, and answered: wait until it is here, but look no more often than looks. */
+static int cpu_await(cpu*c,const cpu_ops*ops,uint64_t asked,uint64_t answered,size_t looks){
+	uint64_t looked=answered,longest=0;
 	cpu_status status=CPU_STARTING;
-	for(i=0;i<5000;i++){
+	size_t i;
+	int r;
+	for(i=0;i<looks;i++){
 		status=__atomic_load_n(&c->status,__ATOMIC_ACQUIRE);
 		if(status==CPU_RUNNING||status==CPU_FAILED)
 			break;
@@ -429,19 +408,64 @@ int cpu_start(cpu*c){
 		longest=MAX(longest,now-looked);
 		looked=now;
 	}
-	r=status==CPU_FAILED?ENOTSUP:i==5000?ETIMEDOUT:0;
+	r=status==CPU_FAILED?ENOTSUP:i==looks?ETIMEDOUT:0;
 	if(unlikely(r==ETIMEDOUT)){
-		const uint64_t bit=1ULL<<c->index;
 		/* It finds this when it comes. If it came just now, one of the two sees to it. */
-		__atomic_fetch_or(&cpus_late,bit,__ATOMIC_SEQ_CST);
+		__atomic_store_n(&cpus_late[c->index],c,__ATOMIC_SEQ_CST);
 		if(__atomic_load_n(&c->status,__ATOMIC_SEQ_CST)==CPU_RUNNING&&
-			(__atomic_fetch_and(&cpus_late,~bit,__ATOMIC_SEQ_CST)&bit))r=0;
+			__atomic_exchange_n(&cpus_late[c->index],NULL,__ATOMIC_SEQ_CST))r=0;
 	}
 	/* Which of the three it was: the firmware's answer, the CPU's way here, or a wait of ours. */
 	if(unlikely(looked-asked>=CPU_START_SLOW_MS))log_warn(
 		"cpu %"FMT_UN" took %"FMT_U64" ms to start: %"FMT_U64" ms in the firmware, "
 		"then looked for %zu times, at most %"FMT_U64" ms apart",
 		c->index,looked-asked,answered-asked,i,longest);
+	return r;
+}
+
+#if defined(CONFIG_FULL_SELFTEST)&&CONFIG_FULL_SELFTEST
+int cpu_test_await(cpu*c,const cpu_ops*ops,size_t looks){
+	uint64_t now=timer_read_milliseconds();
+	int r;
+	cpu_forget_late(c);
+	r=cpu_await(c,ops,now,now,looks);
+	if(!r)cpu_tell_online(c);
+	return r;
+}
+#endif
+
+int cpu_start(cpu*c){
+	int r;
+	uint64_t asked;
+	cpu_ops*ops;
+	if(unlikely(!c||!c->ops[0]||!c->stack_size))RET(EINVAL);
+	if(unlikely(!(ops=cpu_ops_lookup(c->ops))||!ops->cpu_on))RET(ENOTSUP);
+	if(__atomic_exchange_n(&cpu_start_busy,true,__ATOMIC_ACQUIRE))RET(EBUSY);
+	cpu_status stopped=CPU_STOPPED;
+	r=__atomic_compare_exchange_n(&c->status,&stopped,CPU_STARTING,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)?0:EBUSY;
+	if(r){
+		r=EBUSY;
+		goto out;
+	}
+	cpu_forget_late(c);
+	irq_prepare_cpu((unsigned)c->index);
+	/* CPU_STARTING shares a cache line with the physical stack pointer. */
+	cache_wb_data(c,sizeof(*c));
+	#if defined(__aarch64__)
+	arm64_secondary_prepare(c);
+	#endif
+	asked=timer_read_milliseconds();
+	r=ops->cpu_on(c);
+	if(unlikely(r!=0)){
+		__atomic_store_n(&c->status,CPU_FAILED,__ATOMIC_RELEASE);
+		goto out;
+	}
+	/*
+	 * Match Linux ARM64 bring-up ordering: do not issue CPU_ON for another
+	 * target until this one has acknowledged that it reached the kernel. This
+	 * keeps only one PSCI request and early boot handshake in flight at once.
+	 */
+	r=cpu_await(c,ops,asked,timer_read_milliseconds(),CPU_START_LOOKS);
 out:
 	__atomic_store_n(&cpu_start_busy,false,__ATOMIC_RELEASE);
 	/* Early providers discover boot CPUs when they probe. Late listeners can sleep. */

@@ -32,6 +32,10 @@ extern int cpus_start_all(void);
 extern int cpu_start(cpu*c);
 /* One that comes after cpu_start() gave up on it is used all the same: it says so here. */
 extern void cpu_joined(const cpu*c);
+#if defined(CONFIG_FULL_SELFTEST)&&CONFIG_FULL_SELFTEST
+/* What cpu_start() does once c was asked for, with a CPU that need not be there. */
+extern int cpu_test_await(cpu*c,const cpu_ops*ops,__SIZE_TYPE__ looks);
+#endif
 extern cpu_ops*cpu_ops_lookup(const char*name);
 #if defined(PAGE_SIZE)
 extern cpu *cpus_phys_map[PAGE_SIZE / sizeof(cpu *)] cdecl_attr(aligned(PAGE_SIZE));

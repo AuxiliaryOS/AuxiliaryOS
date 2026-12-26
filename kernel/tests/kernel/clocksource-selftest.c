@@ -3,6 +3,7 @@
 #include<errno.h>
 #include<limits.h>
 #include<stdint.h>
+#include<string.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/time/clocksource.h>
 #include<kernel/time/timer.h>
@@ -10,7 +11,10 @@
 #include<kernel/core/irq.h>
 #include<kernel/core/log.h>
 #include<kernel/core/kernel.h>
+#include<kernel/soc/cpu.h>
+#include<kernel/task/cpumask.h>
 #include<kernel/task/task-api.h>
+#include<platform.h>
 #include"clocksource-checks.h"
 
 extern bool clockevent_test_snapshot(uint64_t*,uint64_t*,uint64_t*);
@@ -72,7 +76,8 @@ static int clocksource_read_worker(void*arg){
 			have_ts=true;
 		}
 		selftest_wait_check(&wait,true,"stop=%u failed=%u last_ms=%llu",
-			race->stop,race->failed,(unsigned long long)now);
+			__atomic_load_n(&race->stop,__ATOMIC_ACQUIRE),
+			__atomic_load_n(&race->failed,__ATOMIC_ACQUIRE),(unsigned long long)now);
 		task_yield();
 	}
 	return 0;
@@ -139,6 +144,73 @@ out:
 	return success;
 }
 
+/*
+ * Every CPU reads while the source changes, between one that is read without a
+ * lock and one that is not. No reader may see the time go back, or leap.
+ */
+static bool switch_race_test(void){
+	enum{READERS=8,ROUNDS=300};
+	clocksource source={
+		.name="clocksource-switch-race",.read=fake_read,
+		.frequency=1000000000,.rating=UINT32_MAX,.mask_bits=32,
+	};
+	static clocksource_read_race races[READERS];
+	task*readers[READERS]={0};
+	unsigned on=CPU_MAX_COUNT-1U,cpus=0;
+	cpumask_t used;
+	bool success=true;
+	cpumask_zero(&used);
+	memset(races,0,sizeof(races));
+	for(unsigned i=0;i<READERS;i++){
+		readers[i]=task_create_kernel_ex("clocksource-switch-race",
+			clocksource_read_worker,&races[i],TASK_PRIORITY_DEFAULT,false);
+		if(!readers[i]){success=false;break;}
+		/* One on each CPU in turn, and there it stays. */
+		cpumask_t mask;
+		cpu*c;
+		do{
+			on=(on+1U)%CPU_MAX_COUNT;
+			c=cpus_virt_map[on];
+		}while(!c||__atomic_load_n(&c->status,__ATOMIC_ACQUIRE)!=CPU_RUNNING);
+		cpumask_zero(&mask);
+		cpumask_set(&mask,(unsigned)c->index);
+		if(!cpumask_test(&used,(unsigned)c->index))cpus++;
+		cpumask_set(&used,(unsigned)c->index);
+		if(sched_task_set_affinity(readers[i],&mask)||task_start(readers[i])){
+			task_free(readers[i]);
+			readers[i]=NULL;
+			success=false;
+			break;
+		}
+		selftest_wait_while_state(!__atomic_load_n(&races[i].started,__ATOMIC_ACQUIRE),
+			"reader=%u started=%u",i,__atomic_load_n(&races[i].started,__ATOMIC_ACQUIRE))
+			task_yield();
+	}
+	for(unsigned round=0;success&&round<ROUNDS;round++){
+		uint64_t before=observed_ns();
+		/* Near the end of its 32 bits every other time, so that it wraps. */
+		__atomic_store_n(&fake_raw,round&1U?0xffffff00:round,__ATOMIC_RELAXED);
+		if(clocksource_register(&source)){success=false;break;}
+		for(unsigned i=0;i<20U;i++)__atomic_add_fetch(&fake_raw,100,__ATOMIC_RELAXED),cpu_relax();
+		task_yield();
+		if(clocksource_unregister(&source))success=false;
+		if(clocksource_get_current()!=source_before_fake||observed_ns()<before)success=false;
+		task_yield();
+	}
+	for(unsigned i=0;i<READERS;i++)__atomic_store_n(&races[i].stop,true,__ATOMIC_RELEASE);
+	for(unsigned i=0;i<READERS;i++)if(readers[i]){
+		if(selftest_task_join(readers[i],NULL))success=false;
+		if(__atomic_load_n(&races[i].failed,__ATOMIC_ACQUIRE)){
+			log_error("FAIL: reader %u saw the time go back or leap",i);
+			success=false;
+		}
+	}
+	if(!success)log_error("FAIL: readers on all CPUs while the source changes");
+	else log_info("readers on %u CPUs, %s a lock, while the source changed",
+		cpus,source_before_fake->lockless?"without":"with");
+	return success;
+}
+
 static int run(void){
 	if(clocksource_wrap_test(0xffffffff,1,0xffffffff)!=
 		0x100000001)return EIO;
@@ -169,6 +241,7 @@ static int run(void){
 			return EIO;
 	}
 	if(!pending_deadline_test())return EIO;
+	if(!switch_race_test())return EIO;
 	{
 		/* What readers use without a lock is as wide as the time is, and stays. */
 		clocksource narrow={.name="clocksource-narrow",.read=fake_read,
