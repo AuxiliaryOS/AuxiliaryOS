@@ -262,7 +262,7 @@ int qcom_ufs_start(qcom_ufs*q){
 
 /* Whether the controller has nothing left to do; the caller holds the host lock. */
 static int qcom_ufs_handoff_idle(qcom_ufs*q){
-	if(q->mcq_inflight)return EBUSY;
+	if(q->mcq_inflight||q->legacy_inflight)return EBUSY;
 	if(qcom_ufs_has_legacy(q,qcom_ufs_read(q,UFS_REG_CAPABILITIES))&&
 	   qcom_ufs_read(q,UFS_REG_UTRL_DOORBELL))return EBUSY;
 	return qcom_ufs_read(q,UFS_REG_UTMRL_DOORBELL)?EBUSY:0;
