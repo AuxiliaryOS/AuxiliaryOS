@@ -18,8 +18,11 @@
 #include<stdbool.h>
 #include<limits.h>
 #include<string.h>
+#include<kernel/core/cmdline.h>
 #include<kernel/core/driver.h>
+#include<kernel/core/log.h>
 #include<kernel/core/spinlock.h>
+#include<kernel/time/timer.h>
 #include<kernel/video/area.h>
 #include<kernel/video/color.h>
 #include<kernel/video/pixel-ops.h>
@@ -623,9 +626,11 @@ out:
 	return r;
 }
 
-static int compositor_gfx2d(screen*output,const display_layer_view*layers,size_t count,
+static int compositor_gfx2d(screen*output,gfx_bo*storage,const display_layer_view*layers,size_t count,
 	const area*clip,bool clear){
-	return compositor_gfx2d_submit(NULL,output,layers,count,clip,clear,NULL,NULL);
+	if(storage&&(storage->cpu!=output->buffer||storage->width!=output->width||storage->height!=output->height||
+		storage->stride!=output->stride||storage->format!=output->format))storage=NULL;
+	return compositor_gfx2d_submit(NULL,output,layers,count,clip,clear,storage,NULL);
 }
 
 int display_gfx2d_compose_queue(gfx2d_queue*queue,
@@ -986,14 +991,35 @@ int display_software_blend(screen*output,const display_layer_view*layer,const ar
 	clipped.d.x=MIN(clipped.d.x,output->width);
 	clipped.d.y=MIN(clipped.d.y,output->height);
 	if(unlikely(clipped.s.x>=clipped.d.x||clipped.s.y>=clipped.d.y))RET(EINVAL);
-	r=compositor_gfx2d(output,layer,1,&clipped,false);
+	r=compositor_gfx2d(output,NULL,layer,1,&clipped,false);
 	if(r!=ENOTSUP&&r!=EBUSY)return r;
 	return compositor_blend_layer(output,layer,&clipped);
 }
 
+/* Once a second at most, as the other lines of gfx2d_profile. */
+static bool compositor_profile(void){
+	static uint64_t last;
+	uint64_t second;
+	if(cmdline_lookup("gfx2d_profile")<0)return false;
+	second=timer_read_tick()/timer_read_freq();
+	return __atomic_exchange_n(&last,second,__ATOMIC_RELAXED)!=second;
+}
+
+static uint64_t compositor_us(uint64_t since){
+	return (timer_read_tick()-since)*1000000U/timer_read_freq();
+}
+
 int display_software_compose(screen*output,const display_layer_view*layers,size_t layer_count,const area*dirty){
+	return display_compose_picture(output,NULL,layers,layer_count,dirty);
+}
+
+int display_compose_picture(
+	screen*output,gfx_bo*storage,const display_layer_view*layers,size_t layer_count,const area*dirty
+){
 	area clipped;
 	size_t start;
+	uint64_t begin=0;
+	bool profile;
 	int r;
 	if(unlikely(!output||!dirty||(layer_count&&!layers)||!screen_check(output)))RET(EINVAL);
 	clipped=*dirty,area_fix(&clipped);
@@ -1001,7 +1027,12 @@ int display_software_compose(screen*output,const display_layer_view*layers,size_
 	clipped.d.x=MIN(clipped.d.x,output->width);
 	clipped.d.y=MIN(clipped.d.y,output->height);
 	if(unlikely(clipped.s.x>=clipped.d.x||clipped.s.y>=clipped.d.y))RET(EINVAL);
-	r=compositor_gfx2d(output,layers,layer_count,&clipped,true);
+	profile=compositor_profile();
+	if(profile)begin=timer_read_tick();
+	r=compositor_gfx2d(output,storage,layers,layer_count,&clipped,true);
+	if(profile)log_debug("compose %"FMT_U64"x%"FMT_U64" layers=%zu paged=%u engine=%s us=%"FMT_U64,
+		(uint64_t)(clipped.d.x-clipped.s.x),(uint64_t)(clipped.d.y-clipped.s.y),layer_count,storage!=NULL,
+		r?strerror(r):"drew it",compositor_us(begin));
 	if(r!=ENOTSUP&&r!=EBUSY)return r;
 	if(!layer_count)return compositor_clear(output,&clipped);
 	start=SIZE_MAX;
@@ -1031,7 +1062,12 @@ int display_software_compose(screen*output,const display_layer_view*layers,size_
 			}
 		}
 		if(hidden)continue;
+		if(profile)begin=timer_read_tick();
 		CHKRET(compositor_blend_layer(output,&layers[i],&clipped));
+		if(profile)log_debug("compose layer %u %"FMT_U64"x%"FMT_U64" opacity=%u opaque=%u solid=%u uncached=%u us=%"FMT_U64,
+			layers[i].info.id,(uint64_t)(dest.d.x-dest.s.x),(uint64_t)(dest.d.y-dest.s.y),
+			layers[i].info.state.opacity,layers[i].info.state.opaque,layers[i].info.state.solid,
+			layers[i].bo&&layers[i].bo->uncached,compositor_us(begin));
 	}
 	RET(0);
 }

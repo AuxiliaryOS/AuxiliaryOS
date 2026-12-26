@@ -923,6 +923,8 @@ struct display_rotated{
 	gfx_bo*bo;
 	/* The picture holds a full composition. */
 	bool valid;
+	/* A 2D engine failed to draw this picture, and is not asked to again. */
+	bool engine_failed;
 	/* The output shows a retained buffer, and the screen buffer lacks what was turned there. */
 	bool retained;
 	/* The output does not take retained buffers, as long as it is of this generation. */
@@ -1260,7 +1262,7 @@ static screen*display_compose_target(display_device*display,bool*fresh){
 		display->rotated->bo=bo,display->rotated->buffer=buffer,display->rotated->length=required;
 		display_rotated_storage_free(&old);
 	}
-	display->rotated->valid=false;
+	display->rotated->valid=display->rotated->engine_failed=false;
 	if(screen_init(picture,display->rotated->buffer,display->rotated->length,
 		width,height,stride,display->screen.format)!=0)return NULL;
 	if(fresh)*fresh=true;
@@ -2766,6 +2768,23 @@ int display_overlay_move(display_layer*layer,int64_t x,int64_t y){
 	return r;
 }
 
+/* Draws the layers into the logical picture, on a 2D engine if one takes them. */
+static int display_rotated_compose(display_device*display,const display_layer_view*views,
+	size_t count,const area*dirty){
+	struct display_rotated*rotated=display->rotated;
+	gfx_bo*storage=rotated->engine_failed?NULL:rotated->bo;
+	int r=display_compose_picture(&rotated->picture,storage,views,count,dirty);
+	if(!r||!storage)return r;
+	/* Anything may be in the picture now: none of it is shown, and the CPU draws it whole. */
+	dev_warn(display->dev,"the 2D engine failed to draw a rotated picture: %s",strerror(r));
+	rotated->engine_failed=true;
+	rotated->valid=false;
+	/* A locked output may not keep the frame before for that long: it is black until then. */
+	if(display_covered(display))display_scene_lost(display);
+	else display_fenced_redraw_owe(display);
+	return EBUSY;
+}
+
 static int display_screen_flush(screen*scr,const area*dirty){
 	int r=0;
 	area composed,scanout;
@@ -2853,6 +2872,7 @@ static int display_screen_flush(screen*scr,const area*dirty){
 					r=display_software_compose(output,views,base_count,&composed);
 			}
 			else if(display_direct_view(output,views,base_count))r=0;
+			else if(base_count&&rotated)r=display_rotated_compose(display,views,base_count,&composed);
 			else if(base_count){
 				if(try_blit2d){
 					r=blit2d_compose(output,views,base_count,&composed);

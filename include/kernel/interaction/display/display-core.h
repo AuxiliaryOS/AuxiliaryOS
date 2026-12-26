@@ -657,6 +657,15 @@ extern int display_software_compose(
 );
 /* Fills an area inside the output with black. Needs no memory and no engine. */
 extern int display_software_clear(screen*output,const area*dirty);
+/*
+ * The same into a picture that lies in storage, which lets a 2D engine that
+ * maps pages draw it; NULL if it is plain memory. An engine that fails half
+ * way leaves the picture undefined, and its error is returned.
+ */
+extern int display_compose_picture(
+	screen*output,struct gfx_bo*storage,const display_layer_view*layers,
+	size_t layer_count,const area*dirty
+);
 extern int display_software_blend(
 	screen*output,const display_layer_view*layer,const area*dirty
 );

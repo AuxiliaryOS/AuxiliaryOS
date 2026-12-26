@@ -613,6 +613,43 @@ typedef struct gfx2d_compositor_buffers{
 	display_layer_view layers[3];
 }gfx2d_compositor_buffers;
 
+/* Maps pages only to write, as an engine that is handed plain memory cannot. */
+static int gfx2d_test_map_paged(gfx2d_engine*e,gfx_bo*bo,bool write,void**mapping){
+	return write&&!bo->pages?ENOTSUP:gfx2d_test_map(e,bo,write,mapping);
+}
+
+/* A picture in pages is the engine's to draw, and the CPU's when no engine takes it. */
+static void gfx2d_test_compose_picture(display_layer_view*layers,size_t count,const uint8_t*expected){
+	const area full={{0,0},{8,6}};
+	gfx2d_ops ops=gfx2d_test_batch_ops;
+	gfx2d_test_engine state={0};
+	gfx2d_engine engine={.name="picture-test",.ops=&ops,
+		.caps=GFX2D_CAP_ALL,.formats=GFX2D_FORMATS,.private_data=&state};
+	gfx_bo*picture=NULL;
+	screen output;
+	bool same=true;
+	ops.map=gfx2d_test_map_paged;
+	int r=gfx_bo_create_cached(8,6,36,FORMAT_BGRA8888,&picture);
+	if(!r)r=screen_init(&output,picture->cpu,picture->size,8,6,36,FORMAT_BGRA8888);
+	if(!r)r=gfx2d_engine_register(&engine);
+	check(!r,"gfx2d prepares a picture in pages");
+	if(r)goto out;
+	for(unsigned variant=0;variant<3&&same;variant++){
+		/* The engine draws; it is not told of the pages; it takes nothing. */
+		state.batches=0,state.batch_error=variant==2?ENOTSUP:0;
+		memset(picture->cpu,0xa5,216);
+		r=display_compose_picture(&output,variant==1?NULL:picture,layers,count,&full);
+		same=!r&&!memcmp(picture->cpu,expected,216)&&(variant==1||state.batches==1);
+	}
+	check(same,"gfx2d draws a picture alike on an engine and on the CPU");
+	state.batch_error=EIO;
+	check(display_compose_picture(&output,picture,layers,count,&full)==EIO,
+		"an engine that fails half way is told of");
+	gfx2d_engine_unregister(&engine);
+out:
+	gfx_bo_put(picture);
+}
+
 static void gfx2d_test_compositor(void){
 	gfx2d_compositor_buffers*buffers=zalloc(sizeof(*buffers));
 	if(!buffers){
@@ -652,6 +689,7 @@ static void gfx2d_test_compositor(void){
 	}
 	check(same&&state.batches==4&&state.maps==state.unmaps,
 		"gfx2d compositor preserves clips, padding, opacity, corners and format conversion in one batch");
+	gfx2d_test_compose_picture(layers,ARRAY_SIZE(buffers->layers),expected);
 	static const struct{uint32_t argb;uint8_t opacity;bool opaque;}solid[]={
 		{0x9c123456,255,false},{0x9c123456,139,false},{0xff123456,139,false},
 		{0xff123456,255,false},{0x00123456,255,false},{0x9c123456,0,false},

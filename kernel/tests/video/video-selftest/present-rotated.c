@@ -33,6 +33,10 @@ typedef struct rotated_fixture{
 	/* What the output says to a frame before it is even queued, and how often it was asked. */
 	int reject;
 	unsigned checked;
+	/* Whether the engine draws as well as it turns, how it fails to, and how often it was asked. */
+	bool draw;
+	int draw_error;
+	unsigned drawn;
 }rotated_fixture;
 
 static int rotated_test_exec(gfx2d_engine*engine,const gfx2d_op*op,void*src,void*dst){
@@ -46,13 +50,21 @@ static int rotated_test_exec(gfx2d_engine*engine,const gfx2d_op*op,void*src,void
 }
 
 static int rotated_test_check(gfx2d_engine*engine,const gfx2d_op*op){
-	(void)engine;
-	return op->cmd.op==GFX2D_ROTATE?0:ENOTSUP;
+	const rotated_fixture*t=engine->private_data;
+	return op->cmd.op==GFX2D_ROTATE||t->draw?0:ENOTSUP;
 }
 
 static int rotated_test_batch(gfx2d_engine*engine,const gfx2d_binding*ops,size_t count){
-	(void)engine,(void)ops,(void)count;
-	return ENOTSUP;
+	rotated_fixture*t=engine->private_data;
+	if(!t->draw||!count||!ops[0].op->dst->pages)return ENOTSUP;
+	t->drawn++;
+	for(size_t i=0;i<count;i++){
+		const gfx_bo*dst=ops[i].op->dst;
+		int r=gfx2d_cpu_exec(ops[i].op);
+		if(r)return r;
+		if(t->draw_error)for(size_t j=0;j<dst->size/sizeof(uint32_t);j++)((uint32_t*)dst->cpu)[j]=ROTATED_JUNK;
+	}
+	return t->draw_error;
 }
 
 static const gfx2d_ops rotated_test_gfx_ops={
@@ -384,6 +396,52 @@ static void rotated_test_covered(rotated_fixture*t,uint32_t*picture){
 	check(!rotated_test_settle(t,picture),"uncovered it goes on as before");
 }
 
+/* Gives the output a new picture for the engine to draw, as it is not asked again for one it failed. */
+static int rotated_test_new_picture(rotated_fixture*t,const uint32_t*picture){
+	int r;
+	t->draw=false,t->draw_error=0;
+	r=display_set_rotation_override(&t->f.dev,true,180);
+	if(!r)r=display_set_rotation_override(&t->f.dev,true,90);
+	return r?:rotated_test_settle(t,picture);
+}
+
+/* An engine that draws the picture, too, and then one that leaves junk in it. */
+static void rotated_test_drawn(rotated_fixture*t,uint32_t*picture,gfx2d_engine*engine){
+	display_device*display=&t->f.display.display;
+	area full={{0,0},{2,3}};
+	uint32_t caps=engine->caps;
+	bool shown=false;
+	int r=rotated_test_new_picture(t,picture);
+	engine->caps=GFX2D_CAP_ALL;
+	t->draw=true,t->drawn=0;
+	picture[1]=0xff000000U|0xa01U;
+	if(!r)r=rotated_test_settle(t,picture);
+	check(!r&&t->drawn,"an engine that can draws the picture before it turns it");
+	t->draw_error=EIO,t->drawn=0;
+	picture[1]=0xff000000U|0xa02U;
+	r=rotated_test_settle(t,picture);
+	check(!r&&t->drawn==1&&!t->torn,"a picture it failed to draw is not shown, and the CPU draws it from then on");
+
+	r=rotated_test_new_picture(t,picture);
+	display_set_cover(display,true);
+	memset(t->panel,0x55,sizeof(t->panel));
+	t->draw=true,t->draw_error=EIO,t->drawn=0;
+	picture[1]=0xff000000U|0xa03U;
+	(void)screen_refresh_replace(&display->screen,&full);
+	check(!r&&rotated_test_black(t),"covered it is black when that happens");
+	for(unsigned i=0;i<5000&&!shown;i++){
+		rotated_test_pulse(t);
+		flush_workqueue(system_wq);
+		shown=rotated_test_shows(t,picture);
+		if(!shown)task_msleep(1);
+	}
+	check(shown&&t->drawn==1&&!t->torn,"until the CPU has drawn it");
+	display_set_cover(display,false);
+	t->draw=false,t->draw_error=0;
+	engine->caps=caps;
+	check(!rotated_test_new_picture(t,picture),"and all is as before");
+}
+
 void test_display_rotated_present(void){
 	rotated_fixture*t=zalloc(sizeof(*t));
 	device dma_dev={0};
@@ -486,6 +544,7 @@ void test_display_rotated_present(void){
 	}
 	rotated_test_races(t,picture,&engine,&engine_registered);
 	rotated_test_covered(t,picture);
+	if(engine_registered)rotated_test_drawn(t,picture,&engine);
 	{
 		bool same=true;
 		(void)display_layer_destroy(layer);
