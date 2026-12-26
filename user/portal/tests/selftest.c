@@ -241,6 +241,8 @@ static void chooser_fd_check(int before,const char*message){
 }
 
 static void pump(int bus);
+/* What pump() had seen started when it was last here. */
+static size_t pumped_jobs;
 
 typedef struct open_path_answer{
 	bool opened;
@@ -539,6 +541,8 @@ static bool chooser_activate(int bus,const char*name){
 		if(portal_step(&service,100)<0)check(false,"dispatch portal while chooser settles");
 		if(bus>=0&&ipcbus_poll(bus,0)<0)check(false,"dispatch chooser client while settling");
 	}
+	/* What it asked of a child has come back before the next step is looked for. */
+	pump(bus);
 	return display.accessibility_sets!=sets;
 }
 
@@ -915,10 +919,10 @@ static void chooser_confirm_race(int bus){
 	if(button)window_fake_accessibility_action(&display,button->id,
 		WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
 	bool polled=true;
-	for(unsigned i=0;i<4&&!service.answer;i++)
+	for(unsigned i=0;i<4&&!portal_jobs_test_count(&service);i++)
 		if(aux_lv_window_poll(service.window,0)<0){polled=false;break;}
-	check(polled&&service.answer&&service.count==1,
-		"confirmation callback completes before the request is cancelled");
+	check(polled&&portal_jobs_test_count(&service)==1&&!service.answer&&service.count==1,
+		"the file is being looked at again when the request is cancelled");
 	if(call)check(gui_file_chooser_cancel(call)==0&&chooser_result.done&&
 		chooser_result.calls==1&&chooser_result.error==ECANCELED&&chooser_result.fd<0,
 		"request cancellation wins after the confirmation callback");
@@ -1384,10 +1388,35 @@ static int submit(int bus,answer*a){
 	ipcbus_writer_fini(&w);return r;
 }
 
-static void pump(int bus){
+static void pump_once(int bus){
 	for(unsigned i=0;i<4;i++){
 		if(portal_step(&service,0)<0)check(false,"dispatch portal");
 		if(bus>=0&&ipcbus_poll(bus,0)<0)check(false,"dispatch client");
+	}
+}
+
+/* Until the children have done what was asked of them and it is on the screen. */
+static void pump(int bus){
+	pump_once(bus);
+	test_wait_while(portal_jobs_test_count(&service)){
+		if(portal_step(&service,20)<0)check(false,"dispatch portal while a child works");
+		pump_once(bus);
+	}
+	if(pumped_jobs==portal_jobs_test_started())return;
+	pumped_jobs=portal_jobs_test_started();
+	/*
+	 * The window reads its tree again only some time after input or animation,
+	 * so draw for longer than it ever waits. A slow machine draws fewer frames,
+	 * and still one after that.
+	 */
+	const uint64_t drawn=test_wait_now()+700U;
+	bool more=service.window!=NULL;
+	while(more){
+		more=test_wait_now()<drawn;
+		(void)poll(NULL,0,20);
+		aux_lv_tick(40);
+		pump_once(bus);
+		more=more&&service.window;
 	}
 }
 
@@ -2624,10 +2653,12 @@ static void file_chooser(void){
 	if(dropdown){
 		lv_dropdown_set_selected(dropdown,1);
 		lv_obj_send_event(dropdown,LV_EVENT_VALUE_CHANGED,NULL);
+		pump(bus);
 		check(chooser_has_text(screen,"README.JSON")&&!chooser_has_text(screen,"UPPER.TXT"),
 			"switching filters compiles and applies the second expression");
 		lv_dropdown_set_selected(dropdown,0);
 		lv_obj_send_event(dropdown,LV_EVENT_VALUE_CHANGED,NULL);
+		pump(bus);
 		check(chooser_has_text(screen,"UPPER.TXT")&&!chooser_has_text(screen,"README.JSON"),
 			"switching back restores the first expression");
 		strcpy(service.items[0].filters[1],"[");

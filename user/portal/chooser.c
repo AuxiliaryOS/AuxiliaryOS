@@ -16,10 +16,13 @@
 #include<stdlib.h>
 #include<string.h>
 #include<strings.h>
+#include<sys/mman.h>
 #include<sys/stat.h>
 #include<unistd.h>
 
 #define PORTAL_CHOOSER_ENTRIES 256U
+/* Directory records looked at for one listing, listed or not. */
+#define PORTAL_CHOOSER_SCAN 65536U
 #define PORTAL_CHOOSER_BUFFER 4096U
 #define PORTAL_CHOOSER_VOLUMES 16U
 #define PORTAL_CHOOSER_RECENT_USERS 8U
@@ -116,8 +119,22 @@ typedef struct portal_chooser_selection{
 static portal_chooser_recent portal_recents[PORTAL_CHOOSER_RECENT_USERS];
 static size_t portal_recent_next;
 
+/* What a child found in a directory, in a page shared with it. */
+typedef struct portal_chooser_page{
+	size_t count;
+	portal_chooser_entry entries[PORTAL_CHOOSER_ENTRIES];
+}portal_chooser_page;
+
 typedef struct portal_chooser{
 	portal*service;
+	/* The request's, by which a job finds out whether this is still its dialog. */
+	uint64_t id;
+	/* The listing which is wanted, or 0 while none is on the way. */
+	unsigned sequence,listing;
+	/* A file is being looked at, and the rest waits for that. */
+	bool busy;
+	/* A directory has been listed once. */
+	bool opened;
 	aux_lv_window*window;
 	lv_obj_t*list,*path,*filename,*hidden_button;
 	lv_obj_t*filter;
@@ -194,9 +211,8 @@ static portal_chooser_recent*portal_chooser_recent_user(uid_t uid,bool create){
 	return recent;
 }
 
-static void portal_chooser_recent_add(portal_chooser*c,const char*path){
-	portal_item*item=&c->service->items[0];
-	portal_chooser_recent*recent=portal_chooser_recent_user(item->uid,true);
+static void portal_chooser_recent_add(uid_t uid,const char*path){
+	portal_chooser_recent*recent=portal_chooser_recent_user(uid,true);
 	size_t found=recent->count;
 	for(size_t i=0;i<recent->count;i++)if(!strcmp(recent->paths[i],path)){found=i;break;}
 	if(found<recent->count){
@@ -208,8 +224,6 @@ static void portal_chooser_recent_add(portal_chooser*c,const char*path){
 		recent->count--;
 	}
 	strlcpy(recent->paths[recent->count++],path,sizeof(recent->paths[0]));
-	c->recent_count=recent->count;
-	memcpy(c->recent,recent->paths,recent->count*sizeof(recent->paths[0]));
 }
 
 static void portal_chooser_clear_selection(portal_chooser*c){
@@ -334,57 +348,73 @@ typedef struct portal_dirent64{
 
 static bool portal_chooser_matches(portal_chooser*c,const char*name);
 
-static int portal_chooser_read(portal_chooser*c){
-	portal_item*item=&c->service->items[0];
-	int fd=-1,result=-1,saved;
-	portal_chooser_remember_selection(c);
-	c->count=0;
-	if(c->dir_fd>=0)close(c->dir_fd);
-	c->dir_fd=-1;
-	strlcpy(c->listed,c->current,sizeof(c->listed));
-	fd=portal_credential_open(&item->credential,c->current,O_RDONLY|O_DIRECTORY,0);
-	if(fd<0)goto out;
-	c->dir_fd=fd;
-	for(;;){
+/* The dialog a job was for, while it is still the one on the screen. */
+static portal_chooser*portal_chooser_of(portal*s,uint64_t id){
+	portal_chooser*c=s->chooser;
+	return c&&c->id==id?c:NULL;
+}
+
+/* A job of a dialog's, which counts as its requester's. */
+static void portal_chooser_owned(portal_job*job,uid_t uid,portal_job_done_fn done,void*opaque){
+	job->uid=uid;
+	job->done=done;
+	job->opaque=opaque;
+}
+
+static void portal_chooser_abandon(portal*s,portal_job_done_fn done){
+	for(size_t i=0;i<PORTAL_JOBS_MAX;i++)
+		if(s->jobs[i].pid&&s->jobs[i].done==done)portal_job_abandon(&s->jobs[i]);
+}
+
+typedef struct portal_chooser_list{
+	portal_chooser*chooser;
+	portal_chooser_page*page;
+}portal_chooser_list;
+
+/* In the child, as it is the user's file system which answers. */
+static int portal_chooser_list_action(
+	const portal_user_credential*credential,void*opaque,int*fds,uint32_t*stage
+){
+	const portal_chooser_list*request=opaque;
+	portal_chooser*c=request->chooser;
+	portal_chooser_page*page=request->page;
+	size_t seen=0;
+	(void)credential;
+	(void)stage;
+	const int fd=portal_credential_walk(c->current,O_RDONLY|O_DIRECTORY,0);
+	if(fd<0)return -1;
+	while(page->count<PORTAL_CHOOSER_ENTRIES&&seen<PORTAL_CHOOSER_SCAN){
 		ssize_t length=getdents64(fd,c->directory_buffer,sizeof(c->directory_buffer));
-		if(length<0){if(errno==EINTR)continue;goto out;}
+		if(length<0){if(errno==EINTR)continue;return -1;}
 		if(!length)break;
-		for(size_t at=0;at<(size_t)length;){
+		for(size_t at=0;at<(size_t)length;seen++){
 			portal_dirent64*entry=(void*)(c->directory_buffer+at);
 			size_t remaining=(size_t)length-at,name_space,name_length;
 			char*end;
 			if(remaining<offsetof(portal_dirent64,name)+1||
 				entry->record_length<offsetof(portal_dirent64,name)+1||
-				entry->record_length>remaining){errno=EIO;goto out;}
+				entry->record_length>remaining){errno=EIO;return -1;}
 			at+=entry->record_length;
 			name_space=entry->record_length - offsetof(portal_dirent64,name);
-			if(!(end=memchr(entry->name,0,name_space))){errno=EIO;goto out;}
+			if(!(end=memchr(entry->name,0,name_space))){errno=EIO;return -1;}
 			name_length=(size_t)(end-entry->name);
 			if(!name_length||name_length>=GUI_FILE_MANAGER_NAME_MAX){
-				if(!name_length){errno=EIO;goto out;}
+				if(!name_length){errno=EIO;return -1;}
 				continue;
 			}
 			if(!strcmp(entry->name,".")||!strcmp(entry->name,"..")||
 				(!c->show_hidden&&entry->name[0]=='.')||
 				(entry->type!=PORTAL_DIRENT_DIRECTORY&&
-					!portal_chooser_matches(c,entry->name))||c->count==PORTAL_CHOOSER_ENTRIES)continue;
-			if(gui_file_manager_path_join(c->listed,entry->name,c->path_buffer,
+					!portal_chooser_matches(c,entry->name))||page->count==PORTAL_CHOOSER_ENTRIES)continue;
+			if(gui_file_manager_path_join(c->current,entry->name,c->path_buffer,
 				sizeof(c->path_buffer))<0)continue;
-			portal_chooser_entry*out=&c->entries[c->count++];
+			portal_chooser_entry*out=&page->entries[page->count++];
 			memcpy(out->name,entry->name,name_length+1);
 			out->directory=entry->type==PORTAL_DIRENT_DIRECTORY;
-			if(gui_file_manager_path_join(c->listed,out->name,c->path_buffer,
-				sizeof(c->path_buffer))==0)
-				out->selected=portal_chooser_selected_path(c,c->path_buffer);
 		}
 	}
-	fd=-1;
-	result=0;
-out:
-	saved=errno;
-	if(fd>=0)close(fd),c->dir_fd=-1;
-	errno=saved;
-	return result;
+	fds[0]=fd;
+	return 1;
 }
 
 static int portal_chooser_order(const portal_chooser_entry*a,const portal_chooser_entry*b){
@@ -449,29 +479,53 @@ static int portal_chooser_selected(portal_chooser*c,size_t*selected,size_t cap){
 	return (int)count;
 }
 
-static int portal_chooser_open_file(portal_item*item,int dirfd,const char*name,int flags){
-	struct stat status;
-	int fd=portal_credential_openat(&item->credential,dirfd,name,flags|O_NONBLOCK,0600);
-	if(fd<0)return -1;
-	if(fstat(fd,&status)<0){int saved=errno;close(fd);errno=saved;return -1;}
-	if(!S_ISREG(status.st_mode)){close(fd);errno=EINVAL;return -1;}
-	(void)fcntl(fd,F_SETFL,0);
-	return fd;
+/* Nobody waits for this, and what cannot be removed now stays. */
+static void portal_chooser_remove(portal*s,const portal_user_credential*credential,
+	uid_t uid,int dirfd,const char*name,int fd){
+	portal_job*job=portal_job_slot(s,uid);
+	if(job&&!portal_credential_remove_unused_start(job,credential,dirfd,name,fd))job->uid=uid;
 }
 
 /* Without a yes. What somebody else put under the name, or into the file, stays. */
 static void portal_chooser_drop_write(portal_chooser*c){
+	portal_item*item=&c->service->items[0];
 	if(c->write_fd<0)return;
-	if(c->created)(void)portal_credential_remove_unused(&c->service->items[0].credential,
+	if(c->created)portal_chooser_remove(c->service,&item->credential,item->uid,
 		c->overwrite_fd,c->overwrite_name,c->write_fd);
 	close(c->write_fd);
 	c->write_fd=-1;c->created=false;
 }
 
+typedef struct portal_chooser_check{
+	portal*service;
+	uint64_t id;
+	/* The user agreed to replace the file, which is looked at once more. */
+	bool replacing;
+	char name[GUI_FILE_CHOOSER_NAME_MAX];
+}portal_chooser_check;
+
+static void portal_chooser_checked(portal_job*job,portal_result*result);
+
+/* What the name in the listed directory is now; a child asks the file system. */
+static void portal_chooser_look(portal_chooser*c,const char*name,bool replacing){
+	portal_item*item=&c->service->items[0];
+	portal_chooser_check*check=calloc(1,sizeof(*check));
+	portal_job*job=check?portal_job_slot(c->service,item->uid):NULL;
+	if(check){
+		check->service=c->service,check->id=c->id,check->replacing=replacing;
+		strlcpy(check->name,name,sizeof(check->name));
+	}
+	if(!job||portal_credential_stat_start(job,&item->credential,c->dir_fd,check->name)<0){
+		c->error=errno,c->service->choice=1,c->service->answer=true;
+		free(check);
+		return;
+	}
+	c->busy=true;
+	portal_chooser_owned(job,item->uid,portal_chooser_checked,check);
+}
+
 static void portal_chooser_done(void*opaque,aux_lv_dialog_response response,const char*text){
 	portal_chooser*c=opaque;
-	struct stat status;
-	int result;
 	(void)text;
 	if(response==AUX_LV_DIALOG_ACCEPT&&c->write_fd>=0){
 		c->service->choice=1,c->service->answer=true;
@@ -483,15 +537,8 @@ static void portal_chooser_done(void*opaque,aux_lv_dialog_response response,cons
 		return;
 	}
 	if(response==AUX_LV_DIALOG_ACCEPT&&c->overwrite_fd>=0&&c->overwrite_name[0]){
-		result=fstatat(c->dir_fd,c->overwrite_name,&status,AT_SYMLINK_NOFOLLOW);
-		if(result<0&&errno!=ENOENT)c->error=errno;
-		else if(!result&&!S_ISREG(status.st_mode))
-			c->error=S_ISLNK(status.st_mode)?ELOOP:EINVAL;
-		if(c->error){
-			c->service->choice=1,c->service->answer=true;
-			return;
-		}
-		c->service->choice=1,c->service->answer=true;return;
+		portal_chooser_look(c,c->overwrite_name,true);
+		return;
 	}
 	if(c->overwrite_fd>=0)close(c->overwrite_fd);
 	c->overwrite_fd=-1;
@@ -516,20 +563,103 @@ static void portal_chooser_confirm(portal_chooser*c,const char*name,bool replace
 		portal_chooser_done(c,AUX_LV_DIALOG_CANCEL,NULL);
 }
 
+/* A file being opened to ask about, which may outlast its dialog. */
+typedef struct portal_chooser_write{
+	portal*service;
+	uint64_t id;
+	bool created,replace;
+	uid_t uid;
+	int dirfd;
+	portal_user_credential credential;
+	char name[GUI_FILE_CHOOSER_NAME_MAX];
+}portal_chooser_write;
+
+static void portal_chooser_write_opened(portal_job*job,portal_result*result){
+	portal_chooser_write*write=job->opaque;
+	portal_chooser*c=portal_chooser_of(write->service,write->id);
+	if(c){
+		c->busy=false;
+		if(result->error)c->error=result->error,c->service->choice=1,c->service->answer=true;
+		else{
+			c->write_fd=result->fds[0],result->fds[0]=-1;
+			c->created=write->created;
+			portal_chooser_confirm(c,write->name,write->replace);
+		}
+	}else if(!result->error&&write->created)
+		portal_chooser_remove(write->service,&write->credential,write->uid,
+			write->dirfd,write->name,result->fds[0]);
+	close(write->dirfd);
+	free(write);
+}
+
 /*
  * The file is open before the question, so the yes is for this one, whatever the
  * name leads to by then. Nothing is cut: a file the user replaces stays whole until
  * the caller writes.
  */
 static void portal_chooser_confirm_write(portal_chooser*c,int dirfd,const char*name,bool create,bool replace){
+	portal_item*item=&c->service->items[0];
+	portal_chooser_write*write;
+	portal_job*job;
+	const char*names[1];
 	portal_chooser_drop_write(c);
-	c->write_fd=portal_chooser_open_file(&c->service->items[0],dirfd,name,O_RDWR|(create?O_CREAT|O_EXCL:0));
-	if(c->write_fd<0){
+	if(!(write=calloc(1,sizeof(*write))))goto fail;
+	write->service=c->service,write->id=c->id,write->uid=item->uid;
+	write->created=create,write->replace=replace;
+	write->credential=item->credential;
+	strlcpy(write->name,name,sizeof(write->name));
+	names[0]=write->name;
+	if((write->dirfd=fcntl(dirfd,F_DUPFD_CLOEXEC,3))<0)goto fail;
+	if(!(job=portal_job_slot(c->service,item->uid))||portal_credential_open_at_start(job,
+		&item->credential,&write->dirfd,names,1,O_RDWR|(create?O_CREAT|O_EXCL:0))<0){
+		const int saved=errno;
+		close(write->dirfd);
+		errno=saved;
+		goto fail;
+	}
+	c->busy=true;
+	portal_chooser_owned(job,item->uid,portal_chooser_write_opened,write);
+	return;
+fail:
+	c->error=errno,c->service->choice=1,c->service->answer=true;
+	free(write);
+}
+
+/* The name to save to was looked at: new, or a file to replace. */
+static void portal_chooser_save_to(portal_chooser*c,const char*name,int error,mode_t mode){
+	portal_item*item=&c->service->items[0];
+	if((error&&error!=ENOENT)||(!error&&!S_ISREG(mode))){
+		c->error=error?:S_ISLNK(mode)?ELOOP:EINVAL;
+		c->service->choice=1,c->service->answer=true;
+		return;
+	}
+	c->overwrite_fd=fcntl(c->dir_fd,F_DUPFD_CLOEXEC,3);
+	if(c->overwrite_fd<0){
 		c->error=errno,c->service->choice=1,c->service->answer=true;
 		return;
 	}
-	c->created=create;
-	portal_chooser_confirm(c,name,replace);
+	strlcpy(c->overwrite_name,name,sizeof(c->overwrite_name));
+	if(item->writable)portal_chooser_confirm_write(c,c->overwrite_fd,c->overwrite_name,error!=0,!error);
+	else if(error)c->service->choice=1,c->service->answer=true;
+	else portal_chooser_confirm(c,c->overwrite_name,true);
+}
+
+static void portal_chooser_checked(portal_job*job,portal_result*result){
+	portal_chooser_check*check=job->opaque;
+	portal_chooser*c=portal_chooser_of(check->service,check->id);
+	if(c){
+		const mode_t mode=(mode_t)result->stage;
+		int error=result->error;
+		c->busy=false;
+		if(!check->replacing)portal_chooser_save_to(c,check->name,error,mode);
+		else{
+			if(error==ENOENT)error=0;
+			else if(!error&&!S_ISREG(mode))error=S_ISLNK(mode)?ELOOP:EINVAL;
+			if(error)c->error=error;
+			c->service->choice=1,c->service->answer=true;
+		}
+	}
+	free(check);
 }
 
 /* Only where the user's files are; /proc and /sys have regular files as well. */
@@ -548,6 +678,8 @@ static void portal_chooser_accept(lv_event_t*event){
 	portal_chooser*c=lv_event_get_user_data(event);
 	portal_item*item=&c->service->items[0];
 	int count=portal_chooser_selected(c,c->selected_indices,GUI_FILE_CHOOSER_FILES_MAX);
+	/* What is shown is not yet, or no longer, what would be chosen. */
+	if(c->listing||c->busy)return;
 	if(item->chooser_mode==GUI_FILE_CHOOSER_FOLDER){
 		if(c->dir_fd<0)return;
 		strcpy(c->overwrite_path,c->listed);
@@ -592,40 +724,11 @@ static void portal_chooser_accept(lv_event_t*event){
 		else c->service->choice=1,c->service->answer=true;
 		return;
 	}
-	struct stat status;
 	portal_chooser_drop_write(c);
 	if(c->overwrite_fd>=0)close(c->overwrite_fd),c->overwrite_fd=-1;
 	c->overwrite_name[0]=0;
 	strcpy(c->overwrite_path,c->path_buffer);
-	if(fstatat(c->dir_fd,name,&status,AT_SYMLINK_NOFOLLOW)<0){
-		if(errno!=ENOENT){
-			c->error=errno,c->service->choice=1,c->service->answer=true;
-			return;
-		}
-		c->overwrite_fd=fcntl(c->dir_fd,F_DUPFD_CLOEXEC,3);
-		if(c->overwrite_fd<0){
-			c->error=errno,c->service->choice=1,c->service->answer=true;
-			return;
-		}
-		strlcpy(c->overwrite_name,name,sizeof(c->overwrite_name));
-		if(item->writable)portal_chooser_confirm_write(c,c->overwrite_fd,c->overwrite_name,true,false);
-		else c->service->choice=1,c->service->answer=true;
-		return;
-	}
-	if(!S_ISREG(status.st_mode)){
-		c->error=S_ISLNK(status.st_mode)?ELOOP:EINVAL;
-		c->service->choice=1,c->service->answer=true;
-		return;
-	}
-	c->overwrite_fd=fcntl(c->dir_fd,F_DUPFD_CLOEXEC,3);
-	if(c->overwrite_fd<0){
-		c->error=errno,c->service->choice=1,c->service->answer=true;
-		return;
-	}
-	strlcpy(c->overwrite_name,name,sizeof(c->overwrite_name));
-	if(item->writable)portal_chooser_confirm_write(c,c->overwrite_fd,c->overwrite_name,false,true);
-	else portal_chooser_confirm(c,c->overwrite_name,true);
-	(void)event;
+	portal_chooser_look(c,name,false);
 }
 
 static void portal_chooser_cancel(lv_event_t*event){
@@ -696,7 +799,47 @@ static void portal_chooser_unescape(char*text){
 	*write=0;
 }
 
+/* Which of the volumes the user may look into, a bit for each. */
+static int portal_chooser_volumes_action(
+	const portal_user_credential*credential,void*opaque,int*fds,uint32_t*stage
+){
+	const portal_chooser*c=opaque;
+	uint32_t usable=0;
+	(void)credential;
+	(void)fds;
+	for(size_t i=0;i<c->volume_count;i++){
+		const int fd=portal_credential_walk(c->volumes[i],O_RDONLY|O_DIRECTORY,0);
+		if(fd<0)continue;
+		close(fd);
+		usable|=1U<<i;
+		__atomic_store_n(stage,usable,__ATOMIC_RELEASE);
+	}
+	return 0;
+}
+
+typedef struct portal_chooser_volumes{
+	portal*service;
+	uint64_t id;
+}portal_chooser_volumes;
+
+static void portal_chooser_volumes_found(portal_job*job,portal_result*result){
+	portal_chooser_volumes*volumes=job->opaque;
+	portal_chooser*c=portal_chooser_of(volumes->service,volumes->id);
+	free(volumes);
+	if(!c)return;
+	aux_lv_window_become_default(c->window);
+	for(size_t i=0;i<c->volume_count;i++){
+		if(!(result->stage&(1U<<i)))continue;
+		const char*name=strrchr(c->volumes[i],'/');
+		portal_chooser_place_button(c->places,name&&name[1]?name+1:c->volumes[i],
+			c->volumes[i],c);
+	}
+}
+
 static void portal_chooser_find_volumes(portal_chooser*c){
+	portal_item*item=&c->service->items[0];
+	portal_chooser_volumes*volumes;
+	portal_job*job;
 	FILE*file=fopen("/proc/self/mounts","r");
 	if(!file)return;
 	while(c->volume_count<PORTAL_CHOOSER_VOLUMES&&
@@ -708,21 +851,24 @@ static void portal_chooser_find_volumes(portal_chooser*c){
 		strcpy(c->mount_source,source_field),strcpy(c->mount_target,target_field);
 		portal_chooser_unescape(c->mount_source),portal_chooser_unescape(c->mount_target);
 		if(strncmp(c->mount_source,"/dev/",5)||strncmp(c->mount_target,"/mnt/",5))continue;
-		int fd=portal_credential_open(&c->service->items[0].credential,
-			c->mount_target,O_RDONLY|O_DIRECTORY,0);
-		if(fd<0)continue;
-		close(fd);
 		bool duplicate=false;
 		for(size_t i=0;i<c->volume_count;i++)if(!strcmp(c->volumes[i],c->mount_target))duplicate=true;
 		if(!duplicate)strlcpy(c->volumes[c->volume_count++],c->mount_target,sizeof(c->volumes[0]));
 	}
 	fclose(file);
+	/* The dialog does without them when they cannot be asked about. */
+	if(!c->volume_count||!(volumes=malloc(sizeof(*volumes))))return;
+	*volumes=(portal_chooser_volumes){.service=c->service,.id=c->id};
+	const portal_job_spec spec={.action=portal_chooser_volumes_action,.opaque=c,.staged=true};
+	if(!(job=portal_job_slot(c->service,item->uid))||portal_job_start(job,&item->credential,&spec)<0){
+		free(volumes);
+		return;
+	}
+	portal_chooser_owned(job,item->uid,portal_chooser_volumes_found,volumes);
 }
 
-static int portal_chooser_render(portal_chooser*c){
-	if(portal_chooser_read(c)<0){
-		c->error=errno,c->service->choice=0,c->service->answer=true;return -1;
-	}
+/* The entries and the directory they are from, on the screen. */
+static void portal_chooser_build(portal_chooser*c){
 	c->error=0;
 	aux_lv_window_become_default(c->window);
 	for(size_t i=1;i<c->count;i++){
@@ -757,6 +903,95 @@ static int portal_chooser_render(portal_chooser*c){
 	if(c->sort_button){lv_obj_t*label=lv_obj_get_child(c->sort_button,0);if(label)lv_label_set_text(label,c->sort_descending?_("Name Z-A"):_("Name A-Z"));}
 	portal_chooser_open_scopes(c);
 	lv_obj_update_layout(lv_display_get_screen_active(aux_lv_window_display(c->window)));
+}
+
+typedef struct portal_chooser_listing{
+	portal*service;
+	uint64_t id;
+	unsigned sequence;
+	portal_chooser_page*page;
+}portal_chooser_listing;
+
+static void portal_chooser_take(portal_chooser*c,const portal_chooser_page*page,int fd){
+	if(c->dir_fd>=0)close(c->dir_fd);
+	c->dir_fd=fd;
+	c->opened=true;
+	strlcpy(c->listed,c->current,sizeof(c->listed));
+	c->count=page->count<PORTAL_CHOOSER_ENTRIES?page->count:PORTAL_CHOOSER_ENTRIES;
+	for(size_t i=0;i<c->count;i++){
+		portal_chooser_entry*entry=&c->entries[i];
+		*entry=page->entries[i];
+		entry->name[sizeof(entry->name)-1U]=0;
+		entry->selected=gui_file_manager_path_join(c->listed,entry->name,c->path_buffer,
+			sizeof(c->path_buffer))==0&&portal_chooser_selected_path(c,c->path_buffer);
+	}
+}
+
+static void portal_chooser_listed(portal_job*job,portal_result*result){
+	portal_chooser_listing*listing=job->opaque;
+	portal_chooser*c=portal_chooser_of(listing->service,listing->id);
+	if(c&&c->listing==listing->sequence){
+		portal_item*item=&c->service->items[0];
+		c->listing=0;
+		if(!result->error){
+			portal_chooser_take(c,listing->page,result->fds[0]);
+			result->fds[0]=-1;
+			aux_lv_window_become_default(c->window);
+			portal_chooser_build(c);
+		}else if(!c->opened&&item->confined&&strcmp(c->current,item->credential.home)){
+			/* An error would tell a package what is at the folder it named. */
+			strlcpy(c->current,item->credential.home,sizeof(c->current));
+			(void)portal_chooser_render(c);
+		}else c->error=result->error,c->service->choice=0,c->service->answer=true;
+	}
+	(void)munmap(listing->page,sizeof(*listing->page));
+	free(listing);
+}
+
+/* Lists current; what is on the screen stays until its entries have come. */
+static int portal_chooser_list_start(portal_chooser*c){
+	portal_item*item=&c->service->items[0];
+	portal_chooser_listing*listing;
+	portal_job*job;
+	void*page;
+	int saved;
+	portal_chooser_remember_selection(c);
+	c->listing=0;
+	portal_chooser_abandon(c->service,portal_chooser_listed);
+	if(!(listing=calloc(1,sizeof(*listing))))return -1;
+	page=mmap(NULL,sizeof(*listing->page),PROT_READ|PROT_WRITE,MAP_SHARED|MAP_ANONYMOUS,-1,0);
+	if(page==MAP_FAILED)goto fail;
+	if(!++c->sequence)c->sequence=1;
+	*listing=(portal_chooser_listing){
+		.service=c->service,.id=c->id,.sequence=c->sequence,.page=page,
+	};
+	portal_chooser_list request={.chooser=c,.page=page};
+	const portal_job_spec spec={.action=portal_chooser_list_action,.opaque=&request,.fds=1};
+	if(!(job=portal_job_slot(c->service,item->uid))||portal_job_start(job,&item->credential,&spec)<0)goto unmap;
+	c->listing=c->sequence;
+	portal_chooser_owned(job,item->uid,portal_chooser_listed,listing);
+	return 0;
+unmap:
+	saved=errno;
+	(void)munmap(page,sizeof(*listing->page));
+	errno=saved;
+fail:
+	saved=errno;
+	free(listing);
+	errno=saved;
+	return -1;
+}
+
+static int portal_chooser_render(portal_chooser*c){
+	if(c->busy){
+		if(c->opened)strcpy(c->current,c->listed);
+		return 0;
+	}
+	if(portal_chooser_list_start(c)<0){
+		/* Too many of the user's requests are still held: stay where it is. */
+		if(errno==EAGAIN&&c->opened){strcpy(c->current,c->listed);return 0;}
+		c->error=errno,c->service->choice=0,c->service->answer=true;return -1;
+	}
 	return 0;
 }
 
@@ -765,7 +1000,7 @@ int portal_chooser_show(portal*s){
 	portal_chooser*c=calloc(1,sizeof(*c));
 	gui_window_client probe;gui_window_caps caps;
 	if(!c)return -1;
-	c->service=s;c->overwrite_fd=-1,c->write_fd=-1,c->dir_fd=-1;
+	c->service=s;c->id=item->id;c->overwrite_fd=-1,c->write_fd=-1,c->dir_fd=-1;
 	if(portal_chooser_compile_filter(c)<0)goto fail;
 	const char*start=item->current_folder[0]?item->current_folder:item->credential.home;
 	if(gui_file_manager_path_normalize(start,c->current,sizeof(c->current))<0)strcpy(c->current,"/");
@@ -825,12 +1060,6 @@ int portal_chooser_show(portal*s){
 	portal_chooser_place_button(c->places,_("Volumes"),"volumes",c);
 	portal_chooser_place_button(c->places,_("Recent"),"recent",c);
 	portal_chooser_place_button(c->places,_("Root"),"root",c);
-	portal_chooser_find_volumes(c);
-	for(size_t i=0;i<c->volume_count;i++){
-		const char*name=strrchr(c->volumes[i],'/');
-		portal_chooser_place_button(c->places,name&&name[1]?name+1:c->volumes[i],
-			c->volumes[i],c);
-	}
 	c->list=lv_obj_create(area);lv_obj_set_flex_grow(c->list,1);
 	lv_obj_set_height(c->list,LV_SIZE_CONTENT);lv_obj_set_style_pad_all(c->list,0,0);
 	/* Closer together than to the name below, so that arrows walk every entry first. */
@@ -874,21 +1103,30 @@ int portal_chooser_show(portal*s){
 	if(aux_lv_window_present(c->window)<0)goto fail;
 	if((s->ops?0:gui_wm_client_show_modal(NULL,aux_lv_window_id(c->window)))<0)goto fail;
 	s->chooser=c;s->window=c->window;
+	portal_chooser_find_volumes(c);
 	return 0;
-fail:
+fail:;
+	const int error=errno;
+	c->listing=0;
+	portal_chooser_abandon(s,portal_chooser_listed);
 	if(c->filter_compiled)regfree(&c->filter_expression);
 	if(c->overwrite_fd>=0)close(c->overwrite_fd),c->overwrite_fd=-1;
 	c->overwrite_name[0]=0;
 	if(c->dir_fd>=0)close(c->dir_fd),c->dir_fd=-1;
 	portal_chooser_clear_selection(c);
 	if(c->window)aux_lv_window_destroy(c->window);
-	free(c);return -1;
+	free(c);
+	errno=error;
+	return -1;
 }
 
 void portal_chooser_close(portal*s){
 	portal_chooser*c=s?s->chooser:NULL;
 	if(!c)return;
 	s->chooser=NULL;
+	portal_chooser_abandon(s,portal_chooser_listed);
+	portal_chooser_abandon(s,portal_chooser_checked);
+	portal_chooser_abandon(s,portal_chooser_volumes_found);
 	if(c->filter_compiled)regfree(&c->filter_expression);
 	portal_chooser_drop_write(c);
 	if(c->overwrite_fd>=0)close(c->overwrite_fd),c->overwrite_fd=-1;
@@ -900,11 +1138,107 @@ void portal_chooser_close(portal*s){
 	free(c);
 }
 
+/* The chosen files of an open, which a child opens after the dialog is gone. */
+typedef struct portal_chooser_opening{
+	portal*service;
+	uint64_t owner_bus;
+	uid_t uid;
+	bool confined;
+	char package[PORTAL_URI_PACKAGE_MAX],task[PORTAL_URI_TASK_MAX];
+	size_t count;
+	int dirfds[GUI_FILE_CHOOSER_FILES_MAX];
+	const char*names[GUI_FILE_CHOOSER_FILES_MAX];
+	struct{
+		char name[GUI_FILE_MANAGER_NAME_MAX];
+		char path[GUI_FILE_CHOOSER_PATH_MAX];
+	}files[GUI_FILE_CHOOSER_FILES_MAX];
+}portal_chooser_opening;
+
+/* Sends the files, keeping their URIs unless that fails; returns an errno. */
+static int portal_chooser_send_opened(const portal_chooser_opening*o,ipcbus_call*call,const int*fds){
+	char(*uris)[GUI_FILE_CHOOSER_URI_MAX]=calloc(o->count,sizeof(*uris));
+	ipcbus_writer*writer=malloc(sizeof(*writer));
+	int error=uris&&writer?0:ENOMEM;
+	for(size_t i=0;!error&&i<o->count;i++){
+		if(o->package[0]&&portal_uri_document_add(o->service,o->owner_bus,o->uid,o->package,
+			o->task,fds[i],uris[i],sizeof(uris[i]))<0){error=errno;break;}
+		portal_chooser_recent_add(o->uid,o->files[i].path);
+	}
+	if(!error){
+		ipcbus_writer_init(writer,NULL,0);
+		ipcbus_write_map_begin(writer);
+		ipcbus_write_key(writer,"accepted");ipcbus_write_bool(writer,true);
+		ipcbus_write_key(writer,"files");ipcbus_write_array_begin(writer);
+		for(size_t i=0;i<o->count;i++){
+			ipcbus_write_map_begin(writer);
+			ipcbus_write_key(writer,"path");
+			ipcbus_write_string(writer,o->confined?o->files[i].name:o->files[i].path);
+			ipcbus_write_key(writer,"uri");ipcbus_write_string(writer,uris[i]);
+			ipcbus_write_key(writer,"fd");ipcbus_write_fd(writer,fds[i]);
+			ipcbus_write_map_end(writer);
+		}
+		ipcbus_write_array_end(writer);ipcbus_write_map_end(writer);
+		error=writer->error;
+		/* Sending ends the call, whether or not it got there. */
+		if(!error&&ipcbus_reply_writer(call,0,writer)<0){
+			for(size_t i=0;i<o->count;i++)if(uris[i][0])portal_uri_document_discard(o->service,uris[i]);
+		}
+		ipcbus_writer_fini(writer);
+	}
+	if(error&&uris)for(size_t i=0;i<o->count;i++)if(uris[i][0])portal_uri_document_discard(o->service,uris[i]);
+	free(writer);
+	free(uris);
+	return error;
+}
+
+static void portal_chooser_opened(portal_job*job,portal_result*result){
+	portal_chooser_opening*o=job->opaque;
+	ipcbus_call*call=job->call;
+	job->call=NULL;
+	/* Without a call it was given up by the caller. */
+	if(call){
+		int error=result->error?:portal_chooser_send_opened(o,call,result->fds);
+		if(error){
+			/* What went wrong would tell a package about files it may not see. */
+			if(o->confined)error=EACCES;
+			(void)ipcbus_reply_error(call,-error,"org.auxiliaryos.Error.FileChooser",strerror(error));
+		}
+	}
+	free(o);
+}
+
+static int portal_chooser_open_selected(portal*s,const portal_chooser*c,portal_item*item){
+	portal_chooser_opening*o;
+	portal_job*job=portal_job_slot(s,item->uid);
+	if(!job)return -1;
+	if(!(o=calloc(1,sizeof(*o)))){errno=ENOMEM;return -1;}
+	o->service=s,o->owner_bus=item->bus,o->uid=item->uid,o->confined=item->confined;
+	strlcpy(o->package,item->package,sizeof(o->package));
+	strlcpy(o->task,item->task,sizeof(o->task));
+	o->count=c->selected_count;
+	for(size_t i=0;i<o->count;i++){
+		o->dirfds[i]=c->selected[i].dirfd;
+		strlcpy(o->files[i].name,c->selected[i].name,sizeof(o->files[i].name));
+		strlcpy(o->files[i].path,c->selected[i].path,sizeof(o->files[i].path));
+		o->names[i]=o->files[i].name;
+	}
+	if(portal_credential_open_at_start(job,&item->credential,o->dirfds,o->names,o->count,O_RDONLY)<0){
+		const int saved=errno;
+		free(o);
+		errno=saved;
+		return -1;
+	}
+	portal_chooser_owned(job,item->uid,portal_chooser_opened,o);
+	job->call=item->call;
+	job->call_id=ipcbus_call_id(item->call);
+	item->call=NULL;
+	return 0;
+}
+
 static int chooser_reply(portal*s,portal_item*item,bool accepted){
 	ipcbus_writer*writer;
 	portal_chooser*c=s?s->chooser:NULL;
-	int fds[GUI_FILE_CHOOSER_FILES_MAX];
-	char(*uris)[GUI_FILE_CHOOSER_URI_MAX]=NULL;
+	int fds[1];
 	size_t count=0;
 	if(item->chooser_error){errno=item->chooser_error;return -1;}
 	if(c&&item==&s->items[0]&&c->error){errno=c->error;return -1;}
@@ -915,27 +1249,17 @@ static int chooser_reply(portal*s,portal_item*item,bool accepted){
 		if((fds[0]=fcntl(c->write_fd,F_DUPFD_CLOEXEC,3))<0)return -1;
 		count=1;
 		/* What the user let this caller change is not passed on through a URI. */
-		if(item->chooser_mode==GUI_FILE_CHOOSER_OPEN)portal_chooser_recent_add(c,c->selected[0].path);
+		if(item->chooser_mode==GUI_FILE_CHOOSER_OPEN)portal_chooser_recent_add(item->uid,c->selected[0].path);
 	}else if(accepted){
 		if(item->chooser_mode==GUI_FILE_CHOOSER_OPEN){
 			if(!c||!c->selected_count||c->selected_count>GUI_FILE_CHOOSER_FILES_MAX){
 				errno=EINVAL;return -1;
 			}
-			count=c->selected_count;
-		}else{
-			if(!c||c->overwrite_fd<0){errno=EACCES;return -1;}
-			count=1;
-			fds[0]=c->overwrite_fd,c->overwrite_fd=-1;
+			return portal_chooser_open_selected(s,c,item);
 		}
-		if(item->chooser_mode==GUI_FILE_CHOOSER_OPEN&&
-			!(uris=calloc(count,sizeof(*uris)))){errno=ENOMEM;return -1;}
-		if(item->chooser_mode==GUI_FILE_CHOOSER_OPEN)for(size_t i=0;i<count;i++){
-			fds[i]=portal_chooser_open_file(item,c->selected[i].dirfd,c->selected[i].name,O_RDONLY);
-			if(fds[i]<0){int saved=errno;count=i;errno=saved;goto fail_fds;}
-			if(item->package[0]&&portal_uri_document_add(s,item->bus,item->uid,item->package,
-				item->task,fds[i],uris[i],sizeof(uris[i]))<0){count=i+1;goto fail_fds;}
-			portal_chooser_recent_add(c,c->selected[i].path);
-		}
+		if(!c||c->overwrite_fd<0){errno=EACCES;return -1;}
+		count=1;
+		fds[0]=c->overwrite_fd,c->overwrite_fd=-1;
 	}
 	if(!(writer=malloc(sizeof(*writer)))){errno=ENOMEM;goto fail_fds;}
 	ipcbus_writer_init(writer,NULL,0);
@@ -948,9 +1272,6 @@ static int chooser_reply(portal*s,portal_item*item,bool accepted){
 			c->selected[i].path:c->overwrite_path;
 		if(item->confined)path=item->chooser_mode==GUI_FILE_CHOOSER_OPEN?c->selected[i].name:c->overwrite_name;
 		ipcbus_write_key(writer,"path");ipcbus_write_string(writer,path);
-		if(uris){
-			ipcbus_write_key(writer,"uri");ipcbus_write_string(writer,uris[i]);
-		}
 		if(item->chooser_mode==GUI_FILE_CHOOSER_SAVE&&!item->writable){
 			ipcbus_write_key(writer,"dirfd");ipcbus_write_fd(writer,fds[i]);
 			ipcbus_write_key(writer,"name");
@@ -974,16 +1295,11 @@ static int chooser_reply(portal*s,portal_item*item,bool accepted){
 	/* The caller has the file now. */
 	if(accepted&&item->writable)c->created=false;
 	for(size_t i=0;i<count;i++)close(fds[i]);
-	free(uris);
 	return 0;
 
 fail_fds:;
 	int error=errno;
-	for(size_t i=0;i<count;i++){
-		if(uris&&uris[i][0])portal_uri_document_discard(s,uris[i]);
-		close(fds[i]);
-	}
-	free(uris);
+	for(size_t i=0;i<count;i++)close(fds[i]);
 	errno=error;
 	return -1;
 }

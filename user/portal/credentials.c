@@ -218,8 +218,7 @@ typedef struct portal_credential_path{
 	bool regular;
 }portal_credential_path;
 
-static int portal_credential_path_walk(const portal_credential_path*request){
-	const char*path=request->path;
+int portal_credential_walk(const char*path,int flags,mode_t mode){
 	char component[GUI_FILE_MANAGER_NAME_MAX];
 	int dir=-1,next=-1;
 	if(!path||path[0]!='/'){errno=EINVAL;return -1;}
@@ -238,7 +237,7 @@ static int portal_credential_path_walk(const portal_credential_path*request){
 				goto fail;
 			close(dir);dir=next;next=-1;
 		}else{
-			next=openat(dir,component,request->flags|O_CLOEXEC|O_NOFOLLOW,request->mode);
+			next=openat(dir,component,flags|O_CLOEXEC|O_NOFOLLOW,mode);
 			if(next<0)goto fail;
 			close(dir);
 			return next;
@@ -248,21 +247,24 @@ fail:
 	{int saved=errno;if(next>=0)close(next);if(dir>=0)close(dir);errno=saved;return -1;}
 }
 
+/* Closes fd and fails unless it is a regular file. */
+static int portal_credential_regular(int fd){
+	struct stat status;
+	int error=0;
+	if(fstat(fd,&status)<0)error=errno;
+	else if(!S_ISREG(status.st_mode))error=EINVAL;
+	if(error){close(fd);errno=error;return -1;}
+	return 0;
+}
+
 static int portal_credential_path_open(
 	const portal_user_credential*credential,void*opaque,int*fds,uint32_t*stage
 ){
 	const portal_credential_path*request=opaque;
-	struct stat status;
 	(void)credential;
 	(void)stage;
-	const int fd=portal_credential_path_walk(request);
-	if(fd<0)return -1;
-	if(request->regular){
-		int error=0;
-		if(fstat(fd,&status)<0)error=errno;
-		else if(!S_ISREG(status.st_mode))error=EINVAL;
-		if(error){close(fd);errno=error;return -1;}
-	}
+	const int fd=portal_credential_walk(request->path,request->flags,request->mode);
+	if(fd<0||(request->regular&&portal_credential_regular(fd)<0))return -1;
 	fds[0]=fd;
 	return 1;
 }
@@ -309,45 +311,72 @@ int portal_credential_open(
 	return r;
 }
 
+static bool portal_credential_name_valid(const char*name){
+	return name&&name[0]&&!strchr(name,'/')&&strcmp(name,".")&&strcmp(name,"..");
+}
+
 typedef struct portal_credential_at{
-	int dirfd;
-	const char*name;
+	const int*dirfds;
+	const char*const*names;
+	size_t count;
 	int flags;
-	mode_t mode;
 }portal_credential_at;
 
 static int portal_credential_open_at(
 	const portal_user_credential*credential,void*opaque,int*fds,uint32_t*stage
 ){
-	portal_credential_at*request=opaque;
+	const portal_credential_at*request=opaque;
 	(void)credential;
 	(void)stage;
-	if(request->dirfd<0||!request->name||!request->name[0]||
-		strchr(request->name,'/')||!strcmp(request->name,".")||
-		!strcmp(request->name,"..")){errno=EINVAL;return -1;}
-	fds[0]=openat(request->dirfd,request->name,
-		request->flags|O_CLOEXEC|O_NOFOLLOW,request->mode);
-	return fds[0]<0?-1:1;
+	/* The child ends on a failure, which closes what it had opened. */
+	for(size_t i=0;i<request->count;i++){
+		if(!portal_credential_name_valid(request->names[i])){errno=EINVAL;return -1;}
+		const int fd=openat(request->dirfds[i],request->names[i],
+			request->flags|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK,0600);
+		if(fd<0||portal_credential_regular(fd)<0)return -1;
+		(void)fcntl(fd,F_SETFL,0);
+		fds[i]=fd;
+	}
+	return (int)request->count;
 }
 
-int portal_credential_openat(
-	const portal_user_credential*credential,int dirfd,const char*name,
-	int flags,mode_t mode
-){
-	char*name_copy;
-	int r,saved;
-	if(portal_credential_copy_string(name,GUI_FILE_CHOOSER_NAME_MAX,
-		&name_copy)<0)return -1;
-	portal_credential_at request={
-		.dirfd=dirfd,.name=name_copy,.flags=flags,.mode=mode,
-	};
+int portal_credential_open_at_start(portal_job*job,
+	const portal_user_credential*credential,const int*dirfds,
+	const char*const*names,size_t count,int flags){
+	portal_credential_at request={.dirfds=dirfds,.names=names,.count=count,.flags=flags};
 	const portal_job_spec spec={
 		.action=portal_credential_open_at,.opaque=&request,
-		.keep=&dirfd,.keep_count=1,.fds=1,
+		.keep=dirfds,.keep_count=count,.fds=count,
 	};
-	r=portal_credential_run(credential,&spec);
-	saved=errno;free(name_copy);errno=saved;
-	return r;
+	return portal_job_start(job,credential,&spec);
+}
+
+typedef struct portal_credential_stat{
+	int dirfd;
+	const char*name;
+}portal_credential_stat;
+
+static int portal_credential_stat_at(
+	const portal_user_credential*credential,void*opaque,int*fds,uint32_t*stage
+){
+	const portal_credential_stat*request=opaque;
+	struct stat status;
+	(void)credential;
+	(void)fds;
+	if(!portal_credential_name_valid(request->name)){errno=EINVAL;return -1;}
+	if(fstatat(request->dirfd,request->name,&status,AT_SYMLINK_NOFOLLOW)<0)return -1;
+	__atomic_store_n(stage,(uint32_t)status.st_mode,__ATOMIC_RELEASE);
+	return 0;
+}
+
+int portal_credential_stat_start(portal_job*job,
+	const portal_user_credential*credential,int dirfd,const char*name){
+	portal_credential_stat request={.dirfd=dirfd,.name=name};
+	const portal_job_spec spec={
+		.action=portal_credential_stat_at,.opaque=&request,
+		.keep=&dirfd,.keep_count=1,.staged=true,
+	};
+	return portal_job_start(job,credential,&spec);
 }
 
 typedef struct portal_credential_unused{
@@ -372,22 +401,15 @@ static int portal_credential_remove_unused_at(
 	return unlinkat(request->dirfd,request->name,0);
 }
 
-int portal_credential_remove_unused(
-	const portal_user_credential*credential,int dirfd,const char*name,int fd
-){
-	char*name_copy;
-	int r,saved;
-	if(portal_credential_copy_string(name,GUI_FILE_CHOOSER_NAME_MAX,
-		&name_copy)<0)return -1;
-	portal_credential_unused request={.dirfd=dirfd,.fd=fd,.name=name_copy};
+int portal_credential_remove_unused_start(portal_job*job,
+	const portal_user_credential*credential,int dirfd,const char*name,int fd){
+	portal_credential_unused request={.dirfd=dirfd,.fd=fd,.name=name};
 	const int keep[]={dirfd,fd};
 	const portal_job_spec spec={
 		.action=portal_credential_remove_unused_at,.opaque=&request,
 		.keep=keep,.keep_count=2,
 	};
-	r=portal_credential_run(credential,&spec);
-	saved=errno;free(name_copy);errno=saved;
-	return r;
+	return portal_job_start(job,credential,&spec);
 }
 
 static bool portal_save_fsync_dir_failed;

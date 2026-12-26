@@ -101,6 +101,8 @@ typedef struct portal_job{
 	bool keep_on_cancel;
 	portal_job_done_fn done;
 	void*opaque;
+	/* Its callback is running, which keeps the slot from being taken. */
+	bool delivering;
 }portal_job;
 
 /*
@@ -200,11 +202,18 @@ extern int portal_credential_resolve_groups(uid_t uid,gid_t gid,
 	const gid_t*groups,size_t group_count,portal_user_credential*credential);
 extern int portal_credential_open(const portal_user_credential*credential,
 	const char*path,int flags,mode_t mode);
-extern int portal_credential_openat(const portal_user_credential*credential,
-	int dirfd,const char*name,int flags,mode_t mode);
+/* For an action: path from the root, following no symlink. */
+extern int portal_credential_walk(const char*path,int flags,mode_t mode);
+/* The child opens count regular files by name, each in its own directory. */
+extern int portal_credential_open_at_start(portal_job*job,
+	const portal_user_credential*credential,const int*dirfds,
+	const char*const*names,size_t count,int flags);
+/* The answer's stage is the mode of what has the name, a symlink as itself. */
+extern int portal_credential_stat_start(portal_job*job,
+	const portal_user_credential*credential,int dirfd,const char*name);
 /* Removes name only while it is the file of fd and has nothing in it, else ESTALE. */
-extern int portal_credential_remove_unused(const portal_user_credential*credential,
-	int dirfd,const char*name,int fd);
+extern int portal_credential_remove_unused_start(portal_job*job,
+	const portal_user_credential*credential,int dirfd,const char*name,int fd);
 extern int portal_credential_save_path(const portal_user_credential*credential,
 	const char*path,const void*data,size_t size,bool*committed);
 extern int portal_credential_save_at(const portal_user_credential*credential,
@@ -217,7 +226,10 @@ extern int portal_job_start(portal_job*job,const portal_user_credential*credenti
 	const portal_job_spec*spec);
 /* Takes what has come, gives up what is late and reaps what has ended. */
 extern void portal_job_step(portal_job*job,uint64_t now);
-/* Kills it and wants no answer; it is still reaped and counted until then. */
+/*
+ * Kills it; it is still reaped and counted until then. One still waiting for the
+ * answer gets ECANCELED, so clear done first where no answer is wanted.
+ */
 extern void portal_job_abandon(portal_job*job);
 extern nfds_t portal_job_poll(const portal_job*job,struct pollfd*fds);
 extern int portal_job_remaining(const portal_job*job,uint64_t now,int timeout);
@@ -229,6 +241,7 @@ extern void portal_jobs_step(portal*service);
 extern void portal_jobs_close(portal*service);
 extern void portal_job_test_timeout(int timeout_ms);
 extern size_t portal_jobs_test_count(const portal*service);
+extern size_t portal_jobs_test_started(void);
 extern void portal_jobs_test_expire(portal*service);
 /* The child opens a regular file for reading; its descriptor is the answer. */
 extern int portal_credential_open_start(portal_job*job,
@@ -265,6 +278,7 @@ extern void portal_path_label(const char*directory,const char*name,char label[PO
 extern int portal_chooser_show(portal*s);
 extern void portal_chooser_close(portal*s);
 extern int portal_chooser_reply(portal*s,portal_item*item,bool accepted);
+/* fd is a regular file's: to ask here would be to wait for its file system. */
 extern int portal_uri_document_add(portal*s,uint64_t owner_bus,uid_t owner_uid,
 	const char*package,const char*task,int fd,char*uri,size_t uri_size);
 extern void portal_uri_document_discard(portal*s,const char*uri);

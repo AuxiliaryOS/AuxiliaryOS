@@ -5,7 +5,6 @@
 #include<fcntl.h>
 #include<stdio.h>
 #include<string.h>
-#include<sys/stat.h>
 #include<unistd.h>
 
 static void document_clear(portal_uri_document*d);
@@ -271,7 +270,6 @@ static int reply_map(ipcbus_call*call,const char*uri,uint64_t expires,
 int portal_uri_document_add(portal*s,uint64_t owner_bus,uid_t owner_uid,
 	const char*package,const char*task,int fd,char*uri,size_t uri_size){
 	portal_uri_document*d=NULL;
-	struct stat status;
 	size_t owned=0;
 	int copy;
 	if(!s||fd<0||!uri||!uri_size||!package||!package[0]||strlen(package)>=PORTAL_URI_PACKAGE_MAX||
@@ -279,8 +277,6 @@ int portal_uri_document_add(portal*s,uint64_t owner_bus,uid_t owner_uid,
 	if(!uri_refresh(s,owner_bus,owner_uid,package,task,0,0,NULL,NULL)){
 		errno=EACCES;return -1;
 	}
-	if(fstat(fd,&status)<0)return -1;
-	if(!S_ISREG(status.st_mode)){errno=EISDIR;return -1;}
 	portal_uri_expire(s,portal_now());
 	for(size_t i=0;i<PORTAL_URI_MAX;i++){
 		portal_uri_document*entry=&s->documents[i];

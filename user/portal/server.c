@@ -12,7 +12,6 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
-#include<sys/stat.h>
 #include<unistd.h>
 #include<sys/capability.h>
 #include<gui/wm-client.h>
@@ -133,7 +132,6 @@ static int32_t file_chooser_confine(portal*s,portal_item*item,const ipcbus_messa
 	char id[PORTAL_URI_PACKAGE_MAX],session[24];
 	uid_t uid;
 	gid_t gid;
-	int fd;
 	bool write=false;
 	/* The others hand over a directory. */
 	if(item->chooser_mode!=GUI_FILE_CHOOSER_OPEN&&!item->writable)return -EACCES;
@@ -149,12 +147,6 @@ static int32_t file_chooser_confine(portal*s,portal_item*item,const ipcbus_messa
 	/* The user picks the file, not the package, which may only propose a new name. */
 	if(item->chooser_mode==GUI_FILE_CHOOSER_OPEN||
 		item->current_name[strcspn(item->current_name,"/\r\n\t")])item->current_name[0]=0;
-	/* An error would tell what is there. */
-	if(item->current_folder[0]){
-		fd=portal_credential_open(&item->credential,item->current_folder,O_RDONLY|O_DIRECTORY,0);
-		if(fd<0)item->current_folder[0]=0;
-		else close(fd);
-	}
 	return 0;
 }
 
@@ -291,6 +283,8 @@ static void open_done(portal_job*job,portal_result*result){
 	ipcbus_writer writer;
 	int error=result->error;
 	job->call=NULL;
+	/* Given up by the caller. */
+	if(!call)return;
 	if(error){(void)ipcbus_reply(call,-error,NULL);return;}
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
@@ -420,8 +414,8 @@ static void path_canceled(int bus,int handle,const ipcbus_message*msg,void*opaqu
 		if(!job->pid||!job->call||job->call_id!=msg->call_id)continue;
 		(void)ipcbus_reply_error(job->call,-ECANCELED,"org.auxiliaryos.Error.Canceled","canceled");
 		job->call=NULL;
-		job->done=NULL;
-		if(!job->keep_on_cancel)portal_job_abandon(job);
+		if(job->keep_on_cancel)job->done=NULL;
+		else portal_job_abandon(job);
 		break;
 	}
 }
@@ -433,11 +427,12 @@ static int path_method(portal*s,const char*name,ipcbus_method_cb callback){
 
 static void canceled(int bus,int handle,const ipcbus_message*msg,void*opaque){
 	portal*s=opaque;
-	(void)bus;(void)handle;
 	for(size_t i=0;i<s->count;i++)if(s->items[i].call&&
 		ipcbus_call_id(s->items[i].call)==msg->call_id){
-		portal_finish(s,i,0,false,"canceled");break;
+		portal_finish(s,i,0,false,"canceled");return;
 	}
+	/* A chooser's files may still be on the way. */
+	path_canceled(bus,handle,msg,opaque);
 }
 
 static int32_t cancel(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaque){

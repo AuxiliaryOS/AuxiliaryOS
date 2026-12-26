@@ -32,6 +32,8 @@ typedef struct portal_job_reply{int error;}portal_job_reply;
 static int portal_job_timeout_ms=PORTAL_JOB_TIMEOUT_MS;
 /* A child which the one who waited for it could not be rid of. */
 static pid_t portal_job_lost;
+/* Test-only: how many have been started. */
+static size_t portal_job_started;
 
 void portal_job_test_timeout(int timeout_ms){
 	portal_job_timeout_ms=timeout_ms?:PORTAL_JOB_TIMEOUT_MS;
@@ -126,6 +128,7 @@ int portal_job_start(portal_job*job,const portal_user_credential*credential,
 	job->pid=child,job->pidfd=pidfd,job->sock=pair[0];
 	job->expected=spec->fds;
 	job->deadline=portal_now()+(uint64_t)portal_job_timeout_ms;
+	portal_job_started++;
 	return 0;
 unmap:
 	saved=errno;
@@ -184,7 +187,11 @@ static void portal_job_deliver(portal_job*job,portal_result*result){
 	close(job->sock);
 	job->sock=-1;
 	job->done=NULL;
-	if(done)done(job,result);
+	if(done){
+		job->delivering=true;
+		done(job,result);
+		job->delivering=false;
+	}
 	portal_job_close_fds(result->fds,result->count);
 }
 
@@ -224,11 +231,10 @@ void portal_job_step(portal_job*job,uint64_t now){
 }
 
 void portal_job_abandon(portal_job*job){
+	portal_result result={.error=ECANCELED};
 	if(!job->pid)return;
-	job->done=NULL;
 	portal_job_kill(job);
-	if(job->sock>=0)close(job->sock);
-	job->sock=-1;
+	if(job->sock>=0)portal_job_deliver(job,&result);
 }
 
 nfds_t portal_job_poll(const portal_job*job,struct pollfd*fds){
@@ -274,8 +280,8 @@ portal_job*portal_job_slot(portal*s,uid_t uid){
 	size_t own=0;
 	for(size_t i=0;i<PORTAL_JOBS_MAX;i++){
 		portal_job*job=&s->jobs[i];
-		/* One which has ended since the last step is no longer in the way. */
-		portal_job_step(job,portal_now());
+		/* One which has ended is no longer in the way; this calls nobody back. */
+		if(job->sock<0&&!job->delivering)portal_job_step(job,portal_now());
 		if(!job->pid){if(!slot)slot=job;}
 		else if(job->uid==uid)own++;
 	}
@@ -289,17 +295,13 @@ void portal_jobs_step(portal*s){
 }
 
 void portal_jobs_close(portal*s){
-	for(size_t i=0;i<PORTAL_JOBS_MAX;i++){
-		portal_job*job=&s->jobs[i];
-		portal_result result={.error=ECANCELED};
-		if(job->pid&&job->sock>=0&&job->done){
-			portal_job_kill(job);
-			portal_job_deliver(job,&result);
-		}
-		portal_job_abandon(job);
-	}
+	for(size_t i=0;i<PORTAL_JOBS_MAX;i++)portal_job_abandon(&s->jobs[i]);
 	/* What can be reaped now is; what cannot be goes to init with the portal. */
 	for(size_t i=0;i<PORTAL_JOBS_MAX;i++)portal_job_wait(&s->jobs[i]);
+}
+
+size_t portal_jobs_test_started(void){
+	return portal_job_started;
 }
 
 size_t portal_jobs_test_count(const portal*s){

@@ -226,6 +226,55 @@ static void stuck_left(uid_t uid,gid_t gid,bool save){
 	jobs_end();
 }
 
+static void listing_done(void*opaque,int error,const gui_file_chooser_result*result){
+	peer_answer*answer=opaque;
+	(void)result;
+	answer->result=error?-1:0;
+	answer->error=error;
+}
+
+/* A user with a dialog open on a folder of the user's own. */
+static peer chooser_start(uid_t uid,gid_t gid,const char*folder){
+	peer p={.pid=-1,.fd=-1};
+	int pipes[2];
+	if(pipe(pipes))return p;
+	if(!(p.pid=fork())){
+		const struct gui_file_chooser_options options={
+			.mode=GUI_FILE_CHOOSER_OPEN,.title="Choose fixture",.current_folder=folder,
+		};
+		peer_answer answer={.result=1};
+		int client;
+		close(pipes[0]);
+		if(setgroups(0,NULL)<0||setgid(gid)<0||setuid(uid)<0||(client=ipcbus_create())<0||
+			!gui_file_chooser_request(client,&options,listing_done,&answer))answer.result=-1,answer.error=errno;
+		else while(answer.result>0){
+			if(ipcbus_poll(client,-1)<0&&errno!=EINTR)break;
+		}
+		(void)write(pipes[1],&answer,sizeof(answer));
+		_exit(0);
+	}
+	close(pipes[1]);
+	p.fd=pipes[0];
+	return p;
+}
+
+static void stuck_listing(uid_t uid,gid_t gid){
+	stuck_fs fs;
+	peer stuck;
+	if(!fs_start(&fs,uid,gid)){check(false,"mount a file system which holds requests");fs_stop(&fs);return;}
+	stuck=chooser_start(uid,gid,STUCK "/hang-dir");
+	check(fs_holds(&fs)&&service->window,"a chooser is up while the listing of its folder is held");
+	other_served(&stuck,1,true,"another user is served meanwhile");
+	peer_end(&stuck);
+	test_wait_while(service->count){
+		if(portal_step(service,20)<0)break;
+	}
+	check(!service->window&&portal_jobs_test_count(service)==1,
+		"the dialog closes when its caller leaves, and the held child stays counted");
+	fs_stop(&fs);
+	jobs_end();
+}
+
 /* The child's end of the socket, the one thing it has besides what it opens. */
 static int reply_socket(void){
 	for(int fd=3;fd<1024;fd++){
@@ -306,6 +355,7 @@ void portal_test_async(portal*s,uid_t uid,gid_t gid,void(*report)(bool,const cha
 	stuck_expiry(uid,gid,true);
 	stuck_left(uid,gid,false);
 	stuck_left(uid,gid,true);
+	stuck_listing(uid,gid);
 	bad_replies(uid,gid);
 	check(open_fds()==before,"no descriptor is left of any request");
 	check(waitpid(-1,NULL,WNOHANG)<0&&errno==ECHILD,"and no child, running or dead");
