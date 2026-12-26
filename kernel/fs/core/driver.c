@@ -9,6 +9,8 @@
  */
 
 #include"fs.h"
+#include<limits.h>
+#include<kernel/core/cmdline.h>
 #include<kernel/fs/inode.h>
 #include<kernel/fs/mount-generation.h>
 #include<kernel/ns/mnt.h>
@@ -315,6 +317,54 @@ static spinlock mount_lock=spinlock_initiator;
 static mutex mount_path_lock=mutex_initiator("mount-path");
 static uint64_t next_mount_id=(UL(1)<<31)+1;
 static uint64_t mount_generation=1;
+
+/* How many mounts one namespace takes; lowering it keeps those which are there. */
+static uint64_t mount_max=100000;
+REGISTER_EARLY_CMDLINE(mount_max){
+	.key="mount_max=",.type=cmd_cb_unsigned,
+	.target.ptr=&mount_max,.val_len=sizeof(mount_max),
+	.min.uint64=1,.max.uint64=UINT32_MAX,
+};
+
+uint64_t filesystem_mount_limit_swap(uint64_t limit){
+	return __atomic_exchange_n(&mount_max,limit,__ATOMIC_RELAXED);
+}
+
+static size_t mount_count_locked(mnt_namespace*ns){
+	return ns?ns->mount_count:0;
+}
+
+/* Every entry of a namespace goes on and off its list through these. */
+static void mount_list_add_locked(mnt_namespace*ns,mount_entry*entry){
+	list_obj_add(&ns->mounts,&entry->list);
+	ns->mount_count++;
+}
+
+static void mount_list_del_locked(mnt_namespace*ns,mount_entry*entry){
+	list_obj_strip(&ns->mounts,&entry->list);
+	ns->mount_count--;
+}
+
+/*
+ * A mount takes its places before it does any work, so that adding the entries
+ * cannot fail. Those which are not used are given back.
+ */
+static int mount_reserve(mnt_namespace*ns,size_t count){
+	int r=0;
+	spinlock_lock(&mount_lock);
+	const uint64_t max=__atomic_load_n(&mount_max,__ATOMIC_RELAXED);
+	const uint64_t used=(uint64_t)ns->mount_count+ns->mount_reserved;
+	if(used>max||count>max-used)r=ENOSPC;
+	else ns->mount_reserved+=count;
+	spinlock_unlock(&mount_lock);
+	return r;
+}
+
+static void mount_unreserve(mnt_namespace*ns,size_t count){
+	spinlock_lock(&mount_lock);
+	ns->mount_reserved-=count;
+	spinlock_unlock(&mount_lock);
+}
 #ifdef CONFIG_FULL_SELFTEST
 static filesystem_mutation_test_hook mutation_test_hook;
 static filesystem_sync_test_hook sync_test_hook;
@@ -1985,13 +2035,6 @@ int filesystem_sync_disk(gendisk*disk){
 	return filesystem_sync_mounted(disk);
 }
 
-static size_t mount_count_locked(mnt_namespace*ns){
-	list*l;
-	size_t count=0;
-	if(ns&&(l=list_first(ns->mounts)))do count++;while((l=list_next(l)));
-	return count;
-}
-
 uint32_t filesystem_mount_namespace_count(mnt_namespace*ns){
 	uint32_t count;
 	spinlock_lock(&mount_lock);
@@ -2011,6 +2054,7 @@ int filesystem_mount_namespace_clone(mnt_namespace*from,mnt_namespace*to){
 		count=mount_count_locked(from);
 		spinlock_unlock(&mount_lock);
 		if(!count)return 0;
+		if(count>__atomic_load_n(&mount_max,__ATOMIC_RELAXED))RET(ENOSPC);
 		if(unlikely(!(copy=calloc(count,sizeof(*copy)))))RET(ENOMEM);
 		for(i=0;i<count;i++)if(unlikely(!(copy[i]=mount_entry_new()))){
 			while(i)file_mount_put(copy[--i]);
@@ -2056,7 +2100,7 @@ int filesystem_mount_namespace_clone(mnt_namespace*from,mnt_namespace*to){
 			dst->unmounting=false;
 			dst->owner=false;
 			strlcpy(dst->path,src->path,sizeof(dst->path));
-			list_obj_add(&to->mounts,&dst->list);
+			mount_list_add_locked(to,dst);
 		}
 		spinlock_unlock(&mount_lock);
 		free(copy);
@@ -2076,6 +2120,7 @@ void filesystem_mount_namespace_release(mnt_namespace*ns){
 	spinlock_lock(&mount_lock);
 	mounts=ns->mounts;
 	ns->mounts=NULL;
+	ns->mount_count=0;
 	for(node=mounts?list_first(mounts):NULL;node;node=list_next(node)){
 		entry=container_of(node,mount_entry,list);
 		if(entry->fs&&entry->fs->mount&&
@@ -2193,7 +2238,7 @@ static __attribute__((noinline)) int bind_collect_descendants(
 }
 
 static __attribute__((noinline)) int bind_descendant_mounts(
-	mnt_namespace*ns,const bind_mount_desc*desc,size_t count
+	mnt_namespace*ns,const bind_mount_desc*desc,size_t count,size_t*reserved
 ){
 	mount_entry*candidate;
 	file*root=NULL,*parent=NULL,*node=NULL;
@@ -2275,7 +2320,8 @@ static __attribute__((noinline)) int bind_descendant_mounts(
 		e->id=next_mount_id++;
 		if(unlikely(next_mount_id==0))next_mount_id=(UL(1)<<31)+1;
 		e->alias->mount_id=e->id;
-		list_obj_add(&ns->mounts,&e->list);
+		ns->mount_reserved--,(*reserved)--;
+		mount_list_add_locked(ns,e);
 		mount_generation++;
 		spinlock_unlock(&mount_lock);
 		file_unref(parent),parent=NULL;
@@ -2321,7 +2367,7 @@ static void bind_rollback(mnt_namespace*ns,const char*target){
 			spinlock_unlock(&mount_lock);
 			break;
 		}
-		list_obj_strip(&ns->mounts,&item->list);
+		mount_list_del_locked(ns,item);
 		mount_generation++;
 		spinlock_unlock(&mount_lock);
 		if(item->alias)file_unref(item->alias);
@@ -2413,7 +2459,7 @@ static int bind_mount(file*source,file*target,bool recursive,bool past_mounts){
 	file*alias;
 	mount_entry*e;
 	bind_mount_desc*desc=NULL;
-	size_t desc_count=0;
+	size_t desc_count=0,reserved=0;
 	mnt_namespace*ns=NULL;
 	mount_remove_guard guard;
 	list*l;
@@ -2447,6 +2493,9 @@ static int bind_mount(file*source,file*target,bool recursive,bool past_mounts){
 	if(recursive&&source->type==FILE_FOLDER&&
 		(r=bind_collect_descendants(ns,source_path,target_path,
 			&desc,&desc_count))!=0)goto done;
+	// all of the tree or none of it
+	if((r=mount_reserve(ns,1+desc_count))!=0)goto done;
+	reserved=1+desc_count;
 	if(unlikely(!(alias=file_new_alias(source,target->parent,target->name)))){
 		r=ENOMEM;
 		goto done;
@@ -2496,13 +2545,14 @@ static int bind_mount(file*source,file*target,bool recursive,bool past_mounts){
 	if(unlikely(next_mount_id==0))next_mount_id=(UL(1)<<31)+1;
 	target->mount_id=e->id;
 	alias->mount_id=e->id;
-	list_obj_add(&ns->mounts,&e->list);
+	ns->mount_reserved--,reserved--;
+	mount_list_add_locked(ns,e);
 	mount_generation++;
 	spinlock_unlock(&mount_lock);
 	if(recursive&&source->type==FILE_FOLDER){
 		/* It looks up each target, through whatever file systems those are in. */
 		mount_guard_hold(&guard,target->fs);
-		r=bind_descendant_mounts(ns,desc,desc_count);
+		r=bind_descendant_mounts(ns,desc,desc_count,&reserved);
 		mount_guard_resume(&guard);
 	}else r=0;
 	if(r){
@@ -2514,6 +2564,7 @@ static int bind_mount(file*source,file*target,bool recursive,bool past_mounts){
 	log_info("bound %s on %s",source_path,target_path);
 done:
 	if(desc)free(desc);
+	if(reserved)mount_unreserve(ns,reserved);
 	if(ns)ns_put(&ns->ns);
 	mount_path_leave(&guard);
 	return r;
@@ -3021,7 +3072,12 @@ static int filesystem_mount_ex_ns(
 		file_mount_put(e);
 		RET(EBUSY);
 	}
+	if((r=mount_reserve(ns,1))!=0){
+		file_mount_put(e);
+		return r;
+	}
 	if(unlikely(!(fs=filesystem_new()))){
+		mount_unreserve(ns,1);
 		file_mount_put(e);
 		RET(ENOMEM);
 	}
@@ -3042,7 +3098,10 @@ static int filesystem_mount_ex_ns(
 			sizeof(fs->mount_options));
 		else strlcpy(fs->mount_options,"volatile",sizeof(fs->mount_options));
 	}
-	if((r=security_sb_set_mnt_opts(fs,options))){filesystem_unref(fs);free(e);return r;}
+	if((r=security_sb_set_mnt_opts(fs,options))){
+		mount_unreserve(ns,1);
+		filesystem_unref(fs);free(e);return r;
+	}
 	e->fs=fs,e->mounting=true,e->owner=true;
 	e->flags=flags;
 	e->target_dev=at->fs?at->fs->dev:0;
@@ -3055,6 +3114,7 @@ static int filesystem_mount_ex_ns(
 	if(unlikely(mount_lookup_locked(ns,e->path)||mount_remove_file_blocked_locked(at)||
 		mount_overlaps_unmount_locked(ns,e->path))){
 		spinlock_unlock(&mount_lock);
+		mount_unreserve(ns,1);
 		filesystem_unref(fs);
 		file_mount_put(e);
 		RET(EBUSY);
@@ -3062,7 +3122,8 @@ static int filesystem_mount_ex_ns(
 	e->id=next_mount_id++;
 	if(unlikely(next_mount_id==0))next_mount_id=(UL(1)<<31)+1;
 	fs->mount_id=e->id;
-	list_obj_add(&ns->mounts,&e->list);
+	ns->mount_reserved--;
+	mount_list_add_locked(ns,e);
 	/* A mount which walked before this has to walk again. */
 	mount_generation++;
 	spinlock_unlock(&mount_lock);
@@ -3083,7 +3144,7 @@ static int filesystem_mount_ex_ns(
 	spinlock_unlock(&fs_lock);
 	if(target_pinned){
 		spinlock_lock(&mount_lock);
-		list_obj_strip(&ns->mounts,&e->list);
+		mount_list_del_locked(ns,e);
 		spinlock_unlock(&mount_lock);
 		filesystem_unref(fs);
 		file_mount_put(e);
@@ -3130,7 +3191,7 @@ static int filesystem_mount_ex_ns(
 		at->f_inode=old_inode;at->ino=old_ino;at->mode=old_mode;at->rdev=old_rdev;
 		at->type=FILE_FOLDER;at->cache_time=old_time;
 		spinlock_lock(&mount_lock);
-		list_obj_strip(&ns->mounts,&e->list);
+		mount_list_del_locked(ns,e);
 		spinlock_unlock(&mount_lock);
 		filesystem_unref(fs);
 		file_mount_put(e);
@@ -3407,7 +3468,7 @@ static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root,bool 
 			goto done;
 		}
 	}
-	list_obj_strip(&ns->mounts,&e->list);
+	mount_list_del_locked(ns,e);
 	alias=e->alias;
 	e->alias=NULL;
 	release_root=fs&&fs->mount&&
@@ -3621,7 +3682,7 @@ int filesystem_umount2(file*at,unsigned flags){
 	}
 	for(size_t index=0;index<removed_count;index++){
 		mount_entry*item=removed[index];
-		list_obj_strip(&ns->mounts,&item->list);
+		mount_list_del_locked(ns,item);
 		if(item->fs&&item->fs->mount&&live_ok&&mount_fs_entry_refs_locked(
 			live,live_count,item->fs)==0){
 			item->detached=item->fs->mount;

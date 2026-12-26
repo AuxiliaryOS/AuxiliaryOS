@@ -981,6 +981,88 @@ done:
 	if(base_ns)nsproxy_put(base_ns);
 }
 
+/* /usr/lib holds a tmpfs with a sub-mounted folder to bind as a tree. */
+void test_mount_limit(void){
+	static cross_mount_failure test;
+	// a folder for each mount, a handle which was unmounted is not mounted on again
+	static const char*const names[]={"a","b","c","d","e"};
+	file*base=NULL,*at[ARRAYLEN(names)]={0},*tree=NULL,*sub=NULL,*under=NULL,*bound=NULL;
+	nsproxy*base_ns=NULL,*other=NULL;
+	task*tsk=task_current();
+	mnt_namespace*ns=mnt_ns_current();
+	bool base_mounted=false,tree_mounted=false,sub_mounted=false;
+	uint64_t saved=0;
+	if(!ns||file_open(NULL,&base,"/usr/lib",FILE_READ)!=0||
+		filesystem_mount(base,"tmpfs","mount-limit",NULL,NULL)!=0){
+		check(false,"mount limit: prepare a writable parent");
+		goto done;
+	}
+	base_mounted=true;
+	for(size_t i=0;i<ARRAYLEN(names);i++)
+		if(file_create(base,&at[i],names[i],FILE_DIR|FILE_READ,0755)!=0){
+			check(false,"mount limit: create the mount points");
+			goto done;
+		}
+	if(file_create(base,&tree,"tree",FILE_DIR|FILE_READ,0755)!=0||
+		filesystem_mount(tree,"tmpfs","limit-tree",NULL,NULL)!=0){
+		check(false,"mount limit: create the mount points");
+		goto done;
+	}
+	tree_mounted=true;
+	if(file_open(NULL,&under,"/usr/lib/tree",FILE_READ|FILE_DIR)!=0||
+		file_create(under,&sub,"sub",FILE_DIR|FILE_READ,0755)!=0||
+		filesystem_mount(sub,"tmpfs","limit-sub",NULL,NULL)!=0){
+		check(false,"mount limit: mount below the tree");
+		goto done;
+	}
+	sub_mounted=true;
+	const uint32_t count=filesystem_mount_namespace_count(ns);
+	saved=filesystem_mount_limit_swap(count+1);
+	check(filesystem_mount(at[0],"tmpfs","limit-a",NULL,NULL)==0&&
+		filesystem_mount(at[1],"tmpfs","limit-b",NULL,NULL)==ENOSPC&&
+		filesystem_bind(under,at[1],false)==ENOSPC&&
+		filesystem_mount_namespace_count(ns)==count+1,
+		"a namespace at its limit takes no more mounts");
+	check(filesystem_umount(at[0])==0&&filesystem_mount(at[1],"tmpfs","limit-b",NULL,NULL)==0&&
+		filesystem_umount(at[1])==0,"an unmount makes room again");
+	test.fail=true,test.mount_refs=0;
+	check(filesystem_mount_ex(at[2],"cross-mount-failure-selftest","limit-fail",&test,0,NULL,NULL)==EIO&&
+		filesystem_mount_namespace_count(ns)==count&&
+		filesystem_mount(at[3],"tmpfs","limit-d",NULL,NULL)==0&&filesystem_umount(at[3])==0,
+		"a failed mount gives its place back");
+	test.fail=false;
+	check(filesystem_bind(under,at[4],true)==ENOSPC&&filesystem_mount_namespace_count(ns)==count,
+		"a recursive bind which does not fit leaves nothing");
+	(void)filesystem_mount_limit_swap(count+2);
+	check(filesystem_bind(under,at[4],true)==0&&filesystem_mount_namespace_count(ns)==count+2,
+		"a recursive bind which fits takes all of the tree");
+	if(file_open(NULL,&bound,"/usr/lib/e/sub",FILE_PATH)==0){
+		check(filesystem_umount(bound)==0,"mount limit: unmount the bound sub-mount");
+		file_unref(bound),bound=NULL;
+	}
+	check(filesystem_umount(at[4])==0,"mount limit: unmount the bound tree");
+	(void)filesystem_mount_limit_swap(count-1);
+	base_ns=task_nsproxy_get(tsk);
+	check(base_ns&&nsproxy_clone(base_ns,CLONE_NEWNS,&other)==ENOSPC&&!other,
+		"a namespace over the limit is not copied");
+	check(filesystem_mount_namespace_count(ns)==count,"lowering the limit keeps the mounts");
+done:
+	test.fail=false;
+	if(saved)(void)filesystem_mount_limit_swap(saved);
+	if(other)nsproxy_put(other);
+	if(base_ns)nsproxy_put(base_ns);
+	file_unref(bound);
+	if(sub_mounted)check(filesystem_umount(sub)==0,"mount limit: unmount the sub-mount");
+	file_unref(under);
+	if(tree_mounted)check(filesystem_umount(tree)==0,"mount limit: unmount the tree");
+	file_unref(sub);
+	file_unref(tree);
+	for(size_t i=0;i<ARRAYLEN(names);i++)file_unref(at[i]);
+	if(base_mounted)check(filesystem_umount(base)==0,"mount limit: unmount the parent");
+	file_unref(base);
+	if(ns)ns_put(&ns->ns);
+}
+
 typedef struct alias_ledger{
 	size_t table;
 	size_t root;

@@ -20,6 +20,8 @@ struct mnt_namespace{
 	list all;
 	/* Mount edges in this namespace; protected by the filesystem mount lock. */
 	list*mounts;
+	/* Entries on that list, and places held for mounts in progress; same lock. */
+	size_t mount_count,mount_reserved;
 	/* The task root at namespace creation, held by reference. */
 	struct file*root;
 };

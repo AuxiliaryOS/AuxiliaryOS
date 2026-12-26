@@ -25,6 +25,7 @@ extern void test_mount_alias_reference_ledger(void);
 extern void test_mount(void);
 extern void test_mount_move_rollback(void);
 extern void test_mount_reference_accounting(void);
+extern void test_mount_limit(void);
 extern void test_filesystem_move_review(file*d);
 extern void test_mount_detach_review(file*d);
 extern void test_umount_detach_race(void);

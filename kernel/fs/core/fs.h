@@ -162,6 +162,8 @@ extern int filesystem_mount_path_still_valid(file*at,const char*path,bool nofoll
 extern bool filesystem_mount_path_is_ancestor(const char*parent,const char*path);
 extern bool filesystem_mount_move_path_has_mounts(file*at,const char*from);
 extern int filesystem_mount_path_trybegin(void);
+/* Sets the mounts a namespace may have and returns what it was. */
+extern uint64_t filesystem_mount_limit_swap(uint64_t limit);
 typedef void(*filesystem_umount_sync_test_hook)(void*);
 extern void filesystem_set_umount_sync_test_hook(
 	filesystem_umount_sync_test_hook hook,void*context
