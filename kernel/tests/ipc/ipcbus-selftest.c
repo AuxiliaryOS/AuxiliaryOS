@@ -3406,7 +3406,8 @@ static int reviewed_lock_reader(void*arg){
 	if(r)goto out;
 	s->reader_ready_done=true;
 	complete(&s->reader_ready);
-	for(unsigned i=0;i<2000&&!__atomic_load_n(&s->stop,__ATOMIC_ACQUIRE);i++){
+	/* Once at least: on a busy host the writer may be through before this runs. */
+	for(unsigned i=0;i<2000&&(!i||!__atomic_load_n(&s->stop,__ATOMIC_ACQUIRE));i++){
 		ipcbus_sub *round_sub = NULL;
 		error=ipcbus_entry_send(s->property->entry,&msg,0,NULL);
 		if(error)break;
