@@ -221,21 +221,16 @@ static file*follow_rename(file*fo,file*folder,const char*name){
  * reference closes the file, which may send requests to a server.
  */
 typedef struct rename_drop{
-	file*files[4];
-	unsigned count;
+	// one for each thing an attempt takes, so that none can be one too many
+	file*dest,*found,*parent;
 	struct fs_dentry*dentry;
 	mount_move_plan*plan;
 }rename_drop;
 
-static void drop_later(rename_drop*drop,file*fo){
-	if(!fo)return;
-	// one too many stays held: it cannot be released here, nor written past the end
-	if(WARN_ON(drop->count>=ARRAYLEN(drop->files)))return;
-	drop->files[drop->count++]=fo;
-}
-
 static void drop_all(rename_drop*drop){
-	for(unsigned i=0;i<drop->count;i++)file_unref(drop->files[i]);
+	file_unref(drop->dest);
+	file_unref(drop->found);
+	file_unref(drop->parent);
 	dentry_put(drop->dentry);
 	filesystem_mount_move_release(drop->plan);
 	*drop=(rename_drop){0};
@@ -469,7 +464,7 @@ static int mount_move_check(
 	if(r==0){
 		dest_exists=true;
 		*removing=filesystem_mount_remove_file_blocked(dest);
-		drop_later(drop,dest),dest=NULL;
+		drop->dest=dest,dest=NULL;
 		if(*removing)return EAGAIN;
 	}else if(r!=ENOENT)return r;
 	if((r=mount_move_path_valid(fo,from,&source_valid)))return r;
@@ -562,7 +557,7 @@ again:
 	// what has the name there already is replaced, and if it is a folder it is removed as by a rename
 	file*target=NULL;
 	if(drv->fs_open&&(r=drv->fs_open(folder,&target,fo->name,FILE_PATH))==ENOENT)r=0;
-	if(target&&file_same_inode(fo,target))drop_later(&drop,target),target=NULL;
+	if(target&&file_same_inode(fo,target))drop.found=target,target=NULL;
 	// it gives up the name as one renamed over does
 	if(!r&&target)r=file_may_delete(folder,target);
 	if(!r&&target)r=security_inode_unlink(folder,target);
@@ -574,8 +569,8 @@ again:
 	}
 	if(!r)drop.dentry=dentry_move(moved,dir,fo->name);
 	dcache_mutation_end(fo->fs);
-	if(!r)drop_later(&drop,follow_rename(fo,folder,fo->name));
-	drop_later(&drop,target);
+	if(!r)drop.parent=follow_rename(fo,folder,fo->name);
+	if(target)drop.found=target;
 	if(!r&&mount_move_commit_test_hook)
 		mount_move_commit_test_hook(mount_move_commit_test_context);
 	if(r)filesystem_mount_move_cancel(plan);
@@ -617,7 +612,7 @@ static int rename_target_changed(
 	int r=drv->fs_open(folder,&now,name,FILE_PATH);
 	if(r&&r!=ENOENT)return r;
 	*changed=target?!file_same_inode(now,target):now!=NULL;
-	drop_later(drop,now);
+	drop->found=now;
 	return 0;
 }
 
@@ -707,7 +702,7 @@ again:
 		else drop.dentry=dentry_move(moved,dir,name);
 	}
 	dcache_mutation_end(fo->fs);
-	if(!r)drop_later(&drop,follow_rename(fo,folder,name));
+	if(!r)drop.parent=follow_rename(fo,folder,name);
 	if(r)filesystem_write_failed(fo->fs,r);
 	if(!r&&mount_move_commit_test_hook)
 		mount_move_commit_test_hook(mount_move_commit_test_context);
