@@ -41,6 +41,8 @@ typedef struct fake_ufs{
 	scsi_command second;
 	uint8_t second_data[512];
 	uint8_t tree[1024];
+	// of_node names a tree through a variable holding it
+	fdt tree_at;
 }fake_ufs;
 
 typedef struct fake_test{
@@ -279,7 +281,8 @@ static fake_ufs*fake_new(bool mcq){
 	q->mmio_active=true;
 	if(!q->dev||qcom_ufs_alloc_dma(q))goto fail;
 	if(fdt_create_empty_tree(f->tree,sizeof(f->tree)))goto fail;
-	q->dev->of=(of_node){.fdt=(fdt*)f->tree,.node=0};
+	f->tree_at=f->tree;
+	q->dev->of=(of_node){.fdt=&f->tree_at,.node=0};
 	fake_set(f,UFS_REG_CONTROLLER_STATUS,
 		UFS_HCS_DEVICE_PRESENT|UFS_HCS_UTRL_READY|UFS_HCS_UTMRL_READY|UFS_HCS_UIC_READY);
 	fake_set(f,UFS_REG_VERSION,UFS_HCI_VERSION_20);
