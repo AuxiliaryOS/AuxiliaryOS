@@ -78,6 +78,7 @@ extern unsigned desktop_shell_radio_policy_selftest(void);
 extern int desktop_shell_shade_flick_selftest(unsigned late_ms);
 extern unsigned desktop_shell_closed_shade_selftest(void);
 extern unsigned desktop_shell_shade_signature_selftest(void);
+extern unsigned desktop_shell_dark_display_selftest(void);
 
 static unsigned failures;
 
@@ -102,6 +103,14 @@ static void test_shade_flick(void){
 		"a short fast pull opens the shade when its events carry no time");
 	check_named(desktop_shell_shade_flick_selftest(300)==0,
 		"the same pull held still before the lift is no flick");
+}
+
+static void test_dark_display(void){
+	unsigned failed=desktop_shell_dark_display_selftest();
+	check_named(!(failed&1U),"a live wallpaper looks at the temperature under a lit display");
+	check_named(!(failed&2U),"a dark display stops that and the lock screen's clock");
+	check_named(!(failed&4U),"no frame rate is read under a dark display");
+	check_named(!(failed&8U),"what stopped runs again once the display is lit");
 }
 
 static void test_closed_shade(void){
@@ -1306,6 +1315,7 @@ int main(void){
 	test_touchpad();
 	test_shade_flick();
 	test_closed_shade();
+	test_dark_display();
 	test_desktop_list();
 	test_desktop_tabs();
 	test_launcher_apps();

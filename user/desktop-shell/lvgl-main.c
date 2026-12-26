@@ -640,7 +640,11 @@ typedef struct shell_state{
 	uint64_t wallpaper_watch_retry_ms;
 	uint64_t wallpaper_power_poll_ms;
 	bool wallpaper_thermal_throttled;
-	bool wallpaper_display_on;
+	/* Whether the display is lit; dark, nothing here is done for the time alone. */
+	bool display_on;
+	bool display_power_due;
+	int display_power_watch;
+	uint64_t display_power_retry_ms;
 	shell_wallpaper_runtime wallpaper_runtime;
 	lv_obj_t*wallpaper_object;
 	int handheld_watch;
@@ -1579,14 +1583,51 @@ static bool shell_read_battery(shell_state*state){
 }
 
 static void shell_poll_wallpaper_power(shell_state*state,uint64_t now){
-	if(state->prefs.wallpaper!=SHELL_PREFS_WALLPAPER_LIVE){
+	if(state->prefs.wallpaper!=SHELL_PREFS_WALLPAPER_LIVE||!state->display_on){
 		state->wallpaper_power_poll_ms=0;
 		return;
 	}
 	if(now<state->wallpaper_power_poll_ms)return;
 	state->wallpaper_power_poll_ms=now+SHELL_WALLPAPER_POWER_POLL_MS;
 	state->wallpaper_thermal_throttled=shell_wallpaper_thermal_throttled(NULL);
-	state->wallpaper_display_on=shell_wallpaper_display_on_bus(gui_bus(),state->output);
+}
+
+static void shell_display_power_event(
+	int bus,int subscription,const ipcbus_message*message,void*userdata
+){
+	shell_state*state=userdata;
+	(void)bus;
+	if(subscription!=state->display_power_watch)return;
+	state->display_power_due=true;
+	if(message->type!=IPCBUS_MSG_HANGUP)return;
+	state->display_power_watch=-1;
+	state->display_power_retry_ms=shell_now_ms()+SHELL_WM_SUBSCRIBE_RETRY_MS;
+	(void)ipcbus_close(subscription);
+}
+
+/* Follows the display the output is on now; one without a display is looked at again once outputs change. */
+static void shell_display_power_watch(shell_state*state,bool outputs_changed,uint64_t now){
+	char path[96];
+	if(outputs_changed){
+		if(state->display_power_watch>=0)(void)ipcbus_close(state->display_power_watch);
+		state->display_power_watch=-1;
+		state->display_power_retry_ms=0;
+	}
+	if(state->display_power_watch>=0||now<state->display_power_retry_ms)return;
+	state->display_power_due=true;
+	if(shell_wallpaper_display_path(gui_bus(),state->output,path,sizeof(path))<0)
+		state->display_power_retry_ms=errno==ENODEV?UINT64_MAX:now+SHELL_WM_SUBSCRIBE_RETRY_MS;
+	else if((state->display_power_watch=ipcbus_watch_property(
+		gui_bus(),path,"Power",shell_display_power_event,state
+	))<0)state->display_power_retry_ms=now+SHELL_WM_SUBSCRIBE_RETRY_MS;
+}
+
+/* True once the display is lit again: what the time changes is out of date then. */
+static bool shell_set_display_on(shell_state*state,bool on){
+	bool lit=on&&!state->display_on;
+	state->display_on=on;
+	shell_lock_set_lit(&state->lock,on);
+	return lit;
 }
 
 static void shell_status_changed(
@@ -2722,7 +2763,7 @@ static int shell_refresh_live_wallpaper(shell_state*state,uint64_t now_ms){
 		.charging=state->battery.charging,
 		.percent=state->battery.percent,
 		.thermal_throttled=state->wallpaper_thermal_throttled,
-		.display_on=state->wallpaper_display_on,
+		.display_on=state->display_on,
 	};
 	step=shell_wallpaper_runtime_step(&state->wallpaper_runtime,now_ms,&power);
 	if(!(step&SHELL_WALLPAPER_STEP_DRAW)){
@@ -4225,6 +4266,7 @@ static int shell_show_lock(shell_state*state){
 #endif
 	if(windowed){
 		if(shell_ensure_lock(state)<0)return -1;
+		shell_lock_set_lit(&state->lock,state->display_on);
 		shell_lock_set_backdrop(&state->lock,shell_lock_backdrop(state));
 		if(shell_lock_prepare(&state->lock)<0)return -1;
 	}
@@ -10454,7 +10496,7 @@ static void shell_update_fps_overlay(shell_state*state,uint64_t now){
 		if(state->fps_window)shell_destroy_fps_overlay(state);
 		return;
 	}
-	if(state->fps_poll_after_ms&&now<state->fps_poll_after_ms)return;
+	if(!state->display_on||(state->fps_poll_after_ms&&now<state->fps_poll_after_ms))return;
 	if(state->fps_window&&(lv_anim_count_running()>0||state->shade_dragging)){
 		state->fps_poll_after_ms=now+200U;
 		return;
@@ -16672,6 +16714,9 @@ static int shell_wait(shell_state*state,uint64_t clock_due){
 	}
 	/* A call after its turn in the loop may have brought it. */
 	if(state->relaunch_pid&&!state->locked)return 0;
+	if(state->display_power_due||state->output_caps_due)return 0;
+	if(state->display_power_watch<0&&state->display_power_retry_ms!=UINT64_MAX)
+		shell_limit_wait(&timeout,now,state->display_power_retry_ms);
 	if(state->locked){
 		if(shell_window_ready(state->lock.window))return 0;
 		timeout=aux_lv_window_wait_limit(state->lock.window,timeout);
@@ -16719,7 +16764,7 @@ static int shell_wait(shell_state*state,uint64_t clock_due){
 		shell_limit_wait(&timeout,now,state->prefs_watch_retry_ms);
 		shell_limit_wait(&timeout,now,state->prefs_backoff.after_ms);
 		shell_limit_wait(&timeout,now,state->status_watch_retry_ms);
-		shell_limit_wait(&timeout,now,clock_due);
+		if(state->display_on)shell_limit_wait(&timeout,now,clock_due);
 		shell_limit_wait(&timeout,now,state->wallpaper_power_poll_ms);
 		shell_limit_wait(&timeout,now,state->wallpaper_runtime.next_frame_ms);
 		if(state->wallpaper_state_watch<0)
@@ -16762,7 +16807,7 @@ static int shell_wait(shell_state*state,uint64_t clock_due){
 		shell_limit_wait(&timeout,now,state->ime_poll_after_ms);
 		shell_limit_wait(&timeout,now,state->app_scope_retry_after_ms);
 		shell_limit_wait(&timeout,now,state->keyboard_focus_retry_ms);
-		if(state->prefs.show_fps&&state->fps_poll_after_ms)
+		if(state->display_on&&state->prefs.show_fps&&state->fps_poll_after_ms)
 			shell_limit_wait(&timeout,now,state->fps_poll_after_ms);
 		if(!state->session_menu_prewarmed&&!state->session_menu.window&&
 			state->session_menu_prewarm_at)
@@ -17128,7 +17173,8 @@ int desktop_shell_main(int argc,char**argv){
 	int option,result=1,saved;
 	uint64_t clock_due=0;
 	memset(&shell_main,0,sizeof(shell_main));
-	shell_main.wallpaper_display_on=true;
+	shell_main.display_on=true;
+	shell_main.display_power_watch=-1;
 	shell_main.prefs_watch=-1;
 	shell_main.battery_watch=-1;
 	shell_main.output_caps_watch=-1;
@@ -17450,6 +17496,12 @@ int desktop_shell_main(int argc,char**argv){
 		shell_status_watch(&shell_main,ms);
 		shell_output_caps_watch_retry(&shell_main,ms);
 		shell_relaunch_watch_retry(&shell_main,ms);
+		shell_display_power_watch(&shell_main,shell_main.output_caps_due,ms);
+		if(shell_main.display_power_due){
+			shell_main.display_power_due=false;
+			if(shell_set_display_on(&shell_main,
+				shell_wallpaper_display_on_bus(gui_bus(),shell_main.output)))clock_due=0;
+		}
 		if(shell_main.output_caps_due){
 			shell_main.output_caps_due=false;
 			/* Changed outputs are worth another try at what was given up. */
@@ -17567,7 +17619,7 @@ int desktop_shell_main(int argc,char**argv){
 			if(shell_main.shade_open)shell_refresh_shade(&shell_main);
 			(void)shell_present_blit(shell_main.window);
 		}
-		clock_changed=ms>=clock_due;
+		clock_changed=shell_main.display_on&&ms>=clock_due;
 		if(clock_changed)clock_due=shell_clock_deadline(ms);
 		tasks_changed=shell_wm_due(
 			&shell_main,SHELL_WM_WATCH_TASKS,ms,&shell_main.tasks_poll_after_ms,0
@@ -17664,7 +17716,7 @@ int desktop_shell_main(int argc,char**argv){
 		}
 		if(shell_refresh_held_shade(&shell_main))(void)shell_present_blit(shell_main.window);
 		if(shell_closed_shade_due(&shell_main,shell_now_ms())&&shell_closed_shade_take(
-			&shell_main,shell_wallpaper_display_on_bus(gui_bus(),shell_main.output)
+			&shell_main,shell_main.display_on
 		))shell_paint_closed_shade(&shell_main);
 		if(shell_wait(&shell_main,clock_due)<0){
 			fprintf(stderr,"desktop-shell: %s\n",strerror(errno));
@@ -17678,6 +17730,7 @@ close_shell:
 	free(shell_main.wait_fds);
 	if(shell_main.battery_watch>=0)(void)ipcbus_close(shell_main.battery_watch);
 	if(shell_main.output_caps_watch>=0)(void)ipcbus_close(shell_main.output_caps_watch);
+	if(shell_main.display_power_watch>=0)(void)ipcbus_close(shell_main.display_power_watch);
 	if(shell_main.relaunch_watch>=0)(void)ipcbus_close(shell_main.relaunch_watch);
 	shell_close_inputs(&shell_main);
 	shell_radio_close(&shell_main);
@@ -17729,6 +17782,30 @@ int desktop_shell_shade_flick_selftest(unsigned late_ms){
 	flick=shell_shade_flick(state,path[ARRAY_SIZE(path)-1]-path[ARRAY_SIZE(path)-2]);
 	free(state);
 	return flick;
+}
+
+/* What still runs for the time alone under a dark display, or does not come back with the light. */
+unsigned desktop_shell_dark_display_selftest(void){
+	shell_state*state=calloc(1,sizeof(*state));
+	unsigned failed=0;
+	if(!state)return UINT_MAX;
+	state->prefs.wallpaper=SHELL_PREFS_WALLPAPER_LIVE;
+	state->prefs.show_fps=true;
+	if(!shell_set_display_on(state,true)||state->lock.dark)failed|=1U;
+	shell_poll_wallpaper_power(state,1000);
+	if(state->wallpaper_power_poll_ms!=1000U+SHELL_WALLPAPER_POWER_POLL_MS)failed|=1U;
+	if(shell_set_display_on(state,false)||!state->lock.dark)failed|=2U;
+	shell_poll_wallpaper_power(state,1100);
+	if(state->wallpaper_power_poll_ms)failed|=2U;
+	/* Creating the overlay would leave when to look at it next. */
+	shell_update_fps_overlay(state,1100);
+	if(state->fps_poll_after_ms||state->fps_window)failed|=4U;
+	if(shell_set_display_on(state,false)||!shell_set_display_on(state,true)||
+		shell_set_display_on(state,true)||state->lock.dark)failed|=8U;
+	shell_poll_wallpaper_power(state,1200);
+	if(state->wallpaper_power_poll_ms!=1200U+SHELL_WALLPAPER_POWER_POLL_MS)failed|=8U;
+	free(state);
+	return failed;
 }
 
 /* How many of the things the shade shows can change without it noticing. */

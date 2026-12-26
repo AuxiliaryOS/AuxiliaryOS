@@ -29,6 +29,8 @@ struct shell_lock{
 	bool unlocked_pending;
 	bool pin_mode;
 	bool active;
+	/* The display is off: the clock stands until it is lit. */
+	bool dark;
 	int32_t drag_start_y;
 	bool dragging;
 	unsigned output;
@@ -45,6 +47,7 @@ extern int shell_lock_prepare(shell_lock*lock);
 extern int shell_lock_show(shell_lock*lock);
 /* Lowered at once where no manager takes it away; one that does may still be showing it go. */
 extern void shell_lock_hide(shell_lock*lock,bool lower);
+extern void shell_lock_set_lit(shell_lock*lock,bool lit);
 extern int shell_lock_poll(shell_lock*lock,int timeout_ms);
 extern bool shell_lock_consume_unlock(shell_lock*lock);
 extern void shell_lock_refresh_i18n(shell_lock*lock);

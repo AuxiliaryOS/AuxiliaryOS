@@ -70,6 +70,8 @@ extern void shell_wallpaper_runtime_reset(shell_wallpaper_runtime*runtime);
 extern bool shell_wallpaper_thermal_throttled(const char*root);
 extern bool shell_wallpaper_display_on(const char*root);
 extern bool shell_wallpaper_display_on_bus(int bus,unsigned output);
+/* Where the display of a window output is on the bus, its Power among the rest; -1 without one. */
+extern int shell_wallpaper_display_path(int bus,unsigned output,char*path,size_t size);
 extern bool shell_wallpaper_display_power_view(ipcbus_view value);
 extern int64_t shell_wallpaper_display_id_view(ipcbus_view value,unsigned output);
 extern void shell_wallpaper_release(void);

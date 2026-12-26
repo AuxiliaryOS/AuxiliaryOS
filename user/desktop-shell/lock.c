@@ -49,12 +49,28 @@ static void shell_lock_update_mode(shell_lock*lock){
 	}
 }
 
+/* The next minute, or no time at all for a lock screen nobody can see. */
+static void shell_lock_schedule(shell_lock*lock){
+	uint32_t period=LV_NO_TIMER_READY;
+	struct timespec now;
+	if(!lock->ticker)return;
+	if(lock->active&&!lock->dark){
+		period=60000U;
+		if(clock_gettime(CLOCK_REALTIME,&now)==0)
+			period=(uint32_t)(60-now.tv_sec%60)*1000U-(uint32_t)(now.tv_nsec/1000000L)+1U;
+	}
+	lv_timer_set_period(lock->ticker,period);
+	lv_timer_reset(lock->ticker);
+}
+
 static void shell_lock_tick(lv_timer_t*timer){
 	shell_lock*lock=lv_timer_get_user_data(timer);
 	char text[32];
 	time_t now=time(NULL);
 	struct tm local;
-	if(!lock||!lock->clock||!localtime_r(&now,&local))return;
+	if(!lock)return;
+	shell_lock_schedule(lock);
+	if(!lock->clock||!localtime_r(&now,&local))return;
 	if(strftime(text,sizeof(text),"%H:%M",&local)&&strcmp(lv_label_get_text(lock->clock),text))
 		lv_label_set_text(lock->clock,text);
 	if(strftime(text,sizeof(text),"%Y-%m-%d",&local)&&strcmp(lv_label_get_text(lock->date),text))
@@ -348,11 +364,20 @@ int shell_lock_show(shell_lock*lock){
 void shell_lock_hide(shell_lock*lock,bool lower){
 	if(!lock||!lock->window)return;
 	lock->active=false;
+	shell_lock_schedule(lock);
 	(void)aux_lv_window_set_screen_on(lock->window,false);
 	if(lower)(void)gui_window_client_restack(
 		aux_lv_window_client(lock->window),WINDOW_RESTACK_LOWER,6
 	);
 	aux_lv_window_set_refresh(lock->window,false);
+}
+
+void shell_lock_set_lit(shell_lock*lock,bool lit){
+	if(!lock||lock->dark==!lit)return;
+	lock->dark=!lit;
+	if(!lock->ticker)return;
+	if(lit&&lock->active)shell_lock_tick(lock->ticker);
+	else shell_lock_schedule(lock);
 }
 
 int shell_lock_poll(shell_lock*lock,int timeout_ms){

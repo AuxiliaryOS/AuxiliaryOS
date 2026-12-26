@@ -247,17 +247,23 @@ bool shell_wallpaper_display_power_view(ipcbus_view value){
 	return !ipcbus_view_bool(value,&on)||on;
 }
 
+int shell_wallpaper_display_path(int bus,unsigned output,char*path,size_t size){
+	ipcbus_result result={.timeout_ms=50};
+	int64_t id;
+	if(bus<0){errno=ENOTCONN;return -1;}
+	if(ipcbus_call_method(bus,"/kernel/window","Outputs",NULL,&result)<0)return -1;
+	id=result.status<0?-1:shell_wallpaper_display_id_view(result.value,output);
+	ipcbus_result_release(bus,&result);
+	if(id<0){errno=ENODEV;return -1;}
+	snprintf(path,size,"/kernel/display/output%lld",(long long)id);
+	return 0;
+}
+
 bool shell_wallpaper_display_on_bus(int bus,unsigned output){
 	ipcbus_result result={.timeout_ms=50};
 	char path[96];
-	int64_t id;
 	bool on;
-	if(bus<0||ipcbus_call_method(bus,"/kernel/window","Outputs",NULL,&result)<0)return true;
-	id=result.status<0?-1:shell_wallpaper_display_id_view(result.value,output);
-	ipcbus_result_release(bus,&result);
-	if(id<0)return true;
-	snprintf(path,sizeof(path),"/kernel/display/output%lld",(long long)id);
-	result=(ipcbus_result){.timeout_ms=50};
+	if(shell_wallpaper_display_path(bus,output,path,sizeof(path))<0)return true;
 	if(ipcbus_read_property(bus,path,"Power",&result)<0)return true;
 	on=result.status<0||shell_wallpaper_display_power_view(result.value);
 	ipcbus_result_release(bus,&result);
