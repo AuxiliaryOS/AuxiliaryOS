@@ -17,7 +17,7 @@
  * as well does AuxiliaryOS fill them, with the blocks of the pinned VHDX files it mapped on /android-data
  * after checking each with its own f2fs reader; none means userdata stays read-only.
  *
- * Layout (little endian), shared with the Windows winufs miniport (src/uke_ufs_handoff.h).
+ * Layout (little endian), shared with the UFS miniport of winvdisks on Windows.
  */
 #ifndef KERNEL_STORAGE_UFS_KEY_HANDOFF_H
 #define KERNEL_STORAGE_UFS_KEY_HANDOFF_H

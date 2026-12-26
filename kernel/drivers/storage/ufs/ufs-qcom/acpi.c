@@ -10,6 +10,7 @@
 #define UFS_DEVICE_NAME "DEV0"
 #define UFS_DEVICE_ADDRESS 0x08
 #define UFS_STA_PRESENT 0x0f
+#define UFS_WINVDISKS_HID "CLFN0011"
 
 static const struct{
 	const char*compatible;
@@ -19,8 +20,23 @@ static const struct{
 	{"jedec,ufs-2.0","QCOM24A5"},
 };
 
+/*
+ * qcom_ufs.winvdisks=1: winvdisks takes the controllers over. The inbox
+ * storufs must not find its id on any of them then, with keys to hand over or
+ * without.
+ */
+static bool ufs_for_winvdisks(void){
+#ifdef ACPI_DT_HOST
+	return false;
+#else
+	char value[3];
+	return cmdline_get_value(value,sizeof(value),"qcom_ufs.winvdisks")&&!strcmp(value,"1");
+#endif
+}
+
 static const char*ufs_hid(const void*fdt,int node){
-	for(size_t i=0;i<ARRAY_SIZE(ufs_kinds);i++)if(acpi_dt_compatible_contains(fdt,node,ufs_kinds[i].compatible))return ufs_kinds[i].hid;
+	for(size_t i=0;i<ARRAY_SIZE(ufs_kinds);i++)if(acpi_dt_compatible_contains(fdt,node,ufs_kinds[i].compatible))
+		return ufs_for_winvdisks()?UFS_WINVDISKS_HID:ufs_kinds[i].hid;
 	return NULL;
 }
 
@@ -40,15 +56,8 @@ static void ufs_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t inde
 	if(index==0){
 		uint64_t handoff;
 		/* After the register span, so the controller still finds its registers first. */
-		if(!qcom_ufs_key_handoff_describe(&handoff)){
+		if(!qcom_ufs_key_handoff_describe(&handoff))
 			aml_gen_rd_memory32_fixed(&resources,true,(uint32_t)handoff,UFS_KEY_HANDOFF_SIZE);
-#ifndef ACPI_DT_HOST
-			/* Opt in only with a matching WinUFS package: the inbox storufs driver
-			 * claims QCOM24A5 again during Windows specialization. */
-			char value[3];
-			if(cmdline_get_value(value,sizeof(value),"qcom_ufs.winufs_id")&&!strcmp(value,"1"))hid="CLFN8750";
-#endif
-		}
 	}
 	aml_bytes_init(&property);
 	aml_bytes_init(&embedded);
