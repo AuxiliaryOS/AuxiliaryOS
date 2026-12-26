@@ -1,3 +1,4 @@
+fast-check-o-explicit := $(if $(strip $(if $(filter undefined,$(origin O)),,$(O))),yes,no)
 O             ?= $(PWD)
 override O     := $(abspath $(O))
 build-dir-real  := $(shell realpath -m -- "$(O)")
@@ -590,7 +591,17 @@ check-acpi-usb:
 	python3 utils/check-acpi-usb.py "$$work/tables" "$$work/sm8750" "$$work/eusb2"
 
 fast-check:
-	@mkdir -p "$(O)"
+	@if [ "$(fast-check-o-explicit)" != yes ];then \
+		echo "fast-check requires O=<out-of-tree build dir>" >&2; \
+		exit 2; \
+	fi
+	@top=$$(realpath -m -- "$(TOPDIR)"); \
+	out=$$(realpath -m -- "$(O)"); \
+	case "$$out" in \
+		"$$top"|"$$top"/*) \
+			echo "refusing fast-check output inside source tree: $$out" >&2; \
+			exit 2;; \
+	esac
 	@O="$(O)" bash $(TOPDIR)/utils/fast-check.sh
 
 cloc:

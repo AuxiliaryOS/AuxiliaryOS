@@ -6,12 +6,18 @@
 set -eu
 
 TOPDIR="$(cd "$(dirname "$0")/.." && pwd)"
-cd "$TOPDIR"
-BUILD_DIR="${O:-$TOPDIR/build-fast-check}"
+TOPDIR_REAL="$(realpath -m -- "$TOPDIR")"
+if [ -z "${O:-}" ];then
+	echo "fast-check requires O=<out-of-tree build dir>" >&2
+	exit 2
+fi
+BUILD_DIR="$(realpath -m -- "$O")"
 case "$BUILD_DIR" in
-	/*);;
-	*)BUILD_DIR="$TOPDIR/$BUILD_DIR";;
+	"$TOPDIR_REAL"|"$TOPDIR_REAL"/*)
+		echo "refusing fast-check output inside source tree: $BUILD_DIR" >&2
+		exit 2;;
 esac
+cd "$TOPDIR"
 mkdir -p "$BUILD_DIR"
 
 run_check(){
