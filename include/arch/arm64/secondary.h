@@ -12,6 +12,8 @@
 #define SECONDARY_MAIR         0x38
 #define SECONDARY_VIRT_OFFSET  0x40
 #define SECONDARY_STACK_SIZE   0x48
+/* The largest cache writeback granule there can be. */
+#define SECONDARY_DATA_SIZE    0x800
 
 #ifndef _ASM_FILE
 #include<defines.h>
@@ -35,8 +37,8 @@ typedef struct arm64_secondary_args{
 /* Keep firmware cache granules away from state the boot CPU still writes. */
 typedef struct arm64_secondary_data{
 	arm64_secondary_args args;
-	uint8_t padding[PAGE_SIZE-sizeof(arm64_secondary_args)];
-}cdecl_attr(aligned(PAGE_SIZE)) arm64_secondary_data;
+	uint8_t padding[SECONDARY_DATA_SIZE-sizeof(arm64_secondary_args)];
+}cdecl_attr(aligned(SECONDARY_DATA_SIZE)) arm64_secondary_data;
 
 #define SECONDARY_OFFSET(field,offset) \
 	static_assert(offsetof(arm64_secondary_args,field)==offset,"secondary "#field" offset")
@@ -51,8 +53,8 @@ SECONDARY_OFFSET(mair,SECONDARY_MAIR);
 SECONDARY_OFFSET(virt_offset,SECONDARY_VIRT_OFFSET);
 SECONDARY_OFFSET(stack_size,SECONDARY_STACK_SIZE);
 #undef SECONDARY_OFFSET
-static_assert(sizeof(arm64_secondary_data)==PAGE_SIZE,"secondary data isolation");
-static_assert(_Alignof(arm64_secondary_data)==PAGE_SIZE,"secondary data alignment");
+static_assert(sizeof(arm64_secondary_data)==SECONDARY_DATA_SIZE,"secondary data isolation");
+static_assert(_Alignof(arm64_secondary_data)==SECONDARY_DATA_SIZE,"secondary data alignment");
 
 static inline void arm64_secondary_publish(
 	arm64_secondary_data*data,const arm64_secondary_args*args,
@@ -62,8 +64,11 @@ static inline void arm64_secondary_publish(
 	flush(data,sizeof(*data));
 }
 
-extern arm64_secondary_data arm64_secondary_boot;
+/* By the index of the CPU, as many as there can be. */
+extern arm64_secondary_data arm64_secondary_boot[];
 struct cpu;
+/* Before the first CPU is started. */
+extern void arm64_secondary_init(void);
 extern void arm64_secondary_prepare(struct cpu*c);
 #endif
 #endif

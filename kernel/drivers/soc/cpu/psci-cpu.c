@@ -119,6 +119,23 @@ static int psci_cpu_ops_on(cpu*c){
 	RET(psci_ret_to_errno(ret,ENOSYS));
 }
 
+/*
+ * A hypervisor can say yes and leave the CPU asleep below us. Another call may
+ * wake it, and starts none twice: for one which is on or on its way PSCI says
+ * just that.
+ */
+static void psci_cpu_ops_on_again(cpu*c,unsigned ms){
+	static const char*const states[]={"on","off","on its way"};
+	device*dev=device_find_by_driver_id("arm-psci");
+	psci_ctx*ctx=dev&&dev->status==DEVICE_STARTED?dev->data:NULL;
+	uintn_t entry=mm_virt_to_phys((uintn_t)secondary_cpu_entry);
+	if(unlikely(!ctx||ctx->real_version<PSCI_VERSION(0,2)||entry==UINTN_MAX))return;
+	uint32_t state=psci_affinity_info(ctx,c->cpu_id,0);
+	psci_ret ret=psci_cpu_on(ctx,c->cpu_id,(void*)entry);
+	log_warn("cpu %"FMT_UN" is not here after %u ms, and %s for the firmware; asked again: %s",
+		c->index,ms,state<ARRAY_SIZE(states)?states[state]:"nothing known",psci_ret_to_string(ret,"unknown"));
+}
+
 static int psci_cpu_ops_off(cpu*c){
 	psci_ctx*ctx;
 	device*dev=device_find_by_driver_id("arm-psci");
@@ -137,6 +154,7 @@ REGISTER_CPU_OPS(psci){
 	.name     = "psci",
 	.cpu_init = psci_cpu_ops_init,
 	.cpu_on   = psci_cpu_ops_on,
+	.cpu_on_again = psci_cpu_ops_on_again,
 	.cpu_off  = psci_cpu_ops_off,
 	.prepare_powerdown = psci_cpu_prepare_powerdown,
 };

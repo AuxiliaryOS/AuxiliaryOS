@@ -31,12 +31,21 @@ DECL_ASM_FUNC(secondary_cpu_entry)
 .Lsecondary_wait_for_target:
 	adrp x0, arm64_secondary_boot
 	add x0, x0, #:lo12:arm64_secondary_boot
-	ldr x1, [x0, #SECONDARY_CPU_ID]
 	ldr x2, =0xff00ffffff
+	and x3, x19, x2
+	mov x4, #CPU_MAX_COUNT
+.Lsecondary_find_args:
+	/* What nobody filled in has no stack. */
+	ldr x1, [x0, #SECONDARY_STACK_PHYS]
+	cbz x1, .Lsecondary_next_args
+	ldr x1, [x0, #SECONDARY_CPU_ID]
 	and x1, x1, x2
-	and x2, x19, x2
-	cmp x1, x2
+	cmp x1, x3
 	b.eq .Lsecondary_cpu_found_phys
+.Lsecondary_next_args:
+	add x0, x0, #SECONDARY_DATA_SIZE
+	subs x4, x4, #1
+	b.ne .Lsecondary_find_args
 	wfe
 	b .Lsecondary_wait_for_target
 .Lsecondary_cpu_found_phys:

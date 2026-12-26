@@ -36,6 +36,7 @@
 #include<kernel/time/timer.h>
 #include<kernel/task/context.h>
 #include<kernel/task/task.h>
+#include<kernel/task/workqueue.h>
 #if defined(__aarch64__)
 #include<mitigations.h>
 #include<mmu.h>
@@ -228,7 +229,7 @@ void cpus_init_secondary(cpu*cpu){
 	arm64_mitigations_cpu_init();
 	#endif
 	log_printf(LOG_INFO,"Booting secondary CPU 0x%010"FMT_HN" [CPUID: %"FMT_HN"]",cpu_num,cpu_id);
-	__atomic_store_n(&cpu->status,CPU_RUNNING,__ATOMIC_RELEASE);
+	__atomic_store_n(&cpu->status,CPU_RUNNING,__ATOMIC_SEQ_CST);
 }
 
 int cpus_probe_fdt(void){
@@ -350,8 +351,43 @@ static void cpus_publish_startup_state(void){
 	cache_wb_data(cpus_phys_map,sizeof(cpus_phys_map));
 }
 
+/* Milliseconds a CPU may take to start before that is told. */
+#define CPU_START_SLOW_MS 200U
+/* It takes a few. After this many it is asked to again, and then each so many. */
+#define CPU_START_LATE_MS 50U
+#define CPU_START_ASK_MS 500U
+
+/* The CPUs nobody waits for any more, but which may still come. */
+static uint64_t cpus_late;
+static_assert(CPU_MAX_COUNT<=64U,"a bit for each CPU");
+
+static void cpu_tell_online(cpu*c){
+	FOREACH_INITDATA(INITDATA_CPU_ONLINE,item){
+		void(*online)(cpu*)=item.data->value;
+		online(c);
+	}
+}
+
+static void cpus_late_worker(work_struct*work){
+	(void)work;
+	for(size_t i=0;i<ARRAYLEN(cpus_virt_map);i++){
+		cpu*c=cpus_virt_map[i];
+		if(!c||__atomic_load_n(&c->status,__ATOMIC_SEQ_CST)!=CPU_RUNNING)continue;
+		if(!(__atomic_fetch_and(&cpus_late,~(1ULL<<c->index),__ATOMIC_SEQ_CST)&(1ULL<<c->index)))continue;
+		log_warn("cpu %"FMT_UN" came late, and is used from now on",c->index);
+		cpu_tell_online(c);
+	}
+}
+static DECLARE_WORK(cpus_late_work,cpus_late_worker);
+
+/* On the CPU itself, once it runs tasks: who started it may have given up. */
+void cpu_joined(const cpu*c){
+	if(unlikely(__atomic_load_n(&cpus_late,__ATOMIC_SEQ_CST)&(1ULL<<c->index)))schedule_work(&cpus_late_work);
+}
+
 int cpu_start(cpu*c){
 	int r;
+	uint64_t asked,answered,looked,longest=0;
 	cpu_ops*ops;
 	size_t i;
 	if(unlikely(!c||!c->ops[0]||!c->stack_size))RET(EINVAL);
@@ -369,7 +405,9 @@ int cpu_start(cpu*c){
 	#if defined(__aarch64__)
 	arm64_secondary_prepare(c);
 	#endif
+	asked=timer_read_milliseconds();
 	r=ops->cpu_on(c);
+	answered=looked=timer_read_milliseconds();
 	if(unlikely(r!=0)){
 		__atomic_store_n(&c->status,CPU_FAILED,__ATOMIC_RELEASE);
 		goto out;
@@ -384,16 +422,30 @@ int cpu_start(cpu*c){
 		status=__atomic_load_n(&c->status,__ATOMIC_ACQUIRE);
 		if(status==CPU_RUNNING||status==CPU_FAILED)
 			break;
+		if(unlikely(i%CPU_START_ASK_MS==CPU_START_LATE_MS)&&ops->cpu_on_again)
+			ops->cpu_on_again(c,(unsigned)(looked-asked));
 		msleep(1);
+		uint64_t now=timer_read_milliseconds();
+		longest=MAX(longest,now-looked);
+		looked=now;
 	}
 	r=status==CPU_FAILED?ENOTSUP:i==5000?ETIMEDOUT:0;
+	if(unlikely(r==ETIMEDOUT)){
+		const uint64_t bit=1ULL<<c->index;
+		/* It finds this when it comes. If it came just now, one of the two sees to it. */
+		__atomic_fetch_or(&cpus_late,bit,__ATOMIC_SEQ_CST);
+		if(__atomic_load_n(&c->status,__ATOMIC_SEQ_CST)==CPU_RUNNING&&
+			(__atomic_fetch_and(&cpus_late,~bit,__ATOMIC_SEQ_CST)&bit))r=0;
+	}
+	/* Which of the three it was: the firmware's answer, the CPU's way here, or a wait of ours. */
+	if(unlikely(looked-asked>=CPU_START_SLOW_MS))log_warn(
+		"cpu %"FMT_UN" took %"FMT_U64" ms to start: %"FMT_U64" ms in the firmware, "
+		"then looked for %zu times, at most %"FMT_U64" ms apart",
+		c->index,looked-asked,answered-asked,i,longest);
 out:
 	__atomic_store_n(&cpu_start_busy,false,__ATOMIC_RELEASE);
 	/* Early providers discover boot CPUs when they probe. Late listeners can sleep. */
-	if(!r&&sched_is_enabled())FOREACH_INITDATA(INITDATA_CPU_ONLINE,item){
-		void(*online)(cpu*)=item.data->value;
-		online(c);
-	}
+	if(!r&&sched_is_enabled())cpu_tell_online(c);
 	return r;
 }
 
@@ -442,6 +494,7 @@ int cpus_start_all(void){
 	#if defined(__aarch64__)
 	/* PSCI has probed SMCCC by now; a missing conduit is final here. */
 	arm64_mitigations_init();
+	arm64_secondary_init();
 	#endif
 	tostart=MIN(tostart,max_boot_cpus?max_boot_cpus-1U:0U);
 	if(count<=0||tostart<=0)RET(0);

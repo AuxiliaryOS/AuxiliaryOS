@@ -30,6 +30,8 @@ extern int cpus_probe_fdt(void);
 extern int cpus_start_all(void);
 /* Acknowledge secondary startup, then notify listeners from the caller's context. */
 extern int cpu_start(cpu*c);
+/* One that comes after cpu_start() gave up on it is used all the same: it says so here. */
+extern void cpu_joined(const cpu*c);
 extern cpu_ops*cpu_ops_lookup(const char*name);
 #if defined(PAGE_SIZE)
 extern cpu *cpus_phys_map[PAGE_SIZE / sizeof(cpu *)] cdecl_attr(aligned(PAGE_SIZE));
@@ -52,6 +54,8 @@ struct cpu_ops{
 	char name[40];
 	int(*cpu_init)(cpu*);
 	int(*cpu_on)(cpu*);
+	/* It was to start ms ago and is not here: ask again, which must be harmless if it is on its way. */
+	void(*cpu_on_again)(cpu*,unsigned ms);
 	int(*cpu_off)(cpu*);
 	/* Snapshot everything needed for irreversible local shutdown. */
 	int(*prepare_powerdown)(cpu*,struct cpu_powerdown*);

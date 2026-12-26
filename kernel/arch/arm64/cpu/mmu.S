@@ -152,8 +152,8 @@ DECL_ASM_FUNC(secondary_setup_mmu)
 	add x1, x1, x8
 	br x1
 .Lsecondary_mmu_virtual:
-	adrp x0, arm64_secondary_boot
-	add x0, x0, #:lo12:arm64_secondary_boot
+	/* The arguments of this CPU by their virtual address: they are in the image, too. */
+	add x0, x0, x8
 
 	// fix sp and lr
 	ldr x1, [x0, #SECONDARY_STACK_VIRT]

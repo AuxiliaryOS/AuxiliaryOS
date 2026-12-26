@@ -23,7 +23,7 @@ static int selftest(void){
 	asm volatile("mrs %0, ctr_el0":"=r"(line));
 	line=4<<((line>>16)&15);
 	bool isolated=line<=_Alignof(arm64_secondary_data)&&
-		(uintn_t)&arm64_secondary_boot%line==0&&sizeof(arm64_secondary_boot)%line==0;
+		(uintn_t)&arm64_secondary_boot%line==0&&sizeof(arm64_secondary_boot[0])%line==0;
 	memset(&probe,0xa5,sizeof(probe));
 	for(size_t i=0;i<sizeof(expected)/sizeof(uint64_t);i++)
 		((uint64_t*)&expected)[i]=0x12340000+i*PAGE_SIZE;
@@ -36,6 +36,12 @@ static int selftest(void){
 		if(!c)continue;
 		if(c->status!=CPU_RUNNING){
 			log_error("FAIL: secondary CPU %"FMT_UN" did not start",c->index);
+			return EIO;
+		}
+		/* The boot CPU got none. Those of the others are all kept, not only the last. */
+		if(c->index&&(arm64_secondary_boot[c->index].args.cpu_id!=c->cpu_id||
+			arm64_secondary_boot[c->index].args.cpu_index!=c->index)){
+			log_error("FAIL: secondary CPU %"FMT_UN" has not its own arguments",c->index);
 			return EIO;
 		}
 		online++;

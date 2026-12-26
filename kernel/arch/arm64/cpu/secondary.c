@@ -7,7 +7,13 @@
 #include<kernel/mm/memory.h>
 #include<kernel/soc/cpu.h>
 
-arm64_secondary_data arm64_secondary_boot;
+/* Each CPU has its own: one that comes late still finds what it was to get. */
+arm64_secondary_data arm64_secondary_boot[CPU_MAX_COUNT];
+
+/* A CPU looks for its arguments without a cache, and memory may have those of an earlier kernel. */
+void arm64_secondary_init(void){
+	cache_wb_inv_data(arm64_secondary_boot,sizeof(arm64_secondary_boot));
+}
 
 void arm64_secondary_prepare(cpu*c){
 	arm64_secondary_args args={
@@ -28,5 +34,5 @@ void arm64_secondary_prepare(cpu*c){
 	args.ttbr1&=PHY_ADDR_MAX&~(PAGE_SIZE-1);
 	args.tcr&=~BIT(7); /* Enable the bootstrap identity walk (EPD0). */
 	cache_wb_inv_data(c->stack_virt_mem,c->stack_size);
-	arm64_secondary_publish(&arm64_secondary_boot,&args,cache_wb_inv_data);
+	arm64_secondary_publish(&arm64_secondary_boot[c->index],&args,cache_wb_inv_data);
 }

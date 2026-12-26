@@ -199,6 +199,7 @@ noreturn void sched_idle_loop(void){
 	/* A CPU reaching its scheduler is a non-device condition some driver
 	 * probes defer on (e.g. the PMU); retry those deferred devices. */
 	device_schedule_deferred_probe();
+	cpu_joined(c);
 	while(kernel_running){
 		runnable_t*todo;
 		uintn_t flags;
