@@ -961,6 +961,7 @@ static int shell_evdev_event(
 );
 static void shell_set_launcher_open(shell_state*state,bool open);
 static void shell_free_shade_window(shell_state*state);
+static void shell_drop_retired(shell_state*state);
 static void shell_destroy_shade_window(shell_state*state);
 static int shell_show_session_menu(shell_state*state);
 static int shell_publish_accessibility(shell_state*state);
@@ -4512,6 +4513,8 @@ static int shell_show_lock(shell_state*state){
 	shell_lock_answered(state,answered,0);
 	if(!answered)shell_lock_hold(state);
 	shell_touchpad_lock_changed(state,true);
+	/* Nobody looks after them until the unlock. */
+	shell_drop_retired(state);
 	if(state->watch_mode){
 		uint64_t now=shell_now_ms();
 		shell_enter_locked_ambient(state,now);
@@ -18339,6 +18342,17 @@ static unsigned shell_lock_selftest(shell_state*state){
 	manager->failing=1,manager->error=EIO;
 	ok=ok&&state->locked&&!state->lock_due&&shell_hide_lock(state)<0&&state->locked&&manager->locked;
 	if(!ok)failures|=DESKTOP_SHELL_TOUCHPAD_TEST_LOCK_FAILURE;
+
+	/* A lock right after a turn: what waited for its end goes at once, however the lock went. */
+	for(unsigned failing=0;failing<2U;failing++){
+		shell_lock_test_reset(state,(struct shell_lock_test_manager){0});
+		ok=shell_hide_lock(state)==0&&!state->locked;
+		state->retired_due_ms=UINT64_MAX;
+		manager->failing=failing,manager->error=EIO;
+		ok=ok&&shell_show_lock(state)==0&&state->locked&&!state->retired_due_ms;
+		manager->failing=0;
+		if(!ok)failures|=DESKTOP_SHELL_TOUCHPAD_TEST_LOCK_RETIRED;
+	}
 
 	/* Only over an output not locked does the lock screen hold the keys by itself. */
 	shell_lock_test_reset(state,(struct shell_lock_test_manager){.failing=2,.error=EIO});
