@@ -187,6 +187,14 @@ static int portal_chooser_compile_filter(portal_chooser*c){
 
 static int portal_chooser_render(portal_chooser*c);
 
+/*
+ * While something is being asked of the file system, a click which would ask
+ * again does nothing. Cancel always works.
+ */
+static bool portal_chooser_waiting(const portal_chooser*c){
+	return c->listing||c->busy;
+}
+
 typedef struct portal_chooser_crumb{
 	portal_chooser*chooser;
 	char path[GUI_FILE_CHOOSER_PATH_MAX];
@@ -273,6 +281,7 @@ static void portal_chooser_crumb_free(lv_event_t*event){
 
 static void portal_chooser_crumb_clicked(lv_event_t*event){
 	portal_chooser_crumb*crumb=lv_event_get_user_data(event);
+	if(portal_chooser_waiting(crumb->chooser))return;
 	strcpy(crumb->chooser->current,crumb->path);
 	portal_chooser_render(crumb->chooser);
 }
@@ -314,6 +323,7 @@ static void portal_chooser_place(lv_event_t*event){
 	portal_chooser*c=lv_event_get_user_data(event);
 	const char*place=lv_obj_get_user_data(lv_event_get_target(event));
 	portal_item*item=&c->service->items[0];
+	if(portal_chooser_waiting(c))return;
 	if(!strcmp(place,"home"))strlcpy(c->current,item->credential.home,sizeof(c->current));
 	else if(!strcmp(place,"volumes"))strlcpy(c->current,"/mnt",sizeof(c->current));
 	else if(!strcmp(place,"root"))strlcpy(c->current,"/",sizeof(c->current));
@@ -329,11 +339,13 @@ static void portal_chooser_place(lv_event_t*event){
 
 static void portal_chooser_sort(lv_event_t*event){
 	portal_chooser*c=lv_event_get_user_data(event);
+	if(portal_chooser_waiting(c))return;
 	(void)event;c->sort_descending=!c->sort_descending;portal_chooser_render(c);
 }
 
 static void portal_chooser_view(lv_event_t*event){
 	portal_chooser*c=lv_event_get_user_data(event);
+	if(portal_chooser_waiting(c))return;
 	(void)event;c->grid_view=!c->grid_view;portal_chooser_render(c);
 }
 
@@ -429,6 +441,11 @@ static bool portal_chooser_matches(portal_chooser*c,const char*name){
 
 static void portal_chooser_filter_changed(lv_event_t*event){
 	portal_chooser*c=lv_event_get_user_data(event);
+	/* The menu goes on showing the filter which is applied. */
+	if(portal_chooser_waiting(c)){
+		lv_dropdown_set_selected(c->filter,(uint32_t)c->selected_filter);
+		return;
+	}
 	c->selected_filter=lv_dropdown_get_selected(c->filter);
 	if(portal_chooser_compile_filter(c)<0){
 		c->error=errno,c->service->choice=0,c->service->answer=true;
@@ -453,6 +470,7 @@ static void portal_chooser_observe(void*opaque,aux_lv_window*window,const struct
 static void portal_chooser_enter(lv_event_t*event){
 	portal_chooser*c=lv_event_get_user_data(event);
 	const char*name=lv_obj_get_user_data(lv_event_get_target(event));
+	if(portal_chooser_waiting(c))return;
 	for(size_t i=0;i<c->count;i++)if(!strcmp(c->entries[i].name,name)){
 		if(c->entries[i].directory){
 			if(gui_file_manager_path_join(c->current,name,c->path_buffer,sizeof(c->path_buffer))<0)return;
@@ -679,7 +697,7 @@ static void portal_chooser_accept(lv_event_t*event){
 	portal_item*item=&c->service->items[0];
 	int count=portal_chooser_selected(c,c->selected_indices,GUI_FILE_CHOOSER_FILES_MAX);
 	/* What is shown is not yet, or no longer, what would be chosen. */
-	if(c->listing||c->busy)return;
+	if(portal_chooser_waiting(c))return;
 	if(item->chooser_mode==GUI_FILE_CHOOSER_FOLDER){
 		if(c->dir_fd<0)return;
 		strcpy(c->overwrite_path,c->listed);
@@ -738,6 +756,7 @@ static void portal_chooser_cancel(lv_event_t*event){
 
 static void portal_chooser_up(lv_event_t*event){
 	portal_chooser*c=lv_event_get_user_data(event);
+	if(portal_chooser_waiting(c))return;
 	if(gui_file_manager_path_parent(c->current,c->path_buffer,sizeof(c->path_buffer))==0&&
 		strcmp(c->path_buffer,c->current)){
 		strcpy(c->current,c->path_buffer);portal_chooser_render(c);
@@ -746,6 +765,7 @@ static void portal_chooser_up(lv_event_t*event){
 
 static void portal_chooser_hidden(lv_event_t*event){
 	portal_chooser*c=lv_event_get_user_data(event);
+	if(portal_chooser_waiting(c))return;
 	c->show_hidden=!c->show_hidden;portal_chooser_render(c);
 }
 
@@ -799,6 +819,13 @@ static void portal_chooser_unescape(char*text){
 	*write=0;
 }
 
+/* Test-only: the volumes are not all asked about. */
+static bool portal_chooser_volumes_failing;
+
+void portal_chooser_test_volumes_fail(bool failed){
+	portal_chooser_volumes_failing=failed;
+}
+
 /* Which of the volumes the user may look into, a bit for each. */
 static int portal_chooser_volumes_action(
 	const portal_user_credential*credential,void*opaque,int*fds,uint32_t*stage
@@ -814,6 +841,7 @@ static int portal_chooser_volumes_action(
 		usable|=1U<<i;
 		__atomic_store_n(stage,usable,__ATOMIC_RELEASE);
 	}
+	if(portal_chooser_volumes_failing){errno=EIO;return -1;}
 	return 0;
 }
 
@@ -826,7 +854,8 @@ static void portal_chooser_volumes_found(portal_job*job,portal_result*result){
 	portal_chooser_volumes*volumes=job->opaque;
 	portal_chooser*c=portal_chooser_of(volumes->service,volumes->id);
 	free(volumes);
-	if(!c)return;
+	/* What was found before it failed or was given up is not all there is to know. */
+	if(!c||result->error)return;
 	aux_lv_window_become_default(c->window);
 	for(size_t i=0;i<c->volume_count;i++){
 		if(!(result->stage&(1U<<i)))continue;

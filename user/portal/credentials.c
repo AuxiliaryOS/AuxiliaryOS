@@ -89,6 +89,8 @@ static int portal_credential_sync_wait(portal_job*job,uint32_t*stage){
 	job->done=portal_credential_sync_done;
 	job->opaque=&sync;
 	portal_job_wait(job);
+	/* The job goes with this frame; a child which would not end is still reaped. */
+	portal_job_forsake(job);
 	if(stage)*stage=sync.stage;
 	if(sync.error){
 		if(sync.fd>=0)close(sync.fd);

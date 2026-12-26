@@ -10,10 +10,12 @@
 #include"fuse-store.h"
 #include<errno.h>
 #include<fcntl.h>
+#include<lvgl.h>
 #include<poll.h>
 #include<signal.h>
 #include<stdio.h>
 #include<string.h>
+#include<sys/mman.h>
 #include<sys/mount.h>
 #include<sys/pidfd.h>
 #include<sys/socket.h>
@@ -258,6 +260,134 @@ static peer chooser_start(uid_t uid,gid_t gid,const char*folder){
 	return p;
 }
 
+/* The button with this text on it, anywhere under parent. */
+static lv_obj_t*button_labelled(lv_obj_t*parent,const char*text){
+	if(lv_obj_check_type(parent,&lv_label_class)&&!strcmp(lv_label_get_text(parent),text))
+		return lv_obj_get_parent(parent);
+	for(uint32_t i=0;i<lv_obj_get_child_count(parent);i++){
+		lv_obj_t*found=button_labelled(lv_obj_get_child(parent,(int32_t)i),text);
+		if(found)return found;
+	}
+	return NULL;
+}
+
+static bool click(const char*text){
+	lv_obj_t*button=service->window?button_labelled(aux_lv_window_screen(service->window),text):NULL;
+	if(button)(void)lv_obj_send_event(button,LV_EVENT_CLICKED,NULL);
+	return button!=NULL;
+}
+
+/* While a listing is on its way, clicks which would list again do nothing. */
+static void clicks_wait(void){
+	static const char*const relisting[]={"Hidden files","List","Name A-Z","Up","Home","Root"};
+	bool found=true;
+	/* The other user's children may still be on their way out. */
+	test_wait_while(portal_jobs_test_count(service)>1){
+		if(portal_step(service,20)<0)break;
+	}
+	const size_t started=portal_jobs_test_started();
+	for(size_t i=0;i<sizeof(relisting)/sizeof(*relisting);i++)found&=click(relisting[i]);
+	check(found&&portal_jobs_test_started()==started&&portal_jobs_test_count(service)==1,
+		"clicks during a listing start no other");
+	check(click("Cancel")&&service->answer,"and Cancel still answers");
+}
+
+#define VOLUME_NAME "portal-volume"
+#define VOLUME "/mnt/" VOLUME_NAME
+
+static void failed_volumes(uid_t uid,gid_t gid){
+	(void)mkdir("/mnt",0755);
+	(void)mkdir(VOLUME,0755);
+	/* Listed as a volume for the name of what is mounted. */
+	if(mount("/dev/portal-test",VOLUME,"tmpfs",0,NULL)){check(false,"mount a volume");return;}
+	for(unsigned pass=0;pass<2;pass++){
+		const bool failing=!pass;
+		portal_chooser_test_volumes_fail(failing);
+		peer asking=chooser_start(uid,gid,"/tmp");
+		test_wait_while(!service->window){
+			if(portal_step(service,20)<0)break;
+		}
+		jobs_end();
+		const bool shown=service->window&&
+			button_labelled(aux_lv_window_screen(service->window),VOLUME_NAME)!=NULL;
+		check(service->window&&shown!=failing,failing?"a probe which failed adds no volume":
+			"a volume the user may look into is offered");
+		peer_end(&asking);
+		test_wait_while(service->count){
+			if(portal_step(service,20)<0)break;
+		}
+		jobs_end();
+	}
+	portal_chooser_test_volumes_fail(false);
+	(void)umount2(VOLUME,MNT_DETACH);
+	(void)rmdir(VOLUME);
+}
+
+static void lost_end(void){
+	test_wait_while(portal_job_test_lost()){
+		if(portal_step(service,20)<0)break;
+	}
+}
+
+/* Two children which cannot be killed, each waited for where no job stays. */
+static void lost_children(uid_t uid,gid_t gid){
+	static portal_user_credential credential;
+	stuck_fs fs;
+	credential=(portal_user_credential){.uid=uid,.gid=gid};
+	if(!fs_start(&fs,uid,gid)){check(false,"mount a file system which holds requests");fs_stop(&fs);return;}
+	portal_job_test_timeout(2000);
+	for(unsigned i=0;i<2;i++)check(portal_credential_open(&credential,STUCK "/hang-open",O_RDONLY,0)<0&&
+		errno==ETIMEDOUT,"a held open is given up");
+	portal_job_test_timeout(0);
+	fs_stop(&fs);
+	/* Every one is reaped, which the check for children at the end sees. */
+	lost_end();
+}
+
+static int mark_action(const portal_user_credential*credential,void*opaque,int*fds,uint32_t*stage){
+	(void)credential,(void)fds,(void)stage;
+	__atomic_store_n((uint32_t*)opaque,1U,__ATOMIC_RELEASE);
+	return 0;
+}
+
+static void no_pidfd(uid_t uid,gid_t gid){
+	static portal_user_credential credential;
+	portal_job job;
+	credential=(portal_user_credential){.uid=uid,.gid=gid};
+	uint32_t*ran=mmap(NULL,sizeof(*ran),PROT_READ|PROT_WRITE,MAP_SHARED|MAP_ANONYMOUS,-1,0);
+	if(ran==MAP_FAILED){check(false,"map a page");return;}
+	const int before=open_fds();
+	const portal_job_spec spec={.action=mark_action,.opaque=ran};
+	portal_job_test_no_pidfd(true);
+	const int r=portal_job_start(&job,&credential,&spec);
+	const int error=errno;
+	portal_job_test_no_pidfd(false);
+	check(r<0&&error==EMFILE&&!job.pid,"a child which cannot be waited for is not started");
+	lost_end();
+	check(!__atomic_load_n(ran,__ATOMIC_ACQUIRE)&&open_fds()==before,"it did nothing and left nothing");
+	(void)munmap(ran,sizeof(*ran));
+}
+
+static void malformed_rights(void){
+	static const struct{size_t length;bool valid;size_t count;}cases[]={
+		{CMSG_LEN(sizeof(int)),true,1},
+		{CMSG_LEN(0)-1U,false,0},
+		{CMSG_LEN(sizeof(int)+2U),false,1},
+	};
+	for(size_t i=0;i<sizeof(cases)/sizeof(*cases);i++){
+		union{struct cmsghdr align;char bytes[CMSG_SPACE(sizeof(int)*2)];}control={0};
+		struct msghdr message={.msg_control=control.bytes,.msg_controllen=sizeof(control.bytes)};
+		struct cmsghdr*header=CMSG_FIRSTHDR(&message);
+		int fds[2];
+		size_t count=0;
+		header->cmsg_level=SOL_SOCKET;
+		header->cmsg_type=SCM_RIGHTS;
+		header->cmsg_len=cases[i].length;
+		check(portal_job_rights(&message,fds,2,&count)==cases[i].valid&&count==cases[i].count,
+			"the length of passed descriptors is checked");
+	}
+}
+
 static void stuck_listing(uid_t uid,gid_t gid){
 	stuck_fs fs;
 	peer stuck;
@@ -265,6 +395,7 @@ static void stuck_listing(uid_t uid,gid_t gid){
 	stuck=chooser_start(uid,gid,STUCK "/hang-dir");
 	check(fs_holds(&fs)&&service->window,"a chooser is up while the listing of its folder is held");
 	other_served(&stuck,1,true,"another user is served meanwhile");
+	clicks_wait();
 	peer_end(&stuck);
 	test_wait_while(service->count){
 		if(portal_step(service,20)<0)break;
@@ -356,7 +487,11 @@ void portal_test_async(portal*s,uid_t uid,gid_t gid,void(*report)(bool,const cha
 	stuck_left(uid,gid,false);
 	stuck_left(uid,gid,true);
 	stuck_listing(uid,gid);
+	failed_volumes(uid,gid);
+	lost_children(uid,gid);
+	no_pidfd(uid,gid);
 	bad_replies(uid,gid);
+	malformed_rights();
 	check(open_fds()==before,"no descriptor is left of any request");
 	check(waitpid(-1,NULL,WNOHANG)<0&&errno==ECHILD,"and no child, running or dead");
 	(void)unlink(OTHER);

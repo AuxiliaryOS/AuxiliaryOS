@@ -233,8 +233,22 @@ extern void portal_job_step(portal_job*job,uint64_t now);
 extern void portal_job_abandon(portal_job*job);
 extern nfds_t portal_job_poll(const portal_job*job,struct pollfd*fds);
 extern int portal_job_remaining(const portal_job*job,uint64_t now,int timeout);
-/* Blocks until the job is over, which the service does not do. */
+/*
+ * Blocks until the job is over, which the service does not do. A killed child
+ * which does not end is given up on, and the job keeps it.
+ */
 extern void portal_job_wait(portal_job*job);
+/* Frees a job whose child has not ended, which is still remembered and reaped. */
+extern void portal_job_forsake(portal_job*job);
+/*
+ * The descriptors of a message, all of them for the caller to close even where
+ * false says that something else or something malformed came with them.
+ */
+struct msghdr;
+extern bool portal_job_rights(struct msghdr*message,int*fds,size_t max,size_t*count);
+extern void portal_job_test_no_pidfd(bool failed);
+extern size_t portal_job_test_lost(void);
+extern void portal_chooser_test_volumes_fail(bool failed);
 /* A free slot, or NULL with EAGAIN when uid or all have as many as may run. */
 extern portal_job*portal_job_slot(portal*service,uid_t uid);
 extern void portal_jobs_step(portal*service);

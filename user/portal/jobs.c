@@ -30,13 +30,35 @@
 typedef struct portal_job_reply{int error;}portal_job_reply;
 
 static int portal_job_timeout_ms=PORTAL_JOB_TIMEOUT_MS;
-/* A child which the one who waited for it could not be rid of. */
-static pid_t portal_job_lost;
+/* Children with no job which had not ended when they were left, all of them. */
+static pid_t portal_job_lost[PORTAL_JOBS_MAX];
+/* Test-only: no child can be waited for. */
+static bool portal_job_no_pidfd;
 /* Test-only: how many have been started. */
 static size_t portal_job_started;
 
 void portal_job_test_timeout(int timeout_ms){
 	portal_job_timeout_ms=timeout_ms?:PORTAL_JOB_TIMEOUT_MS;
+}
+
+void portal_job_test_no_pidfd(bool failed){
+	portal_job_no_pidfd=failed;
+}
+
+size_t portal_job_test_lost(void){
+	size_t count=0;
+	for(size_t i=0;i<PORTAL_JOBS_MAX;i++)count+=portal_job_lost[i]!=0;
+	return count;
+}
+
+static void portal_job_reap_lost(void){
+	for(size_t i=0;i<PORTAL_JOBS_MAX;i++)
+		if(portal_job_lost[i]&&waitpid(portal_job_lost[i],NULL,WNOHANG))portal_job_lost[i]=0;
+}
+
+/* portal_job_start makes sure that there is room for one. */
+static void portal_job_lose(pid_t pid){
+	for(size_t i=0;i<PORTAL_JOBS_MAX;i++)if(!portal_job_lost[i]){portal_job_lost[i]=pid;return;}
 }
 
 static int portal_job_harden(void){
@@ -74,6 +96,12 @@ static _Noreturn void portal_job_child(
 	union{struct cmsghdr align;char bytes[CMSG_SPACE(sizeof(int)*PORTAL_JOB_FDS_MAX)];}control;
 	struct msghdr message={.msg_iov=&vector,.msg_iovlen=1};
 	int fds[GUI_FILE_CHOOSER_FILES_MAX],count=0;
+	char start;
+	ssize_t started;
+	/* Nothing is done, or flushed, before the portal can wait for the child. */
+	do started=recv(sock,&start,sizeof(start),0);
+	while(started<0&&errno==EINTR);
+	if(started!=(ssize_t)sizeof(start))_exit(1);
 	portal_job_close_others(sock,spec->keep,spec->keep_count);
 	if(setgroups(credential->group_count,credential->groups)<0||
 		setresgid(credential->gid,credential->gid,credential->gid)<0||
@@ -104,7 +132,8 @@ int portal_job_start(portal_job*job,const portal_user_credential*credential,
 	if(!job||!credential||!spec||!spec->action||spec->fds>GUI_FILE_CHOOSER_FILES_MAX){
 		errno=EINVAL;return -1;
 	}
-	if(portal_job_lost>0&&waitpid(portal_job_lost,NULL,WNOHANG))portal_job_lost=0;
+	portal_job_reap_lost();
+	if(portal_job_test_lost()==PORTAL_JOBS_MAX){errno=EAGAIN;return -1;}
 	memset(job,0,sizeof(*job));
 	if(spec->staged){
 		void*page=mmap(NULL,PORTAL_JOB_STAGE_SIZE,PROT_READ|PROT_WRITE,
@@ -115,16 +144,24 @@ int portal_job_start(portal_job*job,const portal_user_credential*credential,
 	if(socketpair(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC,0,pair)<0)goto unmap;
 	child=fork();
 	if(child<0){saved=errno;close(pair[0]);close(pair[1]);errno=saved;goto unmap;}
-	if(!child)portal_job_child(credential,spec,stage,pair[1]);
+	if(!child){
+		/* Else the end of the portal's side would not be seen. */
+		close(pair[0]);
+		portal_job_child(credential,spec,stage,pair[1]);
+	}
 	close(pair[1]);
-	if((pidfd=pidfd_open(child,0))<0){
+	if(portal_job_no_pidfd)errno=EMFILE,pidfd=-1;
+	else pidfd=pidfd_open(child,0);
+	if(pidfd<0){
 		saved=errno;
 		close(pair[0]);
 		(void)kill(child,SIGKILL);
-		while(waitpid(child,NULL,0)<0&&errno==EINTR){}
+		/* The service stops for no child, so one not gone yet is reaped later. */
+		if(!waitpid(child,NULL,WNOHANG))portal_job_lose(child);
 		errno=saved;
 		goto unmap;
 	}
+	(void)send(pair[0],"",1,MSG_NOSIGNAL);
 	job->pid=child,job->pidfd=pidfd,job->sock=pair[0];
 	job->expected=spec->fds;
 	job->deadline=portal_now()+(uint64_t)portal_job_timeout_ms;
@@ -142,6 +179,25 @@ static void portal_job_close_fds(const int*fds,size_t count){
 	for(size_t i=0;i<count;i++)if(fds[i]>=0)close(fds[i]);
 }
 
+bool portal_job_rights(struct msghdr*message,int*fds,size_t max,size_t*count){
+	size_t headers=0;
+	bool valid=true;
+	*count=0;
+	for(struct cmsghdr*header=CMSG_FIRSTHDR(message);header;header=CMSG_NXTHDR(message,header)){
+		/* Too short to have data, or to tell where the next one is. */
+		if(header->cmsg_len<CMSG_LEN(0)){valid=false;break;}
+		if(header->cmsg_level!=SOL_SOCKET||header->cmsg_type!=SCM_RIGHTS){valid=false;continue;}
+		const size_t bytes=header->cmsg_len-CMSG_LEN(0);
+		size_t passed=bytes/sizeof(int);
+		if(bytes%sizeof(int))valid=false;
+		if(passed>max-*count)passed=max-*count,valid=false;
+		/* Every whole one is taken, so that the caller can close it. */
+		memcpy(fds+*count,CMSG_DATA(header),passed*sizeof(int));
+		*count+=passed,headers++;
+	}
+	return valid&&headers<=1;
+}
+
 /* The one answer, or false while there is none. Anything unexpected fails it. */
 static bool portal_job_receive(portal_job*job,portal_result*result){
 	portal_job_reply reply={0};
@@ -150,8 +206,7 @@ static bool portal_job_receive(portal_job*job,portal_result*result){
 	struct msghdr message={.msg_iov=&vector,.msg_iovlen=1,
 		.msg_control=control.bytes,.msg_controllen=sizeof(control.bytes)};
 	int fds[PORTAL_JOB_FDS_MAX];
-	size_t count=0,rights=0;
-	bool other=false;
+	size_t count=0;
 	ssize_t length;
 	memset(&control,0,sizeof(control));
 	do length=recvmsg(job->sock,&message,MSG_CMSG_CLOEXEC|MSG_DONTWAIT);
@@ -161,15 +216,9 @@ static bool portal_job_receive(portal_job*job,portal_result*result){
 		result->error=errno;
 		return true;
 	}
-	for(struct cmsghdr*header=CMSG_FIRSTHDR(&message);header;header=CMSG_NXTHDR(&message,header)){
-		if(header->cmsg_level!=SOL_SOCKET||header->cmsg_type!=SCM_RIGHTS){other=true;continue;}
-		size_t passed=(header->cmsg_len-CMSG_LEN(0))/sizeof(int);
-		if(passed>PORTAL_JOB_FDS_MAX-count)passed=PORTAL_JOB_FDS_MAX-count,other=true;
-		memcpy(fds+count,CMSG_DATA(header),passed*sizeof(int));
-		count+=passed,rights++;
-	}
+	const bool valid=portal_job_rights(&message,fds,PORTAL_JOB_FDS_MAX,&count);
 	if(length!=(ssize_t)sizeof(reply)||(message.msg_flags&(MSG_TRUNC|MSG_CTRUNC))||
-		other||rights>1||count!=(reply.error?0:job->expected)){
+		!valid||count!=(reply.error?0:job->expected)){
 		portal_job_close_fds(fds,count);
 		result->error=EPROTO;
 		return true;
@@ -260,11 +309,7 @@ void portal_job_wait(portal_job*job){
 		int timeout=portal_job_remaining(job,now,-1);
 		if(job->deadline==UINT64_MAX){
 			if(give_up==UINT64_MAX)give_up=now+PORTAL_JOB_KILL_MS;
-			if(now>=give_up){
-				portal_job_lost=job->pid;
-				portal_job_free(job);
-				return;
-			}
+			if(now>=give_up)return;
 			timeout=(int)(give_up-now);
 		}
 		if(poll(fds,count,timeout)<0&&errno!=EINTR){
@@ -273,6 +318,12 @@ void portal_job_wait(portal_job*job){
 		}
 		portal_job_step(job,portal_now());
 	}
+}
+
+void portal_job_forsake(portal_job*job){
+	if(!job->pid)return;
+	portal_job_lose(job->pid);
+	portal_job_free(job);
 }
 
 portal_job*portal_job_slot(portal*s,uid_t uid){
@@ -291,6 +342,7 @@ portal_job*portal_job_slot(portal*s,uid_t uid){
 
 void portal_jobs_step(portal*s){
 	const uint64_t now=portal_now();
+	portal_job_reap_lost();
 	for(size_t i=0;i<PORTAL_JOBS_MAX;i++)portal_job_step(&s->jobs[i],now);
 }
 
