@@ -130,26 +130,27 @@ bool uartdm_tx_service(uartdm_port*port){
 }
 
 void uartdm_tx_kick(uartdm_port*port){
-	uintn_t flags;
+	uintn_t flags,tx_flags;
 	if(!port||!port->io.ptr)return;
-	flags=spinlock_lock_irqsave(&port->control_lock);
-	spinlock_lock(&port->tx_lock);
+	flags=uartdm_control_lock_irqsave(port);
+	tx_flags=spinlock_lock_irqsave(&port->tx_lock);
 	if(uartdm_read(port,UARTDM_SR)&UARTDM_SR_TX_READY){
 		if(uartdm_tx_drain_locked(port))port->imr|=UARTDM_IMR_TXLEV;
 		else port->imr&=~UARTDM_IMR_TXLEV;
 	}else port->imr|=UARTDM_IMR_TXLEV;
 	uartdm_write(port,UARTDM_IMR,port->imr);
-	spinlock_unlock(&port->tx_lock);
-	spinlock_unlock_irqrestore(&port->control_lock,flags);
+	spinlock_unlock_irqrestore(&port->tx_lock,tx_flags);
+	uartdm_control_unlock_irqrestore(port,flags);
 }
 
 bool uartdm_irq(unsigned irq,void*arg){
 	uartdm_port*port=arg;
 	uint32_t misr;
+	uintn_t flags;
 	bool handled=false;
 	(void)irq;
 	if(!port||!port->io.ptr)return false;
-	spinlock_lock(&port->control_lock);
+	flags=uartdm_control_lock_irqsave(port);
 	misr=uartdm_read(port,UARTDM_MISR);
 	if(misr){
 		handled=true;
@@ -157,19 +158,19 @@ bool uartdm_irq(unsigned irq,void*arg){
 			port->break_detected=true;
 			uartdm_write(port,UARTDM_CR,UARTDM_CR_CMD_RESET_RXBREAK_START);
 		}
-	if(misr&(UARTDM_IMR_RXLEV|UARTDM_IMR_RXSTALE)){
-		if(port->rx_dma_active&&(misr&UARTDM_IMR_RXSTALE))
-			uartdm_dma_rx_stale(port);
-		else if(!port->rx_dma_active)
-			uartdm_rx_service(port,misr);
-	}
+		if(misr&(UARTDM_IMR_RXLEV|UARTDM_IMR_RXSTALE)){
+			if(port->rx_dma_active&&(misr&UARTDM_IMR_RXSTALE))
+				uartdm_dma_rx_stale(port);
+			else if(!port->rx_dma_active)
+				uartdm_rx_service(port,misr);
+		}
 		if(misr&UARTDM_IMR_TXLEV)uartdm_tx_service(port);
 		if(misr&UARTDM_IMR_DELTA_CTS){
 			port->cts_changes++;
 			uartdm_write(port,UARTDM_CR,UARTDM_CR_CMD_RESET_CTS);
 		}
 	}
-	spinlock_unlock(&port->control_lock);
+	uartdm_control_unlock_irqrestore(port,flags);
 	return handled;
 }
 
@@ -181,37 +182,38 @@ bool uartdm_irq_start(uartdm_port*port){
 	if(!port||!port->dev)return false;
 	if(port->irq_claimed)return true;
 	if(!irq_is_ready()||!sched_is_enabled()||!sched_can_block())return false;
-	flags=spinlock_lock_irqsave(&port->control_lock);
+	flags=uartdm_control_lock_irqsave(port);
 	irq=port->irq,type=port->irq_type;
 	if(of_irq_get(&port->dev->of,0,&irq,&type)!=0||
 		irq_register(irq,uartdm_irq,port,"msm-uartdm")!=0){
-		spinlock_unlock_irqrestore(&port->control_lock,flags);
+		uartdm_control_unlock_irqrestore(port,flags);
 		return false;
 	}
 	if(type!=IRQ_TYPE_NONE&&(r=irq_set_type(irq,type))!=0){
 		irq_unregister_handler(irq,uartdm_irq,port);
-		spinlock_unlock_irqrestore(&port->control_lock,flags);
+		uartdm_control_unlock_irqrestore(port,flags);
 		return false;
 	}
 	port->irq=irq,port->irq_type=type,port->irq_claimed=true;
 	irq_enable(irq);
 	port->irq_armed=true;
 	port->irq_running=true;
-	spinlock_unlock_irqrestore(&port->control_lock,flags);
+	uartdm_control_unlock_irqrestore(port,flags);
 	return true;
 }
 
 void uartdm_irq_stop(uartdm_port*port){
+	uintn_t flags;
 	unsigned irq;
 	if(!port||!port->irq_claimed)return;
-	spinlock_lock(&port->control_lock);
+	flags=uartdm_control_lock_irqsave(port);
 	port->imr=0;
 	uartdm_write(port,UARTDM_IMR,0);
 	irq=port->irq;
 	port->irq_running=false;
 	port->irq_claimed=false;
 	port->irq_armed=false;
-	spinlock_unlock(&port->control_lock);
+	uartdm_control_unlock_irqrestore(port,flags);
 	irq_disable(irq);
 	(void)irq_unregister_handler(irq,uartdm_irq,port);
 }

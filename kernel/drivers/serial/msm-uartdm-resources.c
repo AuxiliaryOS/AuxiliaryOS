@@ -18,6 +18,9 @@ void uartdm_port_init(uartdm_port*port){
 	port->irq=IRQ_SPURIOUS;
 	port->irq_type=IRQ_TYPE_NONE;
 	port->dma_timeout_ms=UARTDM_DMA_TIMEOUT_MS;
+#ifdef CONFIG_FULL_SELFTEST
+	port->test_control_lock_hook=NULL;
+#endif
 	uartdm_dma_port_init(port);
 }
 

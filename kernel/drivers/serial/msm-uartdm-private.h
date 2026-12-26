@@ -7,6 +7,7 @@
 #include<stdint.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/irq.h>
+#include<kernel/core/spinlock.h>
 #include<kernel/mm/mmio.h>
 #include<kernel/soc/clock.h>
 #include<kernel/soc/dma.h>
@@ -197,6 +198,9 @@ typedef struct uartdm_port{
 	work_struct rx_dma_work;
 	uartdm_dma_wait*rx_waits;
 	uartdm_dma_wait*tx_waits;
+#ifdef CONFIG_FULL_SELFTEST
+	void(*test_control_lock_hook)(struct uartdm_port*port);
+#endif
 }uartdm_port;
 
 struct uartdm_dma_wait{
@@ -243,6 +247,20 @@ static inline uint32_t uartdm_read(const uartdm_port*port,uint32_t offset){
 
 static inline void uartdm_write(uartdm_port*port,uint32_t offset,uint32_t value){
 	mmio_write32((uint8_t*)port->io.ptr+offset,value);
+}
+
+static inline uintn_t uartdm_control_lock_irqsave(uartdm_port*port){
+	uintn_t flags=spinlock_lock_irqsave(&port->control_lock);
+#ifdef CONFIG_FULL_SELFTEST
+	if(port->test_control_lock_hook)port->test_control_lock_hook(port);
+#endif
+	return flags;
+}
+
+static inline void uartdm_control_unlock_irqrestore(
+	uartdm_port*port,uintn_t flags
+){
+	spinlock_unlock_irqrestore(&port->control_lock,flags);
 }
 
 extern void uartdm_port_init(uartdm_port*port);

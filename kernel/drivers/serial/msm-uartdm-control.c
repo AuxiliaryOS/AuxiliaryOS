@@ -22,14 +22,11 @@ static const uartdm_baud_map uartdm_baud_table[]={
 };
 
 static uintn_t uartdm_control_begin(uartdm_port*port){
-	uintn_t flags=irq_save();
-	spinlock_lock(&port->control_lock);
-	return flags;
+	return uartdm_control_lock_irqsave(port);
 }
 
 static void uartdm_control_end(uartdm_port*port,uintn_t flags){
-	spinlock_unlock(&port->control_lock);
-	irq_restore(flags);
+	uartdm_control_unlock_irqrestore(port,flags);
 }
 
 static void uartdm_hw_reset(uartdm_port*port){
@@ -107,9 +104,9 @@ int uartdm_set_baud(uartdm_port*port,unsigned baud){
 	uartdm_write(port,UARTDM_IPR,watermark);
 	uartdm_write(port,UARTDM_RFWR,(port->rx_fifo_depth*3U)/4U);
 	uartdm_write(port,UARTDM_TFWR,10);
-	spinlock_lock(&port->tx_lock);
+	uintn_t tx_flags=spinlock_lock_irqsave(&port->tx_lock);
 	bool pending=uartdm_tx_drain_locked(port);
-	spinlock_unlock(&port->tx_lock);
+	spinlock_unlock_irqrestore(&port->tx_lock,tx_flags);
 	if(pending){
 		r=EBUSY;
 		goto out;
@@ -226,7 +223,8 @@ int uartdm_set_configuration(
 
 int uartdm_get_control(device*dev,uint32_t*control){
 	uartdm_port*port=dev?dev->data:NULL;
-	uint32_t value=0,mr1,flags;
+	uint32_t value=0,mr1;
+	uintn_t flags;
 	if(!port||!control)return EINVAL;
 	if(!port->started)return ENODEV;
 	if(port->console_owned||port->early_configured)return ENOTSUP;

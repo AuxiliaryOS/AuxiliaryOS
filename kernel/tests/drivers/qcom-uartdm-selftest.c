@@ -831,6 +831,78 @@ static int uartdm_dma_selftest(unsigned*passed,unsigned*failed){
 	#undef dcheck
 }
 
+typedef struct uartdm_lock_probe{
+	unsigned calls;
+	unsigned unmasked;
+}uartdm_lock_probe;
+
+static uartdm_lock_probe*uartdm_active_lock_probe;
+
+static void uartdm_probe_control_lock(uartdm_port*port){
+	uartdm_lock_probe*probe=uartdm_active_lock_probe;
+	(void)port;
+	if(!probe)return;
+	probe->calls++;
+	if(irq_enabled())probe->unmasked++;
+}
+
+static int uartdm_control_lock_selftest(unsigned*passed,unsigned*failed){
+	uartdm_port*port;
+	device dev;
+	uint8_t*mmio;
+	uartdm_lock_probe probe={0};
+	uint32_t control=0;
+	uintn_t outer;
+	bool ok=true,nested_ok;
+	#define lcheck(expr,message) do{ \
+		if(expr)(*passed)++; \
+		else{(*failed)++;log_error("UARTDM lock self test: %s",message);} \
+	}while(0)
+	port=uartdm_test_port(&mmio);
+	if(!port||!mmio)return ENOMEM;
+	uartdm_test_device(&dev,port);
+	port->core_rate=1843200;
+	uartdm_write(port,UARTDM_SR,UARTDM_SR_TX_EMPTY|UARTDM_SR_TX_READY);
+	lcheck(irq_enabled(),"control_lock test starts with interrupts enabled");
+	uartdm_active_lock_probe=&probe;
+	port->test_control_lock_hook=uartdm_probe_control_lock;
+	uartdm_write(port,UARTDM_MISR,UARTDM_IMR_RXBREAK_START);
+	ok=ok&&uartdm_irq(0,port)&&port->break_detected&&irq_enabled();
+	port->irq_claimed=true;
+	port->irq_running=true;
+	port->irq_armed=true;
+	port->imr=UARTDM_IMR_RX_ALL;
+	port->irq=IRQ_SPURIOUS;
+	uartdm_irq_stop(port);
+	ok=ok&&!port->irq_claimed&&!port->irq_running&&!port->irq_armed&&
+		!port->imr&&uartdm_read(port,UARTDM_IMR)==0U&&irq_enabled();
+	uartdm_tx_kick(port);
+	ok=ok&&irq_enabled();
+	ok=ok&&uartdm_set_baud(port,115200)==0&&irq_enabled();
+	ok=ok&&uartdm_get_control(&dev,&control)==0&&irq_enabled();
+	ok=ok&&uartdm_set_control(&dev,SERIAL_CONTROL_RTS)==0&&irq_enabled();
+	outer=irq_save();
+	nested_ok=!irq_enabled();
+	uartdm_write(port,UARTDM_MISR,UARTDM_IMR_DELTA_CTS);
+	nested_ok=nested_ok&&uartdm_irq(0,port)&&!irq_enabled();
+	port->irq_claimed=true;
+	port->irq_running=true;
+	port->irq_armed=true;
+	port->irq=IRQ_SPURIOUS;
+	uartdm_irq_stop(port);
+	nested_ok=nested_ok&&!port->irq_claimed&&!irq_enabled();
+	irq_restore(outer);
+	nested_ok=nested_ok&&irq_enabled();
+	port->test_control_lock_hook=NULL;
+	uartdm_active_lock_probe=NULL;
+	lcheck(ok&&nested_ok&&probe.calls==8U&&probe.unmasked==0U,
+		"control_lock masks interrupts across IRQ, stop, kick, and control paths");
+	free(mmio);
+	free(port);
+	return 0;
+	#undef lcheck
+}
+
 static int qcom_uartdm_selftest(void){
 	unsigned passed=0,failed=0;
 	int r=0,ret;
@@ -840,6 +912,7 @@ static int qcom_uartdm_selftest(void){
 	run(uartdm_rx_selftest);
 	run(uartdm_tx_selftest);
 	run(uartdm_control_selftest);
+	run(uartdm_control_lock_selftest);
 	run(uartdm_console_selftest);
 	run(uartdm_resource_selftest);
 	run(uartdm_dma_selftest);
