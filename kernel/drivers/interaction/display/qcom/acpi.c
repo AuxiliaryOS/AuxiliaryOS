@@ -36,6 +36,8 @@
 #define GRAPHICS_MAX_RESOURCES (8+ACPI_PANEL_DISPLAYS)
 #define GRAPHICS_AML_ZERO 0x00
 #define GRAPHICS_AML_DEREF_OF 0x83
+#define GRAPHICS_SUPPLIES_PROPERTY "qcom,panel-supplies"
+#define GRAPHICS_SUPPLY_LDO 1
 
 typedef struct graphics_resource{
 	const char*name;
@@ -337,6 +339,33 @@ static void graphics_add_dp_config(aml_bytes*device,const void*fdt,int mdss){
 	graphics_add_rom_method(device,config,length,GRAPHICS_DP_ROM_METHOD,GRAPHICS_DP_ROM_NAME);
 }
 
+/*
+ * { "qcom,panel-supplies", { { name, kind, microvolts, mode }, ... } }
+ * The rails the display driver has to vote for itself. Kind 1 is an LDO.
+ */
+static bool graphics_add_panel_supplies(aml_bytes*properties,const acpi_panel_rail*rails,size_t count){
+	aml_bytes list,rail,pair;
+	if(!count)return false;
+	aml_bytes_init(&list);
+	for(size_t i=0;i<count;i++){
+		aml_bytes_init(&rail);
+		aml_gen_string(&rail,rails[i].name);
+		aml_gen_integer(&rail,GRAPHICS_SUPPLY_LDO);
+		aml_gen_integer(&rail,rails[i].microvolt);
+		aml_gen_integer(&rail,rails[i].mode);
+		aml_gen_package(&list,4,&rail);
+		aml_bytes_free(&rail);
+		acpi_dt_info("panel runs from %s at %u uV, mode %u",rails[i].name,(unsigned)rails[i].microvolt,(unsigned)rails[i].mode);
+	}
+	aml_bytes_init(&pair);
+	aml_gen_string(&pair,GRAPHICS_SUPPLIES_PROPERTY);
+	aml_gen_package(&pair,count,&list);
+	aml_gen_package(properties,2,&pair);
+	aml_bytes_free(&pair);
+	aml_bytes_free(&list);
+	return true;
+}
+
 static void graphics_publish(aml_bytes*scope,acpi_dt_context*context,int mdss){
 	graphics_resource entries[GRAPHICS_MAX_RESOURCES];
 	const char*dependencies[GRAPHICS_DEPENDENCY_MAX];
@@ -380,8 +409,11 @@ static void graphics_publish(aml_bytes*scope,acpi_dt_context*context,int mdss){
 	acpi_panel_reset resets[ACPI_PANEL_DISPLAYS];
 	size_t lengths[ACPI_PANEL_DISPLAYS]={0};
 	char*xml[ACPI_PANEL_DISPLAYS];
+	acpi_panel_rail rails[ACPI_PANEL_MAX_RAILS];
+	size_t rail_count=0;
 	for(int i=0;i<ACPI_PANEL_DISPLAYS;i++){
 		xml[i]=acpi_panel_rom(fdt,i,&lengths[i],&context->namespace,&resets[i]);
+		if(xml[i])rail_count=acpi_panel_rails(fdt,i,rails,rail_count);
 		if(!resets[i].path)continue;
 		/* GpioIo has no polarity field. The reset tag carries the active level. */
 		aml_gen_rd_gpio_io(&resources,resets[i].pin,false,resets[i].path);
@@ -410,6 +442,7 @@ static void graphics_publish(aml_bytes*scope,acpi_dt_context*context,int mdss){
 	aml_bytes_init(&properties);
 	size_t property_count=dsdt_add_standard_properties(&properties,fdt,mdss);
 	if(dsdt_add_reserved_region_property(&properties,fdt,"cmd-db",NULL,"qcom,cmd-db"))property_count++;
+	if(graphics_add_panel_supplies(&properties,rails,rail_count))property_count++;
 	dsdt_add_device_properties_ex(&device,fdt,mdss,&properties,property_count);
 	aml_bytes_free(&properties);
 	dsdt_add_tree_path(&device,fdt,mdss);

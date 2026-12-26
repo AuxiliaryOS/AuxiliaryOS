@@ -34,4 +34,16 @@ typedef enum acpi_panel_display{
 extern char*acpi_panel_rom(const void*fdt,acpi_panel_display index,size_t*length,const struct acpi_namespace*ns,acpi_panel_reset*line);
 extern char*acpi_panel_xml(const void*fdt,size_t*length);
 
+#define ACPI_PANEL_MAX_RAILS 8
+
+/* An LDO a panel runs from, the way its RPMh vote names it. */
+typedef struct acpi_panel_rail{
+	char name[16];
+	uint32_t microvolt;
+	uint32_t mode;
+}acpi_panel_rail;
+
+/* Adds the rails of the panel on one display to the count there are, each once. */
+extern size_t acpi_panel_rails(const void*fdt,acpi_panel_display index,acpi_panel_rail rails[ACPI_PANEL_MAX_RAILS],size_t count);
+
 #endif

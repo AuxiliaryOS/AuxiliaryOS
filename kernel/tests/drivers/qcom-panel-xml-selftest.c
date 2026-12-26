@@ -12,7 +12,7 @@
 #include<stdlib.h>
 #include<string.h>
 
-#define PANEL_XML_TREE_SIZE 8192
+#define PANEL_XML_TREE_SIZE 16384
 
 /* The downstream TE and tear-check properties a command-mode panel may carry. */
 static const char*const panel_xml_te_flags[]={
@@ -137,6 +137,25 @@ static int panel_xml_add_secondary(fdt tree){
 	   fdt_setprop_string(tree,display,"label","secondary")<0||
 	   fdt_setprop_u32(tree,display,"qcom,panel-te-source",1)<0)return EIO;
 	return 0;
+}
+
+/* An RPMh resource with its one regulator, and a supply of the display that names it. */
+static int panel_xml_add_rail(fdt tree,const char*resource,const char*supply,uint32_t phandle,uint32_t microvolt,uint32_t mode){
+	int soc=fdt_path_offset(tree,"/soc"),node,regulator,display;
+	if(soc<0||(node=fdt_add_subnode(tree,soc,resource))<0||
+	   fdt_setprop_string(tree,node,"compatible","qcom,rpmh-vrm-regulator")<0||
+	   fdt_setprop_string(tree,node,"qcom,resource-name",resource)<0||
+	   fdt_setprop_string(tree,node,"qcom,regulator-type","pmic5-ldo")<0||
+	   (regulator=fdt_add_subnode(tree,node,"regulator"))<0||
+	   fdt_setprop_u32(tree,regulator,"phandle",phandle)<0||
+	   fdt_setprop_u32(tree,regulator,"regulator-min-microvolt",microvolt)<0||
+	   fdt_setprop_u32(tree,regulator,"qcom,init-mode",mode)<0)return EIO;
+	display=fdt_path_offset(tree,"/soc/upper-display");
+	return display<0||fdt_setprop_u32(tree,display,supply,phandle)<0?EIO:0;
+}
+
+static bool panel_xml_rail_is(const acpi_panel_rail*rail,const char*name,uint32_t microvolt,uint32_t mode){
+	return !strcmp(rail->name,name)&&rail->microvolt==microvolt&&rail->mode==mode;
 }
 
 static int qcom_panel_xml_selftest(void){
@@ -317,6 +336,36 @@ static int qcom_panel_xml_selftest(void){
 	SECOND();
 	check(!xml,"describe no second panel with an empty supply");
 	#undef SECOND
+
+	acpi_panel_rail rails[ACPI_PANEL_MAX_RAILS];
+	#define RAILS() acpi_panel_rails(tree,ACPI_PANEL_PRIMARY,rails,0)
+	check(!RAILS(),"find no rails without a display");
+	panel=fdt_add_subnode(tree,fdt_path_offset(tree,"/soc"),"upper-display");
+	check(panel>=0&&fdt_setprop_string(tree,panel,"compatible","qcom,dsi-display")>=0&&
+		fdt_setprop_string(tree,panel,"label","primary")>=0,"add the primary display");
+	check(!panel_xml_add_rail(tree,"ldob4","tvdd-supply",0x50,1800000,4)&&
+		!panel_xml_add_rail(tree,"ldob12","vddio-supply",0x51,1800000,2)&&
+		!panel_xml_add_rail(tree,"smpb1","vcc-supply",0x52,1200000,4)&&
+		!panel_xml_set_number(tree,"/soc/upper-display","vdd-supply",0x50),"name two LDOs, one of them twice, and a buck");
+	panel=fdt_path_offset(tree,"/soc/ldob12");
+	check(panel>=0&&fdt_setprop_string(tree,panel,"status","disabled")>=0,"turn one LDO off");
+	check(RAILS()==1&&panel_xml_rail_is(rails,"LDO4_B",1800000,7),"take the one LDO that is on, once, from the display's supplies");
+	check(acpi_panel_rails(tree,ACPI_PANEL_PRIMARY,rails,1)==1,"add no rail that is there already");
+	panel=fdt_path_offset(tree,"/soc/ldob12");
+	check(panel>=0&&fdt_setprop_string(tree,panel,"status","okay")>=0&&
+		!panel_xml_set_number(tree,"/soc/ldob12/regulator","qcom,init-voltage",1900000),"turn it on at another initial voltage");
+	check(RAILS()==2,"take both LDOs that are on");
+	check(!panel_xml_set_number(tree,"/soc/panel","qcom,panel-supply-entries",0x41)&&
+		(panel=fdt_path_offset(tree,"/soc/entries/entry@0"))>=0&&
+		fdt_setprop_string(tree,panel,"qcom,supply-name","vddio")>=0,"list one supply on the panel");
+	check(RAILS()==1&&panel_xml_rail_is(rails,"LDO12_B",1900000,5),"take only the supply the panel lists, at its initial voltage");
+	check(!panel_xml_set_number(tree,"/soc/ldob12/regulator","qcom,init-mode",9),"an initial mode there is not");
+	check(!RAILS(),"leave out a rail whose mode is not known");
+	check(!panel_xml_set_number(tree,"/soc/ldob12/regulator","qcom,init-mode",4)&&
+		(panel=fdt_path_offset(tree,"/soc/ldob12"))>=0&&
+		fdt_setprop_string(tree,panel,"qcom,resource-name","ldob")>=0,"a resource without a number");
+	check(!RAILS(),"leave out a rail that has no name to vote");
+	#undef RAILS
 
 	log_info("=== Qualcomm panel XML self test: %d passed, %d failed ===",passed,failed);
 	r=failed?EIO:0;

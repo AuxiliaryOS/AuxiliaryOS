@@ -792,3 +792,86 @@ char*acpi_panel_rom(const void*fdt,acpi_panel_display index,size_t*length,const 
 char*acpi_panel_xml(const void*fdt,size_t*length){
 	return acpi_panel_rom(fdt,ACPI_PANEL_PRIMARY,length,NULL,NULL);
 }
+
+/* The vote's name for an RPMh resource: ldob4 is LDO4_B. */
+static bool panel_rail_name(const char*resource,acpi_panel_rail*rail){
+	unsigned long number;
+	char*end;
+	if(resource[3]<'a'||resource[3]>'z'||resource[4]<'1'||resource[4]>'9')return false;
+	number=strtoul(resource+4,&end,10);
+	if(*end||number>99)return false;
+	snprintf(rail->name,sizeof(rail->name),"LDO%u_%c",(unsigned)number,resource[3]-'a'+'A');
+	return true;
+}
+
+/* The number RPMh takes for a downstream initial mode; zero when it is not known. */
+static uint32_t panel_rail_mode(const void*fdt,int resource,int regulator){
+	const char*type=fdt_getprop(fdt,resource,"qcom,regulator-type",NULL);
+	if(!type||strcmp(type,"pmic5-ldo"))return 0;
+	switch(integer(fdt,regulator,"qcom,init-mode",0)){
+		case 2:return 5;
+		case 4:return 7;
+		default:return 0;
+	}
+}
+
+/* A supply that is off for this board, or that is no LDO of RPMh, has no such vote. */
+static size_t panel_add_rail(const void*fdt,int display,const char*property,acpi_panel_rail*rails,size_t count){
+	acpi_panel_rail rail;
+	int length,regulator,resource;
+	const fdt32_t*phandle=fdt_getprop(fdt,display,property,&length);
+	const char*name;
+	if(!phandle)return count;
+	regulator=length==(int)sizeof(*phandle)?acpi_dt_node_by_phandle(fdt,fdt32_to_cpu(*phandle)):-1;
+	if(regulator<0||(resource=acpi_dt_parent(fdt,regulator))<0){
+		acpi_dt_warn("%s %s names no regulator",fdt_get_name(fdt,display,NULL),property);
+		return count;
+	}
+	if(!acpi_dt_is_enabled(fdt,regulator)||!acpi_dt_is_enabled(fdt,resource)||
+	   fdt_node_check_compatible(fdt,resource,"qcom,rpmh-vrm-regulator"))return count;
+	name=fdt_getprop(fdt,resource,"qcom,resource-name",NULL);
+	if(name&&strncmp(name,"ldo",3))return count;
+	rail.microvolt=integer(fdt,regulator,"qcom,init-voltage",integer(fdt,regulator,"regulator-min-microvolt",0));
+	rail.mode=panel_rail_mode(fdt,resource,regulator);
+	if(!name||!panel_rail_name(name,&rail)||!rail.microvolt||!rail.mode){
+		acpi_dt_warn("%s %s has no name, voltage or mode to vote",fdt_get_name(fdt,display,NULL),property);
+		return count;
+	}
+	for(size_t i=0;i<count;i++)if(!strcmp(rails[i].name,rail.name))return count;
+	if(count>=ACPI_PANEL_MAX_RAILS){
+		acpi_dt_warn("%s is one panel rail too many",rail.name);
+		return count;
+	}
+	rails[count]=rail;
+	return count+1;
+}
+
+/*
+ * The supply entries of a panel say which of its display's supplies it uses.
+ * Without them nothing does, so take each supply the display names.
+ */
+size_t acpi_panel_rails(const void*fdt,acpi_panel_display index,acpi_panel_rail rails[ACPI_PANEL_MAX_RAILS],size_t count){
+	static const char suffix[]="-supply";
+	const panel_binding*binding=&panel_bindings[index];
+	int display=panel_display(fdt,binding),panel=panel_find(fdt,index,display),entries,entry,property,length;
+	const fdt32_t*list;
+	const char*name;
+	if(display<0||panel<0)return count;
+	if((list=fdt_getprop(fdt,panel,binding->supplies,&length))){
+		entries=length==(int)sizeof(*list)?acpi_dt_node_by_phandle(fdt,fdt32_to_cpu(*list)):-1;
+		if(entries<0)return count;
+		fdt_for_each_subnode(entry,fdt,entries){
+			char supply[48];
+			if(!(name=fdt_getprop(fdt,entry,"qcom,supply-name",NULL)))continue;
+			if(snprintf(supply,sizeof(supply),"%s%s",name,suffix)<(int)sizeof(supply))
+				count=panel_add_rail(fdt,display,supply,rails,count);
+		}
+		return count;
+	}
+	fdt_for_each_property_offset(property,fdt,display){
+		size_t size;
+		if(!fdt_getprop_by_offset(fdt,property,&name,NULL)||(size=strlen(name))<sizeof(suffix))continue;
+		if(!strcmp(name+size-(sizeof(suffix)-1),suffix))count=panel_add_rail(fdt,display,name,rails,count);
+	}
+	return count;
+}
