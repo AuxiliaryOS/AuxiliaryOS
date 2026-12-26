@@ -146,9 +146,5 @@ extern void test_vmap_phys_zero(void);
 extern void test_vzalloc(void);
 extern void test_vfree_deferred(void);
 extern void test_workingset(void);
-#ifdef CONFIG_MM_SELFTEST
-extern bool vmalloc_test_fault_alloc_can_block;
-extern bool vmalloc_test_fault_alloc_fail;
-#endif
 
 #endif

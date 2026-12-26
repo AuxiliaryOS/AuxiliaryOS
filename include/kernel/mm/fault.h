@@ -96,6 +96,31 @@ extern int vfree_checked(void*addr);
 extern size_t vmalloc_reserved(void);
 extern size_t vmalloc_populated(void);
 extern void vmalloc_dump(void);
+#if defined(CONFIG_MM_SELFTEST)&&defined(HAVE_bool)
+typedef struct vmalloc_test_area{
+	bool present;
+	bool claimed;
+	size_t size;
+	size_t populated;
+	size_t refs;
+}vmalloc_test_area;
+typedef struct vmalloc_test_watch{
+	size_t areas;
+	size_t releases;
+	size_t unmapped;
+	size_t reserved_bytes;
+	size_t unreserved_bytes;
+	size_t populated_pages;
+	size_t released_pages;
+	bool fault_alloc_fail;
+	bool fault_alloc_atomic;
+}vmalloc_test_watch;
+extern bool vmalloc_test_query(const void*addr,vmalloc_test_area*out);
+extern void vmalloc_test_watch_begin(vmalloc_test_watch*watch);
+extern bool vmalloc_test_watch_area(const void*addr,vmalloc_test_watch*watch);
+extern void vmalloc_test_watch_read(const vmalloc_test_watch*watch,vmalloc_test_watch*out);
+extern void vmalloc_test_watch_end(vmalloc_test_watch*watch);
+#endif
 #endif
 
 #ifdef __cplusplus

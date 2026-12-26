@@ -212,6 +212,10 @@ bool mm_handle_fault(cpu_context*ctx){
 	// the kernel vmalloc window populates itself on first touch
 	if(mm_vmalloc_fault(&fi)){
 		fault_count++;
+#ifdef CONFIG_MM_SELFTEST
+		task*current=task_current();
+		if(current)current->vmalloc_test_faults++;
+#endif
 		return true;
 	}
 	// a user address is resolved against the faulting task's address space

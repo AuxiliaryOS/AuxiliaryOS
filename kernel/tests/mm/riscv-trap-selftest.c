@@ -2,6 +2,8 @@
 #define TAG "riscv-trap-test"
 #include <defines.h>
 #include <errno.h>
+#include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <kernel/core/log.h>
 #include <kernel/mm/fault.h>
@@ -13,7 +15,7 @@ static int riscv_trap_test(void)
 {
 	uintn_t stvec, entry = (uintn_t)arch_trap_vector;
 	volatile uint8_t *page;
-	size_t populated;
+	vmalloc_test_area area;
 
 	asm volatile("csrr %0,stvec" : "=r"(stvec));
 	if ((entry & 3) || (stvec & 3) || (stvec & ~(uintn_t)3) != entry) {
@@ -21,12 +23,12 @@ static int riscv_trap_test(void)
 			(void *)entry, (void *)stvec);
 		return EIO;
 	}
-	populated = vmalloc_populated();
 	page = vmalloc(PAGE_SIZE);
 	if (!page)
 		return ENOMEM;
 	*page = 0x5a;
-	if (*page != 0x5a || vmalloc_populated() != populated + PAGE_SIZE) {
+	if (*page != 0x5a || !vmalloc_test_query((const void *)page, &area) ||
+	    area.populated != PAGE_SIZE) {
 		log_error("vmalloc translation fault was not handled by the trap vector");
 		vfree((void *)page);
 		return EIO;

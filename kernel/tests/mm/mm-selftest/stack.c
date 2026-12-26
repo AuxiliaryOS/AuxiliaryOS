@@ -44,11 +44,13 @@ static uint64_t stack_time(void){
 void test_stack_pages(void){
 #ifdef ARCH_VMAP_SHARED
 	bool before=mm_stack_test_pages,paged=false;
+	vmalloc_test_area area;
 	int code=EIO;
 	mm_stack_test_pages=true;
-	size_t populated=vmalloc_populated();
 	task*t=task_create_kernel_ex("stack-pages",stack_worker,&paged,TASK_PRIORITY_DEFAULT,false);
-	check(t&&vmalloc_populated()>=populated+KERNEL_STACK_SIZE,"a stack of single pages is there before its thread runs");
+	check(t&&vmalloc_test_query(t->stack,&area)&&
+		area.size==KERNEL_STACK_SIZE&&area.populated==KERNEL_STACK_SIZE,
+		"a stack of single pages is there before its thread runs");
 	bool started=t&&!task_start(t);
 	if(t&&!started)task_free(t);
 	check(started&&!task_join(t,&code)&&!code&&paged,"a thread sleeps and goes 32 KiB deep on a stack of single pages");

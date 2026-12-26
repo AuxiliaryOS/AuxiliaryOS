@@ -7,20 +7,21 @@
 void test_vmalloc(void){
 	unsigned char*p;
 	void *overflow;
-	size_t i,pages=8,populated_before,cycle;
+	task*owner=task_current();
+	size_t i,pages=8,cycle;
 	uint64_t faults_before,faults_after;
+	vmalloc_test_area area;
+	vmalloc_test_watch watch,snap;
+	bool watched;
 	fault_info fi;
-#ifdef CONFIG_MM_SELFTEST
-	vmalloc_test_fault_alloc_can_block = true;
-#endif
 	overflow = vmalloc(SIZE_MAX);
 	check(!overflow && errno == ENOMEM, "vmalloc rejects size rounding overflow");
-	populated_before=vmalloc_populated();
-	faults_before=mm_fault_count();
 	if(!(p=vmalloc(pages*PAGE_SIZE))){
 		check(false,"vmalloc a multi page region");
 		return;
 	}
+	memzero(&watch,sizeof(watch));
+	watched=vmalloc_test_watch_area(p,&watch);
 	check(((uintn_t)p%PAGE_SIZE)==0,"vmalloc returns a page aligned address");
 	check(
 		(uintn_t)p>=VIRT_VMALLOC_START&&(uintn_t)p<VIRT_VMALLOC_END,
@@ -32,20 +33,26 @@ void test_vmalloc(void){
 	 * must be exactly zero is the number of *data* pages behind the range.
 	 * That is the whole point of a fault driven vmalloc.
 	 */
-	check(vmalloc_populated()==populated_before,"reserving populates no pages");
+	check(
+		watched&&vmalloc_test_query(p,&area)&&
+		area.size==pages*PAGE_SIZE&&area.populated==0,
+		"reserving populates no pages"
+	);
 	// touch one byte per page, each has to take exactly one fault
+	faults_before=owner?owner->vmalloc_test_faults:mm_fault_count();
 	for(i=0;i<pages;i++)p[i*PAGE_SIZE]=(unsigned char)(i+1);
-#ifdef CONFIG_MM_SELFTEST
-	check(vmalloc_test_fault_alloc_can_block,
+	faults_after=owner?owner->vmalloc_test_faults:mm_fault_count();
+	vmalloc_test_watch_read(&watch,&snap);
+	check(!snap.fault_alloc_atomic,
 	      "vmalloc fault allocation runs outside atomic context");
-#endif
-	faults_after=mm_fault_count();
 	check(
 		faults_after-faults_before==pages,
 		"one fault populated each page"
 	);
 	check(
-		vmalloc_populated()==populated_before+pages*PAGE_SIZE,
+		vmalloc_test_query(p,&area)&&
+		area.populated==pages*PAGE_SIZE&&
+		snap.populated_pages==pages,
 		"exactly one page was populated per touched page"
 	);
 	// write the whole range and read it back, the mapping must be real
@@ -53,20 +60,35 @@ void test_vmalloc(void){
 	for(i=0;i<pages*PAGE_SIZE;i++)if(p[i]!=0x3C)break;
 	check(i==pages*PAGE_SIZE,"the populated range holds its contents");
 	// touching an already populated page must not fault again
-	faults_before=mm_fault_count();
+	faults_before=owner?owner->vmalloc_test_faults:mm_fault_count();
 	p[0]=0x11;
-	check(mm_fault_count()==faults_before,"a populated page does not fault again");
+	check(
+		(owner?owner->vmalloc_test_faults:mm_fault_count())==faults_before,
+		"a populated page does not fault again"
+	);
 	vfree(p);
-	check(vmalloc_populated()==populated_before,"vfree released every populated page");
+	vmalloc_test_watch_read(&watch,&snap);
+	vmalloc_test_watch_end(&watch);
+	check(
+		snap.releases==1&&snap.unreserved_bytes==pages*PAGE_SIZE&&
+		snap.released_pages==pages,
+		"vfree released every populated page"
+	);
 	for(cycle=0;cycle<2;cycle++){
 		if(!(p=vmalloc(pages*PAGE_SIZE))){
 			check(false,"repeat vmalloc cycle allocation");
 			continue;
 		}
+		memzero(&watch,sizeof(watch));
+		watched=vmalloc_test_watch_area(p,&watch);
 		for(i=0;i<pages;i++)p[i*PAGE_SIZE]=(unsigned char)i;
 		vfree(p);
+		vmalloc_test_watch_read(&watch,&snap);
+		vmalloc_test_watch_end(&watch);
 		check(
-			vmalloc_populated()==populated_before,
+			watched&&snap.populated_pages==pages&&
+			snap.releases==1&&snap.unreserved_bytes==pages*PAGE_SIZE&&
+			snap.released_pages==pages,
 			"repeating the cycle releases every populated page"
 		);
 	}
@@ -95,39 +117,49 @@ void test_vmalloc(void){
 
 void test_vzalloc(void){
 	unsigned char*p;
-	size_t i,len=3*PAGE_SIZE;
-	bool zero=true;
-#ifdef CONFIG_MM_SELFTEST
-	size_t before_reserved, before_populated;
+	size_t i,len=3*PAGE_SIZE,pages=len/PAGE_SIZE;
+	vmalloc_test_watch watch,snap;
+	bool zero=true,watched;
 
-	before_reserved = vmalloc_reserved();
-	before_populated = vmalloc_populated();
-	vmalloc_test_fault_alloc_fail = true;
-	p = vzalloc(PAGE_SIZE);
-	vmalloc_test_fault_alloc_fail = false;
+	vmalloc_test_watch_begin(&watch);
+	watch.fault_alloc_fail=true;
+	p=vzalloc(PAGE_SIZE);
+	vmalloc_test_watch_read(&watch,&snap);
+	vmalloc_test_watch_end(&watch);
 	check(!p && errno == ENOMEM,
 		"vzalloc propagates a vmalloc population failure");
-	check(vmalloc_reserved() == before_reserved &&
-		vmalloc_populated() == before_populated,
+	check(snap.areas==1&&snap.releases==1&&
+		snap.reserved_bytes==PAGE_SIZE&&
+		snap.unreserved_bytes==PAGE_SIZE&&
+		snap.populated_pages==0&&snap.released_pages==0,
 		"vzalloc releases a reservation after population failure");
-#endif
 	if(!(p=vzalloc(len))){
 		check(false,"vzalloc");
 		return;
 	}
+	memzero(&watch,sizeof(watch));
+	watched=vmalloc_test_watch_area(p,&watch);
 	for(i=0;i<len;i++)if(p[i]!=0)zero=false;
 	check(zero,"vzalloc returns zeroed memory");
 	vfree(p);
+	vmalloc_test_watch_read(&watch,&snap);
+	vmalloc_test_watch_end(&watch);
+	check(
+		watched&&snap.populated_pages==pages&&
+		snap.releases==1&&snap.unreserved_bytes==len&&
+		snap.released_pages==pages,
+		"vzalloc populates and vfree releases every page"
+	);
 }
 
 /* Under an irqsave lock the other CPUs' TLBs may not be waited for. */
 void test_vfree_deferred(void){
-#ifdef CONFIG_MM_SELFTEST
 	extern bool vfree_test_hold;
 	extern uintn_t vfree_test_twice;
 	extern unsigned vfree_test_refused;
 	static spinlock lock=spinlock_initiator;
-	size_t len=2*PAGE_SIZE;
+	size_t len=2*PAGE_SIZE,pages=len/PAGE_SIZE;
+	vmalloc_test_watch watch,snap;
 	table_desc*d;
 	u8 level;
 	void*p=vzalloc(len);
@@ -135,7 +167,8 @@ void test_vfree_deferred(void){
 		check(false,"a page-backed block to free with interrupts off");
 		return;
 	}
-	size_t populated=vmalloc_populated();
+	memzero(&watch,sizeof(watch));
+	bool watched=vmalloc_test_watch_area(p,&watch);
 	__atomic_store_n(&vfree_test_hold,true,__ATOMIC_RELEASE);
 	unsigned refused=__atomic_load_n(&vfree_test_refused,__ATOMIC_RELAXED);
 	__atomic_store_n(&vfree_test_twice,(uintn_t)p,__ATOMIC_RELEASE);
@@ -144,28 +177,45 @@ void test_vfree_deferred(void){
 	kvfree(p);
 	spinlock_unlock_irqrestore(&lock,flags);
 	d=mmu_lookup_map((uintn_t)p,&level);
-	check(d&&d->valid,"kvfree() with interrupts off leaves the block mapped when it returns");
+	vmalloc_test_watch_read(&watch,&snap);
+	check(
+		watched&&d&&d->valid&&snap.populated_pages==pages&&
+		snap.releases==0&&snap.released_pages==0,
+		"kvfree() with interrupts off leaves the block mapped when it returns"
+	);
 	// and once more where it would be released at once
 	kvfree(p);
 	check(__atomic_load_n(&vfree_test_refused,__ATOMIC_RELAXED)==refused+2,
 		"further frees of a block waiting to be freed are refused");
+	__atomic_store_n(&vfree_test_twice,0,__ATOMIC_RELEASE);
 	__atomic_store_n(&vfree_test_hold,false,__ATOMIC_RELEASE);
 	vfree_run_deferred();
 	flush_workqueue(system_wq);
-	check(vmalloc_populated()+len<=populated,"a worker gives its pages back afterwards");
-	__atomic_store_n(&vfree_test_twice,0,__ATOMIC_RELEASE);
-#endif
+	uint64_t deadline=timer_read_milliseconds()+1000;
+	for(;;){
+		vmalloc_test_watch_read(&watch,&snap);
+		if(snap.releases)break;
+		if(timer_read_milliseconds()>=deadline)break;
+		task_yield();
+	}
+	vmalloc_test_watch_end(&watch);
+	check(
+		snap.releases==1&&snap.unreserved_bytes==len&&
+		snap.released_pages==pages,
+		"a worker gives its pages back afterwards"
+	);
 }
 
 void test_vmalloc_many(void){
 	void*p[8]={0};
-	task*owner=task_current();
-	size_t i,populated=owner->vmalloc_test_populated;
-	size_t released=owner->vmalloc_test_released,expected=0;
+	vmalloc_test_watch watch,snap;
+	size_t i,expected=0;
 	bool ok=true,distinct=true;
+	memzero(&watch,sizeof(watch));
 	// several live reservations must not overlap each other
 	for(i=0;i<ARRAYLEN(p);i++){
-		if(!(p[i]=vmalloc((i+1)*PAGE_SIZE))){
+		if(!(p[i]=vmalloc((i+1)*PAGE_SIZE))||
+			!vmalloc_test_watch_area(p[i],&watch)){
 			ok=false;
 			break;
 		}
@@ -176,19 +226,26 @@ void test_vmalloc_many(void){
 		if(*(unsigned char*)p[i]!=(unsigned char)(i+1))
 			distinct=false;
 	for(i=0;i<ARRAYLEN(p);i++)if(p[i])vfree(p[i]);
-	/* Count only this task's vmalloc data pages, excluding shared slabs. */
-	populated=owner->vmalloc_test_populated-populated;
-	released=owner->vmalloc_test_released-released;
+	vmalloc_test_watch_read(&watch,&snap);
+	vmalloc_test_watch_end(&watch);
 	check(ok,"several reservations coexist");
 	check(distinct,"reservations do not overlap");
-	check(populated==expected&&released==expected,
-		"freeing them all conserves pages");
+	check(
+		snap.areas==ARRAYLEN(p)&&snap.releases==ARRAYLEN(p)&&
+		snap.reserved_bytes==expected*PAGE_SIZE&&
+		snap.unreserved_bytes==expected*PAGE_SIZE&&
+		snap.populated_pages==expected&&snap.released_pages==expected,
+		"freeing them all conserves pages"
+	);
 }
 
 void test_vmap_phys_zero(void){
 	memory_map_flags flags={.num=MEM_FLAG_RW};
-	size_t before=vmalloc_reserved();
+	vmalloc_test_area area;
+	vmalloc_test_watch watch,snap;
+	bool watched=false,alias_tracked=false,survived_accounting=false;
 	void*a,*b,*conflict;
+	memzero(&watch,sizeof(watch));
 	check(
 		vmap_phys_zero(PAGE_SIZE-1,MEM_MMIO,flags)==NULL,
 		"physical-zero alias rejects an unaligned length"
@@ -200,10 +257,13 @@ void test_vmap_phys_zero(void){
 	a=vmap_phys_zero(PAGE_SIZE,MEM_MMIO,flags);
 	check(a!=NULL,"vmap aliases the physical zero page");
 	if(!a)return;
+	watched=vmalloc_test_watch_area(a,&watch);
 	check(mm_virt_to_phys((uintn_t)a)==0,"the alias translates to physical zero");
 	check(mm_virt_to_phys(0)==UINTN_MAX,"the null-address guard remains unmapped");
 	b=vmap_phys_zero(PAGE_SIZE,MEM_MMIO,flags);
 	check(b==a,"an exact physical-zero alias is shared");
+	if(b==a&&vmalloc_test_query(a,&area))
+		alias_tracked=area.size==PAGE_SIZE&&area.refs==2;
 	conflict=vmap_phys_zero(PAGE_SIZE,MEM_KERNEL,flags);
 	check(
 		!conflict&&errno==EADDRINUSE,
@@ -211,16 +271,27 @@ void test_vmap_phys_zero(void){
 	);
 	if(conflict)vfree(conflict);
 	if(b)vfree(b);
+	vmalloc_test_watch_read(&watch,&snap);
+	if(vmalloc_test_query(a,&area))
+		survived_accounting=area.size==PAGE_SIZE&&area.refs==1&&
+			snap.releases==0&&snap.unreserved_bytes==0;
 	check(
 		mm_virt_to_phys((uintn_t)a)==0,
 		"the shared physical-zero alias survives one release"
 	);
 	vfree(a);
+	vmalloc_test_watch_read(&watch,&snap);
+	vmalloc_test_watch_end(&watch);
 	check(
-		mm_virt_to_phys((uintn_t)a)==UINTN_MAX,
+		snap.unmapped==1,
 		"the final release unmaps the physical-zero alias"
 	);
-	check(vmalloc_reserved()==before,"physical-zero alias accounting returns to its baseline");
+	check(
+		watched&&alias_tracked&&survived_accounting&&
+		snap.areas==1&&snap.releases==1&&
+		snap.reserved_bytes==PAGE_SIZE&&snap.unreserved_bytes==PAGE_SIZE,
+		"physical-zero alias accounting returns to its baseline"
+	);
 }
 
 void test_vma(void){

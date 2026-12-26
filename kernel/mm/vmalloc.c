@@ -75,6 +75,9 @@ struct vm_struct{
 	size_t claimed;
 	list pending;
 	size_t deferred;
+#ifdef CONFIG_MM_SELFTEST
+	vmalloc_test_watch*watch;
+#endif
 };
 
 // reservations, kept sorted by address so a free gap is easy to find
@@ -94,8 +97,6 @@ static size_t vmalloc_pages=0;
 bool vmalloc_test_fail_unmap;
 #endif
 #ifdef CONFIG_MM_SELFTEST
-bool vmalloc_test_fault_alloc_can_block;
-bool vmalloc_test_fault_alloc_fail;
 // leave deferred frees waiting
 bool vfree_test_hold;
 // a second free of this address is the test's: counted, not warned about
@@ -170,6 +171,21 @@ static void insert_area(vm_struct*n){
 	spinlock_unlock_irqrestore(&vmalloc_list_lock,flags);
 }
 
+#ifdef CONFIG_MM_SELFTEST
+// vmalloc_lock held: bind a newly reserved area to the caller's test watch
+static void vmalloc_watch_attach(vm_struct*a){
+	task*owner=task_current();
+	vmalloc_test_watch*watch=owner?owner->vmalloc_test_watch:NULL;
+	if(!watch)return;
+	a->watch=watch;
+	watch->areas++;
+	watch->reserved_bytes+=a->size;
+	if(!a->external_physical)watch->populated_pages+=a->populated/PAGE_SIZE;
+}
+#else
+static inline void vmalloc_watch_attach(vm_struct*a){(void)a;}
+#endif
+
 void*vmalloc(size_t size){
 	vm_struct*a;
 	uintn_t addr;
@@ -192,6 +208,7 @@ void*vmalloc(size_t size){
 	a->populated=0;
 	insert_area(a);
 	vmalloc_bytes+=size;
+	vmalloc_watch_attach(a);
 	spinlock_unlock(&vmalloc_lock);
 	log_verbose("reserved 0x%"FMT_HN" - 0x%"FMT_HN,addr,addr+size);
 	return (void*)addr;
@@ -296,6 +313,7 @@ void*vmap_phys(uintn_t phys,size_t len,mem_type type,memory_map_flags flags){
 	a->type=type,a->flags=flags,a->refs=1;
 	insert_area(a);
 	vmalloc_bytes+=len;
+	vmalloc_watch_attach(a);
 	spinlock_unlock(&vmalloc_lock);
 	return (void*)addr;
 }
@@ -332,6 +350,7 @@ void*vmap_pages(page*const*pages,size_t n,memory_map_flags flags){
 	a->type=MEM_KERNEL,a->flags=flags,a->refs=1;
 	insert_area(a);
 	vmalloc_bytes+=len;
+	vmalloc_watch_attach(a);
 	spinlock_unlock(&vmalloc_lock);
 	return (void*)addr;
 }
@@ -384,6 +403,7 @@ void*vmap_phys_zero(size_t len,mem_type type,memory_map_flags flags){
 	a->type=type,a->flags=flags,a->refs=1;
 	insert_area(a);
 	vmalloc_bytes+=len;
+	vmalloc_watch_attach(a);
 	spinlock_unlock(&vmalloc_lock);
 	return (void*)addr;
 	fail_locked:
@@ -415,12 +435,17 @@ bool mm_vmalloc_fault(fault_info*fi){
 		spinlock_unlock(&vmalloc_lock);
 		return false;
 	}
+#ifdef CONFIG_MM_SELFTEST
+	bool fail_fault=false;
+	if(a->watch&&a->watch->fault_alloc_fail){
+		a->watch->fault_alloc_fail=false;
+		fail_fault=true;
+	}
+#endif
 	spinlock_unlock(&vmalloc_lock);
 #ifdef CONFIG_MM_SELFTEST
-	vmalloc_test_fault_alloc_can_block = sched_can_block();
-	if (unlikely(__atomic_exchange_n(&vmalloc_test_fault_alloc_fail,
-		false, __ATOMIC_ACQ_REL)))
-		return false;
+	if(unlikely(fail_fault))return false;
+	bool can_block=sched_can_block();
 #endif
 	if(unlikely(!(p=alloc_page()))){
 		log_error("out of memory populating 0x%"FMT_HN,va);
@@ -457,8 +482,10 @@ bool mm_vmalloc_fault(fault_info*fi){
 	a->populated+=PAGE_SIZE;
 	vmalloc_pages++;
 #ifdef CONFIG_MM_SELFTEST
-	task*owner=task_current();
-	if(owner)owner->vmalloc_test_populated++;
+	if(a->watch){
+		a->watch->populated_pages++;
+		if(!can_block)a->watch->fault_alloc_atomic=true;
+	}
 #endif
 	spinlock_unlock(&vmalloc_lock);
 	return true;
@@ -491,8 +518,7 @@ static int unmap_area(vm_struct*a){
 			p->flags&=~PAGE_FLAG_VMALLOC;
 			free_page(p);
 #ifdef CONFIG_MM_SELFTEST
-			task*owner=task_current();
-			if(owner)owner->vmalloc_test_released++;
+			if(a->watch)a->watch->released_pages++;
 #endif
 			if(vmalloc_pages>0)vmalloc_pages--;
 		}
@@ -567,6 +593,13 @@ static int vfree_internal(void*addr,bool claimed){
 	list_obj_strip(&vmalloc_areas,&a->node);
 	spinlock_unlock_irqrestore(&vmalloc_list_lock,flags);
 	if(vmalloc_bytes>=a->size)vmalloc_bytes-=a->size;
+#ifdef CONFIG_MM_SELFTEST
+	if(a->watch){
+		a->watch->releases++;
+		a->watch->unreserved_bytes+=a->size;
+		if(mm_virt_to_phys(a->addr)==UINTN_MAX)a->watch->unmapped++;
+	}
+#endif
 	spinlock_unlock(&vmalloc_lock);
 	log_verbose("released 0x%"FMT_HN" - 0x%"FMT_HN,a->addr,a->addr+a->size);
 	free(a);
@@ -724,9 +757,89 @@ for(size_t i=0;i<n;i++)log_debug(
 		readable_float(b1,snap[i].size),
 		readable_float(b2,snap[i].populated)
 	);
-log_debug(
+	log_debug(
 		"%s reserved, %s populated",
 		readable_float(b1,vmalloc_bytes),
 		readable_float(b2,vmalloc_pages*PAGE_SIZE)
 	);
 }
+
+#ifdef CONFIG_MM_SELFTEST
+bool vmalloc_test_query(const void*addr,vmalloc_test_area*out){
+	vm_struct*a;
+	uintn_t flags;
+	uintn_t va=(uintn_t)addr;
+	if(out)memzero(out,sizeof(*out));
+	if(!addr||va<VIRT_VMALLOC_START||va>=VIRT_VMALLOC_END)return false;
+	spinlock_lock(&vmalloc_lock);
+	a=find_area(va);
+	if(!a||a->addr!=va){
+		spinlock_unlock(&vmalloc_lock);
+		return false;
+	}
+	if(out){
+		flags=spinlock_lock_irqsave(&vmalloc_list_lock);
+		out->claimed=a->claimed>0;
+		out->refs=a->refs;
+		spinlock_unlock_irqrestore(&vmalloc_list_lock,flags);
+		out->present=true;
+		out->size=a->size;
+		out->populated=a->populated;
+	}
+	spinlock_unlock(&vmalloc_lock);
+	return true;
+}
+
+void vmalloc_test_watch_begin(vmalloc_test_watch*watch){
+	task*owner=task_current();
+	if(watch)memzero(watch,sizeof(*watch));
+	if(owner)owner->vmalloc_test_watch=watch;
+}
+
+bool vmalloc_test_watch_area(const void*addr,vmalloc_test_watch*watch){
+	vm_struct*a;
+	uintn_t va=(uintn_t)addr;
+	if(!addr||va<VIRT_VMALLOC_START||va>=VIRT_VMALLOC_END)return false;
+	spinlock_lock(&vmalloc_lock);
+	a=find_area(va);
+	if(!a||a->addr!=va){
+		spinlock_unlock(&vmalloc_lock);
+		return false;
+	}
+	if(a->watch!=watch){
+		a->watch=watch;
+		if(watch){
+			watch->areas++;
+			watch->reserved_bytes+=a->size;
+			if(!a->external_physical)watch->populated_pages+=a->populated/PAGE_SIZE;
+		}
+	}
+	spinlock_unlock(&vmalloc_lock);
+	return true;
+}
+
+void vmalloc_test_watch_read(const vmalloc_test_watch*watch,vmalloc_test_watch*out){
+	if(!out)return;
+	if(!watch){
+		memzero(out,sizeof(*out));
+		return;
+	}
+	spinlock_lock(&vmalloc_lock);
+	*out=*watch;
+	spinlock_unlock(&vmalloc_lock);
+}
+
+void vmalloc_test_watch_end(vmalloc_test_watch*watch){
+	list*l;
+	task*owner=task_current();
+	if(owner&&owner->vmalloc_test_watch==watch)
+		owner->vmalloc_test_watch=NULL;
+	if(!watch)return;
+	spinlock_lock(&vmalloc_lock);
+	if((l=list_first(vmalloc_areas)))do{
+		container_val(a,l,vm_struct,node);
+		if(a->watch==watch)a->watch=NULL;
+	}while((l=list_next(l)));
+	spinlock_unlock(&vmalloc_lock);
+}
+#endif

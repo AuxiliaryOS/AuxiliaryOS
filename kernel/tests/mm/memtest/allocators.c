@@ -60,15 +60,14 @@ bool memtest_pages(size_t len,memtest_report*report){
  */
 bool memtest_vmalloc(size_t len,memtest_report*report){
 	void*p;
-	bool ok;
-	size_t before,after;
+	bool ok,watched;
+	vmalloc_test_watch watch,snap;
 	if(unlikely(len<PAGE_SIZE))len=PAGE_SIZE;
 	/*
-	 * Compare populated bytes rather than free pages: mapping a fresh
-	 * range also allocates the page tables that describe it, and those
-	 * legitimately stay cached after the data pages have gone back.
+	 * Watch this reservation's own populated and released pages rather than
+	 * global counters: page tables stay cached and other CPUs may allocate
+	 * or release unrelated vmalloc regions concurrently.
 	 */
-	before=vmalloc_populated();
 	if(unlikely(!(p=vmalloc(len)))){
 		log_warn("cannot reserve %"FMT_S" bytes of vmalloc space",len);
 		if(report){
@@ -77,14 +76,20 @@ bool memtest_vmalloc(size_t len,memtest_report*report){
 		}
 		return false;
 	}
+	memzero(&watch,sizeof(watch));
+	watched=vmalloc_test_watch_area(p,&watch);
 	ok=memtest_region(p,len,report);
 	vfree(p);
-	after=vmalloc_populated();
+	vmalloc_test_watch_read(&watch,&snap);
+	vmalloc_test_watch_end(&watch);
 	// every page the faults populated has to come back
-	if(unlikely(after!=before)){
+	if(unlikely(!watched||!snap.populated_pages||snap.releases!=1||
+		snap.released_pages!=snap.populated_pages)){
+		size_t leaked=snap.populated_pages>snap.released_pages?
+			(snap.populated_pages-snap.released_pages)*PAGE_SIZE:0;
 		log_error(
 			"the vmalloc test leaked %"FMT_S" bytes",
-			after-before
+			leaked
 		);
 		if(report){
 			report->tests_run++;
