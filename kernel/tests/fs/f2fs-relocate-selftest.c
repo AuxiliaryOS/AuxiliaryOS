@@ -332,10 +332,12 @@ static int renamed_handle(file*root,const uint8_t*key,size_t key_len,const uint8
 			log_error("F2FS allowed moving a nokey dentry into a plaintext directory");
 			r=EIO;
 		}
-		if(!r&&file_link(nokey,dir,"nokey-link")!=ENOKEY){
-			log_error("F2FS allowed linking a nokey dentry into a plaintext directory");
+		if(!r&&file_link(enc,vault,nokey_name)!=ENOKEY){
+			log_error("F2FS allowed linking with a nokey target name");
 			r=EIO;
 		}
+		if(!r)r=file_link(enc,dir,"key-removed-link");
+		if(!r)r=file_remove_name_kernel(dir,"key-removed-link");
 		if(nokey){file_unref(nokey);nokey=NULL;}
 		if(key_removed){
 			int add_r=f2fs_fscrypt_key_add(root->fs->userdata,key,key_len,id,NULL);

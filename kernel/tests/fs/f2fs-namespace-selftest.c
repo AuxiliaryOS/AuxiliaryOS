@@ -468,6 +468,48 @@ static __attribute__((noinline)) void f2fs_ns_encrypted_symlink_selftest(fscrypt
 				check(!r&&entry.ino==fixture->enc_subdir.ino,
 					"moved encrypted directory appears under its plaintext name");
 			}
+			/* S1: nokey unlink and rmdir still work after key removal. */
+			if(!r){
+				r=f2fs_ns_symlink_test_prepare_name(fixture,fixture->parent.ino,
+					(const uint8_t*)"rm-file",7U,&dot);
+				if(!r)r=f2fs_ns_symlink_test_prepare_name(fixture,fixture->parent.ino,
+					(const uint8_t*)"rm-dir",6U,&dotdot);
+				if(!r)r=f2fs_ns_dir_view_init(&view,fixture->directory,
+					sizeof(fixture->directory),true);
+				if(!r)r=f2fs_ns_dir_insert(&view,fixture->child.ino,1U,&dot,NULL);
+				if(!r)fixture->child.links++;
+				if(!r)r=f2fs_ns_dir_insert(&view,fixture->enc_subdir.ino,2U,&dotdot,NULL);
+				if(!r){
+					fixture->enc_subdir.parent_ino=fixture->parent.ino;
+					fixture->enc_subdir.links=2U;
+					fixture->parent.links++;
+				}
+				if(!r)r=fscrypt_fname_to_nokey(dot.bytes,dot.length,
+					dot.hash,0,fixture->nokey_token,sizeof(fixture->nokey_token));
+				if(!r){
+					uint32_t links_before=fixture->child.links;
+					fixture->drop_key=true;
+					r=f2fs_ns_unlink(&ops,fixture->parent.ino,
+						(const uint8_t*)fixture->nokey_token,
+						strlen(fixture->nokey_token),false);
+					fixture->drop_key=false;
+					check(!r&&fixture->child.links==links_before-1U,
+						"nokey unlink removes an encrypted file entry without its key");
+				}
+				if(!r)r=fscrypt_fname_to_nokey(dotdot.bytes,dotdot.length,
+					dotdot.hash,0,fixture->nokey_token,sizeof(fixture->nokey_token));
+				if(!r){
+					uint32_t parent_links=fixture->parent.links;
+					fixture->drop_key=true;
+					r=f2fs_ns_unlink(&ops,fixture->parent.ino,
+						(const uint8_t*)fixture->nokey_token,
+						strlen(fixture->nokey_token),true);
+					fixture->drop_key=false;
+					check(!r&&fixture->enc_subdir.links==0U&&
+						fixture->parent.links==parent_links-1U,
+						"nokey rmdir removes an empty encrypted directory without its key");
+				}
+			}
 		}
 	}
 	goto out;

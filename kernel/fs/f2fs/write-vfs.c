@@ -225,21 +225,6 @@ int f2fs_file_link(file*source,file*parent,const char*name){
 	if(source_node->location>UINT32_MAX)return EOVERFLOW;
 	f2fs_volume*volume=f2fs_volume_of(directory->super);
 	if(!volume||!volume->write_claim)return EROFS;
-	/* Match Linux __fscrypt_prepare_link(): refuse linking a source opened via a nokey dentry. */
-	if(source->parent&&source->parent->userdata){
-		f2fs_view parent_view;
-		if((r=view_open(source->parent,&parent_view)))return r;
-		optical_node*parent_node=parent_view.handle.userdata;
-		f2fs_inode*parent_inode=parent_node->private;
-		if(parent_inode&&parent_inode->encrypted){
-			f2fs_inode_crypt_ref*ref=NULL;
-			r=f2fs_inode_crypt_from_node(parent_node->super,NULL,
-				(uint32_t)parent_node->location,parent_inode->raw,&ref);
-			f2fs_inode_crypt_put(ref);
-		}
-		view_close(&parent_view);
-		if(r)return r;
-	}
 	if((r=f2fs_file_namespace_bind(directory->super,&store,&ops)))return r;
 	return f2fs_ns_link(&ops,parent_ino,(const uint8_t*)name,strlen(name),
 		(uint32_t)source_node->location);
