@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"wm-private.h"
+#include<aux-log.h>
 #include<errno.h>
 #include<fcntl.h>
 #include<kernel/task/task.h>
@@ -217,6 +218,9 @@ int32_t wm_on_attach_shell(int bus,ipcbus_call*call,const ipcbus_message*message
 	trust->shell_id=window.id;
 	trust->shell_birth=window.birth;
 	trust->shell_doubts=0;
+	/* A kiosk may have hidden it before it was known, with no event left to tell. */
+	if(state->kiosk.active&&wm_sync_all(state)<0&&errno!=EAGAIN)
+		aux_log(AUX_LOG_WARN,"window-manager","show the kiosk's shell: %s",strerror(errno));
 	return 0;
 }
 

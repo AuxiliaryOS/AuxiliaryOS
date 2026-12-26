@@ -1473,13 +1473,23 @@ static int wm_manager_restack(wm_state*state,uint32_t id);
 
 /* The cover is raised, then what is to be seen over it. */
 static int wm_kiosk_stack(wm_state*state){
-	uint32_t above=state->kiosk.window_id?:state->kiosk_shows_shell?state->shell_window_id:0;
+	/* A shell not yet of the output's size is no shell window of the layout, but is its report. */
+	uint32_t above=state->kiosk.window_id?:state->kiosk_shows_shell?state->shell_window_id?:state->trust.shell_id:0;
 	if(gui_window_client_restack(
 		aux_lv_window_client(state->kiosk_cover),WINDOW_RESTACK_RAISE,++state->cookie
 	)<0)return -1;
 	/* What does not come over the cover is merely not seen. */
 	if(above)(void)wm_manager_restack(state,above);
 	return 0;
+}
+
+/* The very surface the shell attached: its owner, its id and birth, not what it calls itself. */
+static bool wm_is_attached_shell(const wm_state*state,const gui_window_manager_window*window){
+	const wm_trust*trust=&state->trust;
+	return trust->shell_id&&window->id==trust->shell_id&&window->birth==trust->shell_birth&&
+		window->owner_uid==trust->shell_uid&&window->owner_tgid==trust->shell_tgid&&
+		window->owner_bus==trust->shell_bus&&
+		wm_pidfd_alive(trust->shell_fd)&&wm_pidfd_alive(trust->supervisor_fd);
 }
 
 static bool wm_kiosk_window_allowed(
@@ -1489,9 +1499,13 @@ static bool wm_kiosk_window_allowed(
 	if(wm_kiosk_policy_allows(&state->kiosk,window->id,window->birth)||
 		(window->flags&WINDOW_STATE_MANAGER)||wm_is_manager_window(window,WM_KIOSK_COVER_TITLE)||
 		wm_is_manager_window(window,"Pointer Cursor"))return true;
-	/* With no program yet, only its shell's report may be over the cover. */
+	/*
+	 * With no program yet, only its shell's report may be over the cover. The
+	 * attached one stays so while it has not followed a turn of the output.
+	 */
 	if(!state->kiosk.window_id)
-		return state->kiosk_shows_shell&&wm_is_desktop_shell_surface(state,window);
+		return state->kiosk_shows_shell&&
+			(wm_is_attached_shell(state,window)||wm_is_desktop_shell_surface(state,window));
 	/* The focused kiosk app may still use the system keyboard. */
 	return window->role==WINDOW_ROLE_IME;
 }
@@ -1536,6 +1550,24 @@ static void wm_kiosk_prune(wm_state*state,const gui_window_manager_window*window
 	for(size_t index=0;index<state->kiosk_hidden_count;){
 		if(wm_window_list_has_ref(windows,count,state->kiosk_hidden[index].target))index++;
 		else state->kiosk_hidden[index]=state->kiosk_hidden[--state->kiosk_hidden_count];
+	}
+}
+
+/*
+ * A shell hidden before it could be told for an armed kiosk's, as one just
+ * started on an output still turning is, or hidden while a program was on, is
+ * shown once it is allowed again. Only what this manager hid from it is undone.
+ */
+static void wm_kiosk_show_shell(wm_state*state,const gui_window_manager_window*window){
+	const wm_window_ref shell={window->id,window->birth};
+	if(!state->kiosk.active||state->kiosk.window_id||!state->kiosk_shows_shell||
+		(window->flags&WINDOW_STATE_VISIBLE)||!wm_is_attached_shell(state,window))return;
+	for(size_t index=0;index<state->kiosk_hidden_count;index++){
+		if(!wm_ref_equal(state->kiosk_hidden[index].target,shell)||!state->kiosk_hidden[index].visible)continue;
+		if(wm_manager_set_visible_ref(state,shell,true)<0)return;
+		state->kiosk_hidden[index]=state->kiosk_hidden[--state->kiosk_hidden_count];
+		(void)wm_manager_restack(state,shell.id);
+		return;
 	}
 }
 
@@ -5111,6 +5143,7 @@ int wm_sync_all(wm_state*state){
 				wm_remove_client(state,window->id);
 				continue;
 			}
+			wm_kiosk_show_shell(state,window);
 			if(wm_should_decorate(state,window)){
 				if(wm_update_frame(state,window)<0&&errno!=EBUSY&&errno!=EAGAIN){
 					free(windows);
@@ -5402,6 +5435,7 @@ static int wm_handle_manager_event(wm_state*state,const struct window_event*even
 		state->manager_generation=event->manager.generation;
 		return 0;
 	}
+	wm_kiosk_show_shell(state,&window);
 	if(wm_is_desktop_shell_surface(state,&window)){
 		if(wm_select_shell_window(
 			state,window.id,window.owner_pid,window.birth,

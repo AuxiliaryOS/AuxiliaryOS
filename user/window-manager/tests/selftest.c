@@ -8553,6 +8553,36 @@ static void test_kiosk_armed(void){
 	wm_test_windows[0].flags|=WINDOW_STATE_VISIBLE;
 	state.kiosk_hidden_count=0;
 	state.kiosk_hidden_capacity=WM_KIOSK_HIDDEN_MAX;
+	/* The output of an armed kiosk turns before its shell has followed. */
+	check(wm_kiosk_arm(&state,true)==0,"arm with a shell to report");
+	state.output_width=600,state.output_height=800;
+	check_named(wm_sync_all(&state)==0&&wm_test_window_shown(shell_id)&&wm_kiosk_takes_input(&state,shell_id),
+		"the attached shell is not hidden while it has the old size");
+	/* Neither the title nor the role of another program lets it over the cover. */
+	wm_test_windows[2]=wm_test_windows[1];
+	wm_test_windows[2].id=13,wm_test_windows[2].birth=3,wm_test_windows[2].owner_bus=shell.bus+1;
+	wm_test_windows[2].flags=WINDOW_STATE_VISIBLE;
+	wm_test_window_count=3;
+	check_named(wm_sync_all(&state)==0&&!wm_test_window_shown(13)&&!wm_kiosk_takes_input(&state,13),
+		"a shell's role and title without its identity are hidden");
+	wm_test_windows[2].role=WINDOW_ROLE_NONE,wm_test_windows[2].flags=WINDOW_STATE_VISIBLE;
+	wm_test_windows[2].width=600,wm_test_windows[2].height=800;
+	check_named(wm_sync_all(&state)==0&&!wm_test_window_shown(13),
+		"a program which only calls itself the shell is hidden");
+	wm_test_windows[1].width=600,wm_test_windows[1].height=800;
+	wm_test_window_count=2;
+	check_named(wm_sync_all(&state)==0&&wm_test_window_shown(shell_id),"and is seen once its size follows");
+	/* The shell dies; the next one is up, still of the old size, before it has attached. */
+	wm_test_window_count=1;
+	check(wm_sync_all(&state)==0,"the shell is gone");
+	wm_test_windows[1].birth=9,wm_test_windows[1].width=800,wm_test_windows[1].height=600;
+	wm_test_windows[1].flags=WINDOW_STATE_VISIBLE;
+	wm_test_window_count=2;
+	check_named(wm_sync_all(&state)==0&&!wm_test_window_shown(shell_id),"not yet known, it is hidden");
+	state.trust.shell_birth=9;
+	check_named(wm_sync_all(&state)==0&&wm_test_window_shown(shell_id),"and shown once it is the attached shell");
+	check(wm_test_shell_call(&state,&shell,wm_on_exit_kiosk,0)==0,"leave the turned kiosk");
+	state.output_width=800,state.output_height=600;
 	close(state.trust.shell_fd);close(state.trust.supervisor_fd);
 	wm_test_window_fixture=false;
 	ipcbus_destroy(state.bus);
