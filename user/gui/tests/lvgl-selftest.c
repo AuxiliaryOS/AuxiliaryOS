@@ -3504,7 +3504,7 @@ static void count_destroyed(void*opaque){
 typedef struct reopened_dialog{
 	aux_lv_window*window,*child,*nested;
 	unsigned cancelled;
-	uint64_t started;
+	uint64_t started,limit_ms;
 }reopened_dialog;
 
 static int longest_present_ms;
@@ -3525,7 +3525,7 @@ static bool reopened_dialog_start(
 	reopened_dialog*test,bool eink,window_fake_hook hook,int error,unsigned refusals
 ){
 	const struct aux_lv_window_place place={.output=1,.width=320,.height=240};
-	*test=(reopened_dialog){0};
+	*test=(reopened_dialog){.limit_ms=eink?5000U:2000U};
 	mock_reset();
 	window_fake_init(&transient_child_mock,320,240);
 	window_fake_init(&transient_nested_mock,320,240);
@@ -3559,9 +3559,9 @@ static void reopened_dialog_poll(reopened_dialog*test,unsigned turns,int timeout
 		if(aux_lv_window_poll(test->window,timeout_ms)<0)break;
 }
 
-/* Whether the dialog is there still; on a machine that stood still for its two seconds it need not be. */
+/* Whether the dialog is there still; on a machine that stood still for all its time it need not be. */
 static bool reopened_dialog_there(const reopened_dialog*test){
-	check(!test->cancelled||test_now_ms()-test->started>=2000U,"a dialog is not given up before its time");
+	check(!test->cancelled||test_now_ms()-test->started>=test->limit_ms,"a dialog is not given up before its time");
 	return !test->cancelled;
 }
 

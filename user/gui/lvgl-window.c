@@ -32,6 +32,8 @@
 #define AUX_LV_PRESENT_LOG_MS 1000U
 /* How long a dialog that is made again may take for its first frame, how often it is tried, and for how long. */
 #define AUX_LV_REVEAL_LIMIT_MS 2000U
+/* An E-ink output has a pause of a second between two frames, and its other windows' come first. */
+#define AUX_LV_REVEAL_EINK_LIMIT_MS 5000U
 #define AUX_LV_REVEAL_MS 16
 #define AUX_LV_REVEAL_CALL_MS 250U
 /* How long an output may be too busy to tell of a window's buffer; each call waits for a while itself. */
@@ -3654,7 +3656,8 @@ static int aux_lv_window_reopen_transient(aux_lv_window*window,aux_lv_window*par
 		aux_lv_window_tell_transient(window,parent,window->transient_modal)<0)return -1;
 	lv_obj_invalidate(lv_display_get_screen_active(window->display));
 	lv_refr_now(window->display);
-	window->reveal_until=aux_lv_now_ms()+AUX_LV_REVEAL_LIMIT_MS;
+	window->reveal_until=aux_lv_now_ms()+
+		(window->eink_policy?AUX_LV_REVEAL_EINK_LIMIT_MS:AUX_LV_REVEAL_LIMIT_MS);
 	if((r=aux_lv_window_present_first(window)))return r;
 	if(window->lost){errno=ENODEV;return -1;}
 	return aux_lv_window_reveal(window);
