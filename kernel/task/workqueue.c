@@ -262,6 +262,14 @@ bool delayed_work_pending(const delayed_work*dw){
 	return dw&&work_pending(&dw->work);
 }
 
+bool delayed_work_busy(const delayed_work*dw){
+	if(!dw)return false;
+	uintn_t flags=spinlock_lock_irqsave(&work_lock);
+	const bool busy=dw->work.pending||running_locked(&dw->work);
+	spinlock_unlock_irqrestore(&work_lock,flags);
+	return busy;
+}
+
 bool flush_delayed_work(delayed_work*dw){
 	uintn_t flags;
 	bool waited;
