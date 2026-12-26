@@ -727,6 +727,12 @@ extern void file_get_open_cred(const file*fo,perm_cred*cred);
 extern file*file_new_alias(file*source,file*parent,const char*name);
 /* A private handle view sharing an inode while carrying independent flags. */
 extern file *file_new_mount_view(file *source, struct mount_entry *mount);
+/*
+ * The object a driver which makes its own for each open would have used in
+ * place of fo, referenced, on the mount and with the security state of fo.
+ * *out is NULL for a driver which makes none, and may be fo itself.
+ */
+extern int file_open_by_driver(file*fo,file**out,file_flag flag);
 /* A child whose opener credential is inherited before publication. */
 extern file*file_new_child_open_cred(file*parent,const char*name,file_type type);
 

@@ -123,6 +123,23 @@ void mac_file_free(struct file *file)
 }
 
 /*
+ * What was settled when old was opened holds for next too. Its path may have
+ * changed since, so nothing is looked up again. The opener is whoever made next.
+ */
+int mac_file_clone(struct file *next,struct file *old)
+{
+	struct mac_file *to=security_blob_get(next->security,SECURITY_BLOB_FILE,&mac_operations);
+	struct mac_file *from=security_blob_get(old->security,SECURITY_BLOB_FILE,&mac_operations);
+	if(!to||!from)return 0;
+	const char *key=__atomic_load_n(&from->key,__ATOMIC_ACQUIRE);
+	const char *node=__atomic_load_n(&from->node_path,__ATOMIC_ACQUIRE);
+	to->device=from->device;
+	int error=key?pin_string(&to->key,key):0;
+	if(!error&&node)error=pin_string(&to->node_path,node);
+	return error;
+}
+
+/*
  * Rules which go by the whole path, as those of device nodes, cannot be passed
  * over for a file which has none. Nothing is refused while nothing is enforced.
  */

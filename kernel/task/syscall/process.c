@@ -319,7 +319,6 @@ static intn_t sys_execveat(uintn_t dirfd, uintn_t path, uintn_t argv,
 	file *fo = NULL;
 	file *exec_file = NULL;
 	char name[FILE_PATH_MAX];
-	fs_driver *drv;
 	int r;
 	(void)a5;
 	if (flags & ~(uintn_t)(AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW))
@@ -349,18 +348,14 @@ static intn_t sys_execveat(uintn_t dirfd, uintn_t path, uintn_t argv,
 		file_unref(fo);
 		return -EACCES;
 	}
-	drv = fo->fs ? fo->fs->drv : NULL;
-	if (drv && drv->fs_open_file) {
-		r = drv->fs_open_file(fo, &exec_file, FILE_ROX);
-		if (r) {
-			file_unref(fo);
-			return -r;
-		}
-		if (exec_file == fo) {
-			file_unref(exec_file);
-			exec_file = NULL;
-		} else if (exec_file)
-			file_set_mount(exec_file, fo->mount);
+	r = file_open_by_driver(fo, &exec_file, FILE_ROX);
+	if (r) {
+		file_unref(fo);
+		return -r;
+	}
+	if (exec_file == fo) {
+		file_unref(exec_file);
+		exec_file = NULL;
 	}
 	if (!exec_file)
 		exec_file = file_new_mount_view(fo, fo->mount);

@@ -52,6 +52,8 @@ SECURITY_FREE_HOOK(void, mm_free, (struct mm_struct *mm), (mm))
 SECURITY_HOOK(int, mm_clone, (struct mm_struct *next, const struct mm_struct *old), (next, old))
 SECURITY_HOOK(int, file_alloc, (struct file *file), (file))
 SECURITY_FREE_HOOK(void, file_free, (struct file *file), (file))
+/* next is another object for the open of old, as one a driver hands back or a view. */
+SECURITY_HOOK(int, file_clone, (struct file *next, struct file *old), (next, old))
 SECURITY_HOOK(int, file_open, (struct file *file, unsigned flags), (file, flags))
 SECURITY_HOOK(int, file_permission, (struct file *file, unsigned mask), (file, mask))
 SECURITY_HOOK(int, file_ioctl, (struct file *file, uint64_t command, uint64_t arg), (file, command, arg))

@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #define TAG "fuse-test"
 #include"../../fs/fuse/fuse-private.h"
+#include"../../security/mac/mac-private.h"
 #include<kernel/tests/selftest.h>
 #include<kernel/core/log.h>
+#include<stdio.h>
 #include<kernel/task/task-api.h>
 #include<kernel/fs/dcache.h>
 #include<stdlib.h>
@@ -20,6 +22,11 @@ static int limit_rpc(fuse_super*super,const void*input,size_t size,void*output,s
 	size_t length=0;
 	(void)super;(void)size;
 	memset(output,0,capacity);
+	// a name nothing has yet, for a rename to take
+	if(in->opcode==FUSE_LOOKUP&&!strcmp((const char*)(in+1),"moved")){
+		*out=(fuse_out_header){.len=sizeof(*out),.unique=in->unique,.error=-ENOENT};*used=out->len;
+		return 0;
+	}
 	switch(in->opcode){
 		case FUSE_INIT:{
 			fuse_init_out*init=body;
@@ -103,6 +110,33 @@ out:
 	file_unref(path);file_unref(child);file_unref(root);
 	if(fs&&fs->userdata==super)super=NULL;
 	filesystem_unref(fs);free(super);free(data);
+}
+
+/* The object a driver opens in place of another keeps the label it was opened by. */
+static void replaced_label_test(const char*driver){
+	fuse_transport transport={.rpc=limit_rpc,.forget=limit_forget,.put=limit_put};
+	filesystem*fs=filesystem_new();file*root=file_new(),*path=NULL,*child=NULL,*view=NULL;
+	fuse_super*super=zalloc(sizeof(*super));char*key=malloc(2*FILE_PATH_MAX);
+	if(!fs||!root||!super||!key){check(false,"allocate replaced label peer");goto out;}
+	fs->drv=fs_driver_lookup(driver);fs->userdata=super;
+	super->transport=&transport;super->next_unique=1;super->max_read=FUSE_MAX_READ;
+	root->fs=filesystem_ref(fs);root->type=FILE_FOLDER;
+	if(!check(!fuse_start_init(super)&&!fs->drv->fs_mount(fs,root)&&
+		!fs->drv->fs_open(root,&path,"data",FILE_RW),"set up a file to be renamed"))goto out;
+	snprintf(key+FILE_PATH_MAX,FILE_PATH_MAX,"%s:/data",driver);
+	if(!check(!security_file_open(path,FILE_RW),"open the path handle"))goto out;
+	if(!check(!file_open_by_driver(path,&child,FILE_RW)&&child&&child!=path,
+		"the driver makes another object for the open"))goto out;
+	check((view=file_new_mount_view(path,NULL))!=NULL,"view the path handle");
+	if(!check(!file_rename(path,root,"moved"),"rename the open file"))goto out;
+	check(!mac_file_label_key(child,key)&&!strcmp(key,key+FILE_PATH_MAX),
+		"the replacement keeps the label of the name it was opened by");
+	check(view&&!mac_file_label_key(view,key)&&!strcmp(key,key+FILE_PATH_MAX),
+		"a view keeps the label of the name it was opened by");
+out:
+	file_unref(view);file_unref(child);file_unref(path);file_unref(root);
+	if(fs&&fs->userdata==super)super=NULL;
+	filesystem_unref(fs);free(super);free(key);
 }
 
 static unsigned passed,failed;
@@ -367,7 +401,10 @@ static int fuse_selftest(void){
 	protocol_test();
 	zero_threshold_test();
 	r=abort_test();
-	if(!r){limits_test("fuse");limits_test("virtio-fs");}
+	if(!r){
+		limits_test("fuse");limits_test("virtio-fs");
+		replaced_label_test("fuse");replaced_label_test("virtio-fs");
+	}
 	log_info("fuse self test done: %u passed, %u failed",passed,failed);
 	return r?r:(failed?EIO:0);
 }

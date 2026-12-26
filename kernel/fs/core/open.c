@@ -475,6 +475,24 @@ static int resolve(
 	return r;
 }
 
+int file_open_by_driver(file*fo,file**out,file_flag flag){
+	fs_driver*drv=file_driver(fo);
+	file*opened=NULL;
+	int r;
+	*out=NULL;
+	if(!drv||!drv->fs_open_file)return 0;
+	if((r=drv->fs_open_file(fo,&opened,flag)))return r;
+	if(opened!=fo){
+		file_set_mount(opened,fo->mount);
+		if((r=security_file_clone(opened,fo))){
+			file_unref(opened);
+			return r;
+		}
+	}
+	*out=opened;
+	return 0;
+}
+
 int file_open_mode(
 	file*parent,file**out,const char*name,file_flag flag,mode_t mode
 ){
@@ -568,14 +586,10 @@ int file_open_mode(
 		if(r){file_unref(fo);return r;}
 	}
 	if((r=security_file_open(fo,flag))){file_unref(fo);return r;}
-	fs_driver*drv=file_driver(fo);
-	if(!has_bit(flag,FILE_PATH)&&drv&&drv->fs_open_file){
+	if(!has_bit(flag,FILE_PATH)){
 		file*opened=NULL;
-		r=drv->fs_open_file(fo,&opened,flag);
-		if(!r&&opened!=fo)file_set_mount(opened,fo->mount);
-		file_unref(fo);
-		if(r)return r;
-		fo=opened;fresh=true;
+		if((r=file_open_by_driver(fo,&opened,flag))){file_unref(fo);return r;}
+		if(opened){file_unref(fo);fo=opened;fresh=true;}
 	}
 	/*
 	 * Only a handle this call created may have its per handle state set.

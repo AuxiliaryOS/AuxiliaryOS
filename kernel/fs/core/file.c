@@ -327,5 +327,10 @@ file*file_new_mount_view(file*source,struct mount_entry*mount){
 	f->mount_id=mount?file_mount_id(mount):source->mount_id;
 	strlcpy(f->name,source->name,sizeof(f->name));
 	file_set_mount(f,mount);
+	int error=security_file_clone(f,source);
+	if(unlikely(error)){
+		file_unref(f);
+		EPRET(error);
+	}
 	return f;
 }
