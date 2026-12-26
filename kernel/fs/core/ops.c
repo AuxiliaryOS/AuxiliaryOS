@@ -192,7 +192,7 @@ int file_create_finish(file*fo,file*parent){
  */
 int namespace_add_begin(file*dir){
 	int r=file_attach_inode(dir);
-	if(r||(r=dcache_mutation_begin(dir->fs)))return r;
+	if(r||(r=dcache_mutation_begin_killable(dir->fs)))return r;
 	if(dir->f_inode&&dir->f_inode->dead){
 		dcache_mutation_end(dir->fs);
 		return ENOENT;
@@ -246,7 +246,7 @@ again:
 	else if(!(r=file_may_delete(fo->parent,fo)))
 		r=fo->type==FILE_FOLDER?security_inode_rmdir(fo->parent,fo):
 			security_inode_unlink(fo->parent,fo);
-	if(r||(r=file_dir_removing(fo))||(r=dcache_mutation_begin(fo->fs)))goto unguard;
+	if(r||(r=file_dir_removing(fo))||(r=dcache_mutation_begin_killable(fo->fs)))goto unguard;
 	r=drv->fs_remove(fo);
 	if(!r)file_dir_removed(fo);
 	dcache_mutation_end(fo->fs);
@@ -495,7 +495,7 @@ again:
 	}
 	guarded=true;
 	from=paths,folder_path=paths+FILE_PATH_MAX,base=paths+2*FILE_PATH_MAX;
-	r=dcache_open_name(folder,&target,name,FILE_PATH);
+	r=dcache_open_name_killable(folder,&target,name,FILE_PATH);
 	if(r&&(r!=ENOENT||exchange))goto done;
 	if(target){
 		if(file_is_extent_pinned(target)){r=ETXTBSY;goto done;}

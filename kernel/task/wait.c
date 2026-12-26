@@ -306,14 +306,14 @@ int wait_queue_wait(wait_queue*wq){
  * Returns EINTR when a signal is pending, either before sleeping or on
  * waking, so a caller can report it without a second check of its own.
  */
-int wait_queue_wait_guarded(wait_queue*wq,spinlock*guard){
+static int wait_queue_wait_guarded_signal(wait_queue*wq,spinlock*guard,bool fatal){
 	task*t;
 	if(unlikely(!wq||!guard))RET(EINVAL);
 	if(unlikely(!sched_is_enabled()))RET(ENOTSUP);
 	if(unlikely(!(t=task_current())))RET(ESRCH);
 	if(unlikely(t->is_idle))RET(EPERM);
 	sched_lock_acquire();
-	if(signal_pending(t)){
+	if(fatal?signal_pending_fatal(t):signal_pending(t)){
 		sched_lock_release();
 		return EINTR;
 	}
@@ -322,8 +322,17 @@ int wait_queue_wait_guarded(wait_queue*wq,spinlock*guard){
 	spinlock_unlock(guard);
 	schedule();
 	spinlock_lock(guard);
-	if(signal_pending(t))return EINTR;
+	if(fatal?signal_pending_fatal(t):signal_pending(t))return EINTR;
 	return 0;
+}
+
+int wait_queue_wait_guarded(wait_queue*wq,spinlock*guard){
+	return wait_queue_wait_guarded_signal(wq,guard,false);
+}
+
+/* As wait_queue_wait_guarded, but only a fatal signal ends it with EINTR. */
+int wait_queue_wait_guarded_killable(wait_queue*wq,spinlock*guard){
+	return wait_queue_wait_guarded_signal(wq,guard,true);
 }
 
 /*

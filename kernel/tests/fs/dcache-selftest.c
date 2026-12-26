@@ -117,6 +117,45 @@ out:
 	file_unref(now);file_unref(held);file_unref(other);
 }
 
+/* runs a change which meets a held namespace lock, and ends its wait with that lock or a fatal signal */
+static int meet_lock(int(*change)(void*),file*fo,int sig,bool*waited){
+	filesystem*sb=fo->fs;
+	int code=-1;
+	*waited=false;
+	if(dcache_mutation_begin(sb))return -1;
+	task*thread=task_create_kernel_ex("meet-lock",change,fo,TASK_PRIORITY_DEFAULT,false);
+	if(!thread||!(thread->signals=signal_state_new())||task_start(thread)){
+		if(thread)task_free(thread);
+		dcache_mutation_end(sb);
+		return -1;
+	}
+	*waited=blocks(thread);
+	if(sig)signal_send(thread,sig,SI_KERNEL,0);
+	if(sig!=SIGKILL){
+		*waited=*waited&&blocks(thread);
+		dcache_mutation_end(sb);
+	}
+	if(selftest_task_join(thread,&code))code=-1;
+	if(sig==SIGKILL)dcache_mutation_end(sb);
+	return code;
+}
+
+static void namespace_lock_wait(file*root){
+	file*fo=NULL,*now=NULL;
+	bool waited;
+	if(!check(!file_create(root,&fo,"locked",FILE_RW,0600),"create a file to change under a held lock"))return;
+	check(meet_lock(remove_held,fo,SIGKILL,&waited)==EINTR&&waited&&
+		!file_lookup(root,&now,"locked",FILE_READ)&&file_same_inode(now,fo),
+		"a killed task stops waiting for the namespace lock and removes nothing");
+	file_unref(now);now=NULL;
+	check(meet_lock(rename_held,fo,SIGKILL,&waited)==EINTR&&waited&&
+		file_lookup(root,&now,"held",FILE_READ)==ENOENT,
+		"nor does it rename anything");
+	file_unref(now);
+	check(!meet_lock(remove_held,fo,SIGUSR1,&waited)&&waited,"any other signal leaves it waiting");
+	file_unref(fo);
+}
+
 typedef struct target_race{
 	file*root,*fresh;
 	unsigned calls,changes;
@@ -242,6 +281,7 @@ static int dcache_selftest(void){
 	check(!file_remove(anchor)&&file_lookup(root,&handle,"renamed",FILE_READ)==ENOENT,
 		"unlink invalidates the destination");
 	removal_wait(root);
+	namespace_lock_wait(root);
 	file*dir=NULL;
 	check(!file_mkdir(root,&dir,"folder",0700),"create directory");
 	check(!file_remove(dir),"remove empty directory");

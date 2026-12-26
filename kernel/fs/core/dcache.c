@@ -3,6 +3,7 @@
 #include<ctype.h>
 #include<kernel/fs/dcache.h>
 #include<kernel/mm/page.h>
+#include<kernel/task/task.h>
 #include<kernel/task/workqueue.h>
 
 #define DENTRY_BUCKETS 2048U
@@ -103,8 +104,25 @@ static uint64_t dcache_generation(filesystem*sb){
 	return generation;
 }
 
+/*
+ * For callers which can report it: a fatal signal ends the wait behind a file
+ * system which does not answer. A task on its way out still has what it must
+ * finish, with that signal pending.
+ */
+static int namespace_lock_killable(filesystem*sb){
+	task*t=task_current();
+	if(t&&t->exiting)return mutex_lock_uninterruptible(&sb->namespace_lock);
+	return mutex_lock_killable(&sb->namespace_lock);
+}
+
 int dcache_mutation_begin(filesystem*sb){
 	int r=mutex_lock_uninterruptible(&sb->namespace_lock);
+	if(!r)dcache_invalidate(sb);
+	return r;
+}
+
+int dcache_mutation_begin_killable(filesystem*sb){
+	int r=namespace_lock_killable(sb);
 	if(!r)dcache_invalidate(sb);
 	return r;
 }
@@ -196,7 +214,7 @@ int dcache_lookup(file*parent,file**out,const char*name,file_flag flags){
 	}
 	if((r=file_attach_inode(parent)))return r;
 	for(unsigned attempt=0;attempt<4;attempt++){
-		if((r=mutex_lock_uninterruptible(&sb->namespace_lock)))return r;
+		if((r=namespace_lock_killable(sb)))return r;
 		uint64_t generation=dcache_generation(sb);
 		r=dcache_lookup_locked(parent,out,name,flags,generation);
 		bool current=dcache_generation(sb)==generation;
@@ -211,6 +229,15 @@ int dcache_lookup(file*parent,file**out,const char*name,file_flag flags){
 int dcache_open_name(file*parent,file**out,const char*name,file_flag flags){
 	filesystem*sb=parent->fs;
 	int r=mutex_lock_uninterruptible(&sb->namespace_lock);
+	if(r)return r;
+	r=sb->drv->fs_open(parent,out,name,flags);
+	mutex_unlock(&sb->namespace_lock);
+	return r;
+}
+
+int dcache_open_name_killable(file*parent,file**out,const char*name,file_flag flags){
+	filesystem*sb=parent->fs;
+	int r=namespace_lock_killable(sb);
 	if(r)return r;
 	r=sb->drv->fs_open(parent,out,name,flags);
 	mutex_unlock(&sb->namespace_lock);

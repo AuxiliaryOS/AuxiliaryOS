@@ -15,5 +15,8 @@ extern size_t shrink_dcache_memory(size_t target);
 extern size_t dcache_count(filesystem*sb);
 extern void dcache_init(void);
 extern int dcache_mutation_begin(filesystem*sb);
+/* As the two above, but a fatal signal ends the wait for the namespace lock. */
+extern int dcache_open_name_killable(file*parent,file**out,const char*name,file_flag flags);
+extern int dcache_mutation_begin_killable(filesystem*sb);
 extern void dcache_mutation_end(filesystem*sb);
 #endif

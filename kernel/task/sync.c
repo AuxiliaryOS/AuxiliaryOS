@@ -52,13 +52,13 @@ int mutex_trylock(mutex*m){
 	return ret;
 }
 
-int mutex_lock(mutex*m){
+static int mutex_lock_signals(mutex*m,int(*wait)(wait_queue*,spinlock*)){
 	int r;
 	if(unlikely(!m))return EINVAL;
 	might_sleep();
 	spinlock_lock(&m->lock);
 	while(m->held){
-		r=wait_queue_wait_guarded(&m->wait,&m->lock);
+		r=wait(&m->wait,&m->lock);
 		if(r){
 			/*
 			 * Given up on, maybe after an unlock picked this one to wake:
@@ -76,6 +76,16 @@ int mutex_lock(mutex*m){
 #endif
 	spinlock_unlock(&m->lock);
 	return 0;
+}
+
+int mutex_lock(mutex*m){
+	return mutex_lock_signals(m,wait_queue_wait_guarded);
+}
+
+int mutex_lock_killable(mutex*m){
+	const int r=mutex_lock_signals(m,wait_queue_wait_guarded_killable);
+	// ENOTSUP before the scheduler runs, where no signal could end a wait either
+	return r==ENOTSUP?mutex_lock_uninterruptible(m):r;
 }
 
 int mutex_lock_timeout(mutex*m,uint64_t timeout_ms){
