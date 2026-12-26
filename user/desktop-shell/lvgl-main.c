@@ -168,8 +168,9 @@
 /* Subscribed, the manager says when to look again; this only covers a notice that went astray. */
 #define SHELL_WM_FALLBACK_MS 2000U
 #define SHELL_WM_SUBSCRIBE_RETRY_MS 1000U
-/* Until a keyboard that is wanted and could not be opened is tried again. */
+/* Until a keyboard that is wanted and could not be opened is tried again: twice as long each time, up to this. */
 #define SHELL_IME_OPEN_RETRY_MS 1000U
+#define SHELL_IME_OPEN_RETRY_MAX_MS 30000U
 /* The configure event of the size the shell gave its own window, which it is built for by then. */
 #define SHELL_OUTPUT_FIT_COOKIE UINT64_C(0x7368656c6c666974)
 /* How many times in a row the manager may fail to lock or unlock before it is worth a warning. */
@@ -660,6 +661,8 @@ typedef struct shell_state{
 	bool handheld_contract_valid;
 	bool volume_event_seen;
 	uint64_t ime_poll_after_ms;
+	/* The wait after the last failure to open the keyboard, 0 after none. */
+	uint32_t ime_open_delay_ms;
 	uint64_t navigation_epoch_seen;
 	uint64_t navigation_revision_seen;
 	bool navigation_state_valid;
@@ -1646,7 +1649,19 @@ static bool shell_set_display_on(shell_state*state,bool on){
 	bool lit=on&&!state->display_on;
 	state->display_on=on;
 	shell_lock_set_lit(&state->lock,on);
+	/* A keyboard that could not be opened is tried again when there is somebody to see it, and then at once. */
+	if(state->ime_open_delay_ms){
+		state->ime_poll_after_ms=0;
+		if(lit)state->ime_open_delay_ms=0,state->wm_watch_pending|=SHELL_WM_WATCH_IME;
+	}
 	return lit;
+}
+
+static void shell_ime_open_failed(shell_state*state,uint64_t now){
+	state->ime_open_delay_ms=state->ime_open_delay_ms?
+		MIN(state->ime_open_delay_ms*2U,SHELL_IME_OPEN_RETRY_MAX_MS):SHELL_IME_OPEN_RETRY_MS;
+	/* Nobody else says again that it is wanted. */
+	state->ime_poll_after_ms=state->display_on?now+state->ime_open_delay_ms:0;
 }
 
 static void shell_status_changed(
@@ -4156,10 +4171,12 @@ static void shell_restore_shade(shell_state*state,bool open){
 	state->shade_at_once=false;
 }
 
+/* Only with AUX_SHELL_PROFILE set is anything measured, or told. */
 static void shell_turn_begin(void){
+	const char*profile=getenv("AUX_SHELL_PROFILE");
 	memset(&shell_turn,0,sizeof(shell_turn));
-	shell_turn.on=true;
-	shell_turn.last=shell_turn_now();
+	shell_turn.on=profile&&strcmp(profile,"0");
+	if(shell_turn.on)shell_turn.last=shell_turn_now();
 }
 
 /* One line: of each step its milliseconds, those the processor worked, and the pages it touched first. */
@@ -4172,6 +4189,7 @@ static void shell_turn_told(const shell_state*state,bool shade){
 	char text[1024];
 	size_t used=0;
 	shell_turn_usage all={0};
+	if(!shell_turn.on)return;
 	for(size_t step=0;step<SHELL_TURN_STEPS;step++){
 		const shell_turn_usage*usage=&shell_turn.steps[step];
 		int length=snprintf(text+used,sizeof(text)-used," %s %llu/%llu/%llu",names[step],
@@ -16949,10 +16967,10 @@ static void shell_update_ime(shell_state*state,uint64_t now){
 		bool was_visible = state->ime.visible;
 
 		if(shell_ensure_ime(state)<0){
-			/* Nobody else says again that it is wanted. */
-			state->ime_poll_after_ms=now+SHELL_IME_OPEN_RETRY_MS;
+			shell_ime_open_failed(state,now);
 			return;
 		}
+		state->ime_open_delay_ms=0;
 		shell_ime_set_terminal(&state->ime, status.terminal);
 		shell_place_ime(state);
 		shell_ime_show(&state->ime,status.window_id,status.birth);
@@ -16962,7 +16980,10 @@ static void shell_update_ime(shell_state*state,uint64_t now){
 		if (!was_visible && state->mobile_app_bars_due_ms &&
 		    state->mobile_app_bars_due_ms < now + 260U)
 			state->mobile_app_bars_due_ms = now + 260U;
-	}else if(state->ime.window)shell_ime_hide(&state->ime);
+	}else{
+		state->ime_open_delay_ms=0;
+		if(state->ime.window)shell_ime_hide(&state->ime);
+	}
 }
 
 static void shell_ime_button_event(lv_event_t*event){
@@ -17868,6 +17889,19 @@ unsigned desktop_shell_dark_display_selftest(void){
 		shell_set_display_on(state,true)||state->lock.dark)failed|=8U;
 	shell_poll_wallpaper_power(state,1200);
 	if(state->wallpaper_power_poll_ms!=1200U+SHELL_WALLPAPER_POWER_POLL_MS)failed|=8U;
+	/* A keyboard that cannot be opened: after 1, 2, 4 seconds and so on, not in the dark, and at once with the light. */
+	for(uint32_t delay=1000;delay<100000U;delay*=2U){
+		shell_ime_open_failed(state,5000);
+		if(state->ime_poll_after_ms!=5000U+MIN(delay,30000U))failed|=16U;
+	}
+	state->wm_watch_pending=0;
+	if(shell_set_display_on(state,false)||state->ime_poll_after_ms||state->wm_watch_pending)failed|=16U;
+	shell_ime_open_failed(state,6000);
+	if(state->ime_poll_after_ms)failed|=16U;
+	if(!shell_set_display_on(state,true)||!(state->wm_watch_pending&SHELL_WM_WATCH_IME)||
+		state->ime_open_delay_ms)failed|=16U;
+	shell_ime_open_failed(state,7000);
+	if(state->ime_poll_after_ms!=8000U)failed|=16U;
 	free(state);
 	return failed;
 }
