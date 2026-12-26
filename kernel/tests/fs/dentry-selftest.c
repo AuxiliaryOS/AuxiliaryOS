@@ -330,6 +330,67 @@ out:
 	file_unref(dir);
 }
 
+struct lookup_race {
+	file *root, *moving;
+	task *renamer;
+	bool renamed, early;
+};
+
+static struct lookup_race *racing;
+
+static int rename_meanwhile(void *data)
+{
+	struct lookup_race *race = data;
+	int r = file_rename(race->moving, race->root, "after");
+
+	__atomic_store_n(&race->renamed, true, __ATOMIC_RELEASE);
+	return r;
+}
+
+/* The name is found, and a rename of it starts before the handle has its inode. */
+static int raced_open(file *parent, file **out, const char *name, file_flag flags)
+{
+	int r = closing_driver->fs_open(parent, out, name, flags);
+
+	if (r || !racing || racing->renamer || strcmp(name, "before"))
+		return r;
+	racing->renamer = task_create_kernel_ex("dentry-renamer", rename_meanwhile, racing,
+						TASK_PRIORITY_DEFAULT, false);
+	if (!racing->renamer || task_start(racing->renamer))
+		return r;
+	for (unsigned i = 0; i < 1000 && !__atomic_load_n(&racing->renamed, __ATOMIC_ACQUIRE); i++)
+		task_yield();
+	racing->early = __atomic_load_n(&racing->renamed, __ATOMIC_ACQUIRE);
+	return r;
+}
+
+/* A driver which finds no inodes by itself, as f2fs: a rename waits for the lookup. */
+static void tree_lookup_race(filesystem *fs, file *root)
+{
+	fs_driver *driver = fs->drv, raced = *fs->drv;
+	struct lookup_race race = {.root = root};
+	file *found_file = NULL;
+	int code = -1;
+
+	if (!check(!file_create(root, &race.moving, "before", FILE_RW, 0600), "make a file to rename"))
+		return;
+	closing_driver = driver;
+	raced.fs_open_inode = NULL;
+	raced.fs_open = raced_open;
+	fs->drv = &raced;
+	racing = &race;
+	int r = file_lookup(root, &found_file, "before", FILE_READ);
+	racing = NULL;
+	bool joined = race.renamer && !task_join(race.renamer, &code);
+	fs->drv = driver;
+	check(!r && joined && !code && !race.early, "a rename does not get between a lookup and its inode");
+	check(!r && found_file->dentry == race.moving->dentry && !strcmp(found_file->dentry->name, "after"),
+	      "and the handle then follows it");
+	(void)file_remove(race.moving);
+	file_unref(found_file);
+	file_unref(race.moving);
+}
+
 static void tree_nomem(filesystem *fs, file *root)
 {
 	size_t count = dentry_count(fs);
@@ -369,6 +430,7 @@ static int dentry_selftest(void)
 	tree_jail(root);
 	tree_race(fs, root);
 	tree_release(fs, root);
+	tree_lookup_race(fs, root);
 	tree_nomem(fs, root);
 	(void)writeback_global_sync_scope(fs);
 	/* Cache entries keep the names they stand for. */
