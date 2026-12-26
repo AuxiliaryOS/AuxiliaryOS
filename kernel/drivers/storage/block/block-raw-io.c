@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include<kernel/storage/block-registry.h>
+#include"block-registry-private.h"
 #include<kernel/core/kernel.h>
 #include<kernel/core/log.h>
 
@@ -187,6 +188,7 @@ void blk_raw_write_end_owner(
 	if(!root||!token)return;
 	bool transaction_writer;
 	bool wake_writers=false;
+	bool released=false;
 	spinlock_lock(&root->claim_lock);
 	transaction_writer=raw_transaction_match(root,disk,owner,token);
 	claim=root->raw_write_claim;
@@ -212,11 +214,13 @@ void blk_raw_write_end_owner(
 		root->raw_write_claim=false;
 		root->raw_write_unprotected=false;
 	}
+	released=!root->raw_owner&&!root->claim_holder&&!root->transaction_owner;
 	spinlock_unlock(&root->claim_lock);
 	if(wake_writers)wait_queue_wake_one(&root->transaction_wait);
 	if(took_lock)mutex_unlock(&root->raw_io_lock);
 	if(disk!=root)blk_disk_exit_io(disk);
 	blk_disk_exit_io(root);
+	if(released)blk_registry_claim_released();
 }
 
 void blk_raw_write_end(gendisk*disk,void*token){
@@ -348,6 +352,7 @@ int blk_disk_set_read_only(gendisk*disk,bool read_only){
 	gendisk*root=whole_disk(disk);
 	unsigned char token;
 	bool changed=false;
+	bool claimed=false;
 	int r;
 	if(!root)RET(EINVAL);
 	if((r=blk_disk_enter_io(disk)))return r;
@@ -358,6 +363,7 @@ int blk_disk_set_read_only(gendisk*disk,bool read_only){
 		root->claim_holder=&token;
 		root->claim_count=1;
 		root->raw_owner=&token;
+		claimed=true;
 		r=0;
 	}
 	spinlock_unlock(&root->claim_lock);
@@ -382,5 +388,6 @@ int blk_disk_set_read_only(gendisk*disk,bool read_only){
 exit_disk:
 	blk_disk_exit_io(disk);
 	if(!r&&changed)blk_disk_notify_policy_change(disk);
+	else if(claimed)blk_registry_claim_released();
 	return r;
 }

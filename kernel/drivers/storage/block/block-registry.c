@@ -666,3 +666,16 @@ void blk_disk_notify_change(gendisk*disk){
 void blk_disk_notify_policy_change(gendisk*disk){
 	disk_notify(disk,BLK_DISK_POLICY_CHANGED);
 }
+
+static void claim_released_workfn(work_struct*work){
+	(void)work;
+	FOREACH_INITDATA(INITDATA_BLOCK_CLAIM_OBSERVER,item){
+		blk_claim_observer observer=(blk_claim_observer)item.data->value;
+		if(observer)observer();
+	}
+}
+static DECLARE_WORK(claim_released_work,claim_released_workfn);
+
+void blk_registry_claim_released(void){
+	(void)schedule_work(&claim_released_work);
+}

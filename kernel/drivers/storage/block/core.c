@@ -11,6 +11,7 @@
 #include<kernel/storage/block.h>
 #include<kernel/fs/buffer.h>
 #include<kernel/storage/block-registry.h>
+#include"block-registry-private.h"
 #include<kernel/storage/block-write-fence.h>
 #include<kernel/crypt/crypto.h>
 #include<kernel/core/kernel.h>
@@ -1684,6 +1685,7 @@ int blk_claim(gendisk*d,void*holder){
 
 int blk_partition_edit_claim(gendisk*d,file*owner,bool acquire){
 	int r=0;
+	bool released=false;
 	if(!d||!owner)return EINVAL;
 	spinlock_lock(&d->claim_lock);
 	if(acquire){
@@ -1691,18 +1693,26 @@ int blk_partition_edit_claim(gendisk*d,file*owner,bool acquire){
 		if(!r)d->partition_editor=owner;
 	}else if(d->partition_editor==owner){
 		if(d->rescan_active||d->raw_owner)r=EBUSY;
-		else d->partition_editor=NULL,d->claim_holder=NULL,d->claim_count=0;
+		else{
+			d->partition_editor=NULL,d->claim_holder=NULL,d->claim_count=0;
+			released=true;
+		}
 	}
 	spinlock_unlock(&d->claim_lock);
+	if(released)blk_registry_claim_released();
 	return r;
 }
 
 void blk_release(gendisk*d,void*holder){
+	bool released=false;
 	if(unlikely(!(d=whole_disk(d))||!holder))return;
 	spinlock_lock(&d->claim_lock);
-	if(d->claim_holder==holder&&d->claim_count&&!--d->claim_count)
+	if(d->claim_holder==holder&&d->claim_count&&!--d->claim_count){
 		d->claim_holder=NULL;
+		released=true;
+	}
 	spinlock_unlock(&d->claim_lock);
+	if(released)blk_registry_claim_released();
 }
 
 int blk_claim_shared(gendisk*d){
@@ -1960,6 +1970,7 @@ int blk_claim_range_shared(gendisk*d,void*holder,sector_t start,sector_t count){
 int blk_convert_range(gendisk*d,void*holder,sector_t start,sector_t count,bool shared){
 	gendisk*root=whole_disk(d);
 	blk_range_claim*owned=NULL;
+	bool released=false;
 	int r=0;
 	if(!root||!holder||!range_bounds(d,&start,count))return EINVAL;
 	sector_t end=start+count;
@@ -1973,8 +1984,12 @@ int blk_convert_range(gendisk*d,void*holder,sector_t start,sector_t count,bool s
 	if(!owned)r=ENOENT;
 	else if(owned->shared==shared)r=EINVAL;
 	else if(root->claim_holder||(!shared&&root->shared_claim_count))r=EBUSY;
-	if(!r)owned->shared=shared;
+	if(!r){
+		if(!owned->shared&&shared)released=true;
+		owned->shared=shared;
+	}
 	spinlock_unlock(&root->claim_lock);
+	if(released)blk_registry_claim_released();
 	return r;
 }
 
@@ -1982,6 +1997,7 @@ int blk_release_range_checked(gendisk*d,void*holder,sector_t start,sector_t coun
 	gendisk*root=whole_disk(d);
 	sector_t end;
 	blk_range_claim*claim=NULL;
+	bool exclusive;
 	if(unlikely(!root||!holder||!range_bounds(d,&start,count)))return EINVAL;
 	end=start+count;
 	spinlock_lock(&root->claim_lock);
@@ -1994,7 +2010,9 @@ int blk_release_range_checked(gendisk*d,void*holder,sector_t start,sector_t coun
 		}
 	spinlock_unlock(&root->claim_lock);
 	if(!claim)return ENOENT;
+	exclusive=!claim->shared;
 	free(claim);
+	if(exclusive)blk_registry_claim_released();
 	return 0;
 }
 
@@ -2005,6 +2023,7 @@ void blk_release_range(gendisk*d,void*holder,sector_t start,sector_t count){
 void blk_release_holder(gendisk*d,void*holder){
 	gendisk*root=whole_disk(d);
 	blk_range_claim*released=NULL;
+	bool exclusive=false;
 	if(unlikely(!root||!holder))return;
 	spinlock_lock(&root->claim_lock);
 	for(blk_range_claim**link=&root->range_claims;*link;){
@@ -2020,7 +2039,9 @@ void blk_release_holder(gendisk*d,void*holder){
 	spinlock_unlock(&root->claim_lock);
 	while(released){
 		blk_range_claim*next=released->next;
+		if(!released->shared)exclusive=true;
 		free(released);
 		released=next;
 	}
+	if(exclusive)blk_registry_claim_released();
 }

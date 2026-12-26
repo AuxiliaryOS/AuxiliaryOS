@@ -20,6 +20,9 @@ extern void efi_provider_discovery_stop(efi_domain*domain);
 #ifdef CONFIG_FULL_SELFTEST
 /* What a finished round asks for next, on a domain no worker is running. */
 extern bool efi_provider_discovery_test_retry(efi_domain*domain,int error);
+/* Fast-forward a live domain to its final retry round and check whether it gave up. */
+extern void efi_provider_discovery_test_exhaust(efi_domain*domain);
+extern bool efi_provider_discovery_test_exhausted(efi_domain*domain);
 #endif
 
 #endif

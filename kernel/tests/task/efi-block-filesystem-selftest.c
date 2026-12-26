@@ -388,6 +388,76 @@ static bool discovery_waits(int error,bool pending,bool stopping){
 	free(domain);
 	return waits;
 }
+
+static bool wait_discovery_exhausted(efi_domain*domain){
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit when discovery exhausts retries",__FILE__,__LINE__);
+		do{
+			if(efi_provider_discovery_test_exhausted(domain))return true;
+			efi_provider_discovery_test_exhaust(domain);
+			task_msleep(1);
+		}while(selftest_wait_check(&_do_wait,true,"exit_predicate=0"));
+	}
+	return false;
+}
+
+/* Releasing whole-disk, range, or raw exclusive claims wakes an exhausted discovery worker without inventory churn. */
+static void discovery_claim_release_tests(void){
+	fat_test_disk*claimed=discovery_disk("efi-fat-claim",10);
+	fat_test_disk*ranged=discovery_disk("efi-fat-range",11);
+	fat_test_disk*raw=discovery_disk("efi-fat-raw",12);
+	efi_domain*domain=NULL;
+	unsigned char claim_holder=0,range_holder=0,raw_holder=0;
+	bool hold_claim=false,hold_range=false,hold_raw=false;
+	if(!efi_block_test_check(claimed&&ranged&&raw,"publish three FAT disks for exhausted-retry claim release checks"))goto done;
+	hold_claim=!blk_claim(&claimed->disk,&claim_holder);
+	hold_range=!blk_claim_range(&ranged->disk,&range_holder,0,ranged->disk.capacity);
+	hold_raw=!blk_raw_write_begin(&raw->disk,&raw_holder);
+	if(!efi_block_test_check(hold_claim&&hold_range&&hold_raw,"acquire whole-disk, range, and raw exclusive claims"))goto done;
+	domain=efi_domain_create(10,EFI_EXECUTION_EL0);
+	if(!efi_block_test_check(domain&&!efi_execution_tables_create(domain),"start EFI discovery against exclusively claimed disks"))goto done;
+
+	efi_block_test_check(wait_discovery_exhausted(domain),"discovery exhausts retries while exclusive claims remain held");
+	efi_block_test_check(
+		!disk_has_filesystem(domain,claimed->disk.registry_id)&&
+		!disk_has_filesystem(domain,ranged->disk.registry_id)&&
+		!disk_has_filesystem(domain,raw->disk.registry_id),
+		"exclusively claimed disks publish no filesystem before release"
+	);
+	uint64_t generation=blk_registry_generation();
+	blk_release(&claimed->disk,&claim_holder);
+	hold_claim=false;
+	efi_block_test_check(generation==blk_registry_generation(),"blk_release wakes discovery without bumping registry generation");
+	efi_block_test_check(wait_disk_filesystem(domain,claimed->disk.registry_id),"blk_release alone wakes an exhausted discovery worker");
+
+	efi_block_test_check(wait_discovery_exhausted(domain),"discovery exhausts retries again while range and raw claims remain held");
+	efi_block_test_check(!disk_has_filesystem(domain,ranged->disk.registry_id),"range-claimed disk stays hidden until released");
+	generation=blk_registry_generation();
+	blk_release_range(&ranged->disk,&range_holder,0,ranged->disk.capacity);
+	hold_range=false;
+	efi_block_test_check(generation==blk_registry_generation(),"blk_release_range wakes discovery without bumping registry generation");
+	efi_block_test_check(wait_disk_filesystem(domain,ranged->disk.registry_id),"blk_release_range alone wakes an exhausted discovery worker");
+
+	efi_block_test_check(wait_discovery_exhausted(domain),"discovery exhausts retries again while raw claim remains held");
+	efi_block_test_check(!disk_has_filesystem(domain,raw->disk.registry_id),"raw-claimed disk stays hidden until released");
+	generation=blk_registry_generation();
+	blk_raw_write_end(&raw->disk,&raw_holder);
+	hold_raw=false;
+	efi_block_test_check(generation==blk_registry_generation(),"blk_raw_write_end wakes discovery without bumping registry generation");
+	efi_block_test_check(wait_disk_filesystem(domain,raw->disk.registry_id),"blk_raw_write_end alone wakes an exhausted discovery worker");
+	efi_block_test_check(discovery_settled(domain),"discovery settles cleanly after all exclusive claims release");
+done:
+	if(hold_raw)blk_raw_write_end(&raw->disk,&raw_holder);
+	if(hold_range)blk_release_range(&ranged->disk,&range_holder,0,ranged->disk.capacity);
+	if(hold_claim)blk_release(&claimed->disk,&claim_holder);
+	if(domain){
+		(void)efi_domain_destroy(domain);
+		efi_domain_unref(domain);
+	}
+	discovery_disk_destroy(raw);
+	discovery_disk_destroy(ranged);
+	discovery_disk_destroy(claimed);
+}
 #endif
 
 /* A disk that takes no probes must not keep discovery running, nor a handoff waiting. */
@@ -454,6 +524,9 @@ done:
 
 void efi_block_filesystem_tests(void){
 	discovery_retry_tests();
+#ifdef CONFIG_FULL_SELFTEST
+	discovery_claim_release_tests();
+#endif
 	fat_test_disk*disk=zalloc(sizeof(*disk));
 	efi_domain*domain=NULL;
 	if(!efi_block_test_check(disk&&!fat_test_disk_init(disk,FAT_KIND_16),"create an actual sparse FAT16 disk image"))goto done;

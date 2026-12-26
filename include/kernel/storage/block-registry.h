@@ -70,6 +70,7 @@ typedef enum blk_registry_event{
 }blk_registry_event;
 
 typedef void(*blk_registry_observer)(uint64_t generation,uint64_t id,blk_registry_event event);
+typedef void(*blk_claim_observer)(void);
 
 /*
  * Observers run in task context outside registry/lifetime locks. REMOVING
@@ -77,6 +78,14 @@ typedef void(*blk_registry_observer)(uint64_t generation,uint64_t id,blk_registr
  */
 #define REGISTER_BLOCK_OBSERVER(_name,_callback) \
 	INITDATA(block_observer_##_name,INITDATA_BLOCK_OBSERVER,_callback)
+
+/*
+ * Runs in sleepable task context outside block claim/registry locks after an
+ * exclusive block claim is released. Does not change blk_registry_generation()
+ * or invoke inventory observers.
+ */
+#define REGISTER_BLOCK_CLAIM_OBSERVER(_name,_callback) \
+	INITDATA(block_claim_observer_##_name,INITDATA_BLOCK_CLAIM_OBSERVER,_callback)
 
 extern int blk_registry_snapshot(blk_disk_record*records,size_t capacity,size_t*written,size_t*total);
 extern int blk_disk_tree_snapshot(uint64_t id,uint64_t generation,blk_disk_record*records,

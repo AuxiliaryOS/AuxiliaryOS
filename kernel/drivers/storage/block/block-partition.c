@@ -495,6 +495,7 @@ release:
 	}
 unlock_partition:
 	mutex_unlock(&disk->partition_lock);
+	if(active)blk_registry_claim_released();
 free_scan:
 	free(scan);
 	return r;

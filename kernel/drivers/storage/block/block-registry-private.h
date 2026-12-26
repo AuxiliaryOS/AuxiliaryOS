@@ -12,5 +12,6 @@ extern void blk_registry_replace_partitions(gendisk*const*old,size_t count,
 	gendisk*const*parts,size_t added);
 
 extern void blk_registry_removing(gendisk*disk);
+extern void blk_registry_claim_released(void);
 
 #endif

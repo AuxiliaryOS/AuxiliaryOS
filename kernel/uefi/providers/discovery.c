@@ -72,6 +72,7 @@ static void blocks_changed(uint64_t generation,uint64_t id,blk_registry_event ev
 
 REGISTER_MOUNT_OBSERVER(efi_provider_discovery_changed);
 REGISTER_BLOCK_OBSERVER(efi_providers,blocks_changed);
+REGISTER_BLOCK_CLAIM_OBSERVER(efi_providers,efi_provider_discovery_changed);
 REGISTER_HWRNG_OBSERVER(efi_providers,efi_provider_discovery_changed);
 
 static bool retryable(int error){
@@ -116,6 +117,34 @@ static bool discovery_retry_locked(efi_domain*domain,int error){
 #ifdef CONFIG_FULL_SELFTEST
 bool efi_provider_discovery_test_retry(efi_domain*domain,int error){
 	return discovery_retry_locked(domain,error);
+}
+
+void efi_provider_discovery_test_exhaust(efi_domain*domain){
+	if(!domain)return;
+	bool wake=false;
+	uintn_t flags=spinlock_lock_irqsave(&domain->discovery_lock);
+	if(domain->discovery_retries<EFI_PROVIDER_DISCOVERY_RETRIES){
+		domain->discovery_retries=EFI_PROVIDER_DISCOVERY_RETRIES;
+		wake=true;
+	}
+	if(!domain->discovery_running&&!domain->discovery_stopping&&
+	   domain->discovery_retries==EFI_PROVIDER_DISCOVERY_RETRIES&&
+	   (!domain->discovery_pending||domain->discovery_retry_ms)){
+		domain->discovery_pending=true;
+		domain->discovery_retry_ms=0;
+		wake=true;
+	}
+	spinlock_unlock_irqrestore(&domain->discovery_lock,flags);
+	if(wake)wait_queue_wake_all(&domain->discovery_wait);
+}
+
+bool efi_provider_discovery_test_exhausted(efi_domain*domain){
+	if(!domain)return false;
+	uintn_t flags=spinlock_lock_irqsave(&domain->discovery_lock);
+	bool exhausted=!domain->discovery_pending&&!domain->discovery_running&&
+		domain->discovery_retries>EFI_PROVIDER_DISCOVERY_RETRIES;
+	spinlock_unlock_irqrestore(&domain->discovery_lock,flags);
+	return exhausted;
 }
 #endif
 
