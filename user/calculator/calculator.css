@@ -5,7 +5,7 @@
 .result.error{color:#f87171;font-size:24px;}
 .keypad{background-color:transparent;border-width:0;padding-top:10px;padding-bottom:0;padding-left:0;padding-right:0;padding-row:8px;}
 .row{background-color:transparent;border-width:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;padding-column:8px;}
-.key{background-color:#334155;color:#f8fafc;border-width:0;radius:16px;font-size:24px;}
+.key{background-color:#334155;color:#f8fafc;border-width:0;radius:16px;padding-left:0;padding-right:0;font-size:24px;}
 .key:pressed{background-color:#64748b;}
 .operator{background-color:#475569;color:#bae6fd;}
 .action{background-color:#374151;color:#cbd5e1;}

@@ -347,16 +347,19 @@ static void calculator_test_rows(aux_lv_script_ui*ui){
 	lv_obj_t*readout=aux_lv_script_ui_find(ui,"readout");
 	bool even=true,plain=true;
 	for(size_t index=0;index<sizeof(names)/sizeof(names[0]);index++){
-		lv_obj_t*first=aux_lv_script_ui_find(ui,names[index][0]),*row;
+		lv_obj_t*keys[4],*row;
 		lv_area_t area,edge[4];
-		if(!first){even=false;break;}
-		row=lv_obj_get_parent(first);
+		bool whole=true;
+		for(size_t key=0;key<4U;key++)
+			if(!(keys[key]=aux_lv_script_ui_find(ui,names[index][key])))whole=false;
+		if(!whole){even=plain=false;continue;}
+		row=lv_obj_get_parent(keys[0]);
 		lv_obj_update_layout(row);
 		lv_obj_get_coords(row,&area);
 		for(size_t key=0;key<4U;key++){
-			lv_obj_t*object=aux_lv_script_ui_find(ui,names[index][key]);
-			if(!object){even=false;continue;}
-			lv_obj_get_coords(object,&edge[key]);
+			lv_obj_get_coords(keys[key],&edge[key]);
+			if(lv_obj_get_style_pad_left(keys[key],LV_PART_MAIN)||
+				lv_obj_get_style_pad_right(keys[key],LV_PART_MAIN))plain=false;
 			if(LV_ABS(lv_area_get_width(&edge[key])-lv_area_get_width(&edge[0]))>1)even=false;
 			if(key&&edge[key].x1<=edge[key-1U].x2)even=false;
 		}
@@ -365,7 +368,7 @@ static void calculator_test_rows(aux_lv_script_ui*ui){
 			lv_obj_get_style_border_width(row,LV_PART_MAIN))plain=false;
 	}
 	calculator_test_check(even,"four equal keys fill each row of the script view");
-	calculator_test_check(plain,"a row of keys has no frame and does not scroll");
+	calculator_test_check(plain,"a row of keys has no frame and does not scroll, and a sign has the whole key");
 	calculator_test_check(readout&&lv_obj_get_style_bg_opa(readout,LV_PART_MAIN)==LV_OPA_COVER&&
 		!lv_obj_get_style_border_width(readout,LV_PART_MAIN),"the readout is a filled panel");
 }
