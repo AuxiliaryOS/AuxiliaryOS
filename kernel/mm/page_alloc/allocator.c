@@ -382,27 +382,14 @@ static void alloc_request_init(
 	request->unrestricted=true;
 }
 
-static page*alloc_pages_request(mm_alloc_request_t*request){
+/* Short of memory above the min watermark: reclaim, compact, then kill. */
+static page*alloc_pages_short(mm_alloc_request_t*request,size_t need){
 	page*p;
-	size_t free,target,need;
+	size_t free,target;
 	struct mm_page_watermarks wm;
-	nodemask_t memory,wake={};
+	nodemask_t memory;
 	uintn_t irq_flags;
 	bool can_reclaim;
-	if(unlikely(request->order>=MAX_ORDER||
-		request->max_pfn<UL(1)<<request->order))EPRET(EINVAL);
-	need=UL(1)<<request->order;
-	/* Above low, allocation is the one-lock fast path. */
-	irq_flags=spinlock_lock_irqsave(&page_lock);
-	p=alloc_pages_locked(request,&wake);
-	spinlock_unlock_irqrestore(&page_lock,irq_flags);
-	/* Movable faults also permit mm->lock to nest outside sched_lock. */
-	if(!nodemask_empty(&wake)&&(sched_can_block()||has_bit(request->flags,MM_ALLOC_MOVABLE)))
-		for(unsigned nid=0;nid<mm_zone_count;nid++)
-			if(nodemask_test(&wake,nid))wakeup_kswapd(&mm_zones[nid]);
-	if(likely(p))return p;
-	/* Let kswapd work while there is still headroom above min. */
-	request->level=MM_WMARK_MIN;
 	irq_flags=spinlock_lock_irqsave(&page_lock);
 	p=alloc_pages_locked(request,NULL);
 	spinlock_unlock_irqrestore(&page_lock,irq_flags);
@@ -448,6 +435,32 @@ static page*alloc_pages_request(mm_alloc_request_t*request){
 		return NULL;
 	}
 	EPRET(ENOMEM);
+}
+
+static page*alloc_pages_request(mm_alloc_request_t*request){
+	page*p;
+	size_t need;
+	nodemask_t wake={};
+	uintn_t irq_flags;
+	if(unlikely(request->order>=MAX_ORDER||
+		request->max_pfn<UL(1)<<request->order))EPRET(EINVAL);
+	need=UL(1)<<request->order;
+	/* Above low, allocation is the one-lock fast path. */
+	irq_flags=spinlock_lock_irqsave(&page_lock);
+	p=alloc_pages_locked(request,&wake);
+	spinlock_unlock_irqrestore(&page_lock,irq_flags);
+	/* Movable faults also permit mm->lock to nest outside sched_lock. */
+	if(!nodemask_empty(&wake)&&(sched_can_block()||has_bit(request->flags,MM_ALLOC_MOVABLE)))
+		for(unsigned nid=0;nid<mm_zone_count;nid++)
+			if(nodemask_test(&wake,nid))wakeup_kswapd(&mm_zones[nid]);
+	if(likely(p))return p;
+	/* Let kswapd work while there is still headroom above min. */
+	request->level=MM_WMARK_MIN;
+	/* What is missing may be no more than what the per-CPU caches hold. */
+	mm_page_cache_disable();
+	p=alloc_pages_short(request,need);
+	mm_page_cache_enable();
+	return p;
 }
 
 static page*alloc_pages_limit_flags(unsigned order,uint32_t flags,uintn_t max_pfn){

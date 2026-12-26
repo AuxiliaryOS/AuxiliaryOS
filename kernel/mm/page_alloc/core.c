@@ -563,9 +563,12 @@ noreturn void page_report_panic(const struct page_fault_report*r){
 static uintn_t test_withheld_start_pfn,test_withheld_end_pfn;
 
 void mm_page_test_withhold(uintn_t start_pfn,uintn_t end_pfn){
+	/* A cached page of the range would still be handed out. */
+	mm_page_cache_disable();
 	uintn_t flags=spinlock_lock_irqsave(&page_lock);
 	test_withheld_start_pfn=start_pfn,test_withheld_end_pfn=end_pfn;
 	spinlock_unlock_irqrestore(&page_lock,flags);
+	mm_page_cache_enable();
 }
 #endif
 

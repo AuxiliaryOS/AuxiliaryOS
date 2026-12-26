@@ -292,6 +292,14 @@ extern page*mm_page_compact_finish(uintn_t start_pfn,unsigned order);
 // migrate movable user pages and return an already allocated compacted block
 extern page*mm_compact_alloc(unsigned order,uint32_t alloc_flags);
 
+/*
+ * Between these two no free page sits in a per-CPU cache or enters one, on
+ * any CPU: the free lists have them all. Calls nest. Not under page_lock, nor
+ * from an NMI.
+ */
+extern void mm_page_cache_disable(void);
+extern void mm_page_cache_enable(void);
+
 // kernel/mm/page_alloc.c: log every free list, for debugging
 extern void mm_page_dump(void);
 

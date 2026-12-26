@@ -187,7 +187,7 @@ static size_t quarantine_range_locked(uintn_t first,size_t pages){
 	return quarantined;
 }
 
-size_t mm_page_range_quarantine(uintn_t start,size_t pages){
+static size_t range_quarantine(uintn_t start,size_t pages){
 	uintn_t first;
 	uintn_t flags;
 	if(!pages||start%PAGE_SIZE||pages>UINTN_MAX/PAGE_SIZE||
@@ -199,6 +199,13 @@ size_t mm_page_range_quarantine(uintn_t start,size_t pages){
 	flags=spinlock_lock_irqsave(&page_lock);
 	size_t quarantined=quarantine_range_locked(first,pages);
 	spinlock_unlock_irqrestore(&page_lock,flags);
+	return quarantined;
+}
+
+size_t mm_page_range_quarantine(uintn_t start,size_t pages){
+	mm_page_cache_disable();
+	size_t quarantined=range_quarantine(start,pages);
+	mm_page_cache_enable();
 	return quarantined;
 }
 
@@ -310,7 +317,7 @@ static mm_page_range*publish_range(uintn_t first,size_t pages){
 	return range;
 }
 
-mm_page_range*mm_page_range_alloc(const mm_page_range_request*request){
+static mm_page_range*range_alloc(const mm_page_range_request*request){
 	if(!request||!request->pages||request->pages>SIZE_MAX/PAGE_SIZE||request->minimum>request->maximum)EPRET(EINVAL);
 	if(!request->alignment_pages||(request->alignment_pages&(request->alignment_pages-1)))EPRET(EINVAL);
 	if((unsigned)request->policy>=MM_PAGE_RANGE_POLICY_COUNT)EPRET(EINVAL);
@@ -332,7 +339,14 @@ mm_page_range*mm_page_range_alloc(const mm_page_range_request*request){
 	return publish_range(selected,request->pages);
 }
 
-size_t mm_page_range_claim_free(uintn_t start,size_t pages,uint64_t*map){
+mm_page_range*mm_page_range_alloc(const mm_page_range_request*request){
+	mm_page_cache_disable();
+	mm_page_range*range=range_alloc(request);
+	mm_page_cache_enable();
+	return range;
+}
+
+static size_t range_claim_free(uintn_t start,size_t pages,uint64_t*map){
 	if(!map||!pages||start%PAGE_SIZE||start>UINTN_MAX-pages*PAGE_SIZE)return 0;
 	memzero(map,(pages+63)/64*sizeof(*map));
 	struct page_fault_report report={0};
@@ -360,6 +374,13 @@ size_t mm_page_range_claim_free(uintn_t start,size_t pages,uint64_t*map){
 	}
 	spinlock_unlock_irqrestore(&page_lock,irq_flags);
 	if(report.what)page_report_panic(&report);
+	return claimed;
+}
+
+size_t mm_page_range_claim_free(uintn_t start,size_t pages,uint64_t*map){
+	mm_page_cache_disable();
+	size_t claimed=range_claim_free(start,pages,map);
+	mm_page_cache_enable();
 	return claimed;
 }
 
@@ -397,7 +418,7 @@ static mm_page_range*finish_compact_range(
 	return publish_range(first,request->pages);
 }
 
-mm_page_range*mm_page_range_alloc_compact(const mm_page_range_request*request){
+static mm_page_range*range_alloc_compact(const mm_page_range_request*request){
 	if(!request||request->policy!=MM_PAGE_RANGE_EXACT)EPRET(EINVAL);
 	mm_page_range*range=mm_page_range_alloc(request);
 	if(range||errno==EINVAL)return range;
@@ -405,6 +426,13 @@ mm_page_range*mm_page_range_alloc_compact(const mm_page_range_request*request){
 	uint64_t deadline=timer_read_milliseconds()+MM_COMPACT_EXACT_WAIT_MS;
 	if(!mm_page_compact_range_isolate(first,request->pages,MM_COMPACT_EXACT_WAIT_MS))EPRET(EBUSY);
 	return finish_compact_range(request,first,deadline);
+}
+
+mm_page_range*mm_page_range_alloc_compact(const mm_page_range_request*request){
+	mm_page_cache_disable();
+	mm_page_range*range=range_alloc_compact(request);
+	mm_page_cache_enable();
+	return range;
 }
 
 static bool compact_any_watermark_possible(size_t pages){
@@ -485,7 +513,7 @@ static int compact_any_worker(void*argument){
 	return 0;
 }
 
-mm_page_range*mm_page_range_alloc_compact_any(const mm_page_range_request*request){
+static mm_page_range*range_alloc_compact_any(const mm_page_range_request*request){
 	if(!request||request->policy!=MM_PAGE_RANGE_FIRST)EPRET(EINVAL);
 	mm_page_range*range=mm_page_range_alloc(request);
 	if(range||errno==EINVAL)return range;
@@ -506,6 +534,13 @@ mm_page_range*mm_page_range_alloc_compact_any(const mm_page_range_request*reques
 	if(code)EPRET(code);
 	if(job.range)return job.range;
 	EPRET(job.error?:ENOMEM);
+}
+
+mm_page_range*mm_page_range_alloc_compact_any(const mm_page_range_request*request){
+	mm_page_cache_disable();
+	mm_page_range*range=range_alloc_compact_any(request);
+	mm_page_cache_enable();
+	return range;
 }
 
 mm_page_range*mm_page_range_ref(mm_page_range*range){

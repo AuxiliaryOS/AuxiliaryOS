@@ -205,7 +205,7 @@ void(*fmr_test_in_take)(void);
 #endif
 
 /* EBUSY when the hole is no longer whole within RAM: a device or a reservation came after it was tried. */
-static int hardware_take(uint64_t phys,size_t len){
+static int take_pages(uint64_t phys,size_t len){
 	uint64_t until=timer_read_milliseconds()+TAKE_WAIT_MS;
 	memory_map part;
 	uintn_t irqs;
@@ -241,6 +241,14 @@ static int hardware_take(uint64_t phys,size_t len){
 	}
 	mm_phy_take_end(!r);
 	irq_restore(irqs);
+	return r;
+}
+
+/* The hole must coalesce with the free pages beside it, cached ones too. */
+static int hardware_take(uint64_t phys,size_t len){
+	mm_page_cache_disable();
+	int r=take_pages(phys,len);
+	mm_page_cache_enable();
 	return r;
 }
 

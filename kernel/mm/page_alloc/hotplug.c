@@ -825,7 +825,7 @@ static void hotplug_remove_free_blocks_locked(mm_page_hotplug*range){
 	}
 }
 
-int mm_page_hotplug_offline(mm_page_hotplug*range){
+static int hotplug_offline(mm_page_hotplug*range){
 	mm_page_section*section;
 	uintn_t flags;
 	int r;
@@ -874,6 +874,13 @@ int mm_page_hotplug_offline(mm_page_hotplug*range){
 	spinlock_unlock_irqrestore(&page_lock,flags);
 	spinlock_unlock(&hotplug_lock);
 	return 0;
+}
+
+int mm_page_hotplug_offline(mm_page_hotplug*range){
+	mm_page_cache_disable();
+	int r=hotplug_offline(range);
+	mm_page_cache_enable();
+	return r;
 }
 
 int mm_page_hotplug_unregister(mm_page_hotplug*range){
