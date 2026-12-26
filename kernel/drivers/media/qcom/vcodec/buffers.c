@@ -38,20 +38,19 @@ static int hw_map(void*context,const dma_sg*sg,unsigned count,size_t span,unsign
 	mutex_lock_uninterruptible(&core->map_lock);
 	r=iommu_find_iova_device(core->dev,0x100000ULL,vcodec_iova_limit(core->soc),span,iova);
 	if(!r)r=iommu_map_sg_device(core->dev,*iova,sg,count,prot,&mapped,NULL);
-	if(r&&mapped&&iommu_unmap_device(core->dev,*iova,mapped)!=mapped)*left=mapped;
+	if(r)*left=mapped;
 	mutex_unlock(&core->map_lock);
 	return r;
 }
 
-static int hw_unmap(void*context,uint64_t iova,size_t span){
+static size_t hw_unmap(void*context,uint64_t iova,size_t span){
 	vcodec_core*core=context;
 	size_t done;
 	mutex_lock_uninterruptible(&core->map_lock);
 	done=iommu_unmap_device(core->dev,iova,span);
 	mutex_unlock(&core->map_lock);
-	if(done==span)return 0;
-	dev_warn(core->dev,"unmapped %zu of %zu bytes at %#"FMT_H64,done,span,iova);
-	return EIO;
+	if(done!=span)dev_warn(core->dev,"unmapped %zu of %zu bytes at %#"FMT_H64,done,span,iova);
+	return done;
 }
 
 static int hw_alloc(void*context,size_t size,uint64_t*iova,void**handle){
@@ -100,35 +99,48 @@ static void keep(vcodec_core*core,vcodec_retained*m){
 	mutex_unlock(&core->map_lock);
 }
 
-static void retain(vcodec_core*core,media_job*job,void*kva,uint64_t iova,size_t span){
-	shmem_kmapping*pages=media_job_slot_take(job,kva);
-	vcodec_retained*m=malloc(sizeof(*m));
+/* Remove what is left of a range: an unmap may get only part of the way. */
+static bool remove_range(vcodec_core*core,uint64_t*iova,size_t*span){
+	void*context;
+	const vcodec_map_ops*ops=ops_of(core,&context);
+	size_t done=ops->unmap(context,*iova,*span);
+	*iova+=done;
+	*span-=done;
+	return !*span;
+}
+
+/* The record was allocated with the mapping: taking the pages over cannot fail for want of one. */
+static void retain(vcodec_core*core,vcodec_retained*m,media_job*job,void*kva,uint64_t iova,size_t span){
 	dev_warn(core->dev,"slot mapping %#"FMT_H64" of %zu bytes retained: the VPU may still reach it",iova,span);
-	/* With nothing to retry it from, the pages just stay. */
-	if(!m)return;
-	*m=(vcodec_retained){.iova=iova,.span=span,.pages=pages};
+	*m=(vcodec_retained){.iova=iova,.span=span,.pages=media_job_slot_take(job,kva)};
 	keep(core,m);
 }
 
 /* The IOMMU may refuse other removals until a failed one has been finished. */
 static void retry_retained(vcodec_core*core){
-	const vcodec_map_ops*ops;
 	vcodec_retained*list,*m;
-	void*context;
 	mutex_lock_uninterruptible(&core->map_lock);
 	list=core->retained;
 	core->retained=NULL;
 	mutex_unlock(&core->map_lock);
-	ops=ops_of(core,&context);
 	while((m=list)){
 		list=m->next;
-		if(ops->unmap(context,m->iova,m->span)){
+		if(!remove_range(core,&m->iova,&m->span)){
 			keep(core,m);
 			continue;
 		}
 		shmem_kunmap(m->pages);
 		free(m);
 	}
+}
+
+/* The VPU is halted: one more try. What stays mapped keeps its pages for good. */
+void vcodec_buffers_drain_retained(vcodec_core*core){
+	retry_retained(core);
+	mutex_lock_uninterruptible(&core->map_lock);
+	for(vcodec_retained*m=core->retained;m;m=m->next)
+		dev_warn(core->dev,"slot mapping %#"FMT_H64" of %zu bytes still mapped: its pages stay",m->iova,m->span);
+	mutex_unlock(&core->map_lock);
 }
 
 /* The slot's pages, one scatter entry per page: the media core pinned them for the job. */
@@ -154,6 +166,7 @@ int vcodec_buffers_map_slot(vcodec_inst*inst,media_job*job,uint16_t slot,bool de
 	const vcodec_map_ops*ops;
 	uint64_t size=0;
 	void*context,*kva=NULL;
+	vcodec_retained*record=NULL;
 	dma_sg*sg;
 	unsigned count=0;
 	size_t span,left=0;
@@ -167,6 +180,7 @@ int vcodec_buffers_map_slot(vcodec_inst*inst,media_job*job,uint16_t slot,bool de
 	span=round_up((size_t)size,PAGE_SIZE);
 	if(!(sg=calloc(span/PAGE_SIZE,sizeof(*sg))))return ENOMEM;
 	r=page_list(kva,span,sg,(unsigned)(span/PAGE_SIZE),&count);
+	if(!r&&!(record=malloc(sizeof(*record))))r=ENOMEM;
 	if(!r){
 		/* The CPU wrote the bitstream; a frame must have no dirty line left to land over the VPU's. */
 		if(device_writes)cache_wb_inv_data(kva,span);
@@ -177,21 +191,27 @@ int vcodec_buffers_map_slot(vcodec_inst*inst,media_job*job,uint16_t slot,bool de
 	}
 	free(sg);
 	if(r){
-		if(left)retain(core,job,kva,out->iova,left);
+		uint64_t at=out->iova;
+		if(left&&!remove_range(core,&at,&left))retain(core,record,job,kva,at,left);
+		else free(record);
 		return r;
 	}
-	*out=(vcodec_slot_map){.iova=out->iova,.span=span,.size=size,.kva=kva,.job=job,.write=device_writes,.mapped=true};
+	*out=(vcodec_slot_map){.iova=out->iova,.span=span,.size=size,.kva=kva,.job=job,.record=record,
+		.write=device_writes,.mapped=true};
 	__atomic_add_fetch(&core->mapped_slots,1,__ATOMIC_RELAXED);
 	return 0;
 }
 
 void vcodec_buffers_unmap_slot(vcodec_inst*inst,vcodec_slot_map*m){
-	const vcodec_map_ops*ops;
-	void*context;
+	uint64_t at;
+	size_t left;
 	if(!inst||!inst->core||!m||!m->mapped)return;
 	retry_retained(inst->core);
-	ops=ops_of(inst->core,&context);
-	if(ops->unmap(context,m->iova,m->span))retain(inst->core,m->job,m->kva,m->iova,m->span);
+	at=m->iova;
+	left=m->span;
+	if(!remove_range(inst->core,&at,&left))retain(inst->core,m->record,m->job,m->kva,at,left);
+	else free(m->record);
+	m->record=NULL;
 	/* What the VPU wrote is in memory; drop stale lines before the owner reads it. */
 	if(m->write)cache_inv_data(m->kva,m->span);
 	m->mapped=false;

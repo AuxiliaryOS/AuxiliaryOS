@@ -354,6 +354,7 @@ static void fail_work(work_struct*work){
 			teardown(core);
 			/* Halted: the buffers the firmware held can go (review item 5). */
 			vcodec_inst_vpu_halted(core);
+			vcodec_buffers_drain_retained(core);
 			core->recover_tries=0;
 			queue_delayed_work(system_wq,&core->recover_work,recover_delay(core));
 		}
@@ -746,6 +747,7 @@ void vcodec_core_stop(vcodec_core*core){
 	set_state(core,VCODEC_CORE_OFF);
 	/* Halted: the buffers the firmware held can go (review item 5). */
 	vcodec_inst_vpu_halted(core);
+	vcodec_buffers_drain_retained(core);
 	mutex_unlock(&core->lock);
 	/* A system error's teardown or a recovery still queued finds the core stopped and does nothing. */
 	cancel_work_sync(&core->fail_work);

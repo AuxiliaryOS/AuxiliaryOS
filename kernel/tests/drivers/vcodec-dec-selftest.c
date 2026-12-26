@@ -513,7 +513,7 @@ static void retained_tests(void){
 	submit(&h,AUX_MEDIA_OP_GIVE_FRAME,FRAME(0),0,0,&frame);
 	CHECK(wait_until(frame_taken,&h,maps+1U),"the session has the frame");
 	CHECK(refs&&slot_refs(&h,FRAME(0))==refs+1U,"the job pins the slot's pages");
-	vcodec_fakefw_fail_unmaps(h.fw,1);
+	vcodec_fakefw_fail_unmaps(h.fw,1,0);
 	CHECK(!flush(&h),"Flush");
 	n=reap(&h,c,ARRAY_SIZE(c),1);
 	CHECK(n==1&&(e=by_user(c,n,frame))&&e->result==-ECANCELED,"the job completes although its unmap failed");
@@ -523,6 +523,31 @@ static void retained_tests(void){
 	CHECK(wait_until(first_frame_refs,&h,refs),"a retry which succeeds gives the pages back");
 	CHECK(wait_until(maps_at,&h,maps+1U),"only the new frame stays mapped");
 	CHECK(!vcodec_fakefw_get_stats(h.fw).bad_unmaps,"every retry named a live mapping");
+	close_harness(&h);
+}
+
+/* A failed map rolled back only in part: the retry must name what is left, not the start again. */
+static void partial_rollback_tests(void){
+	harness h;
+	aux_media_cqe c[8];
+	uint64_t frame,next;
+	const aux_media_cqe*e;
+	unsigned n,maps,refs;
+	if(!open_harness(&h,WIDTH,HEIGHT)){CHECK(false,"open a session to fail a map");close_harness(&h);return;}
+	CHECK(!configure(&h),"configure");
+	maps=vcodec_fakefw_live_maps(h.fw);
+	refs=slot_refs(&h,FRAME(0));
+	vcodec_fakefw_fail_map(h.fw);
+	vcodec_fakefw_fail_unmaps(h.fw,1,PAGE_SIZE);
+	submit(&h,AUX_MEDIA_OP_GIVE_FRAME,FRAME(0),0,0,&frame);
+	n=reap(&h,c,ARRAY_SIZE(c),1);
+	CHECK(n==1&&(e=by_user(c,n,frame))&&e->result==-EIO,"the job fails with the map");
+	CHECK(vcodec_fakefw_live_maps(h.fw)==maps+1U&&slot_refs(&h,FRAME(0))==refs+1U,
+		"a partly rolled back slot keeps its pages");
+	submit(&h,AUX_MEDIA_OP_GIVE_FRAME,FRAME(1),0,0,&next);
+	CHECK(wait_until(first_frame_refs,&h,refs),"a retry of the rest gives the pages back");
+	CHECK(wait_until(maps_at,&h,maps+1U),"only the new frame stays mapped");
+	CHECK(!vcodec_fakefw_get_stats(h.fw).bad_unmaps,"the retry began where the rollback stopped");
 	close_harness(&h);
 }
 
@@ -1199,6 +1224,7 @@ static int vcodec_dec_selftest(void){
 		largest_size_tests();
 		flush_tests();
 		retained_tests();
+		partial_rollback_tests();
 		drain_defer_tests();
 		owner_death_tests(false);
 		owner_death_tests(true);

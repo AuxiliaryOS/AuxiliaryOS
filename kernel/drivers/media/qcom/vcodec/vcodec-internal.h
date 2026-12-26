@@ -433,10 +433,10 @@ typedef struct vcodec_vote{
 struct dma_sg;
 typedef struct vcodec_map_ops{
 	void*context;
-	/* A failed map which could not be undone says how much of it is left. */
+	/* A failed map says how much of it is still mapped at *iova, for the caller to remove. */
 	int(*map)(void*context,const struct dma_sg*sg,unsigned count,size_t span,unsigned prot,uint64_t*iova,size_t*left);
-	/* Nonzero: the VPU may still reach the range. */
-	int(*unmap)(void*context,uint64_t iova,size_t span);
+	/* The bytes removed from the start of the range: the VPU may still reach the rest. */
+	size_t(*unmap)(void*context,uint64_t iova,size_t span);
 	int(*alloc)(void*context,size_t size,uint64_t*iova,void**handle);
 	void(*free)(void*context,void*handle,size_t size,uint64_t iova);
 }vcodec_map_ops;
@@ -447,6 +447,7 @@ typedef struct vcodec_slot_map{
 	size_t span;			/* mapped: whole pages */
 	void*kva;			/* the job's kernel mapping, held by the media core */
 	struct media_job*job;
+	struct vcodec_retained*record;	/* used if the mapping will not go away */
 	bool write,mapped;
 }vcodec_slot_map;
 
@@ -616,6 +617,8 @@ extern void vcodec_buffers_free_kind(vcodec_inst*inst,int kind);
 extern int vcodec_buffers_map_slot(vcodec_inst*inst,struct media_job*job,uint16_t slot,bool device_writes,
 	uint64_t need,vcodec_slot_map*out);
 extern void vcodec_buffers_unmap_slot(vcodec_inst*inst,vcodec_slot_map*m);
+/* Once the VPU is halted: retry the slot mappings which would not go away. */
+extern void vcodec_buffers_drain_retained(vcodec_core*core);
 /* inst.c (design §1, §7.2; work packages D and E) */
 /* Whether the encoder sets up this profile (the SoC tables publish no other). */
 extern bool vcodec_enc_profile_supported(const char*codec,const char*profile);

@@ -219,7 +219,8 @@ static void dpu_handoff_release(display_crtc *crtc, void *prepared)
 	    iommu_unmap_device(dma_dev, handoff->address, handoff->size) == handoff->size)
 		handoff->mapped = false;
 	/* A mapping that could not be removed stays reachable, not freed,
-	 * and the frame stays pinned: the core drops its own reference. */
+	 * and the frame stays pinned: the core drops its own reference.
+	 * The handoff runs once, so there is no retry and the pin is for good. */
 	if (!handoff->mapped) {
 		free(handoff);
 		return;
