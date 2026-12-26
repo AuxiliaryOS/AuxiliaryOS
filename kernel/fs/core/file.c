@@ -169,6 +169,7 @@ static int file_unref_internal(file*f,bool log_deferred){
 		f->parent=NULL,f->fs=NULL,f->alias_of=NULL;
 		free(f->open_cred),f->open_cred=NULL;
 		f->userdata=NULL,f->private=NULL,f->ops=NULL;
+		writeback_bdi_put(f->f_wb_domain);
 		mm_mem_free(f);
 		__atomic_sub_fetch(&files_live,1,__ATOMIC_RELAXED);
 		file_mount_put(mount);

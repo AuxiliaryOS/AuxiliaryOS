@@ -2,6 +2,7 @@
 #ifndef _KERNEL_FS_BUFFER_H
 #define _KERNEL_FS_BUFFER_H
 #include<kernel/mm/filemap.h>
+#include<kernel/mm/writeback.h>
 #include<kernel/core/errseq.h>
 #include<kernel/storage/block.h>
 #include<kernel/task/workqueue.h>
@@ -30,6 +31,8 @@ struct buffer_writeback{
 	list mapping_node;
 	bool mapping_registered;
 	delayed_work work;
+	/* The disk's writeback domain, whose worker runs work; NULL uses the shared queue. */
+	writeback_domain*domain;
 	errseq_t error,since;
 	bool pending;
 	const bool*read_only;

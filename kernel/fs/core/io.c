@@ -12,6 +12,8 @@
 #include<kernel/fs/inode.h>
 #include<kernel/fs/perm.h>
 #include<kernel/fs/uio.h>
+#include<kernel/storage/block.h>
+#include<kernel/storage/block-registry.h>
 
 static bool native_iter(file*fo,bool write){
 	fs_driver*drv=file_driver(fo);
@@ -200,6 +202,35 @@ static void file_writeback_release(void*private){
 	if(drop)file_unref(fo);
 }
 
+/*
+ * The domain of what is written to: that of the whole disk, or one of its own for a file system without a disk
+ * which has something to flush. It is looked up once and kept in slot; NULL is the shared domain.
+ */
+static writeback_domain*writeback_domain_cached(writeback_domain**slot,gendisk*disk,filesystem*fs){
+	writeback_domain*wb=__atomic_load_n(slot,__ATOMIC_ACQUIRE),*expected=NULL;
+	uint64_t key;
+	const char*name;
+	if(wb)return wb;
+	if(disk){
+		/* The sequence tells apart two disks which had the same number one after the other. */
+		key=blk_disk_sequence(disk);
+		while(disk->parent)disk=disk->parent;
+		name=disk->name;
+	}else if(fs&&fs->drv&&fs->drv->fs_sync){
+		key=(uint64_t)fs->dev|(UINT64_C(1)<<63);
+		name=fs->drv->name;
+	}else return NULL;
+	if(!(wb=writeback_bdi_get(key,name)))return NULL;
+	if(__atomic_compare_exchange_n(slot,&expected,wb,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))return wb;
+	writeback_bdi_put(wb);
+	return expected;
+}
+
+writeback_domain*filesystem_writeback_domain(filesystem*fs){
+	gendisk*disk=fs&&fs->drv&&fs->drv->requires_device?fs->source:NULL;
+	return fs?writeback_domain_cached(&fs->f_wb_domain,disk,fs):NULL;
+}
+
 int file_mark_writeback(file*fo,size_t bytes){
 	unsigned pages;
 	bool took_file=false,drop_file=false,took_fs=false,drop_fs=false;
@@ -221,6 +252,7 @@ int file_mark_writeback(file*fo,size_t bytes){
 	file_context=file_writeback_needs_file(fo);
 	if(!file_context){
 		filesystem*fs=fo->fs;
+		writeback_domain*domain=filesystem_writeback_domain(fs);
 		mutex_lock_uninterruptible(&fs->f_writeback_lock);
 		if(fs->f_writeback_blockers&&!reserved){
 			mutex_unlock(&fs->f_writeback_lock);
@@ -233,7 +265,7 @@ int file_mark_writeback(file*fo,size_t bytes){
 		}
 		fs->f_writeback.release=filesystem_writeback_release;
 		fs->f_writeback.lost=filesystem_writeback_lost;
-		r=writeback_global_mark_dirty_scope(&fs->f_writeback,pages,
+		r=writeback_domain_mark_dirty_scope(domain,&fs->f_writeback,pages,
 			filesystem_writeback_callback,fs,fs);
 		if(r&&took_fs){
 			__atomic_store_n(&fs->f_writeback_ref,false,__ATOMIC_RELEASE);
@@ -247,6 +279,8 @@ int file_mark_writeback(file*fo,size_t bytes){
 		}
 		return r;
 	}
+	gendisk*disk=blk_file_disk(fo);
+	writeback_domain*domain=disk?writeback_domain_cached(&fo->f_wb_domain,disk,NULL):filesystem_writeback_domain(fo->fs);
 	mutex_lock_uninterruptible(&fo->f_writeback_lock);
 	if(!fo->f_writeback_ref){
 		file_ref(fo);
@@ -255,7 +289,7 @@ int file_mark_writeback(file*fo,size_t bytes){
 	}
 	fo->f_writeback.release=file_writeback_release;
 	fo->f_writeback.lost=file_writeback_lost;
-	r=writeback_global_mark_dirty_scope(&fo->f_writeback,pages,
+	r=writeback_domain_mark_dirty_scope(domain,&fo->f_writeback,pages,
 		file_writeback_callback,fo,fo->fs);
 	if(r&&took_file){
 		fo->f_writeback_ref=false;

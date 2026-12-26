@@ -87,6 +87,7 @@ static filesystem_release_result filesystem_finish_release(filesystem*f){
 	 */
 	mount=f->mount;
 	f->mount=NULL,f->drv=NULL,f->source=NULL,f->source_release=NULL,f->userdata=NULL;
+	writeback_bdi_put(f->f_wb_domain);
 	/*
 	 * Every file holding a name of it holds a reference too, so only now,
 	 * with the last gone, none is left; until then, open files, mappings,

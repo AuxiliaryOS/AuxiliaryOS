@@ -534,6 +534,8 @@ struct filesystem{
 	/* Errors of every writeback here, for syncfs; and of flushes of the whole, for every fsync here. */
 	errseq_t f_wb_err,f_flush_err;
 	bool f_writeback_ref;
+	/* The writeback domain of its device, from the first write on; NULL uses the shared one. */
+	writeback_domain*f_wb_domain;
 	/* Unmounts writing it out: no new write is admitted while there is one. */
 	unsigned f_writeback_blockers;
 	unsigned f_writeback_active;
@@ -584,6 +586,8 @@ struct file{
 	/* What this description has been told of, under f_writeback_lock once it is open. */
 	errseq_t f_wb_since,f_flush_since,f_sb_since;
 	bool f_writeback_ref;
+	/* For a description which writes a disk itself, that disk's domain. */
+	writeback_domain*f_wb_domain;
 	unsigned f_writeback_reservations;
 	struct file_ra_state f_ra;
 	// holds a reference, NULL only for the filesystem root

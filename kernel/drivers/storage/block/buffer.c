@@ -66,7 +66,9 @@ int mark_buffer_dirty(struct mbuf*b,struct buffer_writeback*wb){
 	b->page->buffer_valid|=buffer_bit(b);
 	update_dirty(b->page,buffer_bit(b),true);
 	wb->pending=true;
-	queue_delayed_work(writeback_wq,&wb->work,dirty_expire_msecs());
+	/* The first dirty block; wb->lock is held. A failure leaves the shared queue, and the next one asks again. */
+	if(!wb->domain)wb->domain=writeback_bdi_get(wb->diskseq,whole_disk(wb->disk)->name);
+	queue_delayed_work(wb->domain?wb->domain->queue:writeback_wq,&wb->work,dirty_expire_msecs());
 	return 0;
 }
 
@@ -733,5 +735,7 @@ void buffer_writeback_destroy(struct buffer_writeback*wb){
 	WARN_ON(wb->pending);
 	buffer_writeback_unregister(wb);
 	bdev_mapping_put(wb->disk);
+	writeback_bdi_put(wb->domain);
+	wb->domain=NULL;
 	wb->disk=NULL;
 }

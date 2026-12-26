@@ -61,6 +61,8 @@ extern bool filesystem_unused(filesystem*fs,unsigned own);
 extern void iput_deferred(struct inode*node);
 /* Start a new description at what has already been reported, so that it reports what has not. */
 extern void file_writeback_sample(file*fo);
+/* The domain fs's writeback runs in, made at the first call; NULL for the shared one. */
+extern writeback_domain*filesystem_writeback_domain(filesystem*fs);
 /* Whether error means that data was lost; only such an error is recorded. */
 extern bool sync_lost_data(int error);
 /* A failed write of one file; filesystem.h has the one of the whole file system. */
