@@ -406,17 +406,32 @@ spinlock_lock_func(
 	&dev->lock,dev&&dev->driver,ENUM(EINVAL)
 )
 
+/* what the slowest line, 300 baud, sends within the time a lock may be waited for */
+#define SERIAL_WRITE_PIECE ((size_t)256)
+
 static ssize_t serial_write_raw_driver(
 	device*dev,bool nonblock,const uint8_t*str,size_t len,uint32_t flags
 ){
 	size_t cnt;
 	serial_driver*drv=(serial_driver*)dev->driver;
-	if(likely(drv->write))return drv->write(
-		dev,nonblock,(uint8_t*)str,len,flags
-	);
+	if(likely(drv->write)){
+		if(nonblock||len<=SERIAL_WRITE_PIECE)return drv->write(dev,nonblock,(uint8_t*)str,len,flags);
+		/* the caller has a lock until all of it is out, at whatever speed the line has */
+		for(cnt=0;cnt<len;){
+			size_t piece=MIN(len-cnt,SERIAL_WRITE_PIECE);
+			ssize_t ret=drv->write(dev,false,(uint8_t*)str+cnt,piece,flags);
+			if(ret<0)return cnt?(ssize_t)cnt:ret;
+			cnt+=(size_t)ret;
+			if((size_t)ret<piece)break;
+			lock_progress();
+		}
+		return (ssize_t)cnt;
+	}
 	if(unlikely(!drv->putc))ERET(ENOTSUP);
-	for(cnt=0;cnt<len;cnt++)
+	for(cnt=0;cnt<len;cnt++){
 		if(serial_call_putc_raw(dev,nonblock,str[cnt])<=0)break;
+		if(!nonblock)lock_progress();
+	}
 	if(unlikely(cnt<=0&&errno!=0))return -errno;
 	errno=0;
 	return (ssize_t)cnt;

@@ -4,6 +4,7 @@
 import argparse
 import os
 from pathlib import Path
+import re
 import subprocess
 from qemu_env import capture_guest_cpu, default_guest_cpu
 
@@ -14,12 +15,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("kernel", type=Path)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--case", choices=("panic", "concurrent", "watchdog", "cpu-limit"),
+    parser.add_argument("--case", choices=("panic", "concurrent", "watchdog", "cpu-limit", "deadlock"),
                         default="panic")
     args = parser.parse_args()
     selector = {"panic": "panic-smp", "concurrent": "panic-concurrent",
-                "watchdog": "panic-watchdog", "cpu-limit": "panic-smp"}[args.case]
+                "watchdog": "panic-watchdog", "cpu-limit": "panic-smp",
+                "deadlock": "spinlock-deadlock"}[args.case]
     reason = {"panic": "deliberate SMP panic test",
+              "deadlock": "lock ",
               "concurrent": "deliberate concurrent SMP panic test",
               "watchdog": "deliberate watchdog pretimeout panic test",
               "cpu-limit": "CPU count exceeds 64-bit IPI mask"}[args.case]
@@ -61,7 +64,7 @@ def main():
         process = subprocess.Popen(machine + [
             "-no-reboot", "-monitor", "none", "-dtb", str(dtb),
             "-kernel", str(args.kernel), "-serial", f"file:{serial}",
-            "-append", "loglevel=6 usb_gadget_functions=adb panic=2 "
+            "-append", "loglevel=6 usb_gadget_functions=adb panic=2 lock_stall_timeout=3 "
             f"driver_selftest={selector}",
         ], stdout=report, stderr=subprocess.STDOUT)
         (args.output / "qemu.pid").write_text(f"{process.pid}\n")
@@ -76,6 +79,17 @@ def main():
         markers = (f"PANIC: {reason}", "reboot in 2 seconds")
         if "Booting secondary CPU" in text or "init: starting" in text:
             raise RuntimeError("unsupported topology reached SMP startup or init")
+    elif args.case == "deadlock":
+        markers = ("panic: stopped 3/3 peer CPUs before the reboot delay",
+                   f"PANIC: {reason}", "reboot in 2 seconds")
+        # each CPU with the lock it waits for, and the other one as who took it
+        wait = r"CPU \d+ waits for lock .* at .*\b{}\+\S*, taken at .*\b{}\+"
+        for pair in (("spinlock_test_deadlock", "spinlock_test_peer"),
+                     ("spinlock_test_peer", "spinlock_test_deadlock")):
+            if not re.search(wait.format(*pair), text):
+                raise RuntimeError("the panic does not tell that %s waits for %s" % pair)
+        if not re.search(r"PANIC: lock .* not to be had at .*\bspinlock_test_", text):
+            raise RuntimeError("the panic does not name the lock")
     else:
         markers = (
             "init: starting /usr/bin/esysmgr",

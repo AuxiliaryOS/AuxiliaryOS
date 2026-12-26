@@ -134,22 +134,16 @@ DECL_ASM_FUNC(arch_spin_trylock)
 1:	ret
 END_ASM_FUNC(arch_spin_trylock)
 
-DECL_ASM_FUNC(arch_spin_lock)
-	mov x1, #1
-	adrp x3, panic_stop
-	add x3, x3, #:lo12:panic_stop
-	sevl
-1:	wfe
-2:	ldarb w4, [x3]
-	cbnz w4, cpu_freeze
-	ldaxr x2, [x0]
-	cbnz x2, 1b
-	stxr w2, x1, [x0]
-	/* A failed store clears the exclusive monitor. Retry immediately: an
-	 * unlocked word has no remaining owner to send a wakeup event. */
-	cbnz w2, 2b
-	ret
-END_ASM_FUNC(arch_spin_lock)
+/*
+ * Until a taken lock may be free: its release clears the monitor, which wakes
+ * this CPU. It also returns for other events, a panic's and those of the timer.
+ */
+DECL_ASM_FUNC(arch_spin_wait)
+	ldaxr x1, [x0]
+	cbz x1, 1f
+	wfe
+1:	ret
+END_ASM_FUNC(arch_spin_wait)
 
 DECL_ASM_FUNC(arch_spin_unlock)
 	stlr xzr, [x0]

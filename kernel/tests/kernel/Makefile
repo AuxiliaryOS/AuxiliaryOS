@@ -34,4 +34,5 @@ target-kernel-tests-kernel += $(O)/kernel/tests/kernel/arm64-probe-access-selfte
 target-kernel-tests-kernel += $(O)/kernel/tests/kernel/arm64-fmreclaim-selftest.c.o
 target-kernel-tests-kernel += $(O)/kernel/tests/kernel/arm64-previous-masters-selftest.c.o
 target-kernel-tests-kernel += $(O)/kernel/tests/kernel/kexec-psci-selftest.c.o
+target-kernel-tests-kernel += $(O)/kernel/tests/kernel/spinlock-selftest.c.o
 endif

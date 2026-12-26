@@ -40,7 +40,23 @@ extern void spinlock_lock(spinlock*s);
  */
 extern uintn_t spinlock_lock_irqsave(spinlock*s);
 extern void spinlock_unlock_irqrestore(spinlock*s,uintn_t flags);
+#ifdef CONFIG_SCHED_SELFTEST
+/* A lock not to be had: where it is wanted, and where it was taken. */
+typedef struct spinlock_stall{
+	spinlock*lock;
+	uintn_t wanted,held;
+}spinlock_stall;
+/* test: give stalls after ms to report instead of a panic; 0 and NULL end that */
+extern void spinlock_test_set_stall(unsigned ms,void(*report)(const spinlock_stall*stall));
 #endif
+#endif
+/*
+ * Slow output that a lock is kept for goes on: called for every piece of it, so
+ * that a CPU waiting for the lock does not take this for a deadlock (arm64).
+ */
+extern unsigned lock_progress_count;
+header_func void lock_progress(void){__atomic_add_fetch(&lock_progress_count,1U,__ATOMIC_RELAXED);}
+extern void arch_spin_wait(spinlock*s);
 extern void arch_spin_lock(spinlock*s);
 extern int arch_spin_trylock(spinlock*s);
 extern void arch_spin_unlock(spinlock*s);

@@ -430,6 +430,8 @@ static bool log_emit_backend(log_backend*backend,log_level level,const char*line
 	__atomic_store_n(&active_callback,backend->cb,__ATOMIC_RELEASE);
 	ok=backend->cb(level,line,len,backend->data);
 	__atomic_store_n(&active_callback,NULL,__ATOMIC_RELEASE);
+	/* a console that is told all of the log so far keeps emit_lock for long */
+	lock_progress();
 	return ok;
 }
 
