@@ -7122,6 +7122,20 @@ expect_in "bootmenu" "$LOGDIR/bootmenu.log" \
 	'bootmenu selftest: all checks passed' \
 	'boot menu item validation and codec checks pass'
 
+TESTS=$((TESTS+1))
+if ! group_selected bootmenu;then
+	TESTS=$((TESTS-1))
+elif env -u QEMU_CPU QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" \
+	GUEST_QEMU_CPU="$GUEST_QEMU_CPU" \
+	python3 "$TOPDIR/utils/test-bootmenu-desktop.py" --build "$BUILD_DIR" \
+	--output "$LOGDIR/bootmenu-desktop" >"$LOGDIR/bootmenu-desktop.log" 2>&1;then
+	say "  ok   bootmenu-desktop: the menu shows, and its countdown and Boot open the desktop"
+else
+	echo "FAIL bootmenu-desktop: the menu does not show or does not open the desktop"
+	tail -30 "$LOGDIR/bootmenu-desktop.log"
+	FAILURES=$((FAILURES+1))
+fi
+
 run_case "desktop-session" 1 yes \
 	"loglevel=6 rdinit=/bin/desktop-session-selftest poweroff_after_test"
 expect_in "desktop-session" "$LOGDIR/desktop-session.log" \
