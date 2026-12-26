@@ -240,8 +240,10 @@ config VIDEO_QCOM_CAMSS_PEP
 	depends on VIDEO_QCOM_CAMSS && QCOM_RPMHPD && COMMON_CLK_QCOM && PINCTRL_QCOM
 	help
 	  Describe the camera control interface and the independent sensor
-	  clocks to the platform power plug-in. Only enable this when the
-	  plug-in has bounded power-domain transitions.
+	  clocks to the platform power plug-in. The plug-in may wait without
+	  a limit for a power domain to collapse, so every component votes
+	  for all that supplies it and no parent is to go off before its
+	  child.
 config IPACK_TPCI200
 	bool "TPCI200 and IPOctal"
 	default y if FULL
