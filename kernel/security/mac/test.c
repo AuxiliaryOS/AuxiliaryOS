@@ -523,9 +523,11 @@ static bool path_name_test(struct mac_cred *cred)
 /*
  * A mount point deeper than a path may be: the keys within the filesystem stay
  * short while the whole path, which device rules are matched with, cannot be had.
+ * That refuses only what is enforced.
  */
-static bool long_path_test(void)
+static bool long_path_test(bool enforcing)
 {
+	const int refused=enforcing?ENAMETOOLONG:0;
 	static fs_driver driver={.name="kifs"};
 	enum { depth=FILE_PATH_MAX/FILE_NAME_MAX+2, count=depth+5 };
 	struct filesystem *outer=calloc(1,sizeof(*outer)),*filesystem=calloc(1,sizeof(*filesystem));
@@ -549,21 +551,31 @@ static bool long_path_test(void)
 		strlcpy(device->name,"device",sizeof(device->name));
 		strlcpy(folder->name,"folder",sizeof(folder->name));
 		uint32_t sid=0;
-		valid&=expect(mac_file_sid(device,&sid)==ENAMETOOLONG,
+		valid&=expect(mac_file_sid(device,&sid)==refused,
 			"a device whose path cannot be had has no label");
-		valid&=expect(mac_file_permission(device,FILE_READ)==ENAMETOOLONG,
+		valid&=expect(mac_file_permission(device,FILE_READ)==refused,
 			"and nothing is permitted on it");
-		valid&=expect(mac_inode_unlink(mounted,device)==ENAMETOOLONG,
+		valid&=expect(mac_inode_unlink(mounted,device)==refused&&
+			mac_inode_link(device,top,"short")==refused&&
+			mac_inode_rename(device,top,"short")==refused,
 			"a device whose path cannot be had is not judged by another label");
-		valid&=expect(mac_inode_rename(folder,top,"short")==ENAMETOOLONG,
+		valid&=expect(mac_inode_rename(folder,top,"short")==refused,
 			"a folder whose path cannot be had does not pass the device rules");
-		// as the kernel, whose files are labelled by their path where rules name it
 		file *created=&files[depth+4];
 		created->fs=filesystem;
 		created->type=FILE_NORMAL;
 		created->parent=mounted;
 		strlcpy(created->name,"new",sizeof(created->name));
-		valid&=expect(mac_inode_init_security(created,mounted)==ENAMETOOLONG,
+		valid&=expect(mac_inode_link(created,mounted,"copy")==refused,
+			"nor is a name made in a folder which has no path");
+		// its key within the filesystem is too long as well
+		file *deep=&files[depth-1];
+		valid&=expect(mac_inode_unlink(&files[depth-2],deep)==refused&&
+			mac_inode_link(deep,top,"short")==refused&&
+			mac_inode_rename(deep,top,"short")==refused,
+			"a name with no key is neither unlinked, linked nor renamed");
+		// as the kernel, whose files are labelled by their path where rules name it
+		if(enforcing)valid&=expect(mac_inode_init_security(created,mounted)==ENAMETOOLONG,
 			"a file the kernel makes at no path is not labelled as if no rule named it");
 	}
 	free(files);
@@ -743,6 +755,7 @@ static int mac_enforcement_test(void)
 	}
 	if(error)goto out;
 	valid&=expect(!mac_vfs_test(false),"permissive VFS changes go through and are recorded");
+	valid&=long_path_test(false);
 	// a new rate window, for the enforcing run to leave detailed records as well
 	task_msleep(1000);
 	denials=mac_denial_count();
@@ -791,7 +804,7 @@ static int mac_enforcement_test(void)
 	valid&=symlink_read_test(cred);
 	valid&=rename_policy_test(cred,opened);
 	valid&=path_name_test(cred);
-	valid&=long_path_test();
+	valid&=long_path_test(true);
 	valid&=moved_out_of_bind_test();
 	valid&=link_rename_race_test(cred);
 	valid&=expect(!mac_vfs_test(true),"enforcing VFS changes are refused before they happen");

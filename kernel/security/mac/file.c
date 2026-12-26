@@ -94,6 +94,8 @@ static bool path_labelled(struct file *file)
 	return mac_match_label(4,fs->drv->name,MAC_NONE)==MAC_NONE||!fs->drv->fs_getxattr;
 }
 
+static int without_path(const struct file *file,const char *operation,int error);
+
 /*
  * A label which comes from the path is that of the name the file was opened
  * by, so a rename leaves it alone. One which comes from the inode is read each
@@ -109,7 +111,8 @@ static int file_pin(struct file *file)
 	bool device=source->type==FILE_CHAR||source->type==FILE_BLOCK;
 	char path[FILE_PATH_MAX];
 	int error=label_key(source,path);
-	if(!error)error=pin_string(&blob->key,path);
+	if(error)return without_path(source,"open",error);
+	error=pin_string(&blob->key,path);
 	if(!error&&device&&file_get_path(source,path,sizeof(path)))error=pin_string(&blob->node_path,path);
 	return error;
 }
@@ -172,7 +175,10 @@ static int file_sid(struct file *file,uint32_t *sid,bool xattrs,const char *oper
 	const char *pinned=opened?__atomic_load_n(&opened->key,__ATOMIC_ACQUIRE):NULL;
 	if(!pinned){
 		int error=label_key(file,key);
-		if(error)return error;
+		if(error){
+			if(file->type==FILE_CHAR||file->type==FILE_BLOCK)*sid=MAC_SID_DEVICE;
+			return without_path(file,operation,error);
+		}
 		pinned=key;
 	}
 	*sid=mac_match_label(3,pinned,MAC_SID_FILE);
@@ -331,7 +337,7 @@ static int new_name(struct file *folder,const char *name,char *key,char *node)
 	while(folder->alias_of)folder=folder->alias_of;
 	int error=label_key(folder,key);
 	if(error)return error;
-	if(!file_get_path(folder,node,FILE_PATH_MAX))return ENAMETOOLONG;
+	if(!file_get_path(folder,node,FILE_PATH_MAX))return errno?:ENAMETOOLONG;
 	char *paths[]={key,node};
 	for(unsigned i=0;i<2;i++){
 		size_t length=strlen(paths[i]);
@@ -380,17 +386,25 @@ static int name_check(struct file *file,struct file *folder,const char *name,con
 	if(!keys)return ENOMEM;
 	char *key=keys,*node=keys+FILE_PATH_MAX,*next=keys+2*FILE_PATH_MAX,*next_node=keys+3*FILE_PATH_MAX;
 	const uint32_t subject=mac_task_sid(task_current());
+	// where a path cannot be had, nothing below may be matched with what is in its buffer
 	int error=label_key(source,key);
-	if(error)goto done;
-	// without it the device rules cannot be looked at, which is no leave to pass
+	if(error){
+		error=without_path(source,permission,error);
+		goto done;
+	}
+	// without it the device rules cannot be looked at
 	if(!file_get_path(source,node,FILE_PATH_MAX)&&
 		(tree||source->type==FILE_CHAR||source->type==FILE_BLOCK)){
-		error=ENAMETOOLONG;
+		error=without_path(source,permission,errno?:ENAMETOOLONG);
 		goto done;
 	}
 	uint32_t old=path_sid(source,key,node);
 	if(labelled&&(error=mac_check(subject,old,mac_file_class(source),permission)))goto done;
-	if(!folder||(error=new_name(folder,name,next,next_node)))goto done;
+	if(!folder)goto done;
+	if((error=new_name(folder,name,next,next_node))){
+		error=without_path(folder,permission,error);
+		goto done;
+	}
 	if(tree&&below_moves(labelled,key,node,next,next_node,keys+4*FILE_PATH_MAX,keys+5*FILE_PATH_MAX)){
 		uint32_t target=MAC_SID_UNLABELED;
 		(void)mac_file_sid(source,&target);
