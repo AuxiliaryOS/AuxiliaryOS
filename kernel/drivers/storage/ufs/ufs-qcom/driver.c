@@ -260,7 +260,18 @@ int qcom_ufs_start(qcom_ufs*q){
 	return 0;
 }
 
-/* Like ufshcd_hba_stop; in-flight work cannot finish with tasks frozen. */
+/* Whether the controller has nothing left to do; the caller holds the host lock. */
+static int qcom_ufs_handoff_idle(qcom_ufs*q){
+	if(q->mcq_inflight)return EBUSY;
+	if(qcom_ufs_has_legacy(q,qcom_ufs_read(q,UFS_REG_CAPABILITIES))&&
+	   qcom_ufs_read(q,UFS_REG_UTRL_DOORBELL))return EBUSY;
+	return qcom_ufs_read(q,UFS_REG_UTMRL_DOORBELL)?EBUSY:0;
+}
+
+/*
+ * Like ufshcd_hba_stop; in-flight work cannot finish with tasks frozen, so a
+ * held host lock, a command or its recovery, refuses the stop.
+ */
 int qcom_ufs_handoff_stop(device*dev){
 	qcom_ufs*q=dev->data;
 	int r;
@@ -268,13 +279,17 @@ int qcom_ufs_handoff_stop(device*dev){
 	/* a bound key blocks the stop unless a published view retains it for the next OS */
 	if((q->readonly_key&&!q->readonly_retained)||q->readonly_window_open)return EBUSY;
 	if(!q->mmio_active)return rpmb_device_unregister(&q->rpmb);
-	if(q->mcq_inflight)return EBUSY;
-	if(qcom_ufs_has_legacy(q,qcom_ufs_read(q,UFS_REG_CAPABILITIES))&&
-	   qcom_ufs_read(q,UFS_REG_UTRL_DOORBELL))return EBUSY;
-	if(qcom_ufs_read(q,UFS_REG_UTMRL_DOORBELL))return EBUSY;
+	if(q->host&&mutex_trylock(&q->host->lock))return EBUSY;
+	r=qcom_ufs_handoff_idle(q);
+	if(q->host)mutex_unlock(&q->host->lock);
+	if(r)return r;
+	/* Outside the lock: an RPMB request in progress takes it too. */
 	if((r=rpmb_device_unregister(&q->rpmb))!=0)return r;
+	if(q->host&&mutex_trylock(&q->host->lock))return EBUSY;
 	/* Clears run-stop and HCE, polling HCE for up to 100 ms. */
-	return qcom_ufs_quiesce(q);
+	r=qcom_ufs_quiesce(q);
+	if(q->host)mutex_unlock(&q->host->lock);
+	return r;
 }
 
 static int qcom_ufs_probe(device*dev){

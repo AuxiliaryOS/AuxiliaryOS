@@ -437,6 +437,46 @@ static void fake_test_keyslot(fake_test*t,bool mcq){
 	fake_free(f);
 }
 
+/*
+ * Read-only mode: a recovery may set the volatile fDeviceInit again, and resets
+ * nothing once a key is bound.
+ */
+static void fake_test_readonly(fake_test*t,bool mcq){
+	fake_ufs*f=fake_new(mcq);
+	qcom_ufs*q;
+	if(!f){
+		fake_check(t,false,"set up the fake controller",mcq);
+		return;
+	}
+	q=&f->q;
+	blk_readonly_init(&q->readonly);
+	q->readonly.enabled=true,q->readonly_init_set=true;
+	f->hang=1,f->tm_dead=true;
+	fake_check(t,!fake_read(f)&&f->resets==1U&&!q->dead&&!blk_readonly_stopped(&q->readonly),
+		"a read-only host reset passes the firewall",mcq);
+	q->readonly_bound=true,f->resets=0;
+	fake_check(t,qcom_ufs_host_reset(q)==EPERM&&!f->resets&&!blk_readonly_stopped(&q->readonly),
+		"a bound key forbids the host reset",mcq);
+	q->readonly_bound=false;
+	fake_free(f);
+}
+
+/* A command or a recovery in progress keeps the controller from being handed over. */
+static void fake_test_handoff(fake_test*t,bool mcq){
+	fake_ufs*f=fake_new(mcq);
+	if(!f){
+		fake_check(t,false,"set up the fake controller",mcq);
+		return;
+	}
+	f->q.dev->data=&f->q;
+	if(!mutex_lock(&f->host.lock)){
+		fake_check(t,qcom_ufs_handoff_stop(f->q.dev)==EBUSY,"a held host lock refuses the handoff",mcq);
+		mutex_unlock(&f->host.lock);
+	}
+	f->q.dev->data=NULL;
+	fake_free(f);
+}
+
 static int ufs_recovery_selftest(void){
 	fake_test t={0};
 	for(unsigned mode=0;mode<2;mode++){
@@ -444,6 +484,8 @@ static int ufs_recovery_selftest(void){
 		fake_test_abort(&t,!!mode);
 		fake_test_host_reset(&t,!!mode);
 		fake_test_keyslot(&t,!!mode);
+		fake_test_readonly(&t,!!mode);
+		fake_test_handoff(&t,!!mode);
 	}
 	log_info("=== Qualcomm UFS recovery self test: %u passed, %u failed ===",t.passed,t.failed);
 	return t.failed?EIO:0;
