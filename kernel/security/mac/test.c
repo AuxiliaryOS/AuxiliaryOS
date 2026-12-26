@@ -548,6 +548,11 @@ static bool long_path_test(void)
 		strlcpy(mounted->name,"m",sizeof(mounted->name));
 		strlcpy(device->name,"device",sizeof(device->name));
 		strlcpy(folder->name,"folder",sizeof(folder->name));
+		uint32_t sid=0;
+		valid&=expect(mac_file_sid(device,&sid)==ENAMETOOLONG,
+			"a device whose path cannot be had has no label");
+		valid&=expect(mac_file_permission(device,FILE_READ)==ENAMETOOLONG,
+			"and nothing is permitted on it");
 		valid&=expect(mac_inode_unlink(mounted,device)==ENAMETOOLONG,
 			"a device whose path cannot be had is not judged by another label");
 		valid&=expect(mac_inode_rename(folder,top,"short")==ENAMETOOLONG,
@@ -556,6 +561,50 @@ static bool long_path_test(void)
 	free(files);
 	free(filesystem);
 	free(outer);
+	return valid;
+}
+
+/*
+ * A node renamed out of the folder a bind shows has no path through that bind,
+ * while the original mount and what was opened before still have one.
+ */
+static bool moved_out_of_bind_test(void)
+{
+	file *top=NULL,*base=NULL,*sub=NULL,*at=NULL,*node=NULL,*view=NULL,*held=NULL,*opened=NULL,*moved=NULL;
+	bool bound=false,valid=false;
+	int error=file_open(NULL,&top,"/tmp",FILE_READ|FILE_DIR);
+	if(!error)error=file_create(top,&base,"mac-bind",FILE_DIR|FILE_READ,0755);
+	if(!error)error=file_create(base,&sub,"sub",FILE_DIR|FILE_READ,0755);
+	if(!error)error=file_create(base,&at,"view",FILE_DIR|FILE_READ,0755);
+	if(!error)error=file_mknod(sub,&node,"null",FILE_CHAR,0600,makedev(1,3));
+	if(!error)error=filesystem_bind(sub,at,false);
+	bound=!error;
+	if(!error)error=file_open(NULL,&view,"/tmp/mac-bind/view",FILE_READ|FILE_DIR);
+	if(!error)error=file_lookup(view,&held,"null",FILE_READ);
+	if(!error)error=file_open(NULL,&opened,"/tmp/mac-bind/view/null",FILE_READ);
+	if(!error)error=mac_inode_getattr(held);
+	if(!error)error=file_rename(node,base,"moved");
+	if(!error)error=file_lookup(base,&moved,"moved",FILE_READ);
+	if(expect(!error,"set up a node moved out of a bind")){
+		valid=expect(mac_inode_getattr(held)==ENOENT&&mac_inode_setattr(held,0)==ENOENT,
+			"a node is not judged once its mount no longer shows it");
+		valid&=expect(!mac_inode_getattr(moved),"its new path in the original mount works");
+		valid&=expect(!mac_file_permission(opened,FILE_READ),"and so does what was open");
+	}
+	file_unref(held);
+	file_unref(opened);
+	file_unref(view);
+	if(bound)(void)filesystem_umount(at);
+	if(moved)(void)file_remove(moved);
+	if(sub)(void)file_remove(sub);
+	if(at)(void)file_remove(at);
+	if(base)(void)file_remove(base);
+	file_unref(moved);
+	file_unref(node);
+	file_unref(at);
+	file_unref(sub);
+	file_unref(base);
+	file_unref(top);
 	return valid;
 }
 
@@ -693,6 +742,7 @@ static int mac_enforcement_test(void)
 	valid&=rename_policy_test(cred,opened);
 	valid&=path_name_test(cred);
 	valid&=long_path_test();
+	valid&=moved_out_of_bind_test();
 	valid&=expect(!mac_vfs_test(true),"enforcing VFS changes are refused before they happen");
 	// the machine powers off next, which has to write these out first: five, and that there were more
 	struct task *task=task_current();

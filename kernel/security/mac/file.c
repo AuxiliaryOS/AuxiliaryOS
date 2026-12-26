@@ -3,6 +3,8 @@
 #include <sys/types.h>
 #include <stdio.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
+#include <kernel/core/log.h>
 #include <kernel/fs/dentry.h>
 #include <kernel/fs/filesystem.h>
 #include <kernel/task/perm.h>
@@ -120,7 +122,22 @@ void mac_file_free(struct file *file)
 	blob->key=blob->node_path=NULL;
 }
 
-static int file_sid(struct file *file,uint32_t *sid,bool xattrs)
+/*
+ * A device node is labelled by its whole path, and one which has none cannot be
+ * judged by another label. Nothing is refused while nothing is enforced.
+ */
+static int device_without_path(const struct file *file,const char *operation,int error)
+{
+	static bool warned;
+	if(!__atomic_exchange_n(&warned,true,__ATOMIC_RELAXED))
+		log_warn("mac: no path for device %u:%u%s to check %s by: %s",
+			major(file->rdev),minor(file->rdev),
+			// renamed out of what the mount it was reached through shows
+			error==ENOENT?", not within this mount":"",operation,strerror(error));
+	return mac_get_mode()==2||mac_policy_locked()?error:0;
+}
+
+static int file_sid(struct file *file,uint32_t *sid,bool xattrs,const char *operation)
 {
 	*sid=MAC_SID_FILE;
 	if(!file)return 0;
@@ -144,15 +161,19 @@ static int file_sid(struct file *file,uint32_t *sid,bool xattrs)
 	*sid=mac_match_label(3,pinned,MAC_SID_FILE);
 	if(file->type==FILE_CHAR||file->type==FILE_BLOCK){
 		const char *node=opened?__atomic_load_n(&opened->node_path,__ATOMIC_ACQUIRE):NULL;
-		if(!node&&file_get_path(file,key,sizeof(key)))node=key;
-		if(node)*sid=mac_match_label(2,node,MAC_SID_DEVICE);
+		if(!node){
+			if(!file_get_path(file,key,sizeof(key)))
+				return device_without_path(file,operation,errno?:ENAMETOOLONG);
+			node=key;
+		}
+		*sid=mac_match_label(2,node,MAC_SID_DEVICE);
 		return 0;
 	}
 	return 0;
 }
 
-int mac_file_sid(struct file *file,uint32_t *sid) { return file_sid(file,sid,true); }
-int mac_file_default_sid(struct file *file,uint32_t *sid) { return file_sid(file,sid,false); }
+int mac_file_sid(struct file *file,uint32_t *sid) { return file_sid(file,sid,true,"its label"); }
+int mac_file_default_sid(struct file *file,uint32_t *sid) { return file_sid(file,sid,false,"its label"); }
 
 int mac_getsecurity(struct file *file,const char *name,void *value,size_t capacity,size_t *length)
 {
@@ -172,7 +193,7 @@ int mac_getsecurity(struct file *file,const char *name,void *value,size_t capaci
 static int file_check_as(struct file *file,uint32_t subject,const char *permission)
 {
 	uint32_t sid;
-	int error=mac_file_sid(file,&sid);
+	int error=file_sid(file,&sid,true,permission);
 	return error?error:mac_check(subject,sid,mac_file_class(file),permission);
 }
 
@@ -277,7 +298,7 @@ int mac_inode_init_security(struct file *file,struct file *parent)
 	error=mac_check(mac_task_sid(task_current()),sid,mac_file_class(file),"create");
 	if(error||!mac_active_serial())return error;
 	uint32_t fallback;
-	error=file_sid(file,&fallback,false);
+	error=file_sid(file,&fallback,false,"create");
 	if(error||sid==fallback)return error;
 	if(!file->fs||!file->fs->drv||!file->fs->drv->fs_setxattr)return EOPNOTSUPP;
 	char text[MAC_CONTEXT_MAX];size_t size=sizeof(text);
@@ -406,7 +427,7 @@ int mac_inode_removexattr(struct file *file,const char *name)
 	if(strcmp(name,MAC_XATTR))return file_check(file,"setattr");
 	uint32_t old,next;
 	int error=mac_file_sid(file,&old);
-	if(!error)error=file_sid(file,&next,false);
+	if(!error)error=file_sid(file,&next,false,"relabel");
 	if(!error)error=mac_check(mac_task_sid(task_current()),old,mac_file_class(file),"relabelfrom");
 	return error?error:mac_check(mac_task_sid(task_current()),next,mac_file_class(file),"relabelto");
 }
