@@ -43,6 +43,7 @@ extern "C"{
 #define SCSI_OP_UNMAP               0x42
 #define SCSI_OP_READ_16             0x88
 #define SCSI_OP_WRITE_16            0x8a
+#define SCSI_OP_SYNCHRONIZE_CACHE_16 0x91
 #define SCSI_OP_SERVICE_ACTION_IN   0x9e
 #define SCSI_OP_REPORT_LUNS         0xa0
 #define SCSI_OP_MAINTENANCE_IN      0xa3

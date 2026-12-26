@@ -1020,7 +1020,7 @@ static bool qcom_ufs_may_resend(const scsi_command*cmd){
 		case 0x08:case SCSI_OP_READ_10:case SCSI_OP_READ_12:case SCSI_OP_READ_16:
 		case 0x0a:case SCSI_OP_WRITE_10:case 0xaa:case SCSI_OP_WRITE_16:
 		case SCSI_OP_UNMAP:case 0x41:case 0x93: /* WRITE SAME */
-		case SCSI_OP_SYNCHRONIZE_CACHE:case 0x91:
+		case SCSI_OP_SYNCHRONIZE_CACHE:case SCSI_OP_SYNCHRONIZE_CACHE_16:
 		case SCSI_OP_INQUIRY:case SCSI_OP_READ_CAPACITY_10:
 		case SCSI_OP_TEST_UNIT_READY:case SCSI_OP_REQUEST_SENSE:
 		case SCSI_OP_MODE_SENSE_6:case SCSI_OP_MODE_SENSE_10:
@@ -1094,7 +1094,7 @@ static int qcom_ufs_account_flush(qcom_ufs*q,const scsi_command*cmd,int r){
 	uint32_t unit;
 	if(r||cmd->device->lun>=SCSI_MAX_LUNS)return r;
 	unit=BIT(cmd->device->lun);
-	if(cmd->cdb[0]==SCSI_OP_SYNCHRONIZE_CACHE){
+	if(cmd->cdb[0]==SCSI_OP_SYNCHRONIZE_CACHE||cmd->cdb[0]==SCSI_OP_SYNCHRONIZE_CACHE_16){
 		q->unflushed_luns&=~unit;
 		if(q->lost_luns&unit)r=EIO;
 		q->lost_luns&=~unit;
