@@ -79,6 +79,35 @@ static void reap_slots(live_renderer *renderer, uint64_t now) {
 		if (renderer->slots[i].busy && renderer->slots[i].lease_deadline_ms <= now)
 			renderer->slots[i].busy = false;
 }
+/*
+ * Waits for the bus and hands on what came. A lease that runs out ends no
+ * wait: only the next call can tell, and it takes back what is overdue first.
+ * SIGTERM and SIGINT are let in by the wait alone, so none is slept through.
+ */
+static int serve(int bus) {
+	struct pollfd ready = { .fd = bus, .events = POLLIN };
+	struct timespec limit, *end = NULL;
+	sigset_t held, before;
+	int due = ipcbus_timeout(bus), result = 0, error;
+
+	if (due >= 0) {
+		limit = (struct timespec){ .tv_sec = due / 1000, .tv_nsec = (due % 1000) * 1000000L };
+		end = &limit;
+	}
+	sigemptyset(&held);
+	sigaddset(&held, SIGTERM);
+	sigaddset(&held, SIGINT);
+	if (sigprocmask(SIG_BLOCK, &held, &before) < 0) return -1;
+	if (!stopping) result = ppoll(&ready, 1, end, &before);
+	error = errno;
+	if (sigprocmask(SIG_SETMASK, &before, NULL) < 0) return -1;
+	if (result < 0) {
+		errno = error;
+		return error == EINTR ? 0 : -1;
+	}
+	if (ready.revents & (POLLERR | POLLHUP | POLLNVAL)) { errno = EPIPE; return -1; }
+	return !stopping && ipcbus_poll(bus, 0) < 0 && errno != EINTR ? -1 : 0;
+}
 static void client_event(int bus, int subscription, const ipcbus_message *message, void *private) {
 	live_renderer *renderer = private;
 	const char *prefix = LIVE_WALLPAPER_CLIENT_CHANNEL_PREFIX;
@@ -218,6 +247,7 @@ static int32_t render_call(int bus, ipcbus_call *call, const ipcbus_message *mes
 static int32_t release_call(int bus, ipcbus_call *call, const ipcbus_message *message, void *private) {
 	live_renderer *renderer = private; int64_t sequence; (void)bus;
 	if (authorize(renderer, message)) return reply_error(call, EACCES);
+	reap_slots(renderer, now_ms());
 	if (request_int(message->value, "sequence", &sequence)) return reply_error(call, EINVAL);
 	for (unsigned i = 0; i < LIVE_WALLPAPER_QUEUE_DEPTH; i++)
 		if (renderer->slots[i].busy && renderer->slots[i].owner_bus == message->bus &&
@@ -299,11 +329,10 @@ int live_wallpaperd_main(int argc, char **argv) {
 		}
 	}
 	while (!result && !stopping) {
-		struct pollfd ready = { .fd = bus, .events = POLLIN };
-		reap_slots(&renderer, now_ms());
-		if (poll(&ready, 1, 100) < 0) { if (errno == EINTR) continue; result = 1; break; }
-		if (ready.revents & (POLLERR | POLLHUP | POLLNVAL)) { result = 1; break; }
-		if ((ready.revents & POLLIN) && ipcbus_poll(bus, 0) < 0 && errno != EINTR) { result = 1; break; }
+		if (serve(bus) < 0) {
+			fprintf(stderr, "live-wallpaperd: bus: %s\n", strerror(errno));
+			result = 1;
+		}
 		if (renderer.watchdog_expired) result = 1;
 	}
 	if (renderer.client_events >= 0) (void)ipcbus_close(renderer.client_events);

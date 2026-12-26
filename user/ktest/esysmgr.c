@@ -3098,6 +3098,28 @@ static void test_live_wallpaper_service(void){
 	check(client>=0&&live_render_once(client,200,true)==0,
 		"renderer reclaims every crashed client's slot before its lease expires");
 	if(client>=0)ipcbus_destroy(client);
+	client=ipcbus_create();
+	{
+		bool held=client>=0;
+		for(int64_t i=0;i<(int64_t)LIVE_WALLPAPER_QUEUE_DEPTH;i++)
+			held=held&&live_render_once(client,601+i,false)==0;
+		check(held&&live_render_once(client,610,false)==-EAGAIN,
+			"a client that gives nothing back runs out of slots");
+		sleep_ms(LIVE_WALLPAPER_SLOT_LEASE_MS+100U);
+		check(held&&live_render_once(client,611,true)==0,
+			"a slot whose lease ran out is taken back by the next render");
+	}
+	if(client>=0)ipcbus_destroy(client);
+	{
+		char first[32]={0},last[32]={0};
+		pid_t pid=main_pid("live-wallpaperd");
+		sleep_ms(LIVE_WALLPAPER_SLOT_LEASE_MS+100U);
+		status_field(pid,"voluntary_ctxt_switches",first,sizeof(first));
+		sleep_ms(1000);
+		status_field(pid,"voluntary_ctxt_switches",last,sizeof(last));
+		check(first[0]&&strtoull(last,NULL,10)-strtoull(first,NULL,10)<=1U,
+			"a renderer nobody asks for a frame sleeps");
+	}
 	{
 		pid_t before=main_pid("live-wallpaperd");
 		ipcbus_value*args=live_blocking_args(700);
