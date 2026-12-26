@@ -1012,7 +1012,8 @@ static int qcom_sdhci_work_selftest(void){
 		request.data=&invalid;
 		r=qcom_sdhci_request(&sdhci->host,&request);
 		check(!r,"accept asynchronous validation of request data");
-		flush_workqueue(sdhci->request_wq);
+		flush_work(&sdhci->prepare_work);
+		flush_work(&sdhci->complete_work);
 		check(done.calls==2&&!done.atomic&&command.error==EINVAL&&!sdhci->request,
 			"a preparation error completes once in thread context");
 		check(!sdhci_test_dma_init(dma),"attach a recording IOMMU to the DMA test device");
@@ -1066,11 +1067,11 @@ static int qcom_sdhci_work_selftest(void){
 					r=qcom_sdhci_request(&sdhci->host,&request);
 					check(!r,"accept a mapped request for SDHCI reset failure");
 					flush_workqueue(sdhci->request_wq);
+					qcom_sdhci_test_set_reset_hook(sdhci,sdhci_test_reset_fail);
 					qcom_write32(sdhci,SDHCI_INT_STATUS,SDHCI_INT_DATA_TIMEOUT);
 					flags=spinlock_lock_irqsave(&interrupt_lock);
 					(void)qcom_sdhci_hc_irq(0,sdhci);
 					spinlock_unlock_irqrestore(&interrupt_lock,flags);
-					qcom_sdhci_test_set_reset_hook(sdhci,sdhci_test_reset_fail);
 					flush_workqueue(sdhci->request_wq);
 					check(sdhci->request==&request&&sdhci->mapped&&
 						dma->live==1&&dma->maps==maps+1&&
@@ -1127,7 +1128,8 @@ static int qcom_sdhci_work_selftest(void){
 						check(mmio_read32(regs+SDHCI_TRANSFER_MODE)==transfer,
 							"do not issue a command before a blocked prepare observes cancel");
 						complete(&dma->map_release);
-						flush_workqueue(sdhci->request_wq);
+						flush_work(&sdhci->prepare_work);
+						flush_work(&sdhci->complete_work);
 						check(done.calls==calls+1&&!prep_request.core_active&&
 							!prep_request.core_completing&&!sdhci->request&&
 							!sdhci->mapped&&!sdhci->preparing&&
