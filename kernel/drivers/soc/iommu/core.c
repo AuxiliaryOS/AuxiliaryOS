@@ -1471,6 +1471,7 @@ int iommu_detach_device(device*consumer){
 	bool busy=false;
 	int r;
 	if(unlikely(!consumer))return EINVAL;
+	dma_strand_retry_device(consumer);
 	if((r=mutex_lock_uninterruptible(&iommu_lifecycle_lock))!=0)return r;
 	if(dma_device_has_mappings(consumer)){
 		mutex_unlock(&iommu_lifecycle_lock);
@@ -1517,6 +1518,7 @@ int iommu_detach_device(device*consumer){
 	for(attachment=failed;attachment;attachment=attachment->next)attachment->detaching=false;
 	publish_attachments(failed);
 	mutex_unlock(&iommu_lifecycle_lock);
+	if(!r)dma_strand_forget(consumer);
 	return r;
 }
 

@@ -272,6 +272,8 @@ static size_t coherent_unmap_locked(iommu_domain *core, uint64_t iova, size_t si
 			    "checked free retires an exact page range"))
 		return 0;
 	if (test->count_only) {
+		if (test->deny_unmap)
+			return 0;
 		test->untracked -= size;
 		return size;
 	}
@@ -2066,6 +2068,117 @@ out:
 	return r;
 }
 
+/* A domain with stranded pages takes no new mapping until every one is unmapped. */
+static int streaming_stranded_case(struct coherent_test *test)
+{
+	/* More than are reported: what was in flight at the fault has to stay. */
+	enum { IN_FLIGHT = 66 };
+	struct page *pages[] = {virt_to_page(test->stream),
+		virt_to_page((uint8_t *)test->stream + 2 * PAGE_SIZE)};
+	memory_map_flags flags = {.num = MEM_FLAG_RW};
+	device *dev = test->consumer_dev;
+	void *view = vmap_pages(pages, ARRAY_SIZE(pages), flags);
+	dma_addr_t addresses[IN_FLIGHT], address;
+	unsigned int freed, maps, unmaps, each;
+	uint8_t *buffer;
+	size_t bytes;
+	int r = EIO;
+
+	require(test, view, "view two nonadjacent pages for a buffer that crosses them");
+	buffer = (uint8_t *)view + PAGE_SIZE - 32;
+	dma_test_watched = dev;
+	test->count_only = true;
+	/* The first one has a bounce page. */
+	for (unsigned int i = 0; i < IN_FLIGHT; i++) {
+		addresses[i] = dma_map_single(dev, i ? test->stream : buffer,
+					      i ? PAGE_SIZE : 64, DMA_FROM_DEVICE);
+		require(test, addresses[i] != UINT64_MAX, "map many buffers at once");
+	}
+	freed = dma_bounce_test_freed;
+	test->deny_unmap = true;
+	test->short_result = 0;
+	unmaps = test->unmaps;
+	for (unsigned int i = 0; i < IN_FLIGHT; i++)
+		dma_unmap_single(dev, addresses[i], i ? PAGE_SIZE : 64, DMA_FROM_DEVICE);
+	each = (test->unmaps - unmaps) / IN_FLIGHT;
+	require(test, each && dma_strand_test_stats(&bytes) == IN_FLIGHT &&
+		bytes == IN_FLIGHT * PAGE_SIZE && dma_bounce_test_freed == freed,
+		"every mapping in flight at the fault is stranded, past the reporting mark too");
+	maps = test->maps;
+	unmaps = test->unmaps;
+	require(test, dma_map_single(dev, buffer, 64, DMA_FROM_DEVICE) == UINT64_MAX &&
+		errno == EIO && test->maps == maps && test->unmaps == unmaps &&
+		dma_bounce_test_freed == freed,
+		"a domain with stranded pages takes no new mapping and retries none in the map");
+	/* The worker's eight rounds, and what is left to do after them. */
+	for (unsigned int i = 0; i < 8; i++) {
+		unmaps = test->unmaps;
+		dma_strand_test_round();
+		require(test, test->unmaps == unmaps + each,
+			"a round ends at its domain's first failure");
+	}
+	unmaps = test->unmaps;
+	dma_strand_test_round();
+	require(test, test->unmaps == unmaps, "the worker stops after its tries");
+	require(test, dma_map_single(dev, buffer, 64, DMA_FROM_DEVICE) == UINT64_MAX &&
+		test->unmaps == unmaps, "a refused map still waits for no retry");
+	dma_strand_test_round();
+	require(test, test->unmaps == unmaps + each,
+		"once the worker has stopped a refused map asks for a round");
+	unmaps = test->unmaps;
+	require(test, dma_map_single(dev, buffer, 64, DMA_FROM_DEVICE) == UINT64_MAX,
+		"the next map is refused too");
+	dma_strand_test_round();
+	require(test, test->unmaps == unmaps, "a domain gets one such round a second");
+	test->deny_unmap = false;
+	task_msleep(1100);
+	require(test, dma_map_single(dev, buffer, 64, DMA_FROM_DEVICE) == UINT64_MAX,
+		"the map that asks after a recovery is refused as well");
+	dma_strand_test_round();
+	require(test, !dma_strand_test_stats(&bytes) && !bytes &&
+		!dma_device_has_mappings(dev) && dma_bounce_test_freed == freed + 1,
+		"every retry succeeding leaves nothing stranded");
+	address = dma_map_single(dev, test->stream, PAGE_SIZE, DMA_FROM_DEVICE);
+	require(test, address != UINT64_MAX, "the domain takes mappings again");
+	test->deny_unmap = true;
+	dma_unmap_single(dev, address, PAGE_SIZE, DMA_FROM_DEVICE);
+	test->deny_unmap = false;
+	dma_strand_retry_device(dev);
+	require(test, !dma_strand_test_stats(&bytes), "a detach retries at once");
+	/* The worker by its own timer. */
+	address = dma_map_single(dev, test->stream, PAGE_SIZE, DMA_FROM_DEVICE);
+	require(test, address != UINT64_MAX, "map for the worker");
+	test->deny_unmap = true;
+	dma_unmap_single(dev, address, PAGE_SIZE, DMA_FROM_DEVICE);
+	unmaps = test->unmaps;
+	dma_strand_test_hold(false);
+	for (unsigned int i = 0; i < 100 && test->unmaps < unmaps + 2 * each; i++)
+		task_msleep(10);
+	require(test, test->unmaps >= unmaps + 2 * each &&
+		dma_strand_test_stats(&bytes) == 1, "the worker retries with no one asking");
+	test->deny_unmap = false;
+	for (unsigned int i = 0; i < 400 && dma_strand_test_stats(&bytes); i++)
+		task_msleep(10);
+	require(test, !dma_strand_test_stats(&bytes) && !dma_device_has_mappings(dev),
+		"a later try of the worker unmaps it");
+	r = 0;
+out:
+	dma_strand_test_hold(true);
+	test->deny_unmap = false;
+	if (dma_device_has_mappings(dev)) {
+		__atomic_store_n(&dev->dma_stopped, true, __ATOMIC_RELEASE);
+		if (dma_shutdown_unmap(dev))
+			r = EIO;
+		__atomic_store_n(&dev->dma_stopped, false, __ATOMIC_RELEASE);
+	}
+	test->count_only = false;
+	test->untracked = 0;
+	dma_test_watched = NULL;
+	if (view)
+		vfree(view);
+	return r;
+}
+
 static int streaming_case(struct coherent_test *test)
 {
 	device *dev = test->consumer_dev;
@@ -2136,13 +2249,17 @@ static int streaming_case(struct coherent_test *test)
 	test->partial_unmap = false;
 	test->retained_failure = false;
 	require(test, test->unmap_trace[before] == base + PAGE_SIZE &&
-		test->probe_dma != UINT64_MAX && test->probe_dma != base,
-		"retry starts at the remaining prefix and nested flush cannot reuse retiring IOVA");
+		test->probe_dma == UINT64_MAX,
+		"retry starts at the remaining prefix and admits no map while it is stranded");
 	first = UINT64_MAX;
+	test->flush_probe = true;
+	dma_unmap_single(dev, second, 3 * PAGE_SIZE, DMA_TO_DEVICE);
+	require(test, test->probe_dma != UINT64_MAX &&
+		(test->probe_dma < second || test->probe_dma >= second + 3 * PAGE_SIZE),
+		"nested flush cannot reuse retiring IOVA");
+	second = UINT64_MAX;
 	dma_unmap_single(dev, test->probe_dma, PAGE_SIZE, DMA_TO_DEVICE);
 	test->probe_dma = UINT64_MAX;
-	dma_unmap_single(dev, second, 3 * PAGE_SIZE, DMA_TO_DEVICE);
-	second = UINT64_MAX;
 	require(test, !dma_device_has_mappings(dev), "successful unmaps balance all streaming ownership");
 	first = dma_map_page(dev, virt_to_page(test->stream), 7, PAGE_SIZE, DMA_FROM_DEVICE);
 	require(test, first == base + 7 && iommu_iova_to_phys_device(dev, first) == physical + 7,
@@ -2234,6 +2351,8 @@ static int streaming_case(struct coherent_test *test)
 	require(test, !r && !dma_device_has_mappings(dev), "map versus shutdown lifetimes balance");
 	r = streaming_retained_case(test);
 	require(test, !r, "bounce pages outlive mappings that would not go away");
+	r = streaming_stranded_case(test);
+	require(test, !r, "stranded pages fault their domain until they are unmapped");
 	r = 0;
 out:
 	test->fail_map_at = test->fail_unmap_at = 0;
@@ -4026,6 +4145,8 @@ static int dma_coherent_free_selftest(void)
 	if (!__atomic_compare_exchange_n(&coherent_running, &expected, true, false,
 					 __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
 		return EBUSY;
+	/* Only the cases retry what they leave stranded. */
+	dma_strand_test_hold(true);
 	for (unsigned int mode = 0; mode <= 34; mode++) {
 		r = coherent_run(mode);
 		if (r)
@@ -4033,6 +4154,7 @@ static int dma_coherent_free_selftest(void)
 	}
 	if (!r)
 		r = streaming_direct();
+	dma_strand_test_hold(false);
 	__atomic_store_n(&coherent_running, false, __ATOMIC_RELEASE);
 	return r;
 }

@@ -16,6 +16,7 @@ struct dma_bounce{
 	size_t size;
 	dma_addr_t address;
 	struct dma_bounce*next;
+	dma_strand strand;
 };
 
 static spinlock bounce_lock=spinlock_initiator;
@@ -84,6 +85,14 @@ void dma_bounce_copy_back(dma_bounce*b,dma_direction direction){
 void dma_bounce_finish(dma_bounce*b,dma_direction direction){
 	dma_bounce_copy_back(b,direction);
 	dma_bounce_free(b);
+}
+
+void dma_bounce_strand(dma_bounce*b,dma_direction direction){
+	dma_strand_note note={0};
+	dma_bounce_copy_back(b,direction);
+	dma_strand_add(&b->strand,b->dev,iommu_device_domain(b->dev),
+		DMA_STRAND_BOUNCE,PAGE_SIZE,&note);
+	dma_strand_report(&note);
 }
 
 void dma_bounce_sync(device*dev,dma_addr_t address,size_t size,dma_direction direction,bool for_cpu){

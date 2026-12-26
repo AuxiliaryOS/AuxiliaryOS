@@ -900,7 +900,11 @@ int dma_shutdown_unmap(device*dev){
 	uintn_t flags;
 	int r;
 	if(!dev||!__atomic_load_n(&dev->dma_stopped,__ATOMIC_ACQUIRE))return EPERM;
+	/* On the way to a kexec the worker's task may be frozen with the lock. */
+	bool held=dma_strand_any();
+	if(held&&(r=dma_strand_try_hold()))return r;
 	r=dma_stream_shutdown(dev);
+	if(held)dma_strand_release();
 	if(r)return r;
 	if((r=dma_noncontiguous_shutdown(dev)))return r;
 	for(;;){
@@ -2428,6 +2432,10 @@ static dma_addr_t dma_map_single_internal(device *dev, void *cpu, size_t size, d
 		return address;
 	}
 	translated = iommu_device_is_attached(dev) && !iommu_device_dma_direct(dev);
+	if (translated && unlikely(dma_strand_refuses(dev))) {
+		dma_coherent_map_end(cpu_pin);
+		return dma_map_rejected(dev,cpu,size,dir,"domain with stranded DMA",EIO);
+	}
 	if (!cpu_pin && unlikely(dma_bounce_needed(cpu, size))) {
 		dma_bounce *bounce = dma_bounce_new(dev, cpu, size, translated ? UINT64_MAX : mask);
 
@@ -2563,8 +2571,9 @@ void dma_unmap_single(device *dev, dma_addr_t dma, size_t size, dma_direction di
 		return;
 	if (state != DMA_UNMAP_RETAINED)
 		dma_bounce_finish(bounce, dir);
-	else /* No mapping record to hold it: the page is never given back. */
-		dma_bounce_copy_back(bounce, dir);
+	else /* No mapping record to hold it: the page is never given back. A retry
+	      * could drop a shared page's reference twice, so there is none. */
+		dma_bounce_strand(bounce, dir);
 }
 
 void dma_sync_single_for_cpu(device*dev,dma_addr_t dma,size_t size,dma_direction dir){

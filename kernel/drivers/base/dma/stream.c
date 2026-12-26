@@ -15,6 +15,8 @@ typedef struct dma_stream_mapping{
 	dma_iommu_batch*reservation;
 	/* The bounce page of a mapping that would not go away. */
 	dma_bounce*bounce;
+	const iommu_domain*domain;
+	dma_strand strand;
 	unsigned active;
 	bool busy,retiring,synced;
 }dma_stream_mapping;
@@ -121,8 +123,8 @@ static void stream_sync_for_owner(dma_stream_mapping*m){
 
 /* The bounce page, if one is passed in, goes back or stays with the mapping. */
 static int stream_retire(dma_stream_mapping*m,dma_bounce*bounce){
-	static bool warned;
 	dma_iommu_batch*reservation;
+	dma_strand_note note={0};
 	size_t remaining,done;
 	int r=0;
 	uintn_t flags;
@@ -139,14 +141,13 @@ static int stream_retire(dma_stream_mapping*m,dma_bounce*bounce){
 		 * reach it. Only a page of this layer's own can be held back. */
 		stream_sync_for_owner(m);
 		if(bounce)dma_bounce_copy_back(bounce,m->direction);
-		if(!__atomic_exchange_n(&warned,true,__ATOMIC_RELAXED))
-			log_warn("streaming mapping of %s retained: the device may still reach it",
-				m->dev?m->dev->id:"unknown");
 		flags=spinlock_lock_irqsave(&stream_lock);
 		if(bounce)m->bounce=bounce;
 		m->retiring=true;
 		m->busy=false;
+		dma_strand_add(&m->strand,m->dev,m->domain,DMA_STRAND_STREAM,m->span,&note);
 		spinlock_unlock_irqrestore(&stream_lock,flags);
+		dma_strand_report(&note);
 		return r;
 	}
 	/* iommu_unmap_device completes its TLB invalidation before releasing space. */
@@ -158,7 +159,9 @@ static int stream_retire(dma_stream_mapping*m,dma_bounce*bounce){
 	avl_erase(&streams,&m->node);
 	m->reservation=NULL,m->iova=STREAM_GONE;
 	stream_link(m);
+	dma_strand_remove(&m->strand,&note);
 	spinlock_unlock_irqrestore(&stream_lock,flags);
+	dma_strand_report(&note);
 	dma_iommu_unreserve(reservation);
 	flags=spinlock_lock_irqsave(&stream_lock);
 	avl_erase(&streams,&m->node);
@@ -195,10 +198,14 @@ dma_addr_t dma_stream_map(device*dev,void*cpu,uint64_t physical,size_t size,
 	if(!m||!sg){free(m);free(sg);SETERR(ENOMEM);return UINT64_MAX;}
 	m->dev=dev,m->cpu=cpu,m->size=size,m->span=span,m->direction=direction,m->busy=true;
 	m->iova=STREAM_PENDING;
+	m->domain=iommu_device_domain(dev);
 	flags=spinlock_lock_irqsave(&stream_lock);
-	if(dev&&__atomic_load_n(&dev->dma_stopped,__ATOMIC_ACQUIRE)){
+	/* One linked before a strand is listed was in flight at the fault. */
+	r=dev&&__atomic_load_n(&dev->dma_stopped,__ATOMIC_ACQUIRE)?ESHUTDOWN:
+		dma_strand_faulty(dev,m->domain)?EIO:0;
+	if(r){
 		spinlock_unlock_irqrestore(&stream_lock,flags);
-		free(m);free(sg);SETERR(ESHUTDOWN);
+		free(m);free(sg);SETERR(r);
 		return UINT64_MAX;
 	}
 	stream_link(m);
@@ -275,6 +282,26 @@ bool dma_stream_sync(device*dev,dma_addr_t address,size_t size,dma_direction dir
 		spinlock_unlock_irqrestore(&stream_lock,flags);
 	}
 	return owned;
+}
+
+static bool stream_claim(dma_strand*s){
+	dma_stream_mapping*m=container_of(s,dma_stream_mapping,strand);
+	if(m->busy||m->active)return false;
+	m->busy=true;
+	return true;
+}
+
+void dma_stream_retry_stranded(void){
+	for(;;){
+		uintn_t flags=spinlock_lock_irqsave(&stream_lock);
+		dma_strand*s=dma_strand_take(DMA_STRAND_STREAM,stream_claim);
+		spinlock_unlock_irqrestore(&stream_lock,flags);
+		if(!s)return;
+		dma_stream_mapping*m=container_of(s,dma_stream_mapping,strand);
+		device*dev=m->dev;
+		const iommu_domain*domain=m->domain;
+		if(stream_retire(m,NULL))dma_strand_failed(dev,domain);
+	}
 }
 
 int dma_stream_shutdown(device*dev){

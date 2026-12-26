@@ -52,6 +52,60 @@ typedef enum dma_unmap_state{
 	DMA_UNMAP_RETAINED,
 }dma_unmap_state;
 typedef struct dma_bounce dma_bounce;
+typedef enum dma_strand_kind{
+	DMA_STRAND_STREAM,
+	/* A bounce page no record holds: nothing to retry. */
+	DMA_STRAND_BOUNCE,
+}dma_strand_kind;
+/* Lives in what it names, and is listed while that is stranded. */
+typedef struct dma_strand{
+	struct dma_strand*next;
+	device*dev;
+	const iommu_domain*domain;
+	size_t bytes;
+	uint64_t since;
+	dma_strand_kind kind;
+	unsigned int tries;
+	/* When a refused map last asked for a round, 0 if never. */
+	uint64_t kicked;
+	/* due: this round retries it. */
+	bool listed,due;
+}dma_strand;
+/* What there is to say about a strand that came or went. Zero it first. */
+typedef struct dma_strand_note{
+	device*dev;
+	size_t bytes;
+	unsigned int count;
+	unsigned long retries;
+	uint64_t since;
+	bool faulted,large,cleared;
+}dma_strand_note;
+extern void dma_strand_add(dma_strand*s,device*dev,const iommu_domain*domain,
+	dma_strand_kind kind,size_t bytes,dma_strand_note*note);
+extern void dma_strand_remove(dma_strand*s,dma_strand_note*note);
+/* With no spinlock held. */
+extern void dma_strand_report(const dma_strand_note*note);
+extern bool dma_strand_faulty(device*dev,const iommu_domain*domain);
+/* The same, asking for a round if no one else will. Never waits. */
+extern bool dma_strand_refuses(device*dev);
+/* A due one that claim accepts, or NULL. The caller holds what claim reads. */
+extern dma_strand*dma_strand_take(dma_strand_kind kind,bool(*claim)(dma_strand*));
+extern void dma_strand_failed(device*dev,const iommu_domain*domain);
+extern bool dma_strand_any(void);
+/* Keeps the retries out, for a caller that retires every mapping itself.
+ * EBUSY while a round runs: its task may be frozen, so there is no waiting. */
+extern int dma_strand_try_hold(void);
+extern void dma_strand_release(void);
+extern void dma_stream_retry_stranded(void);
+/* Copies back and counts a bounce page that is never given back. */
+extern void dma_bounce_strand(dma_bounce*bounce,dma_direction direction);
+#ifdef CONFIG_SELFTEST
+/* Held, the worker retries nothing. */
+extern void dma_strand_test_hold(bool held);
+/* One round of the worker, held or not. */
+extern void dma_strand_test_round(void);
+extern unsigned int dma_strand_test_stats(size_t*bytes);
+#endif
 extern dma_unmap_state dma_iommu_unmap_range(device*dev,uint64_t iova,size_t size);
 extern int iommu_reserved_iova_overlap(const iommu_domain*domain,uint64_t start,size_t size,
 	uint64_t*reserved_start,uint64_t*reserved_end,char*owner_id,size_t owner_size);

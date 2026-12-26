@@ -123,6 +123,10 @@ extern void dma_sync_sg_for_device(device*dev,dma_sg*sg,unsigned count,dma_direc
 extern void dma_sync_single_for_cpu(device*dev,dma_addr_t dma,size_t size,dma_direction dir);
 extern void dma_sync_single_for_device(device*dev,dma_addr_t dma,size_t size,dma_direction dir);
 extern bool dma_device_has_mappings(device*dev);
+/* Retries what failed unmaps of dev left, before a detach asks about mappings. */
+extern void dma_strand_retry_device(device*dev);
+/* After dev is detached. */
+extern void dma_strand_forget(device*dev);
 extern int dma_iommu_reserve_range(iommu_domain*domain,uint64_t start,size_t size,
 	int(*commit)(void*),void*context);
 /* Hardware is already confirmed stopped; discard IOMMU translations while
