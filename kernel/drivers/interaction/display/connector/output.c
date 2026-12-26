@@ -494,7 +494,7 @@ static int display_output_panel_power(display_device*display,bool on){
 }
 
 /* Enabled it is lit. One that was switched off gets the mode, and starts with it when it is switched on. */
-static int display_output_start_locked(display_output*output,size_t index){
+int display_output_start_locked(display_output*output,size_t index){
 	if(!output->panel_off)return display_output_enable_locked(output,index);
 	output->current_mode=index,output->panel_restart=true;
 	output->rate_millihz=output->modes[index].refresh_millihz;

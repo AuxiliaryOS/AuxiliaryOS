@@ -386,7 +386,7 @@ int display_bridge_attach_output(display_output*output,display_bridge*bridge){
 	linked=true;
 	if((r=display_bridge_attach(output->encoder,bridge))!=0)goto fail_linked;
 	if (was_active) {
-		r = display_output_enable_locked(output, mode);
+		r = display_output_start_locked(output, mode);
 		if (r) {
 			if (output->crtc->enabled || output->encoder->enabled) {
 				mutex_unlock(&output->commit_lock);
@@ -403,7 +403,7 @@ fail_attached:
 fail_linked:
 	if(linked)(void)display_output_bridge_remove_locked(output,bridge,&previous,&next);
 fail_restore:
-	if(was_active&&(rollback=display_output_enable_locked(output,mode))!=0)
+	if(was_active&&(rollback=display_output_start_locked(output,mode))!=0)
 		dev_error(output->dev,"failed to restore output after bridge attach: %s",strerror(rollback));
 fail_locked:
 	mutex_unlock(&output->commit_lock);
@@ -438,7 +438,7 @@ int display_bridge_detach_output(display_output*output,display_bridge*bridge){
 	}
 	if((r=display_output_bridge_remove_locked(output,bridge,&previous,&next))!=0)goto restore_active;
 	if (was_active) {
-		r = display_output_enable_locked(output, mode);
+		r = display_output_start_locked(output, mode);
 		if (r) {
 			if (output->crtc->enabled || output->encoder->enabled)
 				goto out;
@@ -462,7 +462,7 @@ int display_bridge_detach_output(display_output*output,display_bridge*bridge){
 restore_bridge:
 	display_output_bridge_restore_locked(output,bridge,previous,next);
 restore_active:
-	if(was_active&&(rollback=display_output_enable_locked(output,mode))!=0)
+	if(was_active&&(rollback=display_output_start_locked(output,mode))!=0)
 		dev_error(output->dev,"failed to restore output after bridge detach: %s",strerror(rollback));
 out:
 	mutex_unlock(&output->commit_lock);
