@@ -18,6 +18,7 @@ extern const acpi_panel_config acpi_panels[];
 extern const size_t acpi_panel_count;
 
 struct acpi_namespace;
+struct aml_bytes;
 
 typedef struct acpi_panel_reset{
 	const char*path;
@@ -45,5 +46,8 @@ typedef struct acpi_panel_rail{
 
 /* Adds the rails of the panel on one display to the count there are, each once. */
 extern size_t acpi_panel_rails(const void*fdt,acpi_panel_display index,acpi_panel_rail rails[ACPI_PANEL_MAX_RAILS],size_t count);
+
+/* Adds the property that lists the rails; false when there are none and nothing was added. */
+extern bool acpi_panel_add_supplies(struct aml_bytes*properties,const acpi_panel_rail*rails,size_t count);
 
 #endif

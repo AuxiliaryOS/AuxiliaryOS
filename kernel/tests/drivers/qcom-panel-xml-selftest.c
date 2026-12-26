@@ -4,6 +4,7 @@
 #define TAG "qcom-panel-xml-test"
 #include<defines.h>
 #include"../../drivers/interaction/display/qcom/panels.h"
+#include<kernel/firmware/acpi-dt.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/core/fdt.h>
 #include<kernel/core/log.h>
@@ -156,6 +157,39 @@ static int panel_xml_add_rail(fdt tree,const char*resource,const char*supply,uin
 
 static bool panel_xml_rail_is(const acpi_panel_rail*rail,const char*name,uint32_t microvolt,uint32_t mode){
 	return !strcmp(rail->name,name)&&rail->microvolt==microvolt&&rail->mode==mode;
+}
+
+/* The _DSD of a display with two rails: its compatible, then the rails. */
+static const char panel_xml_supplies_dsd[]=
+	"\x08""_DSD""\x12\x42\x08\x02"
+	"\x11\x13\x0a\x10\x14\xd8\xff\xda\xba\x6e\x8c\x4d\x8a\x91\xbc\x9b\xbf\x4a\xa3\x01"
+	"\x12\x4a\x06\x02"
+	"\x12\x23\x02\x0d""compatible\0""\x12\x14\x01\x0d""qcom,dsi-display\0"
+	"\x12\x42\x04\x02\x0d""qcom,panel-supplies\0""\x12\x29\x02"
+	"\x12\x13\x04\x0d""LDO12_B\0""\x01\x0c\xe0\xfd\x1c\x00\x0a\x05"
+	"\x12\x12\x04\x0d""LDO4_B\0""\x01\x0c\x40\x77\x1b\x00\x0a\x07";
+
+static bool panel_xml_supplies_encoded(fdt tree,const acpi_panel_rail*rails,size_t count){
+	aml_bytes properties,device;
+	bool same;
+	aml_bytes_init(&properties);
+	aml_bytes_init(&device);
+	same=acpi_panel_add_supplies(&properties,rails,count);
+	dsdt_add_device_properties_ex(&device,tree,fdt_path_offset(tree,"/soc/upper-display"),&properties,1);
+	same=same&&!device.error&&device.size==sizeof(panel_xml_supplies_dsd)-1&&
+		!memcmp(device.data,panel_xml_supplies_dsd,device.size);
+	aml_bytes_free(&device);
+	aml_bytes_free(&properties);
+	return same;
+}
+
+static bool panel_xml_supplies_absent(void){
+	aml_bytes properties;
+	bool absent;
+	aml_bytes_init(&properties);
+	absent=!acpi_panel_add_supplies(&properties,NULL,0)&&!properties.size&&!properties.error;
+	aml_bytes_free(&properties);
+	return absent;
 }
 
 static int qcom_panel_xml_selftest(void){
@@ -359,12 +393,49 @@ static int qcom_panel_xml_selftest(void){
 		(panel=fdt_path_offset(tree,"/soc/entries/entry@0"))>=0&&
 		fdt_setprop_string(tree,panel,"qcom,supply-name","vddio")>=0,"list one supply on the panel");
 	check(RAILS()==1&&panel_xml_rail_is(rails,"LDO12_B",1900000,5),"take only the supply the panel lists, at its initial voltage");
+	check(!panel_xml_set_number(tree,"/soc/lower-display","vddio-supply",0x50),"let the second display's vddio be the other LDO");
+	check(acpi_panel_rails(tree,ACPI_PANEL_SECONDARY,rails,RAILS())==2&&panel_xml_rail_is(rails,"LDO12_B",1900000,5)&&
+		panel_xml_rail_is(rails+1,"LDO4_B",1800000,7),"add the second panel's rail to the first one's");
+	check(panel_xml_supplies_encoded(tree,rails,2),"list both rails in the device's _DSD beside its compatible");
+	check(panel_xml_supplies_absent(),"add no property without rails");
+	panel=fdt_path_offset(tree,"/soc/lower-display");
+	check(panel>=0&&fdt_setprop_string(tree,panel,"status","disabled")>=0,"turn the second display off");
+	check(acpi_panel_rails(tree,ACPI_PANEL_SECONDARY,rails,RAILS())==1,"take no rail for a panel whose display is off");
+	static const struct{
+		uint64_t least,most,start;
+		const char*message;
+	}voltages[]={
+		{1800000,1800000,1900000,"leave out a rail that starts above its limit"},
+		{2000000,2100000,1900000,"leave out a rail that starts below its limit"},
+		{0,1900000,0,"leave out a rail that starts at nothing"},
+		{0,UINT64_C(0x200000000),UINT64_C(0x100000001),"leave out a voltage wider than 32 bits"},
+	};
+	for(size_t i=0;i<ARRAY_SIZE(voltages);i++){
+		panel=fdt_path_offset(tree,"/soc/ldob12/regulator");
+		check(panel>=0&&fdt_setprop_u64(tree,panel,"regulator-min-microvolt",voltages[i].least)>=0&&
+			fdt_setprop_u64(tree,panel,"regulator-max-microvolt",voltages[i].most)>=0&&
+			fdt_setprop_u64(tree,panel,"qcom,init-voltage",voltages[i].start)>=0,"give the LDO other voltages");
+		check(!RAILS(),voltages[i].message);
+	}
+	check(!panel_xml_set_number(tree,"/soc/ldob12/regulator","regulator-min-microvolt",1200000)&&
+		!panel_xml_set_number(tree,"/soc/ldob12/regulator","regulator-max-microvolt",1900000)&&
+		!panel_xml_set_number(tree,"/soc/ldob12/regulator","qcom,init-voltage",1900000),"start the LDO at its upper limit");
+	check(RAILS()==1&&panel_xml_rail_is(rails,"LDO12_B",1900000,5),"take a rail that starts at its limit");
 	check(!panel_xml_set_number(tree,"/soc/ldob12/regulator","qcom,init-mode",9),"an initial mode there is not");
 	check(!RAILS(),"leave out a rail whose mode is not known");
 	check(!panel_xml_set_number(tree,"/soc/ldob12/regulator","qcom,init-mode",4)&&
 		(panel=fdt_path_offset(tree,"/soc/ldob12"))>=0&&
 		fdt_setprop_string(tree,panel,"qcom,resource-name","ldob")>=0,"a resource without a number");
 	check(!RAILS(),"leave out a rail that has no name to vote");
+	static const struct{
+		const char*name;
+		int length;
+	}names[]={{"ldo",4},{"ldob12",6},{"",0}};
+	for(size_t i=0;i<ARRAY_SIZE(names);i++){
+		panel=fdt_path_offset(tree,"/soc/ldob12");
+		check(panel>=0&&fdt_setprop(tree,panel,"qcom,resource-name",names[i].name,names[i].length)>=0,"a name that is cut short");
+		check(!RAILS(),"read no name past the end of its property");
+	}
 	#undef RAILS
 
 	log_info("=== Qualcomm panel XML self test: %d passed, %d failed ===",passed,failed);

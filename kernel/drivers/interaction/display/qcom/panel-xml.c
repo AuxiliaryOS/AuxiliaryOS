@@ -794,9 +794,10 @@ char*acpi_panel_xml(const void*fdt,size_t*length){
 }
 
 /* The vote's name for an RPMh resource: ldob4 is LDO4_B. */
-static bool panel_rail_name(const char*resource,acpi_panel_rail*rail){
+static bool panel_rail_name(const char*resource,int length,acpi_panel_rail*rail){
 	unsigned long number;
 	char*end;
+	if(length<6||resource[length-1])return false;
 	if(resource[3]<'a'||resource[3]>'z'||resource[4]<'1'||resource[4]>'9')return false;
 	number=strtoul(resource+4,&end,10);
 	if(*end||number>99)return false;
@@ -815,6 +816,17 @@ static uint32_t panel_rail_mode(const void*fdt,int resource,int regulator){
 	}
 }
 
+/* The voltage a regulator starts at; zero when it has none, or one outside its own limits. */
+static uint32_t panel_rail_microvolt(const void*fdt,int regulator){
+	uint64_t least=0,most=UINT32_MAX,value;
+	int low=acpi_dt_get_integer(fdt,regulator,"regulator-min-microvolt",&least);
+	int high=acpi_dt_get_integer(fdt,regulator,"regulator-max-microvolt",&most);
+	int start=acpi_dt_get_integer(fdt,regulator,"qcom,init-voltage",&value);
+	if((low&&low!=ENOENT)||(high&&high!=ENOENT)||(start&&start!=ENOENT))return 0;
+	if(start)value=least;
+	return value>=least&&value<=most&&value<=UINT32_MAX?(uint32_t)value:0;
+}
+
 /* A supply that is off for this board, or that is no LDO of RPMh, has no such vote. */
 static size_t panel_add_rail(const void*fdt,int display,const char*property,acpi_panel_rail*rails,size_t count){
 	acpi_panel_rail rail;
@@ -829,12 +841,12 @@ static size_t panel_add_rail(const void*fdt,int display,const char*property,acpi
 	}
 	if(!acpi_dt_is_enabled(fdt,regulator)||!acpi_dt_is_enabled(fdt,resource)||
 	   fdt_node_check_compatible(fdt,resource,"qcom,rpmh-vrm-regulator"))return count;
-	name=fdt_getprop(fdt,resource,"qcom,resource-name",NULL);
-	if(name&&strncmp(name,"ldo",3))return count;
-	rail.microvolt=integer(fdt,regulator,"qcom,init-voltage",integer(fdt,regulator,"regulator-min-microvolt",0));
+	name=fdt_getprop(fdt,resource,"qcom,resource-name",&length);
+	if(name&&length>=3&&memcmp(name,"ldo",3))return count;
+	rail.microvolt=panel_rail_microvolt(fdt,regulator);
 	rail.mode=panel_rail_mode(fdt,resource,regulator);
-	if(!name||!panel_rail_name(name,&rail)||!rail.microvolt||!rail.mode){
-		acpi_dt_warn("%s %s has no name, voltage or mode to vote",fdt_get_name(fdt,display,NULL),property);
+	if(!name||!panel_rail_name(name,length,&rail)||!rail.microvolt||!rail.mode){
+		acpi_dt_warn("%s %s has no usable name, voltage or mode to vote",fdt_get_name(fdt,display,NULL),property);
 		return count;
 	}
 	for(size_t i=0;i<count;i++)if(!strcmp(rails[i].name,rail.name))return count;

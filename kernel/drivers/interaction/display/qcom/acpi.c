@@ -343,7 +343,7 @@ static void graphics_add_dp_config(aml_bytes*device,const void*fdt,int mdss){
  * { "qcom,panel-supplies", { { name, kind, microvolts, mode }, ... } }
  * The rails the display driver has to vote for itself. Kind 1 is an LDO.
  */
-static bool graphics_add_panel_supplies(aml_bytes*properties,const acpi_panel_rail*rails,size_t count){
+bool acpi_panel_add_supplies(aml_bytes*properties,const acpi_panel_rail*rails,size_t count){
 	aml_bytes list,rail,pair;
 	if(!count)return false;
 	aml_bytes_init(&list);
@@ -442,7 +442,7 @@ static void graphics_publish(aml_bytes*scope,acpi_dt_context*context,int mdss){
 	aml_bytes_init(&properties);
 	size_t property_count=dsdt_add_standard_properties(&properties,fdt,mdss);
 	if(dsdt_add_reserved_region_property(&properties,fdt,"cmd-db",NULL,"qcom,cmd-db"))property_count++;
-	if(graphics_add_panel_supplies(&properties,rails,rail_count))property_count++;
+	if(acpi_panel_add_supplies(&properties,rails,rail_count))property_count++;
 	dsdt_add_device_properties_ex(&device,fdt,mdss,&properties,property_count);
 	aml_bytes_free(&properties);
 	dsdt_add_tree_path(&device,fdt,mdss);
