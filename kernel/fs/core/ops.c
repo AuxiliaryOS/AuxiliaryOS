@@ -557,7 +557,13 @@ again:
 	// what has the name there already is replaced, and if it is a folder it is removed as by a rename
 	file*target=NULL;
 	if(drv->fs_open&&(r=drv->fs_open(folder,&target,fo->name,FILE_PATH))==ENOENT)r=0;
-	if(target&&file_same_inode(fo,target))drop.found=target,target=NULL;
+	// both names are of one file: as with a rename, that succeeds and changes nothing
+	if(!r&&target&&file_same_inode(fo,target)){
+		drop.found=target;
+		dcache_mutation_end(fo->fs);
+		filesystem_mount_move_cancel(plan);
+		goto done;
+	}
 	// it gives up the name as one renamed over does
 	if(!r&&target)r=file_may_delete(folder,target);
 	if(!r&&target)r=security_inode_unlink(folder,target);

@@ -379,6 +379,39 @@ out:
 	file_unref(sticky);
 }
 
+/* A move onto another name of the same file, as a rename onto one, does nothing. */
+static void tree_move_same(filesystem *fs, file *root)
+{
+	file *into = NULL, *moving = NULL;
+
+	if (!check(!file_mkdir(root, &into, "same", 0700) &&
+			   !file_create(root, &moving, "twice", FILE_RW, 0600) &&
+			   !file_link(moving, into, "twice"),
+		   "make two names of one file"))
+		goto out;
+	dcache_invalidate(fs);
+	const size_t count = dentry_count(fs);
+	check(!file_move(moving, into), "move a name onto another of its file");
+	check(!mutex_is_locked(&fs->namespace_lock) && !mutex_is_locked(&fs->rename_mutex),
+	      "and no lock is left held");
+	dcache_invalidate(fs);
+	check(dentry_count(fs) == count, "nor any dentry");
+	file *other = NULL;
+	check(found(root, "twice", moving->dentry) && !file_lookup(into, &other, "twice", FILE_READ) &&
+		      file_same_inode(moving, other),
+	      "both names are still there");
+	if (other)
+		(void)file_remove(other);
+	file_unref(other);
+out:
+	if (moving)
+		(void)file_remove(moving);
+	if (into)
+		(void)file_remove(into);
+	file_unref(moving);
+	file_unref(into);
+}
+
 struct lookup_race {
 	file *root, *moving;
 	const char *name;
@@ -607,6 +640,7 @@ static int dentry_selftest(void)
 	tree_race(fs, root);
 	tree_release(fs, root);
 	tree_move_over(fs, root);
+	tree_move_same(fs, root);
 	tree_lookup_race(fs, root);
 	tree_deep(root);
 	tree_nomem(fs, root);
