@@ -163,15 +163,26 @@ static void wm_tablet_frame_undo(wm_state*state,uint32_t client_id){
 	errno=saved;
 }
 
-/* What a frame says of its window can be older than the window's last word. */
-static bool wm_tablet_split_seen(wm_state*state){
-	const uint32_t ids[]={state->tablet_split.left_id,state->tablet_split.right_id};
+/*
+ * Whether both are on the screen now. What a frame says of its window can be
+ * older than the window's last word, and one on another desktop is visible too.
+ */
+static bool wm_tablet_split_seen(wm_state*state,uint32_t left_id,uint32_t right_id){
+	const uint32_t ids[]={left_id,right_id};
+	const bool desktops=(state->manager.caps.features&WINDOW_FEATURE_DESKTOPS)!=0;
+	gui_window_desktop active={0};
+	if(desktops&&gui_window_client_desktop_get(
+		&state->manager,WINDOW_UAPI_DESKTOP_ACTIVE,&active
+	)<0)return false;
 	for(size_t index=0;index<sizeof(ids)/sizeof(ids[0]);index++){
 		gui_window_manager_window window;
 		if(gui_window_client_manager_window(
 			&state->manager,WINDOW_QUERY_BY_ID,0,ids[index],0,&window
 		)<0)return false;
-		if(!(window.flags&WINDOW_STATE_VISIBLE)){errno=EBUSY;return false;}
+		if(!(window.flags&WINDOW_STATE_VISIBLE)||(desktops&&window.desktop_id!=active.id)){
+			errno=EBUSY;
+			return false;
+		}
 	}
 	return true;
 }
@@ -197,10 +208,12 @@ int wm_tablet_split_begin(
 		errno=EBUSY;
 		return -1;
 	}
+	/* The layout that is there stays, and no frame is made, for a pair without room or out of sight. */
+	if((wm_tablet_unframed(state)&&
+		wm_tablet_split_panes(state,ratio,WM_BORDER_WIDTH,WM_BORDER_WIDTH,&layout)<0)||
+		!wm_tablet_split_seen(state,left_id,right_id))return -1;
 	if(wm_tablet_unframed(state)){
-		/* No frame is made for a pair that has no room. */
-		if(wm_tablet_split_panes(state,ratio,WM_BORDER_WIDTH,WM_BORDER_WIDTH,&layout)<0||
-			wm_gesture_clear_layout(state)<0)return -1;
+		if(wm_gesture_clear_layout(state)<0)return -1;
 		/* So that the frames are made without titles. */
 		state->tablet_split=(wm_tablet_split){.left_id=left_id,.right_id=right_id};
 		if(!wm_frame_obtain(state,left_id)||!wm_frame_obtain(state,right_id)){
@@ -237,7 +250,7 @@ int wm_tablet_split_begin(
 		.ratio=ratio,
 		.active=true,
 	};
-	if(wm_tablet_split_apply(state)<0||!wm_tablet_split_seen(state)){
+	if(wm_tablet_split_apply(state)<0){
 		saved=errno;
 		state->tablet_split=(wm_tablet_split){0};
 		left->normal=left_normal;
@@ -533,7 +546,8 @@ int wm_tablet_split_open(
 		state,ratio?:WM_TABLET_SPLIT_RATIO_DEFAULT,WM_BORDER_WIDTH,WM_BORDER_WIDTH,&layout
 	)<0||gui_window_client_manager_status(&state->manager,&status)<0)return -1;
 	if(wm_reveal_window(state,left_id,WINDOW_WINDOW_CAPABILITY_SPLIT,&left)==0&&
-		wm_reveal_window(state,right_id,WINDOW_WINDOW_CAPABILITY_SPLIT,&right)==0){
+		wm_reveal_window(state,right_id,WINDOW_WINDOW_CAPABILITY_SPLIT,&right)==0&&
+		wm_tablet_split_seen(state,left_id,right_id)){
 		/* Another pair takes the place of the one that is there. */
 		wm_tablet_split_teardown(state);
 		if(wm_manager_activate(state,source_id,false)==0&&

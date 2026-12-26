@@ -5805,7 +5805,7 @@ static void test_tablet_eink(void){
 	gui_window_client_close(&state.manager);
 }
 
-/* A side that is gone by the time it has its place is no split, whatever its frame still says. */
+/* No split has a side that is not on the screen, and one that is refused leaves the rest as it was. */
 static void test_tablet_split_hidden(void){
 	static wm_action_mock mock;
 	static wm_state state;
@@ -5826,30 +5826,49 @@ static void test_tablet_split_hidden(void){
 			.id=11U+index,.birth=1,.index=index,.flags=WINDOW_STATE_VISIBLE,.desktop_id=1,
 			.x=100,.y=200,.width=900,.height=600,.border_width=WM_BORDER_WIDTH,.title="app",
 		};
+	/* Neither is touched, and a layout that was asked for before stays. */
+	wm_gesture_extra*extra=wm_gesture_extra_get(&state,true);
+	if(!extra)abort();
+	extra->layout_pending=WM_LAYOUT_MODE_SPLIT;
+	extra->layout_source_id=11;
+	state.manager.caps.features|=WINDOW_FEATURE_DESKTOPS;
+	mock.count=0;
+	for(uint32_t side=0;side<2U;side++)for(uint32_t away=0;away<2U;away++){
+		if(away)wm_test_windows[side].desktop_id=2;
+		else wm_test_windows[side].flags=0;
+		errno=0;
+		check(wm_tablet_split_begin(&state,11,12,5000)<0&&errno==EBUSY&&
+			!state.tablet_split.active&&!state.tablet_split.left_id,
+			away?"no split is made with a side on another desktop":
+			"no split is made with a side that is not seen");
+		check(!mock.count&&!state.frame_count&&extra->layout_pending==WM_LAYOUT_MODE_SPLIT&&
+			extra->layout_source_id==11,"and what was there before stays");
+		wm_test_windows[side].flags=WINDOW_STATE_VISIBLE;
+		wm_test_windows[side].desktop_id=1;
+	}
+	/* One that cannot be placed. */
 	for(uint32_t hidden=0;hidden<2U;hidden++){
 		frames[0]=tablet_test_frame(11,21);
 		frames[1]=tablet_test_frame(12,22);
+		frames[hidden]->visible=false;
 		state.frames=frames;
 		state.frame_count=state.frame_capacity=2;
-		wm_test_windows[hidden].flags=0;
 		errno=0;
 		check(wm_tablet_split_begin(&state,11,12,5000)<0&&errno==EBUSY&&
-			!state.tablet_split.active,"no split is made with a side that is not seen");
+			!state.tablet_split.active,"no split is made with a side that has no place");
 		check(!state.frame_count&&!wm_tablet_window_framed(&state,11)&&
 			!wm_tablet_window_framed(&state,12),"and neither window keeps a frame of it");
-		wm_test_windows[hidden].flags=WINDOW_STATE_VISIBLE;
 	}
 	frames[0]=tablet_test_frame(11,21);
 	frames[1]=tablet_test_frame(12,22);
+	frames[0]->visible=false;
 	frames[1]->floating=true;
 	state.frame_count=2;
-	wm_test_windows[0].flags=0;
 	check(wm_tablet_split_begin(&state,11,12,5000)<0&&!frames[0]&&
 		frames[1]&&frames[1]->floating&&!frames[1]->bare,
 		"a floating window that gets no side keeps its frame and its title");
 	free(frames[0]);
 	free(frames[1]);
-	wm_test_windows[0].flags=WINDOW_STATE_VISIBLE;
 	frames[0]=tablet_test_frame(11,21);
 	frames[1]=tablet_test_frame(12,22);
 	state.frames=frames;
@@ -5858,6 +5877,8 @@ static void test_tablet_split_hidden(void){
 		"it is made once both are seen");
 	wm_test_window_fixture=false;
 	wm_test_window_count=0;
+	free(state.gesture_extra);
+	state.gesture_extra=NULL;
 	free(frames[0]);
 	free(frames[1]);
 	wm_configuration_test_clear(&state);
@@ -5931,6 +5952,13 @@ static void test_tablet_open_hidden(void){
 		wm_mock_action_since(&mock,0,WM_TEST_SET_VISIBLE,21,0)&&
 		wm_mock_action_since(&mock,0,WM_TEST_SET_VISIBLE,22,0),
 		"neither side has a title, and both start at the top");
+	state.manager.caps.features|=WINDOW_FEATURE_DESKTOPS;
+	wm_test_windows[1].desktop_id=2;
+	check(wm_tablet_split_open(&state,12,11,11,0)<0&&errno==EBUSY&&state.tablet_split.active&&
+		state.tablet_split.left_id==11&&state.tablet_split.right_id==12&&wm_test_focused_id==12,
+		"one that cannot be made, for a side on another desktop, leaves the one that is there");
+	wm_test_windows[1].desktop_id=1;
+	state.manager.caps.features&=~WINDOW_FEATURE_DESKTOPS;
 	mock.count=0;
 	check(wm_tablet_float_open(&state,12)==0&&frames[1]->floating&&!frames[1]->bare&&
 		frames[1]->client_y>=top+(int64_t)WM_TITLEBAR_CLIENT_OFFSET&&
