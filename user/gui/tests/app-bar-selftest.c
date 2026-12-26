@@ -10,6 +10,7 @@
 #include<conf.h>
 #include<ipcbus.h>
 #include<errno.h>
+#include<limits.h>
 #include<signal.h>
 #include<stdio.h>
 #include<string.h>
@@ -241,8 +242,8 @@ static void test_handheld(window_fake*fake){
 	check(shell_prefs_load(&saved,NULL)==0&&saved.mode==SHELL_PREFS_MODE_AUTO,
 		"read shipped auto mode before live app-bar updates");
 	prefs=saved,prefs.mode=SHELL_PREFS_MODE_DESKTOP;
-	client->caps.width=1920,client->caps.height=1080;
-	client->caps.width_mm=530,client->caps.height_mm=300;
+	fake->caps.width=1920,fake->caps.height=1080;
+	fake->caps.width_mm=530,fake->caps.height_mm=300;
 	check(shell_prefs_save(&prefs,NULL)==0,
 		"write desktop mode for live app-bar updates");
 	shell_prefs_init(&verify);
@@ -263,8 +264,8 @@ static void test_handheld(window_fake*fake){
 		lv_obj_get_index(title)<lv_obj_get_index(lv_obj_get_parent(action)),
 		"desktop restoration keeps direct controls before the title and actions");
 	prefs.mode=SHELL_PREFS_MODE_HANDHELD;
-	client->caps.width=1024,client->caps.height=768;
-	client->caps.width_mm=160,client->caps.height_mm=90;
+	fake->caps.width=1024,fake->caps.height=768;
+	fake->caps.width_mm=160,fake->caps.height_mm=90;
 	check(shell_prefs_save(&prefs,NULL)==0,
 		"write handheld mode for live app-bar updates");
 	pump_gui_bus();
@@ -273,8 +274,8 @@ static void test_handheld(window_fake*fake){
 		"app bars move their controls back to overflow at runtime");
 	(void)shell_prefs_save(&saved,NULL);
 	pump_gui_bus();
-	client->caps.width=1920,client->caps.height=1080;
-	client->caps.width_mm=530,client->caps.height_mm=300;
+	fake->caps.width=1920,fake->caps.height=1080;
+	fake->caps.width_mm=530,fake->caps.height_mm=300;
 	pump_gui_bus();
 	check(lv_obj_has_flag(bar,LV_OBJ_FLAG_HIDDEN),
 		"app bars wait for a preference event before changing their layout");
@@ -286,6 +287,22 @@ static void test_handheld(window_fake*fake){
 	pump_gui_bus();
 	check(!lv_obj_has_flag(bar,LV_OBJ_FLAG_HIDDEN),
 		"app bars follow a reload of the whole configuration");
+	/* A tablet that is docked, and taken out again, under a program that runs. */
+	fake->caps.width=1904,fake->caps.height=3040;
+	fake->caps.width_mm=119,fake->caps.height_mm=190;
+	fake->caps.features|=WINDOW_FEATURE_TOUCH_INPUT;
+	aux_m3_app_bar_follow_output();
+	check(lv_obj_has_flag(bar,LV_OBJ_FLAG_HIDDEN),"on a tablet the bar is a phone's");
+	fake->caps.features|=WINDOW_FEATURE_KEYBOARD_INPUT|WINDOW_FEATURE_POINTER_INPUT;
+	aux_m3_app_bar_follow_output();
+	check(!lv_obj_has_flag(bar,LV_OBJ_FLAG_HIDDEN),"with a keyboard and a mouse it is a desktop's at once");
+	fake->fail_method="Caps",fake->fail_errno=ENODEV,fake->fail_count=UINT_MAX;
+	fake->caps.features&=~(uint32_t)WINDOW_FEATURE_POINTER_INPUT;
+	aux_m3_app_bar_follow_output();
+	check(!lv_obj_has_flag(bar,LV_OBJ_FLAG_HIDDEN),"it stays so while the output does not answer");
+	fake->fail_method=NULL,fake->fail_count=0;
+	aux_m3_app_bar_follow_output();
+	check(lv_obj_has_flag(bar,LV_OBJ_FLAG_HIDDEN),"and is a phone's again without them");
 	aux_lv_window_destroy(window);
 }
 

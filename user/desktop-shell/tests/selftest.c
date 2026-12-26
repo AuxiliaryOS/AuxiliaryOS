@@ -75,6 +75,9 @@ extern unsigned desktop_shell_mobile_production_selftest(void)
 	__attribute__((weak));
 #endif
 extern int desktop_shell_turned_layout_selftest(uint32_t width,uint32_t height,uint32_t features);
+extern unsigned desktop_shell_handheld_turns_selftest(
+	uint32_t width,uint32_t height,uint32_t width_mm,uint32_t height_mm
+);
 extern unsigned desktop_shell_radio_policy_selftest(void);
 extern int desktop_shell_shade_flick_selftest(unsigned late_ms);
 extern unsigned desktop_shell_closed_shade_selftest(void);
@@ -121,6 +124,10 @@ static void test_turned_layout(void){
 	check_named(desktop_shell_turned_layout_selftest(1920,1080,both)==0&&
 		desktop_shell_turned_layout_selftest(1920,1080,touch|WINDOW_FEATURE_EXTERNAL_OUTPUT)==0,
 		"a monitor that stands on its side is a desktop still");
+	check_named(!desktop_shell_handheld_turns_selftest(1080,2400,68,151),
+		"a phone built upright is no handheld on its side");
+	check_named(desktop_shell_handheld_turns_selftest(1280,720,160,90)==2U,
+		"a panel built wide is one whenever it is wide");
 }
 
 static void test_dark_display(void){

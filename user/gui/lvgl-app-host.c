@@ -163,7 +163,7 @@ static bool aux_lv_app_lost(aux_lv_window*window){
 static enum aux_lv_app_back_result aux_lv_app_back(
 	const struct aux_lv_app_host*host,aux_lv_window*window,const shell_prefs*prefs
 ){
-	const gui_window_caps*opened=&aux_lv_window_client(window)->caps;
+	gui_window_client*client=aux_lv_window_client(window);
 	gui_window_caps caps;
 	lv_display_t *display = aux_lv_window_display(window);
 	char path[GUI_WINDOW_PATH_MAX];
@@ -177,7 +177,7 @@ static enum aux_lv_app_back_result aux_lv_app_back(
 	default:break;
 	}
 	/* A dock may have come or gone since the window was opened. */
-	if(host->window_ops||gui_window_output_caps(opened->output_index,&caps)<0)caps=*opened;
+	if(gui_window_client_get_caps(client,&caps)<0)caps=client->caps;
 	if(!gui_form_factor_caps_mobile(prefs->mode,&caps))
 		return AUX_LV_APP_BACK_UNHANDLED;
 	if(aux_lv_app_manager(host,window,path,sizeof(path))==0)
@@ -692,6 +692,8 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 			if (client->mapped_info.generation != rendered_generation) {
 				observer.redraw = true;
 				observer.redraw_full = true;
+				/* A dock gives the window a frame and another size; the bar goes with that. */
+				aux_m3_app_bar_follow_output();
 			}
 			if ((!client->activity || client->activity == WINDOW_ACTIVITY_RESUMED) &&
 				host->tick && host->tick(host->opaque) < 0) {

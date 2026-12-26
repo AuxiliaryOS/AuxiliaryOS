@@ -121,6 +121,8 @@ extern lv_obj_t*aux_m3_card(lv_obj_t*parent,aux_m3_card_kind kind);
  * parent, which should be a flex column.
  */
 extern lv_obj_t*aux_m3_app_bar(lv_obj_t*parent,const char*navigation_icon,const char*title);
+/* The output changed, as with a dock: each bar is that of a phone or of a desktop anew. */
+extern void aux_m3_app_bar_follow_output(void);
 extern lv_obj_t*aux_m3_app_bar_navigation(lv_obj_t*bar);
 extern lv_obj_t*aux_m3_app_bar_title(lv_obj_t*bar);
 extern lv_obj_t*aux_m3_app_bar_action(lv_obj_t*bar,const char*icon,const char*label);

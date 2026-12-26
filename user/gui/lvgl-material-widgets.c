@@ -80,16 +80,18 @@ void aux_m3_app_bar_refresh_theme(void)
 	}
 }
 
-/* Whether the bar is one of a phone's, by the output the window opened on. */
-static bool aux_m3_app_bar_handheld(lv_obj_t*parent){
+/* Whether the bar is one of a phone's, by what the output says now; it stays as it is while that says nothing. */
+static bool aux_m3_app_bar_handheld(const aux_m3_app_bar_state*state,lv_obj_t*parent){
 	lv_display_t*display=parent?lv_obj_get_display(parent):NULL;
 	aux_lv_window*window=display?aux_lv_window_for_display(display):NULL;
 	gui_window_client*client=window?aux_lv_window_client(window):NULL;
+	gui_window_caps caps;
 	shell_prefs prefs;
 	if(!client)return false;
+	if(gui_window_client_get_caps(client,&caps)<0)return state->handheld;
 	shell_prefs_init(&prefs);
 	(void)shell_prefs_load(&prefs,NULL);
-	return gui_form_factor_caps_mobile(prefs.mode,&client->caps);
+	return gui_form_factor_caps_mobile(prefs.mode,&caps);
 }
 
 static void aux_m3_overflow_focus(aux_m3_app_bar_state*state,bool enabled){
@@ -556,7 +558,7 @@ static void aux_m3_app_bar_restore_desktop(aux_m3_app_bar_state*state){
 static void aux_m3_app_bar_sync_mode(aux_m3_app_bar_state*state){
 	bool handheld;
 	if(!state||!state->bar)return;
-	handheld=aux_m3_app_bar_handheld(lv_obj_get_parent(state->bar));
+	handheld=aux_m3_app_bar_handheld(state,lv_obj_get_parent(state->bar));
 	if(handheld){
 		if(!state->handheld){
 			state->handheld=true;
@@ -571,6 +573,11 @@ static void aux_m3_app_bar_sync_mode(aux_m3_app_bar_state*state){
 		lv_obj_add_flag(state->overflow,LV_OBJ_FLAG_HIDDEN);
 		aux_m3_overflow_focus(state, false);
 	}
+}
+
+void aux_m3_app_bar_follow_output(void){
+	for(aux_m3_app_bar_state*state=aux_m3_app_bar_states;state;state=state->next)
+		aux_m3_app_bar_sync_mode(state);
 }
 
 static void aux_m3_app_bar_prefs_saved(

@@ -18127,6 +18127,23 @@ int desktop_shell_turned_layout_selftest(uint32_t width,uint32_t height,uint32_t
 	return layout;
 }
 
+/* In how many of the four ways to hold it a panel of that size gets the shell of a handheld. */
+unsigned desktop_shell_handheld_turns_selftest(
+	uint32_t width,uint32_t height,uint32_t width_mm,uint32_t height_mm
+){
+	unsigned count=0;
+	for(uint32_t rotation=0;rotation<360U;rotation+=90U){
+		const bool turned=rotation%180U!=0;
+		const gui_window_caps caps={
+			.width=turned?height:width,.height=turned?width:height,.rotation=rotation,
+			.width_mm=turned?height_mm:width_mm,.height_mm=turned?width_mm:height_mm,
+			.features=WINDOW_FEATURE_TOUCH_INPUT|WINDOW_FEATURE_PHYSICAL_SIZE,
+		};
+		count+=shell_output_form_factor(&caps)==WINDOW_FORM_FACTOR_HANDHELD;
+	}
+	return count;
+}
+
 unsigned desktop_shell_shade_signature_selftest(void){
 	shell_state*state=calloc(1,sizeof(*state));
 	desktop_shell_notification*item;
