@@ -2400,7 +2400,8 @@ static void mount_detach_review_hook(void*data){
 	if(fs)filesystem_unref(fs),fs=NULL;
 	child_clear=filesystem_lookup_mount_checked(test->child_path,&fs)==0&&!fs;
 	if(fs)filesystem_unref(fs);
-	test->atomic=parent_clear&&child_clear;
+	/* Written out while still in the table: both are there, or both are gone. */
+	test->atomic=!parent_clear&&!child_clear;
 }
 
 void test_mount_detach_review(file*d){
@@ -2420,8 +2421,12 @@ void test_mount_detach_review(file*d){
 	filesystem_set_umount_detach_test_hook(mount_detach_review_hook,&test);
 	r=filesystem_umount2(parent,MNT_DETACH);
 	filesystem_set_umount_detach_test_hook(NULL,NULL);
-	check(r==0&&test.atomic,
+	filesystem*left=NULL,*left_below=NULL;
+	check(r==0&&test.atomic&&!filesystem_lookup_mount_checked(parent_path,&left)&&!left&&
+		!filesystem_lookup_mount_checked(child_path,&left_below)&&!left_below,
 		"MNT_DETACH removes the selected subtree atomically");
+	if(left)filesystem_unref(left);
+	if(left_below)filesystem_unref(left_below);
 	if(file_open(NULL,&new_parent,parent_path,FILE_PATH|FILE_DIR)==0&&
 		filesystem_bind(parent,new_parent,false)==0){
 		check(filesystem_umount2(parent,MNT_DETACH)==EBUSY,

@@ -906,7 +906,8 @@ static int hung_sync_others(void*private){
 	return 0;
 }
 
-static void hung_sync_test(void){
+/* detach: a lazy unmount, held between its two barriers. */
+static void hung_sync_test(bool detach){
 	hung_sync_fixture fixture={0};
 	umount_worker_fixture stuck={0};
 	task*unmounter=NULL,*others=NULL;
@@ -920,8 +921,10 @@ static void hung_sync_test(void){
 		!filesystem_mount(a,"tmpfs","writeback-hung-a",NULL,NULL);
 	check(ready,"mount one whose sync is to hang");
 	if(!ready)goto down;
-	filesystem_set_umount_sync_test_hook(hung_sync_hook,&fixture);
+	if(detach)filesystem_set_umount_detach_test_hook(hung_sync_hook,&fixture);
+	else filesystem_set_umount_sync_test_hook(hung_sync_hook,&fixture);
 	stuck.mount=a;
+	stuck.detach=detach;
 	unmounter=task_create_kernel_ex("writeback-hung-umount",umount_worker,&stuck,TASK_PRIORITY_DEFAULT,false);
 	if(!unmounter||task_start(unmounter)){check(false,"start the hanging unmount");goto stop;}
 	deadline=timer_read_milliseconds()+5000;
@@ -942,6 +945,7 @@ static void hung_sync_test(void){
 stop:
 	__atomic_store_n(&fixture.release,true,__ATOMIC_RELEASE);
 	filesystem_set_umount_sync_test_hook(NULL,NULL);
+	filesystem_set_umount_detach_test_hook(NULL,NULL);
 	if(unmounter)selftest_task_join(unmounter,NULL);
 	if(others)selftest_task_join(others,NULL);
 down:
@@ -1755,7 +1759,8 @@ static int writeback_selftest(void){
 	ops_write_path_test();
 	filesystem_sync_path_test();
 	filesystem_entry_lifetime_test();
-	hung_sync_test();
+	hung_sync_test(false);
+	hung_sync_test(true);
 	failed_unmount_usable_test();
 	held_sync_test();
 	file_error_path_test();

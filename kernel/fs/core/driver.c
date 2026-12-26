@@ -1158,21 +1158,6 @@ static void filesystem_writeback_wait_idle(filesystem*fs){
 		task_msleep(1);
 }
 
-static void filesystem_umount_detach_restore_locked(
-	mnt_namespace*ns,mount_entry**removed,size_t removed_count
-){
-	for(size_t index=0;index<removed_count;index++){
-		mount_entry*item=removed[index];
-		if(item->detached&&item->fs&&!item->fs->mount){
-			item->fs->mount=item->detached;
-			item->detached=NULL;
-		}
-		item->unmounting=false;
-		list_obj_add(&ns->mounts,&item->list);
-	}
-	mount_generation++;
-}
-
 static bool mount_has_external_refs_locked(
 	mount_entry*entry,file*at,bool temporary,bool include_writeback,
 	mnt_namespace**namespaces,size_t namespace_count
@@ -3055,6 +3040,19 @@ static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root,bool 
 		goto done;
 	}
 	locked=true;
+	/* A namespace copied while nothing was locked has the mount too: look again. */
+	for(size_t index=0;index<namespace_count;index++)ns_put(&namespaces[index]->ns);
+	free(namespaces);
+	namespaces=NULL,namespace_count=0;
+	if((r=mnt_ns_snapshot(&namespaces,&namespace_count))!=0){
+		spinlock_lock(&mount_lock);
+		e=mount_lookup_id_locked(ns,id,fs);
+		if(e)e->unmounting=false;
+		spinlock_unlock(&mount_lock);
+		filesystem_writeback_block(fs,false);
+		filesystem_unref(fs);
+		goto done;
+	}
 	spinlock_lock(&mount_lock);
 	e=mount_lookup_id_locked(ns,id,fs);
 	if(unlikely(!e||e->mounting||!e->unmounting)){
@@ -3271,22 +3269,44 @@ int filesystem_umount2(file*at,unsigned flags){
 	}
 	spinlock_unlock(&mount_lock);
 	if(skipped||!removed_count){r=EBUSY;goto done;}
+	/*
+	 * Written out with no mount lock. The entries stay, marked unmounting, until
+	 * both barriers passed: nothing is mounted on or below them meanwhile, and a
+	 * failure only has to clear the marks.
+	 */
+	filesystem_mount_path_end();
+	path_locked=false;
 	for(size_t index=0;index<sync_used;index++)
 		filesystem_writeback_block(sync_fs[index],true);
-	for(size_t index=0;index<sync_used;index++)
-		if((r=writeback_global_sync_scope(sync_fs[index]))!=0){
-			for(size_t block=0;block<sync_used;block++)
-				filesystem_writeback_block(sync_fs[block],false);
-			spinlock_lock(&mount_lock);
-			for(size_t item_index=0;item_index<removed_count;item_index++)
-				removed[item_index]->unmounting=false;
-			spinlock_unlock(&mount_lock);
-			goto done;
-		}
+	r=0;
+	for(size_t index=0;!r&&index<sync_used;index++)
+		r=writeback_global_sync_scope(sync_fs[index]);
+	if(!r){
+		if(umount_detach_test_hook)
+			umount_detach_test_hook(umount_detach_test_context);
+		for(size_t index=0;index<sync_used;index++)
+			filesystem_writeback_wait_idle(sync_fs[index]);
+		for(size_t index=0;!r&&index<sync_used;index++)
+			r=writeback_global_sync_scope(sync_fs[index]);
+	}
+	if(!r&&!(r=filesystem_mount_path_begin()))path_locked=true;
+	if(r){
+		for(size_t block=0;block<sync_used;block++)
+			filesystem_writeback_block(sync_fs[block],false);
+		spinlock_lock(&mount_lock);
+		for(size_t index=0;index<removed_count;index++)
+			removed[index]->unmounting=false;
+		spinlock_unlock(&mount_lock);
+		goto done;
+	}
+	/* A namespace copied meanwhile holds them too. */
+	for(size_t index=0;index<live_count;index++)ns_put(&live[index]->ns);
+	free(live);
+	live=NULL,live_count=0;
+	live_ok=mnt_ns_snapshot(&live,&live_count)==0;
 	spinlock_lock(&mount_lock);
 	for(size_t index=0;index<removed_count;index++){
 		mount_entry*item=removed[index];
-		item->unmounting=true;
 		list_obj_strip(&ns->mounts,&item->list);
 		if(item->fs&&item->fs->mount&&live_ok&&mount_fs_entry_refs_locked(
 			live,live_count,item->fs)==0){
@@ -3296,19 +3316,6 @@ int filesystem_umount2(file*at,unsigned flags){
 	}
 	mount_generation++;
 	spinlock_unlock(&mount_lock);
-	if(umount_detach_test_hook)
-		umount_detach_test_hook(umount_detach_test_context);
-	for(size_t index=0;index<sync_used;index++)
-		filesystem_writeback_wait_idle(sync_fs[index]);
-	for(size_t index=0;index<sync_used;index++)
-		if((r=writeback_global_sync_scope(sync_fs[index]))!=0){
-			for(size_t block=0;block<sync_used;block++)
-				filesystem_writeback_block(sync_fs[block],false);
-			spinlock_lock(&mount_lock);
-			filesystem_umount_detach_restore_locked(ns,removed,removed_count);
-			spinlock_unlock(&mount_lock);
-			goto done;
-		}
 	for(size_t index=0;index<removed_count;index++){
 		mount_entry*item=removed[index];
 		filesystem_writeback_block(item->fs,false);
