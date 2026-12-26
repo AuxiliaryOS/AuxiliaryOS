@@ -526,11 +526,33 @@ uint32_t wm_tablet_layouts(wm_state*state){
 	return layouts;
 }
 
+/* The split that another was to replace, back as it was, on the screen or put away. */
+static void wm_tablet_split_again(wm_state*state,const wm_tablet_split*before,uint32_t focused_id){
+	const int saved=errno;
+	wm_reveal left={0},right={0};
+	wm_frame*frame;
+	if(!before->active||state->tablet_split.active)return;
+	/* Only sides that are seen are placed. */
+	if(wm_reveal_window(state,before->left_id,WINDOW_WINDOW_CAPABILITY_SPLIT,&left)==0&&
+		wm_reveal_window(state,before->right_id,WINDOW_WINDOW_CAPABILITY_SPLIT,&right)==0&&
+		wm_tablet_split_begin(state,before->left_id,before->right_id,before->ratio)==0){
+		state->tablet_split.by_hinge=before->by_hinge;
+		/* What floated over the sides does so again. */
+		frame=wm_tablet_find(state,focused_id);
+		if(frame&&frame->visible)(void)wm_restack_frame(state,frame);
+	}else aux_log(AUX_LOG_WARN,"window-manager","split windows %u and %u again: %s",
+		before->left_id,before->right_id,strerror(errno));
+	wm_reveal_undo(state,&left);
+	wm_reveal_undo(state,&right);
+	errno=saved;
+}
+
 int wm_tablet_split_open(
 	wm_state*state,uint32_t left_id,uint32_t right_id,uint32_t source_id,uint32_t ratio
 ){
 	gui_window_manager_status status;
 	gui_tablet_split_layout layout;
+	wm_tablet_split before;
 	wm_reveal left={0},right={0};
 	if(!state){errno=EINVAL;return -1;}
 	if(!wm_tablet_unframed(state)||(state->tablet_split.active&&
@@ -545,6 +567,7 @@ int wm_tablet_split_open(
 	if(wm_tablet_split_panes(
 		state,ratio?:WM_TABLET_SPLIT_RATIO_DEFAULT,WM_BORDER_WIDTH,WM_BORDER_WIDTH,&layout
 	)<0||gui_window_client_manager_status(&state->manager,&status)<0)return -1;
+	before=state->tablet_split;
 	if(wm_reveal_window(state,left_id,WINDOW_WINDOW_CAPABILITY_SPLIT,&left)==0&&
 		wm_reveal_window(state,right_id,WINDOW_WINDOW_CAPABILITY_SPLIT,&right)==0&&
 		wm_tablet_split_seen(state,left_id,right_id)){
@@ -555,6 +578,7 @@ int wm_tablet_split_open(
 	}
 	wm_reveal_undo(state,&left);
 	wm_reveal_undo(state,&right);
+	wm_tablet_split_again(state,&before,status.focused_id);
 	wm_tablet_refocus(state,status.focused_id);
 	return -1;
 }

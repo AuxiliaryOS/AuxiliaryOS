@@ -5890,7 +5890,7 @@ static void test_tablet_split_hidden(void){
 static void test_tablet_open_hidden(void){
 	static wm_action_mock mock;
 	static wm_state state;
-	wm_frame*frames[2];
+	wm_frame*frames[3];
 	wm_mock_state_init(&state,&mock);
 	if((state.bus=ipcbus_create())<0)abort();
 	state.running=true;
@@ -5959,6 +5959,46 @@ static void test_tablet_open_hidden(void){
 		"one that cannot be made, for a side on another desktop, leaves the one that is there");
 	wm_test_windows[1].desktop_id=1;
 	state.manager.caps.features&=~WINDOW_FEATURE_DESKTOPS;
+	/* The same when the other pair fails after this one made room, from beside it and from Recents. */
+	check(wm_tablet_split_set_ratio(&state,WM_TABLET_SPLIT_RATIO_DEFAULT*4U/5U)==0,"the divider is moved");
+	wm_test_windows[3]=wm_test_windows[0];
+	wm_test_windows[3].id=14;
+	wm_test_windows[3].index=3;
+	wm_test_windows[3].flags=0;
+	wm_test_window_count=4;
+	frames[2]=tablet_test_frame(14,24);
+	frames[2]->visible=false;
+	state.frame_count=state.frame_capacity=3;
+	mock.transient_id=14;
+	for(unsigned away=0;away<2U;away++){
+		const uint32_t focused=away?13U:12U;
+		const uint32_t width=frames[0]->client_width,other=frames[1]->client_width;
+		if(away)for(size_t index=0;index<2U;index++){
+			frames[index]->visible=false;
+			wm_test_windows[index].flags=0;
+		}
+		wm_test_focused_id=focused;
+		mock.transient_failures=1;
+		check(wm_tablet_split_open(&state,14,11,14,0)<0&&errno==ENOENT&&!mock.transient_failures&&
+			!frames[2]->visible&&!wm_test_windows[3].flags&&wm_test_focused_id==focused,
+			"a pair that fails to take the place of another is put away");
+		check(state.tablet_split.active&&state.tablet_split.left_id==11&&state.tablet_split.right_id==12&&
+			state.tablet_split.ratio==WM_TABLET_SPLIT_RATIO_DEFAULT*4U/5U&&
+			frames[0]->snap==WM_FRAME_SNAP_LEFT&&frames[1]->snap==WM_FRAME_SNAP_RIGHT&&
+			frames[0]->client_width==width&&frames[1]->client_width==other&&width<other&&
+			frames[0]->client_y==top&&frames[1]->client_y==top,"and the other has its place again");
+		check(frames[0]->visible==!away&&frames[1]->visible==!away&&
+			(wm_test_windows[0].flags!=0)==!away&&(wm_test_windows[1].flags!=0)==!away,
+			"on the screen, or put away as it was");
+	}
+	for(size_t index=0;index<2U;index++){
+		frames[index]->visible=true;
+		wm_test_windows[index].flags=WINDOW_STATE_VISIBLE;
+	}
+	wm_test_focused_id=12;
+	state.frame_count=2;
+	wm_test_window_count=3;
+	free(frames[2]);
 	mock.count=0;
 	check(wm_tablet_float_open(&state,12)==0&&frames[1]->floating&&!frames[1]->bare&&
 		frames[1]->client_y>=top+(int64_t)WM_TITLEBAR_CLIENT_OFFSET&&
