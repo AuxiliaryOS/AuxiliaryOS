@@ -446,6 +446,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/scmi-cpufreq-selftest.c
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-cpucp-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qmi-handle-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qmi-loc-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-tqftp-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/pwrseq-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/serdev-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/msm-geni-uart-icc-selftest.c.o

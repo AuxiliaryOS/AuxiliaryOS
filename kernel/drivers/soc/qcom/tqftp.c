@@ -4,7 +4,8 @@
  *
  * Implements RFC 1350/2347 RRQ/WRQ/OACK/DATA/ACK/ERROR over QRTR, serving
  * read-only firmware files from Qualcomm firmware partitions and read-write
- * scratch files from a bounded in-RAM store.
+ * scratch files from a bounded in-RAM store, and nothing else: whoever asks
+ * runs code which is not ours.
  */
 
 #define TAG "qcom-tqftp"
@@ -26,6 +27,7 @@
 #include<kernel/task/sync.h>
 #include<kernel/task/workqueue.h>
 #include<kernel/time/timer.h>
+#include"tqftp.h"
 
 #define TQFTP_SERVICE_ID 4096U
 #define TQFTP_VERSION 1U
@@ -50,10 +52,13 @@
 #define TFTP_ERR_ILLEGAL 4U
 #define TFTP_ERR_UNKNOWN_TID 5U
 
+/* One that asks for the same wrong name for ever does not fill the log. */
+#define TQFTP_MAX_REFUSED_LINES 16U
+
 extern bool qcom_pdm_platform_supported(void);
 
 struct tqftp_rw_file{
-	char path[256];
+	char path[TQFTP_PATH_MAX];
 	uint8_t*data;
 	size_t size;
 };
@@ -67,7 +72,8 @@ struct tqftp_session{
 	uint32_t blksize;
 	uint32_t wsize;
 	uint16_t block;
-	char path[256];
+	/* As tqftp_judge() has it. */
+	char path[TQFTP_PATH_MAX];
 	const firmware*fw;
 	const uint8_t*ro_data;
 	uint8_t*rw_buf;
@@ -173,33 +179,59 @@ static int tqftp_store_rw(const char*path,const uint8_t*data,size_t size){
 	return 0;
 }
 
-static int tqftp_open_readonly(const char*path,const firmware**fw_out){
-	const char*rel=path;
-	const char*sub;
-	int r;
-	*fw_out=NULL;
-	if(!strncmp(rel,"/readonly/",10))rel+=10;
-	else if(rel[0]=='/')rel++;
-	if(!rel[0]||strstr(rel,".."))return EINVAL;
-	/* Strip leading firmware/ or vendor/firmware/ prefixes to match partition roots. */
-	sub=rel;
-	if(!strncmp(sub,"vendor/firmware_mnt/image/",26))sub+=26;
-	else if(!strncmp(sub,"vendor/firmware/",16))sub+=16;
-	else if(!strncmp(sub,"firmware/image/",15))sub+=15;
-	else if(!strncmp(sub,"firmware/",9))sub+=9;
-	else if(!strncmp(sub,"vendor/etc/",11))sub+=11;
-	else if(!strncmp(sub,"dsp/",4))sub+=4;
-	r=qcom_request_firmware_partitions(fw_out,sub,NULL);
-	if(!r)return 0;
-	r=request_firmware_partition(fw_out,"dsp","",sub,NULL);
-	if(!r)return 0;
-	r=request_firmware_partition(fw_out,"vendor","etc",sub,NULL);
-	if(!r)return 0;
-	r=request_firmware_partition(fw_out,"persist","",sub,NULL);
-	if(!r)return 0;
-	r=request_firmware_partition(fw_out,"vendor","",rel,NULL);
-	if(!r)return 0;
-	return request_firmware(fw_out,sub,NULL);
+/* /, and components of letters, digits, '_', '-', '+' and '.' which do not begin with a dot. */
+static bool tqftp_path_plain(const char*path){
+	size_t length=strnlen(path,TQFTP_PATH_MAX);
+	if(path[0]!='/'||length>=TQFTP_PATH_MAX||path[length-1U]=='/')return false;
+	for(size_t i=1;i<length;i++){
+		char c=path[i];
+		bool first=path[i-1U]=='/';
+		if(c=='/'?first:c=='.'?first:!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||
+			c=='_'||c=='-'||c=='+'))return false;
+	}
+	return true;
+}
+
+/*
+ * As the vendor's own server confines them: each processor of the SoC has the
+ * two directories of firmware, a place of its own to write, and one shared by
+ * all. That server would also give out a part of the persist partition and
+ * take dumps; neither is needed to run a processor. A PCI device or a program
+ * of ours is no processor of the SoC.
+ */
+tqftp_access tqftp_judge(uint32_t node,const char*path,char name[TQFTP_PATH_MAX]){
+	/* Modem, ADSP, sensors, CDSP. */
+	static const uint32_t processors[]={0,5,9,10};
+	static const char*const firmware[]={"/readonly/firmware/image/","/readonly/vendor/firmware/"};
+	bool known=false;
+	int length;
+	for(size_t i=0;i<ARRAY_SIZE(processors);i++)known|=node==processors[i];
+	if(!known||!tqftp_path_plain(path))return TQFTP_REFUSED;
+	for(size_t i=0;i<ARRAY_SIZE(firmware);i++){
+		size_t prefix=strlen(firmware[i]);
+		if(strncmp(path,firmware[i],prefix))continue;
+		strlcpy(name,path+prefix,TQFTP_PATH_MAX);
+		return TQFTP_FIRMWARE;
+	}
+	if(!strncmp(path,"/shared/",8))length=snprintf(name,TQFTP_PATH_MAX,"%s",path);
+	else if(!strncmp(path,"/readwrite/",11))length=snprintf(name,TQFTP_PATH_MAX,"%u:%s",node,path);
+	else return TQFTP_REFUSED;
+	/* Two long names must not become one. */
+	return length>0&&(size_t)length<TQFTP_PATH_MAX?TQFTP_MEMORY:TQFTP_REFUSED;
+}
+
+static void tqftp_refuse(const qrtr_address*peer,const char*path,bool write){
+	static unsigned lines;
+	tqftp_send_error(tqftp_server_client,peer,TFTP_ERR_ACCESS,"not allowed");
+	if(lines>=TQFTP_MAX_REFUSED_LINES)return;
+	lines++;
+	log_warn("node %u may not %s %s%s",peer->node,write?"write":"read",tqftp_path_plain(path)?path:"a malformed name",
+		lines==TQFTP_MAX_REFUSED_LINES?"; no more of this is told":"");
+}
+
+static int tqftp_open_firmware(const char*name,const firmware**fw_out){
+	int r=qcom_request_firmware_partitions(fw_out,name,NULL);
+	return r?request_firmware(fw_out,name,NULL):0;
 }
 
 static void tqftp_session_destroy(struct tqftp_session*s){
@@ -310,6 +342,8 @@ static void tqftp_handle_request(const qrtr_address*peer,const uint8_t*data,size
 	size_t pos=2;
 	bool has_blksize=false,has_tsize=false,has_wsize=false,has_timeout=false;
 	const char*timeout_opt="timeout";
+	char name[TQFTP_PATH_MAX];
+	tqftp_access access;
 	uint32_t blksize=TQFTP_DEFAULT_BLKSIZE,wsize=1,timeout=0;
 	if(len<4)return;
 	op=get_be16(data);
@@ -349,6 +383,11 @@ static void tqftp_handle_request(const qrtr_address*peer,const uint8_t*data,size
 			has_timeout=true;
 		}
 	}
+	access=tqftp_judge(peer->node,path,name);
+	if(access==TQFTP_REFUSED||(access==TQFTP_FIRMWARE&&op==TFTP_OP_WRQ)){
+		tqftp_refuse(peer,path,op==TFTP_OP_WRQ);
+		return;
+	}
 	log_debug("%s '%s' blksize=%u wsize=%u from %u:%u",
 		op==TFTP_OP_RRQ?"RRQ":"WRQ",path,blksize,wsize,peer->node,peer->port);
 	{
@@ -368,7 +407,7 @@ static void tqftp_handle_request(const qrtr_address*peer,const uint8_t*data,size
 	s->wsize=wsize;
 	s->timeout_ms=(uint64_t)(timeout?MIN(timeout,60U):60U)*1000U;
 	s->deadline_ms=timer_read_milliseconds()+s->timeout_ms;
-	strlcpy(s->path,path,sizeof(s->path));
+	strlcpy(s->path,name,sizeof(s->path));
 	skb_queue_head_init(&s->rx);
 	if(qrtr_client_open(&s->client,tqftp_session_rx,s)){
 		free(s);
@@ -377,7 +416,7 @@ static void tqftp_handle_request(const qrtr_address*peer,const uint8_t*data,size
 	if(!s->write){
 		bool found_rw=false;
 		mutex_lock_uninterruptible(&tqftp_lock);
-		struct tqftp_rw_file*rw=tqftp_find_rw_locked(path);
+		struct tqftp_rw_file*rw=access==TQFTP_MEMORY?tqftp_find_rw_locked(name):NULL;
 		if(rw&&rw->size){
 			s->rw_buf=malloc(rw->size);
 			if(s->rw_buf){
@@ -389,7 +428,7 @@ static void tqftp_handle_request(const qrtr_address*peer,const uint8_t*data,size
 		}
 		mutex_unlock(&tqftp_lock);
 		if(!found_rw){
-			if(tqftp_open_readonly(path,&s->fw)){
+			if(access!=TQFTP_FIRMWARE||tqftp_open_firmware(name,&s->fw)){
 				tqftp_send_error(s->client,peer,TFTP_ERR_NOT_FOUND,"file not found");
 				tqftp_session_destroy(s);
 				return;
