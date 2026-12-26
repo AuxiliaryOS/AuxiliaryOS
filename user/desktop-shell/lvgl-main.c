@@ -8206,6 +8206,36 @@ out:
 }
 #endif
 
+/* A drag across the home screen that is taken away leaves the page where it was, over it or an application. */
+static bool shell_mobile_test_lost_home_drag(lv_obj_t*screen){
+	static const shell_mobile_view views[]={SHELL_MOBILE_HOME,SHELL_MOBILE_APP};
+	shell_mode_kind mode=shell_main.ui_mode;
+	shell_mobile_view view=shell_main.mobile_view;
+	lv_obj_t*area=lv_obj_create(screen),*strip=lv_obj_create(area);
+	bool good=true;
+	lv_obj_add_event_cb(area,shell_gesture_event,LV_EVENT_ALL,NULL);
+	shell_main.ui_mode=SHELL_MODE_MOBILE;
+	shell_main.mobile_app_strip=strip;
+	for(size_t index=0;index<ARRAY_SIZE(views);index++){
+		lv_anim_t*back;
+		shell_main.mobile_view=views[index];
+		shell_main.dragging_gesture=shell_main.home_drag_locked=true;
+		shell_main.home_drag_dx=25;
+		lv_obj_set_style_translate_x(strip,25,0);
+		lv_obj_send_event(area,LV_EVENT_PRESS_LOST,NULL);
+		back=lv_anim_get(strip,shell_anim_translate_x);
+		if(shell_main.dragging_gesture||shell_main.home_drag_locked||
+			(back?back->end_value:lv_obj_get_style_translate_x(strip,0)))good=false;
+		lv_anim_delete(strip,shell_anim_translate_x);
+	}
+	shell_main.home_drag_suppress_click=false;
+	shell_main.mobile_app_strip=NULL;
+	shell_main.mobile_view=view;
+	shell_main.ui_mode=mode;
+	lv_obj_delete(area);
+	return good;
+}
+
 static void shell_test_read_finger(lv_indev_t*indev,lv_indev_data_t*data){
 	data->state=*(const bool*)lv_indev_get_user_data(indev)?
 		LV_INDEV_STATE_PRESSED:LV_INDEV_STATE_RELEASED;
@@ -8382,6 +8412,7 @@ unsigned desktop_shell_mobile_production_selftest(void){
 	if(!shell_mobile_test_awaits_frame())failures|=32768U;
 	if(!shell_mobile_test_turned_card(workspace))failures|=65536U;
 	if(!shell_mobile_test_held_shade(screen))failures|=1048576U;
+	if(!shell_mobile_test_lost_home_drag(screen))failures|=2097152U;
 	{
 		static const struct wm_window_info untitled={
 			.id=2,.birth=4,.flags=WINDOW_STATE_VISIBLE|WINDOW_STATE_FOCUSED,
@@ -11419,7 +11450,8 @@ static void shell_gesture_event(lv_event_t*event){
 		shell_nav_back(NULL);
 		return;
 	}
-	if(shell_main.mobile_view!=SHELL_MOBILE_HOME&&
+	/* A drag that began on the home screen ends here, even with an application in front by then. */
+	if(shell_main.mobile_view!=SHELL_MOBILE_HOME&&!shell_main.home_drag_locked&&
 		shell_main.prefs.nav!=SHELL_PREFS_NAV_GESTURES)return;
 	indev=lv_indev_active();
 	if(code==LV_EVENT_PRESSED){
@@ -11473,16 +11505,20 @@ static void shell_gesture_event(lv_event_t*event){
 		shell_main.home_drag_locked=false;
 		shell_main.home_drag_dx=0;
 		if(was_locked)shell_main.home_drag_suppress_click=true;
-		if(!indev)return;
-		lv_indev_get_point(indev,&point);
-		dx=point.x-shell_main.press_x;
-		dy=point.y-shell_main.press_y;
+		/* One that is taken away is not at any point: the page goes back to its place. */
+		dx=dy=0;
+		if(indev){
+			lv_indev_get_point(indev,&point);
+			dx=point.x-shell_main.press_x;
+			dy=point.y-shell_main.press_y;
+		}
 		/* A sideways swipe across the home screen turns its page live. */
 		page=(int32_t)shell_prefs_scale(SHELL_GESTURE_PAGE,shell_main.prefs.dpi);
-		if (shell_main.mobile_view == SHELL_MOBILE_HOME && shell_main.mobile_app_strip) {
+		if (shell_main.mobile_app_strip) {
 			const desktop_shell_launcher_page *lp = &shell_main.launcher_layout.page;
 			int32_t base_x = -(int32_t)(lp->page * shell_main.home_page_width);
-			bool turn = (dx > page || dx < -page) &&
+			bool turn = shell_main.mobile_view == SHELL_MOBILE_HOME &&
+				    (dx > page || dx < -page) &&
 				    (was_locked || (dx > 0 ? dx : -dx) > (dy > 0 ? dy : -dy) * 2);
 
 			if (turn && dx < 0 && lp->page + 1U < lp->page_count) {
