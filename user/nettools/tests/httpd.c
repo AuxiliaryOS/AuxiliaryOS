@@ -325,7 +325,9 @@ static bool config_applied(int bus,uint64_t wanted){
 			reload_listener_starts++;
 			continue;
 		}
-		if(event.phase!=HTTPD_TEST_APPLY_RESULT||event.generation!=wanted){
+		/* an apply whose restore failed reports it with its own phase */
+		if((event.phase!=HTTPD_TEST_APPLY_RESULT&&
+			event.phase!=HTTPD_TEST_LISTENER_RESTORE_FAILED)||event.generation!=wanted){
 			printf("httpd selftest: skip apply event phase %u generation %llu wanted %llu\n",
 				event.phase,(unsigned long long)event.generation,
 				(unsigned long long)wanted);
@@ -3259,11 +3261,13 @@ static void test_log_query(int bus){
 		"Connection: close\r\n\r\n",false,&response_a)==0&&response_a.status==200,
 		"query-string probe succeeds");
 	log_probe_seen=log_query_leak=false;
-	test_wait_while(!log_probe_seen){
-		aux_log_query query={.level=AUX_LOG_VERBOSE,.pid=-1,.tag="httpd"};
+	/* one read returns one page: keep the cursor and drain every page */
+	aux_log_query query={.level=AUX_LOG_VERBOSE,.pid=-1,.tag="httpd"};
+	int got=0;
+	test_wait_while(!log_probe_seen||got>0){
 		uint64_t lost=0;
-		(void)aux_log_read(bus,&query,count_httpd_log,NULL,&lost);
-		if(!log_probe_seen)usleep(100000);
+		got=aux_log_read(bus,&query,count_httpd_log,NULL,&lost);
+		if(!log_probe_seen&&got<=0)usleep(100000);
 	}
 	check(log_probe_seen&&!log_query_leak,
 		"access logs contain the path without the query string");
@@ -3331,35 +3335,33 @@ static void test_overlapping_listener_rollback(int bus){
 		"a failed overlapping replacement restores the old listener");
 }
 
+/*
+ * A newer ApplyResult can still belong to the previous configuration: the
+ * subscription of httpd reports the service up and applies it once more.  Wait
+ * for the apply event of the published configuration instead.
+ */
 static void test_listener_restore_retry(int bus){
-	apply_result previous_status={0};
-	uint64_t previous=read_apply_result(bus,&previous_status)?
-		previous_status.generation:apply_generation;
 	ipcbus_value*specific=config_with_listeners("127.0.0.1:18087",NULL,false,0,0);
-	bool setup_published=specific&&config_publish_async(bus,specific);
-	bool setup_applied=setup_published&&config_property_advanced(bus,previous);
+	bool setup_applied=specific&&config_publish(bus,specific);
 	bool listening=setup_applied&&wait_listener_bounded(HTTPD_TEST_IPV4,"18087",true,5000U);
 	bool prepared=listening&&reload_accepted&&!reload_degraded&&reload_error==0;
-	if(!prepared)printf("httpd selftest: restore retry setup published %d applied %d accepted %d degraded %d errno %d generation %llu/%llu listening %d\n",
-		setup_published,setup_applied,reload_accepted,reload_degraded,reload_error,
+	if(!prepared)printf("httpd selftest: restore retry setup applied %d accepted %d degraded %d errno %d generation %llu/%llu listening %d\n",
+		setup_applied,reload_accepted,reload_degraded,reload_error,
 		(unsigned long long)reload_generation,(unsigned long long)apply_generation,
 		listening);
 	check(prepared,"prepare a listener for restore-failure retry");
 	if(!prepared)return;
-	previous=apply_generation;
 	ipcbus_value*wildcard=config_with_listeners("0.0.0.0:18087",NULL,false,1,1);
-	bool published=wildcard&&config_publish_async(bus,wildcard);
-	bool degraded=published&&config_property_advanced(bus,previous)&&
+	bool degraded=wildcard&&config_publish(bus,wildcard)&&
 		!reload_accepted&&reload_degraded&&reload_error==EADDRINUSE;
 	check(degraded,"a failed listener restore reports degraded service");
 	bool unavailable=degraded&&
 		!wait_listener_bounded(HTTPD_TEST_IPV4,"18087",true,100U);
-	previous=apply_generation;
 	ipcbus_value*route=config_with_listener_route("127.0.0.1:18087");
 	bool route_published=route&&config_publish_async(bus,route);
 	unsigned char release=1;
 	if(config_control>=0)(void)write(config_control,&release,sizeof(release));
-	bool retried=route_published&&config_property_advanced(bus,previous)&&
+	bool retried=route_published&&config_applied(bus,config_generation)&&
 		reload_accepted&&
 		!reload_degraded&&reload_error==0&&
 		wait_listener_bounded(HTTPD_TEST_IPV4,"18087",true,5000U)&&
@@ -3368,9 +3370,7 @@ static void test_listener_restore_retry(int bus){
 			false,&response_a)==0&&response_a.status==200;
 	check(unavailable&&retried,
 		"a route-only apply retries and restores a degraded listener");
-	previous=apply_generation;
-	bool restore_published=config_publish_async(bus,config_value(false));
-	bool restored=restore_published&&config_property_advanced(bus,previous)&&reload_accepted&&
+	bool restored=config_publish(bus,config_value(false))&&reload_accepted&&
 		!reload_degraded&&reload_error==0;
 	check(restored,
 		"restore listeners after the degraded retry test");
