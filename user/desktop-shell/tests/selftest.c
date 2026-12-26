@@ -77,6 +77,7 @@ extern unsigned desktop_shell_mobile_production_selftest(void)
 extern unsigned desktop_shell_radio_policy_selftest(void);
 extern int desktop_shell_shade_flick_selftest(unsigned late_ms);
 extern unsigned desktop_shell_closed_shade_selftest(void);
+extern unsigned desktop_shell_shade_signature_selftest(void);
 
 static unsigned failures;
 
@@ -105,6 +106,9 @@ static void test_shade_flick(void){
 
 static void test_closed_shade(void){
 	unsigned failed=desktop_shell_closed_shade_selftest();
+	unsigned missed=desktop_shell_shade_signature_selftest();
+	if(missed)printf("shade: %u changes not seen\n",missed);
+	check_named(!missed,"every text, icon, action and tile the shade shows makes it a new content");
 	check_named(!(failed&1U),"a closed shade that shows what is current is left alone");
 	check_named(!(failed&6U),"a change under the closed shade waits until it holds still");
 	check_named(!(failed&8U),"a settled change is drawn before the next pull");

@@ -443,6 +443,7 @@ typedef struct shell_state{
 	lv_obj_t*shade_clear;
 	lv_obj_t*shade_session;
 	lv_obj_t *shade_clock;
+	lv_obj_t *shade_status;
 	lv_obj_t*shade_notification_cards[SHELL_SHADE_NOTIFS];
 	lv_obj_t*shade_notification_closes[SHELL_SHADE_NOTIFS];
 	lv_obj_t*shade_notification_actions[SHELL_SHADE_NOTIFS][NOTIFICATION_ACTION_MAX];
@@ -9591,6 +9592,7 @@ static void shell_owned_object_deleted(lv_event_t*event){
 	}
 	if(state->mobile_shade==object)state->mobile_shade=NULL;
 	if(state->shade_clock==object)state->shade_clock=NULL;
+	if(state->shade_status==object)state->shade_status=NULL;
 	if(state->shade_panel==object)state->shade_panel=NULL;
 	if(state->shade_home==object)state->shade_home=NULL;
 	if(state->shade_scrim==object)state->shade_scrim=NULL;
@@ -9605,6 +9607,14 @@ static void shell_track_owned_object(shell_state*state,lv_obj_t*object){
 	if(state&&object)lv_obj_add_event_cb(
 		object,shell_owned_object_deleted,LV_EVENT_DELETE,state
 	);
+}
+
+/* The shade is built once and kept: like its clock, its icons follow those of the status bar. */
+static void shell_shade_status_text(shell_state*state,const char*text){
+	if(!state->shade_status||!strcmp(lv_label_get_text(state->shade_status),text))return;
+	lv_label_set_text(state->shade_status,text);
+	if(text[0])lv_obj_clear_flag(state->shade_status,LV_OBJ_FLAG_HIDDEN);
+	else lv_obj_add_flag(state->shade_status,LV_OBJ_FLAG_HIDDEN);
 }
 
 static void shell_refresh_status_bar(shell_state*state){
@@ -9622,6 +9632,7 @@ static void shell_refresh_status_bar(shell_state*state){
 		battery[0]?"  ":"",battery
 	);
 	lv_label_set_text(state->status_icons,icons);
+	shell_shade_status_text(state,icons);
 	if(state->notif_badge){
 		if(state->notifications.count){
 			snprintf(badge,sizeof(badge),"%zu",state->notifications.count);
@@ -10770,11 +10781,20 @@ static const lv_image_dsc_t*shell_shade_icon(
 	return shell_icon_for_notification(item->icon,item->app_icon,item->app);
 }
 
+/* With its end, so that what one text loses and the next one gains still counts. */
+static uint64_t shell_signature_text(uint64_t sig,const char*text){
+	do sig=(sig^(unsigned char)*text)*UINT64_C(1099511628211);
+	while(*text++);
+	return sig;
+}
+
+/* All that shell_refresh_shade() shows but the clock and the status icons, which are kept current. */
 static uint64_t shell_shade_state_signature(const shell_state*state){
 	uint64_t sig=UINT64_C(1469598103934665603);
 	uint32_t bits=(state->wifi_present&&state->wifi_enabled?1U:0U)|
 		(state->bluetooth_present&&state->bluetooth_enabled?2U:0U)|
-		(state->prefs.rotation_locked?4U:0U)|((uint32_t)state->prefs.theme<<3);
+		(state->prefs.rotation_locked?4U:0U)|((uint32_t)state->prefs.theme<<3)|
+		(state->wifi_present?1U<<16:0U)|(state->bluetooth_present?1U<<17:0U);
 	sig=(sig^bits)*UINT64_C(1099511628211);
 	sig=(sig^state->prefs.dpi)*UINT64_C(1099511628211);
 	sig=(sig^state->notifications.count)*UINT64_C(1099511628211);
@@ -10782,8 +10802,15 @@ static uint64_t shell_shade_state_signature(const shell_state*state){
 		const desktop_shell_notification*n=&state->notifications.items[i];
 		sig=(sig^n->id)*UINT64_C(1099511628211);
 		sig=(sig^n->action_count)*UINT64_C(1099511628211);
-		for(const char*p=n->title;*p;p++)sig=(sig^(unsigned char)*p)*UINT64_C(1099511628211);
-		for(const char*p=n->body;*p;p++)sig=(sig^(unsigned char)*p)*UINT64_C(1099511628211);
+		sig=shell_signature_text(sig,n->title);
+		sig=shell_signature_text(sig,n->body);
+		sig=shell_signature_text(sig,n->app);
+		sig=shell_signature_text(sig,n->icon);
+		sig=shell_signature_text(sig,n->app_icon);
+		for(uint32_t action=0;action<n->action_count;action++){
+			sig=shell_signature_text(sig,n->actions[action].name);
+			sig=shell_signature_text(sig,n->actions[action].label);
+		}
 	}
 	return sig;
 }
@@ -10817,6 +10844,7 @@ static bool shell_refresh_shade(shell_state*state){
 	state->shade_clear=NULL;
 	state->shade_session=NULL;
 	state->shade_clock = NULL;
+	state->shade_status = NULL;
 	shell_clear_children(state->mobile_shade);
 	/* Top header: large time and status on left; circular Settings and Power actions on right. */
 	{
@@ -10849,12 +10877,13 @@ static bool shell_refresh_shade(shell_state*state){
 		state->shade_clock=clock_lbl;
 		shell_track_owned_object(state,clock_lbl);
 		if(state->status_icons){
-			const char*stat_txt=lv_label_get_text(state->status_icons);
-			if(stat_txt&&stat_txt[0]){
-				lv_obj_t*status=lv_label_create(left);
-				aux_lv_label_setup_ttf(status,aux_lv_font_small(),0,stat_txt);
-				lv_obj_set_style_text_color(status,state->theme.muted,0);
-			}
+			lv_obj_t*status=lv_label_create(left);
+			aux_lv_label_setup_ttf(status,aux_lv_font_small(),0,"");
+			lv_obj_set_style_text_color(status,state->theme.muted,0);
+			lv_obj_add_flag(status,LV_OBJ_FLAG_HIDDEN);
+			state->shade_status=status;
+			shell_track_owned_object(state,status);
+			shell_shade_status_text(state,lv_label_get_text(state->status_icons));
 		}
 		lv_obj_set_size(right,LV_SIZE_CONTENT,LV_SIZE_CONTENT);
 		lv_obj_set_style_bg_opa(right,LV_OPA_TRANSP,0);
@@ -17460,6 +17489,42 @@ int desktop_shell_shade_flick_selftest(unsigned late_ms){
 	flick=shell_shade_flick(state,path[ARRAY_SIZE(path)-1]-path[ARRAY_SIZE(path)-2]);
 	free(state);
 	return flick;
+}
+
+/* How many of the things the shade shows can change without it noticing. */
+unsigned desktop_shell_shade_signature_selftest(void){
+	shell_state*state=calloc(1,sizeof(*state));
+	desktop_shell_notification*item;
+	uint64_t seen[9];
+	size_t count=0;
+	unsigned missed=0;
+	if(!state)return UINT_MAX;
+	item=&state->notifications.items[0];
+	state->notifications.count=1;
+	item->id=item->action_count=1;
+	strcpy(item->title,"ab"),strcpy(item->body,"c");
+	seen[count++]=shell_shade_state_signature(state);
+	strcpy(item->title,"a"),strcpy(item->body,"bc");
+	seen[count++]=shell_shade_state_signature(state);
+	strcpy(item->app,"mail");
+	seen[count++]=shell_shade_state_signature(state);
+	strcpy(item->icon,"mail-new");
+	seen[count++]=shell_shade_state_signature(state);
+	strcpy(item->app_icon,"mail");
+	seen[count++]=shell_shade_state_signature(state);
+	strcpy(item->actions[0].label,"Open");
+	seen[count++]=shell_shade_state_signature(state);
+	/* The card itself does it then, and it has no button. */
+	strcpy(item->actions[0].name,NOTIFICATION_ACTION_DEFAULT);
+	seen[count++]=shell_shade_state_signature(state);
+	/* A radio that is there but off has a tile. */
+	state->wifi_present=true;
+	seen[count++]=shell_shade_state_signature(state);
+	state->bluetooth_present=true;
+	seen[count++]=shell_shade_state_signature(state);
+	for(size_t index=1;index<count;index++)if(seen[index]==seen[index-1])missed++;
+	free(state);
+	return missed;
 }
 
 /* Bits of what went wrong when the content of a closed, open and watch shade changes. */
