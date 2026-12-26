@@ -105,6 +105,7 @@ static int notification_output_open(
 	if(gui_window_caps_dpi(&caps,&detected)<0)detected=0;
 	dpi=shell_prefs_resolve_dpi(prefs.dpi,detected);
 	output->dpi=dpi;
+	output->width=caps.width,output->height=caps.height,output->rotation=caps.rotation;
 	shell_prefs_set_ui_dpi(dpi);
 	notification_output_geometry(output,&caps,item_count,&width,&height,&x,&y,&visible);
 	(void)visible;
@@ -405,6 +406,19 @@ int notification_outputs_refresh(notification_daemon*daemon){
 	}
 	daemon->dirty=false;
 	return 0;
+}
+
+void notification_outputs_fit(notification_daemon*daemon){
+	gui_window_caps caps;
+	for(size_t index=0;index<daemon->output_count;index++){
+		notification_output*output=daemon->outputs[index];
+		/* One that is gone takes its window with it. */
+		if(!output->active||gui_window_output_caps(output->index,&caps)<0||
+			(caps.width==output->width&&caps.height==output->height&&
+				caps.rotation==output->rotation))continue;
+		(void)notification_output_destroy(output);
+		daemon->dirty=true;
+	}
 }
 
 void notification_outputs_destroy(notification_daemon*daemon){

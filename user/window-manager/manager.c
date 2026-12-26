@@ -5219,9 +5219,9 @@ static int wm_output_entry(
 }
 
 /*
- * The display turns by its setting /display/rotation/<device>, whoever asks; the
- * session then lays the output out again. Window and display side of an output
- * have the endpoint in common.
+ * The display turns by its setting /display/rotation/<device>, whoever asks; it
+ * then tells of its new size, see wm_refresh_output. Window and display side of
+ * an output have the endpoint in common.
  */
 static int wm_turn_output(wm_state*state,const uint32_t*rotation,uint32_t*shown){
 	ipcbus_result window={0},display={0};

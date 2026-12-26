@@ -102,7 +102,24 @@ def told(guest, index, degrees):
     print(f"PASS: the windows are told the output is turned by {degrees}", flush=True)
 
 
-def turn(guest, key, degrees, index, before_generation, before_wm, manager=False):
+def desktop_pids(guest, index):
+    """The processes a turn leaves alone: the output's manager and the shell."""
+    shell = guest.command("pidof desktop-shell || true")
+    return (owner_pid(guest, f"/desktop/wm/{index}", "Screenshot"),
+            next((int(line) for line in shell.splitlines() if line.strip().isdigit()), None))
+
+
+def workarea_size(guest, index):
+    """The room the shell and the manager agreed on, once both know of the turn."""
+    output = guest.command(f"busctl --json get /desktop/wm/{index} Scene")
+    for line in output.splitlines():
+        if line.startswith('{"version":'):
+            area = json.loads(line)["value"].get("workarea")
+            return (area["width"], area["height"]) if area else None
+    return None
+
+
+def turn(guest, key, degrees, index, before_generation, before, manager=False):
     if manager:
         guest.call(f"/desktop/wm/{index}", "SetRotation", {"rotation": degrees})
     elif degrees is None:
@@ -111,10 +128,15 @@ def turn(guest, key, degrees, index, before_generation, before_wm, manager=False
         guest.call("/system/config", "Set", {"path": key, "value": degrees})
     wait_for(lambda: generation(guest, index), lambda value: value != before_generation,
              f"output {index} generation advances after the rotation setting {degrees}")
-    wm = wait_for(lambda: owner_pid(guest, f"/desktop/wm/{index}", "Screenshot"),
-                  lambda pid: pid and pid != before_wm,
-                  f"output {index} window manager restarts for rotation {degrees}")
-    return generation(guest, index), wm
+    shown = caps(guest, index)
+    wait_for(lambda: workarea_size(guest, index),
+             lambda size: size and size[0] == shown["width"] and size[1] < shown["height"],
+             f"output {index} is laid out for rotation {degrees}", timeout=30)
+    # What a restart would do comes within the grace a service has to stop.
+    time.sleep(3)
+    after = desktop_pids(guest, index)
+    assert after == before, f"rotation {degrees} restarted the desktop: {before} {after}"
+    return generation(guest, index)
 
 
 def main():
@@ -139,10 +161,9 @@ def main():
         assert (upright["width"], upright["height"], upright.get("rotation", 0)) == (1024, 768, 0), upright
         print("PASS: the upright output reports 1024x768", flush=True)
 
-        wm = wait_for(lambda: owner_pid(guest, f"/desktop/wm/{index}", "Screenshot"), bool,
-                      "the window manager has an owner")
-        gen, wm = turn(guest, key, 90, index, generation(guest, index), wm)
-        guest.desktop()
+        pids = wait_for(lambda: desktop_pids(guest, index), all,
+                        "the window manager and the shell run")
+        gen = turn(guest, key, 90, index, generation(guest, index), pids)
         turned = caps(guest, index)
         assert (turned["width"], turned["height"], turned["rotation"]) == (768, 1024, 90), turned
         print("PASS: a rotation setting of 90 lays the output out at 768x1024", flush=True)
@@ -151,15 +172,13 @@ def main():
         told(guest, index, 90)
         guest.command(f"screenshot -w /desktop/wm/{index} /tmp/turned.png")
         guest.command("test -s /tmp/turned.png")
-        gen, wm = turn(guest, key, None, index, gen, wm)
-        guest.desktop()
+        gen = turn(guest, key, None, index, gen, pids)
         back = caps(guest, index)
         assert (back["width"], back["height"], back["rotation"]) == (1024, 768, 0), back
         print("PASS: deleting the setting returns the output to 1024x768", flush=True)
         wait_for(lambda: desktop_shown(guest), bool,
                  "the upright desktop session is shown again", timeout=30)
-        gen, wm = turn(guest, key, 180, index, generation(guest, index), wm)
-        guest.desktop()
+        gen = turn(guest, key, 180, index, generation(guest, index), pids)
         half = caps(guest, index)
         assert (half["width"], half["height"], half["rotation"]) == (1024, 768, 180), half
         print("PASS: a half turn lays the output out again at the same size", flush=True)
@@ -167,13 +186,13 @@ def main():
                  "the half turned desktop session is shown again", timeout=30)
         told(guest, index, 180)
         guest.command(f"busctl --timeout 300000 wait /desktop/wm/{index} SetRotation")
-        gen, wm = turn(guest, key, 270, index, generation(guest, index), wm, manager=True)
-        guest.desktop()
+        gen = turn(guest, key, 270, index, generation(guest, index), pids, manager=True)
         asked = caps(guest, index)
         assert (asked["width"], asked["height"], asked["rotation"]) == (768, 1024, 270), asked
         print("PASS: the window manager's SetRotation turns the output itself", flush=True)
         wait_for(lambda: desktop_shown(guest), bool,
                  "the desktop session is shown again after SetRotation", timeout=30)
+        print("PASS: the window manager and the shell kept running through every turn", flush=True)
         assert "PANIC:" not in guest.history
     finally:
         if guest.process is not None:

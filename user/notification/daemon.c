@@ -2,6 +2,7 @@
 
 #include"notification-private.h"
 #include"../portal/portal.h"
+#include<aux-log.h>
 #include<errno.h>
 #include<limits.h>
 #include<stdlib.h>
@@ -557,6 +558,12 @@ int notification_daemon_remove_channel(
 	return 0;
 }
 
+static void notification_on_outputs(int bus,int subscription,const ipcbus_message*message,void*opaque){
+	notification_daemon*daemon=opaque;
+	(void)bus,(void)subscription;
+	if(message->type==IPCBUS_MSG_EVENT||message->type==IPCBUS_MSG_LOST)daemon->outputs_changed=true;
+}
+
 int notification_daemon_open(notification_daemon*daemon){
 	static const struct{
 		const char*name;
@@ -584,6 +591,9 @@ int notification_daemon_open(notification_daemon*daemon){
 			methods[index].mode,methods[index].callback,daemon)<0)
 			goto fail;
 	if(notification_policy_publish(daemon)<0||ipcbus_chmod(daemon->policy_property,0444)<0)goto fail;
+	/* Without it cards stay where they were on an output that turns, until the next one. */
+	if(ipcbus_subscribe(daemon->bus,"/kernel/window","OutputsChanged",notification_on_outputs,daemon)<0)
+		aux_log(AUX_LOG_WARN,"notificationd","watch outputs: %s",strerror(errno));
 	daemon->running=true;
 	return 0;
 fail:
@@ -769,6 +779,10 @@ int notification_daemon_step(notification_daemon*daemon,int timeout_ms){
 	if(daemon->policy_dirty){
 		if(notification_policy_publish(daemon)<0)return -1;
 		daemon->policy_dirty=false;
+	}
+	if(daemon->outputs_changed){
+		daemon->outputs_changed=false;
+		notification_outputs_fit(daemon);
 	}
 	if(notification_model_expire(&daemon->model,now_ms))daemon->dirty=true;
 	notification_portal_cancel(daemon,false);

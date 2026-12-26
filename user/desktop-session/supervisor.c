@@ -820,7 +820,9 @@ static int session_output_presence(desktop_session*session,uint64_t now){
 		desktop_session_service*service=&session->services[index];
 		if(service->id==DESKTOP_SESSION_SERVICE_IMAGES)continue;
 		if((!session->options->displays[service->display_index].present||
-			session->options->displays[service->display_index].relayout)&&!service->retired){
+			session->options->displays[service->display_index].relayout||
+			(session->options->displays[service->display_index].turned&&
+				service->id==DESKTOP_SESSION_SERVICE_BOOTMENU))&&!service->retired){
 			if(service->id==DESKTOP_SESSION_SERVICE_BOOTMENU&&service->enabled){
 				service->interrupted=!session->menu_continued;
 				aux_log(AUX_LOG_INFO,"desktop-session","boot menu interrupted: output %u %s",
@@ -854,7 +856,7 @@ static int session_output_presence(desktop_session*session,uint64_t now){
 	}
 	/* Retired above; each comes back once stopped, at the new size. */
 	for(size_t index=0;index<session->options->display_count;index++)
-		session->options->displays[index].relayout=false;
+		session->options->displays[index].relayout=session->options->displays[index].turned=false;
 	return 0;
 }
 

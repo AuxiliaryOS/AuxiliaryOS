@@ -167,6 +167,8 @@
 /* Subscribed, the manager says when to look again; this only covers a notice that went astray. */
 #define SHELL_WM_FALLBACK_MS 2000U
 #define SHELL_WM_SUBSCRIBE_RETRY_MS 1000U
+/* The configure event of the size the shell gave its own window, which it is built for by then. */
+#define SHELL_OUTPUT_FIT_COOKIE UINT64_C(0x7368656c6c666974)
 /* How many times in a row the manager may fail to lock or unlock before it is worth a warning. */
 #define SHELL_LOCK_FAILURES 5U
 /* How long a kiosk program that is no child of the shell may be without a window. */
@@ -3624,15 +3626,6 @@ static int shell_resolve_mode(shell_state*state){
 	return 0;
 }
 
-/* The rotation the window manager shows the shell in; the last known one if unreadable. */
-static void shell_read_rotation(shell_state*state){
-	gui_window_configuration configuration;
-	char path[IPCBUS_PATH_MAX];
-	uint32_t window_id=state->window?aux_lv_window_id(state->window):0;
-	if(!window_id||gui_window_configuration_path(state->wm_path,window_id,path,sizeof(path))<0||
-		gui_window_configuration_read(gui_bus(),path,&configuration)<0)return;
-	state->rotation=configuration.rotation;
-}
 
 static void shell_build_watch_notifications(
 	shell_state*state,lv_obj_t*workspace,uint32_t top,uint32_t height
@@ -3903,9 +3896,11 @@ static void shell_update_safe_area(shell_state*state){
 	shell_prefs prefs;
 	uint32_t dpi,base_status,base_nav,pref_status,pref_nav,gap;
 	uint32_t safe_status,safe_nav;
-	bool changed;
+	bool changed,known;
 	if(!state)return;
-	shell_read_rotation(state);
+	/* The manager may not have seen the output turn yet. */
+	known=gui_window_output_caps(state->output,&caps)==0;
+	if(known)state->rotation=caps.rotation;
 	if(shell_is_handheld(state)){
 		state->status_h=0;
 		state->nav_h=0;
@@ -3925,8 +3920,7 @@ static void shell_update_safe_area(shell_state*state){
 	prefs=state->prefs;
 	if(state->car_mode&&prefs.dpi<160U)prefs.dpi=160U;
 	dpi=prefs.dpi?:SHELL_PREFS_DPI_DEFAULT;
-	if(gui_window_output_caps(state->output,&caps)==0&&
-		gui_window_caps_safe_area(&caps,&area)==0&&!gui_safe_area_empty(&area))
+	if(known&&gui_window_caps_safe_area(&caps,&area)==0&&!gui_safe_area_empty(&area))
 		(void)gui_safe_area_insets(
 			&area,state->rotation,state->width,state->height,&insets
 		);
@@ -4066,6 +4060,20 @@ static int shell_apply_output_caps(shell_state*state,const gui_window_caps*caps)
 		memcmp(&old_safe_insets,&state->safe_insets,sizeof(old_safe_insets))!=0;
 }
 
+static void shell_destroy_fps_overlay(shell_state*state);
+static lv_image_dsc_t*shell_lock_backdrop(const shell_state*state);
+
+/* The windows made for the size of the output: those not needed now are made again when they are. */
+static int shell_fit_windows(shell_state*state){
+	shell_destroy_fps_overlay(state);
+	if(state->session_menu.window){
+		shell_session_menu_close(&state->session_menu);
+		state->session_menu_prewarmed=false;
+		state->session_menu_prewarm_at=shell_now_ms()+1500U;
+	}
+	return aux_lv_window_resize(state->window,state->width,state->height,SHELL_OUTPUT_FIT_COOKIE);
+}
+
 static int shell_refresh_output_caps(shell_state*state){
 	gui_window_caps caps;
 	shell_mobile_view view;
@@ -4074,6 +4082,13 @@ static int shell_refresh_output_caps(shell_state*state){
 	bool shade_open,old_mobile;
 	int result,saved;
 	if(gui_window_output_caps(state->output,&caps)<0)return -1;
+	/* Before all else: a lock screen leaves nothing of a turned output to be seen. */
+	if(shell_lock_fit(&state->lock,caps.width,caps.height)<0){
+		fprintf(stderr,"desktop-shell: lock screen for the output's new size: %s\n",strerror(errno));
+		/* Another shell gives a locked output a lock screen again. */
+		shell_stopping=1;
+		return -1;
+	}
 	view=state->mobile_view;
 	depth=state->mobile_history.count;
 	bars_due_ms=state->mobile_app_bars_due_ms;
@@ -4090,6 +4105,7 @@ static int shell_refresh_output_caps(shell_state*state){
 	state->output_rebuild_due=state->window!=NULL;
 	if(!state->window)return 0;
 	aux_lv_window_set_dpi(state->window,state->prefs.dpi);
+	if(shell_fit_windows(state)<0)return -1;
 	result=shell_build_ui(state);
 	saved=errno;
 	/* The build starts at home, also when it fails late: show the view again, which the next try then keeps. */
@@ -4104,6 +4120,7 @@ static int shell_refresh_output_caps(shell_state*state){
 		errno=saved;
 		return -1;
 	}
+	if(state->locked)shell_lock_set_backdrop(&state->lock,shell_lock_backdrop(state));
 	shell_place_ime(state);
 	shell_apply_pointer_scale(state);
 	shell_publish_workarea(state,true);
@@ -15729,6 +15746,9 @@ static void shell_observe_window_event(
 	shell_state*state=opaque;
 	(void)window;
 	if(!state||!event||shell_refuses_injected(state,event))return;
+	/* A watch has a buffer of the new size only from now on. */
+	if(event->type==WINDOW_EVENT_CONFIGURE&&window==state->window&&!state->watch_mode&&
+		event->cookie==SHELL_OUTPUT_FIT_COOKIE)return;
 	/* A restricted desktop takes no touch, pointer or wheel: the lock screen has a window of its own. */
 	if(shell_restricted(state)&&window==state->window&&(event->type==WINDOW_EVENT_POINTER_BUTTON||
 		event->type==WINDOW_EVENT_POINTER_MOTION||event->type==WINDOW_EVENT_POINTER_AXIS||

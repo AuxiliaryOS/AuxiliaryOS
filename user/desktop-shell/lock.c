@@ -361,6 +361,13 @@ int shell_lock_show(shell_lock*lock){
 	return 0;
 }
 
+int shell_lock_fit(shell_lock*lock,uint32_t width,uint32_t height){
+	if(!lock||!lock->window)return 0;
+	/* All in it is placed by the size of the screen, which follows. */
+	if(aux_lv_window_resize(lock->window,width,height,8)<0)return -1;
+	return !lock->active||aux_lv_window_present(lock->window)>=0?0:-1;
+}
+
 void shell_lock_hide(shell_lock*lock,bool lower){
 	if(!lock||!lock->window)return;
 	lock->active=false;

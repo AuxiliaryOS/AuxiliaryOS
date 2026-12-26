@@ -1120,11 +1120,16 @@ static void test_output_relayout(void){
 		mock.signal_count==signals&&mock.spawn_count==5,
 		"an unchanged generation keeps every service running");
 	generation=6;
-	/* The primary output's notifications are laid out on it too, as for its removal. */
 	check(desktop_session_refresh_displays(&options,&listing,&generation)==0&&
-		desktop_session_update_displays(&session)==0&&mock.signal_count==signals+4&&
+		options.displays[0].turned&&!options.displays[0].relayout&&
+		desktop_session_update_displays(&session)==0&&desktop_session_step(&session)==0&&
+		mock.signal_count==signals&&mock.spawn_count==5&&!options.displays[0].turned,
+		"a new mode is laid out for by the services as they run");
+	/* The primary output's notifications are on it too, as for its removal. */
+	options.displays[0].relayout=true;
+	check(desktop_session_update_displays(&session)==0&&mock.signal_count==signals+4&&
 		!options.displays[0].relayout,
-		"a new generation retires the output's four process groups once");
+		"an output attached again retires its four process groups once");
 	for(unsigned index=signals;index<mock.signal_count;index++)
 		check(mock.signal_pids[index]!=images,"relayout never signals imaged");
 	mock.now+=DESKTOP_SESSION_STOP_GRACE_MS;
@@ -1140,38 +1145,39 @@ static int relayout_snapshot(void*opaque,desktop_session_output*outputs,size_t c
 	return 1;
 }
 
-/* Services restart for a new size, rotation or attachment, and not for a new mode alone. */
+/* Services restart for a new attachment; a new size or rotation is told apart from a new mode alone. */
 static void test_output_rotation_relayout(void){
 	const desktop_session_output_ops listing={.snapshot=relayout_snapshot};
 	desktop_session_output output={.key="rotated",.attach_generation=1,.attachment=1,.present=true};
 	reset_options(&options);
 	check(desktop_session_refresh_displays(&options,&listing,&output)==0&&
 		options.display_count==1&&options.displays[0].attach_generation==1&&
-		!options.displays[0].relayout,
+		!options.displays[0].relayout&&!options.displays[0].turned,
 		"a first snapshot adds the output, which needs no relayout");
 	output.geometry.width=1024,output.geometry.height=768;
 	check(desktop_session_refresh_displays(&options,&listing,&output)==0&&
-		!options.displays[0].relayout,"the first size listed needs no relayout");
+		!options.displays[0].relayout&&!options.displays[0].turned,"the first size listed is no turn");
 	/* A new refresh rate advances the generation at the same size and attachment. */
 	output.attach_generation=2;
 	check(desktop_session_refresh_displays(&options,&listing,&output)==0&&
-		!options.displays[0].relayout,"a new refresh rate needs no relayout");
-	options.displays[0].relayout=false;
+		!options.displays[0].relayout&&!options.displays[0].turned,"nor is a new refresh rate");
 	output.rotation=180;
 	check(desktop_session_refresh_displays(&options,&listing,&output)==0&&
-		options.displays[0].relayout,"a half turn needs relayout at the same size");
-	options.displays[0].relayout=false;
+		options.displays[0].turned&&!options.displays[0].relayout,"a half turn is one at the same size");
+	options.displays[0].turned=false;
 	output.rotation=90,output.geometry.width=768,output.geometry.height=1024;
 	check(desktop_session_refresh_displays(&options,&listing,&output)==0&&
-		options.displays[0].relayout,"a turned size on the same attachment needs relayout");
-	options.displays[0].relayout=false;
+		options.displays[0].turned&&!options.displays[0].relayout,
+		"a turned size on the same attachment restarts nothing");
+	options.displays[0].turned=false;
 	desktop_session_output unsized=output;
 	unsized.rotation=0,unsized.geometry.width=0,unsized.geometry.height=0;
 	check(desktop_session_refresh_displays(&options,&listing,&unsized)==0&&
-		!options.displays[0].relayout&&options.displays[0].geometry.width==768,
+		!options.displays[0].relayout&&!options.displays[0].turned&&
+		options.displays[0].geometry.width==768,
 		"a snapshot without a size keeps the last one");
 	check(desktop_session_refresh_displays(&options,&listing,&output)==0&&
-		!options.displays[0].relayout,"the same size coming back needs no relayout");
+		!options.displays[0].relayout&&!options.displays[0].turned,"the same size coming back is no turn");
 	output.attachment=2;
 	check(desktop_session_refresh_displays(&options,&listing,&output)==0&&
 		options.displays[0].relayout,"a new attachment of a known output needs relayout");
@@ -1528,8 +1534,9 @@ static void test_bootmenu(void){
 	stop_session();
 }
 
-static int relayout_menu(void){
-	options.displays[0].relayout=true;
+static int change_menu_output(bool attached){
+	if(attached)options.displays[0].relayout=true;
+	else options.displays[0].turned=true;
 	if(desktop_session_step(&session)<0)return -1;
 	mock.now+=DESKTOP_SESSION_STOP_GRACE_MS;
 	return desktop_session_step(&session)<0||desktop_session_step(&session)<0?-1:0;
@@ -1542,11 +1549,11 @@ static size_t count_spawned(enum desktop_session_service_id id,size_t*last){
 	return count;
 }
 
-static void start_menu_session(bool relayout){
+static void start_menu_session(bool turned){
 	reset_options(&options);
 	options.bootmenu=true,options.no_notifications=true,options.no_assistive=true;
 	check(!add_fixture_display(&options,"0",0),"allocate the menu's display");
-	options.displays[0].relayout=relayout;
+	options.displays[0].turned=turned;
 	mock_reset();
 	check(!desktop_session_init(&session,&options,&mock_process,&mock_clock,&mock)&&
 		!desktop_session_start(&session),"start a session with a boot menu");
@@ -1561,23 +1568,23 @@ static void test_bootmenu_interrupted(void){
 	check(count_spawned(menu,&last)==1&&mock.argument_counts[last]==4&&!count_spawned(shell,&ignored),
 		"a change before the start leaves the menu a first showing");
 	for(unsigned again=1;again<=DESKTOP_SESSION_MENU_RESUMES;again++)
-		check(!relayout_menu()&&count_spawned(menu,&last)==again+1U&&
+		check(!change_menu_output(again%2U)&&count_spawned(menu,&last)==again+1U&&
 			mock.argument_counts[last]==5&&!strcmp(mock.arguments[last][4],"--resume")&&
 			!count_spawned(shell,&ignored),
 			"an interrupted menu is shown again and the shell still waits");
-	check(!relayout_menu()&&count_spawned(menu,&last)==DESKTOP_SESSION_MENU_RESUMES+1U&&
+	check(!change_menu_output(false)&&count_spawned(menu,&last)==DESKTOP_SESSION_MENU_RESUMES+1U&&
 		count_spawned(shell,&ignored)==1,"a menu interrupted too often gives way to the desktop");
 	stop_session();
 	start_menu_session(false);
 	check(count_spawned(menu,&last)==1,"the menu runs before it is answered");
 	desktop_session_continue_menu(&session);
-	check(!relayout_menu()&&count_spawned(menu,&last)==1&&count_spawned(shell,&ignored)>=1,
+	check(!change_menu_output(false)&&count_spawned(menu,&last)==1&&count_spawned(shell,&ignored)>=1,
 		"a menu that chose the desktop does not come back");
 	stop_session();
 	start_menu_session(false);
 	check(count_spawned(menu,&last)==1,"the menu runs before it ends");
 	mark_exit(mock.children[last].pid,0);
-	check(!desktop_session_step(&session)&&!relayout_menu()&&count_spawned(menu,&last)==1,
+	check(!desktop_session_step(&session)&&!change_menu_output(false)&&count_spawned(menu,&last)==1,
 		"a menu that ended does not come back");
 	stop_session();
 }

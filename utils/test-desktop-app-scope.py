@@ -339,12 +339,13 @@ def check_shell_restart(guest, number):
         print(f"PASS: applications stay open after {reason}", flush=True)
 
     shell = guest.shell_pid()
-    # A half turn keeps the size, and has the output's shell started again.
-    guest.call("/desktop/wm/0", "SetRotation", {"rotation": 180})
-    guest.wait_new_shell(shell, "the output turns")
-    check_kept("the output turns")
+    for degrees in (90, 0):
+        guest.call("/desktop/wm/0", "SetRotation", {"rotation": degrees})
+        # What a restart would do comes within the grace a service has to stop.
+        time.sleep(3)
+        check_kept(f"the output turns to {degrees} degrees")
+        assert guest.shell_pid() == shell, "the shell was started again for a turn"
 
-    shell = guest.shell_pid()
     guest.command(f"kill -TERM {shell}")
     guest.wait_new_shell(shell, "the shell ends")
     check_kept("the shell ends")

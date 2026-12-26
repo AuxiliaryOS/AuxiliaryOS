@@ -45,6 +45,8 @@ extern void shell_lock_set_backdrop(shell_lock*lock,lv_image_dsc_t*image);
 /* Draws the lock screen as it first shows, still hidden: the manager locks before it is seen. */
 extern int shell_lock_prepare(shell_lock*lock);
 extern int shell_lock_show(shell_lock*lock);
+/* Covers an output of this size, shown or not. */
+extern int shell_lock_fit(shell_lock*lock,uint32_t width,uint32_t height);
 /* Lowered at once where no manager takes it away; one that does may still be showing it go. */
 extern void shell_lock_hide(shell_lock*lock,bool lower);
 extern void shell_lock_set_lit(shell_lock*lock,bool lit);

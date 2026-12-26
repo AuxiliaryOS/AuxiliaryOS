@@ -318,7 +318,7 @@ int desktop_session_refresh_displays(
 			display->present=snapshot->present;
 			display->transport_index=snapshot->transport_index;
 			display->attach_generation=snapshot->attach_generation;
-			/* A known output attached again, turned, or with a new logical size, is laid out again. */
+			/* A known output attached again is another one to the kernel, with none of its windows. */
 			if(display->attachment&&snapshot->attachment&&display->attachment!=snapshot->attachment)
 				display->relayout=true;
 			if(snapshot->attachment)display->attachment=snapshot->attachment;
@@ -327,7 +327,7 @@ int desktop_session_refresh_displays(
 				(display->geometry.width!=snapshot->geometry.width||
 					display->geometry.height!=snapshot->geometry.height||
 					display->rotation!=snapshot->rotation))
-				display->relayout=true;
+				display->turned=true;
 			/* A snapshot without a size, taken during a mode switch, keeps the last one. */
 			if(sized||!display->geometry.width||!display->geometry.height){
 				display->rotation=snapshot->rotation;
@@ -364,9 +364,8 @@ int desktop_session_refresh_displays(
 			if(display->id!=outputs[index])continue;
 			display->present=true;
 			if(generations[index]==UINT64_MAX)continue;
-			/* A known output with a new mode or rotation needs its services laid out again. */
 			if(display->generation_known&&display->generation!=generations[index])
-				display->relayout=true;
+				display->turned=true;
 			display->generation=generations[index],display->generation_known=true;
 		}
 	}
