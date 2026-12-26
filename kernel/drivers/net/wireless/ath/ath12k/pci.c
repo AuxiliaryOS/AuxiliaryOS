@@ -446,7 +446,9 @@ int ath12k_pci_shutdown(struct ath12k_pci*ar,enum ath12k_pci_run_state*from){
 	for(unsigned i=0;i<ar->handlers;i++)irq_disable(pci_irq_vector(pdev,i));
 	if(ar->queue)cancel_delayed_work_sync(&ar->work);
 	state=ath12k_pci_run_state(ar);
-	if(from)*from=state;
+	/* A shutdown that failed may leave SYS_ERR: that is no crash of the firmware. */
+	if(!ar->incomplete)ar->down_from=state;
+	if(from)*from=ar->down_from;
 	dev_debug(ar->mhi.cntrl_dev,"ath12k shutdown from %s",ath12k_pci_run_state_name(state));
 	/* ath12k_core/qmi stop and MHI stop: no DMA once this succeeds. */
 	first=stop_transport(ar);
@@ -471,6 +473,7 @@ int ath12k_pci_shutdown(struct ath12k_pci*ar,enum ath12k_pci_run_state*from){
 			if(!first)first=r;
 		}
 	}
+	ar->incomplete=first!=0;
 	if(!first)ar->down=true;
 	return first;
 }

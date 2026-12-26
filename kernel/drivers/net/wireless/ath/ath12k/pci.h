@@ -10,6 +10,10 @@
 struct ath12k_transport;
 struct ath12k_radio;
 
+/* What a shutdown starts from: never started, firmware running, or crashed
+ * (startup failure, RDDM or SYS_ERR). */
+enum ath12k_pci_run_state{ATH12K_PCI_IDLE,ATH12K_PCI_RUNNING,ATH12K_PCI_CRASHED};
+
 struct ath12k_pci{
 	pci_dev*pdev;
 	const struct ath12k_hw_params*hw;
@@ -43,11 +47,11 @@ struct ath12k_pci{
 	/* down: shut down and not restarted; resume: online restarts it;
 	 * quiescing: .quiesce is running, so online leaves the device down. */
 	bool handoff_registered,handoff_resume,down,quiescing;
+	/* incomplete: the last shutdown failed, and the next one goes on from it;
+	 * down_from: what the first of them found. */
+	bool incomplete;
+	enum ath12k_pci_run_state down_from;
 };
-
-/* What a shutdown starts from: never started, firmware running, or crashed
- * (startup failure, RDDM or SYS_ERR). */
-enum ath12k_pci_run_state{ATH12K_PCI_IDLE,ATH12K_PCI_RUNNING,ATH12K_PCI_CRASHED};
 
 extern int ath12k_pci_read32(struct ath12k_pci*ar,uint32_t off,uint32_t*value);
 extern int ath12k_pci_write32(struct ath12k_pci*ar,uint32_t off,uint32_t value);
