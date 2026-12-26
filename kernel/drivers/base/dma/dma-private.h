@@ -54,6 +54,10 @@ typedef enum dma_unmap_state{
 typedef struct dma_bounce dma_bounce;
 typedef enum dma_strand_kind{
 	DMA_STRAND_STREAM,
+	/* A coherent allocation its owner gave up. */
+	DMA_STRAND_COHERENT,
+	/* One whose owner still has it, and was told: the retry is the owner's. */
+	DMA_STRAND_HELD,
 	/* A bounce page no record holds: nothing to retry. */
 	DMA_STRAND_BOUNCE,
 }dma_strand_kind;
@@ -96,7 +100,10 @@ extern bool dma_strand_any(void);
  * EBUSY while a round runs: its task may be frozen, so there is no waiting. */
 extern int dma_strand_try_hold(void);
 extern void dma_strand_release(void);
+/* dma_strand_retry_device() for a caller that holds them out already. */
+extern void dma_strand_retry_held(device*dev);
 extern void dma_stream_retry_stranded(void);
+extern void dma_coherent_retry_stranded(void);
 /* Copies back and counts a bounce page that is never given back. */
 extern void dma_bounce_strand(dma_bounce*bounce,dma_direction direction);
 #ifdef CONFIG_SELFTEST

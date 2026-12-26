@@ -97,6 +97,7 @@ out:
 	}
 	if(safe)for(unsigned i=0;i<ARRAY_SIZE(memory);i++)if(memory[i].cpu){
 		int cleanup=dma_free_coherent_checked(gpu->dev,memory[i].size,memory[i].cpu,memory[i].iova);
+		if(cleanup)dma_free_coherent(gpu->dev,memory[i].size,memory[i].cpu,memory[i].iova);
 		if(!error)error=cleanup;
 	}
 	free(expected);
@@ -151,6 +152,7 @@ out:
 	}
 	if(safe)for(unsigned i=0;i<ARRAY_SIZE(memory);i++)if(memory[i].cpu){
 		int cleanup=dma_free_coherent_checked(gpu->dev,memory[i].size,memory[i].cpu,memory[i].iova);
+		if(cleanup)dma_free_coherent(gpu->dev,memory[i].size,memory[i].cpu,memory[i].iova);
 		if(!error)error=cleanup;
 	}
 	free(reference.cpu);
@@ -579,8 +581,10 @@ out:
 	if(safe){
 		int cleanup=0;
 		if(dest.cpu)cleanup=dma_free_coherent_checked(gpu->dev,dest.size,dest.cpu,dest.iova);
+		if(cleanup)dma_free_coherent(gpu->dev,dest.size,dest.cpu,dest.iova);
 		if(source.cpu){
 			int r=dma_free_coherent_checked(gpu->dev,source.size,source.cpu,source.iova);
+			if(r)dma_free_coherent(gpu->dev,source.size,source.cpu,source.iova);
 			if(!cleanup)cleanup=r;
 		}
 		if(!error)error=cleanup;

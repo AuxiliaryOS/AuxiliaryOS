@@ -22,9 +22,9 @@ int adreno_mem_alloc(device*dev,adreno_mem*mem,size_t size){
 	if(!mem->cpu){*mem=(adreno_mem){0};return errno?:ENOMEM;}
 	mem->cpu_coherent=dma_coherent_is_cpu_coherent(dev,mem->cpu);
 	if(!mem->cpu_coherent){
-		int error=dma_free_coherent_checked(dev,size,mem->cpu,mem->iova);
-		if(!error)*mem=(adreno_mem){0};
-		return error?:ENOTSUP;
+		dma_free_coherent(dev,size,mem->cpu,mem->iova);
+		*mem=(adreno_mem){0};
+		return ENOTSUP;
 	}
 	return 0;
 }

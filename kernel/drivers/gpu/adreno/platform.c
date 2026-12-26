@@ -444,6 +444,7 @@ static int cp_fault_selftest(void){
 	}else error=EIO;
 	if(!gpu->exec.power_on){
 		int cleanup=dma_free_coherent_checked(gpu->dev,memory.size,memory.cpu,memory.iova);
+		if(cleanup)dma_free_coherent(gpu->dev,memory.size,memory.cpu,memory.iova);
 		if(!error)error=cleanup;
 	}
 	return error;

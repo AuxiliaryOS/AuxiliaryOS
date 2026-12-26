@@ -2078,8 +2078,9 @@ static int streaming_stranded_case(struct coherent_test *test)
 	memory_map_flags flags = {.num = MEM_FLAG_RW};
 	device *dev = test->consumer_dev;
 	void *view = vmap_pages(pages, ARRAY_SIZE(pages), flags);
-	dma_addr_t addresses[IN_FLIGHT], address;
+	dma_addr_t addresses[IN_FLIGHT], address, dma, other;
 	unsigned int freed, maps, unmaps, each;
+	void *cpu = NULL;
 	uint8_t *buffer;
 	size_t bytes;
 	int r = EIO;
@@ -2161,10 +2162,68 @@ static int streaming_stranded_case(struct coherent_test *test)
 		task_msleep(10);
 	require(test, !dma_strand_test_stats(&bytes) && !dma_device_has_mappings(dev),
 		"a later try of the worker unmaps it");
+	dma_strand_test_hold(true);
+	/* A failed checked free leaves the retry to the owner it tells. */
+	cpu = dma_alloc_coherent(dev, PAGE_SIZE, &dma);
+	require(test, cpu, "allocate a coherent buffer");
+	test->deny_unmap = true;
+	require(test, dma_free_coherent_checked(dev, PAGE_SIZE, cpu, dma) == EIO &&
+		dma_strand_test_stats(&bytes) == 1,
+		"a coherent free that cannot unmap strands the allocation");
+	require(test, !dma_alloc_coherent(dev, PAGE_SIZE, &other) &&
+		!dma_alloc_noncontiguous(dev, PAGE_SIZE, &other) &&
+		dma_map_single(dev, test->stream, PAGE_SIZE, DMA_TO_DEVICE) == UINT64_MAX,
+		"the domain takes no new coherent or streaming mapping");
+	test->deny_unmap = false;
+	dma_strand_retry_device(dev);
+	require(test, dma_strand_test_stats(&bytes) == 1,
+		"an allocation its owner still has is not freed under it");
+	require(test, !dma_free_coherent_checked(dev, PAGE_SIZE, cpu, dma) &&
+		!dma_strand_test_stats(&bytes), "the owner's retry ends the fault");
+	/* A failed free that returns nothing is retried for the caller. */
+	cpu = dma_alloc_coherent(dev, PAGE_SIZE, &dma);
+	require(test, cpu, "allocate another coherent buffer");
+	test->deny_unmap = true;
+	dma_free_coherent(dev, PAGE_SIZE, cpu, dma);
+	cpu = NULL;
+	require(test, dma_strand_test_stats(&bytes) == 1, "an ignored free strands too");
+	test->deny_unmap = false;
+	dma_strand_test_round();
+	require(test, !dma_strand_test_stats(&bytes) && !dma_device_has_mappings(dev),
+		"the worker retries the ignored free");
+	/* A shutdown leaves no record of what it took out of the device's reach:
+	 * scattered or not, and whether the owner gave the buffer up or not. */
+	for (unsigned int i = 0; i < 4; i++) {
+		bool scattered = i & 1, given_up = i & 2;
+
+		cpu = scattered ? dma_alloc_noncontiguous(dev, PAGE_SIZE, &dma) :
+			dma_alloc_coherent(dev, PAGE_SIZE, &dma);
+		require(test, cpu, "allocate a buffer to strand over a shutdown");
+		test->deny_unmap = true;
+		if (given_up)
+			dma_free_coherent(dev, PAGE_SIZE, cpu, dma);
+		else
+			require(test, dma_free_coherent_checked(dev, PAGE_SIZE, cpu, dma) == EIO,
+				"the owner is told that its buffer stays");
+		test->deny_unmap = false;
+		require(test, dma_strand_test_stats(&bytes) == 1, "the buffer is stranded");
+		__atomic_store_n(&dev->dma_stopped, true, __ATOMIC_RELEASE);
+		require(test, !dma_shutdown_unmap(dev), "shut the buffer's device down");
+		__atomic_store_n(&dev->dma_stopped, false, __ATOMIC_RELEASE);
+		require(test, !dma_strand_test_stats(&bytes), "nothing stays stranded");
+		if (!given_up)
+			require(test, !dma_free_coherent_checked(dev, PAGE_SIZE, cpu, dma),
+				"the owner's free needs no unmap any more");
+		cpu = NULL;
+		require(test, !dma_device_has_mappings(dev), "the shutdown case balances");
+	}
 	r = 0;
 out:
 	dma_strand_test_hold(true);
 	test->deny_unmap = false;
+	__atomic_store_n(&dev->dma_stopped, false, __ATOMIC_RELEASE);
+	if (cpu && dma_is_coherent_allocation(dev, dma, PAGE_SIZE))
+		(void)dma_free_coherent_checked(dev, PAGE_SIZE, cpu, dma);
 	if (dma_device_has_mappings(dev)) {
 		__atomic_store_n(&dev->dma_stopped, true, __ATOMIC_RELEASE);
 		if (dma_shutdown_unmap(dev))
@@ -4018,8 +4077,11 @@ static int coherent_run(unsigned int mode)
 			dma_map_single(test->provider_dev, test->cpu, PAGE_SIZE,
 				       DMA_BIDIRECTIONAL) == UINT64_MAX,
 			"closing prefix refuses same and different-consumer aliases");
+		/* A detach retries the free that returned nothing: keep it failing. */
+		test->deny_unmap = true;
 		require(test, iommu_detach_device(dev) == EBUSY,
 			"retained coherent metadata blocks actual domain detach");
+		test->deny_unmap = false;
 		test->fail_unmap_at = 0;
 	}
 	before = test->unmaps;

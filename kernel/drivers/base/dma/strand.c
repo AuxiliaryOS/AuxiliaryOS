@@ -46,9 +46,9 @@ static bool strand_same(const dma_strand*s,device*dev,const iommu_domain*domain)
 	return s->domain==domain&&(domain||s->dev==dev);
 }
 
-/* With a record to retry it by. */
+/* With a record to retry it by, and no owner left to do that. */
 static bool strand_retryable(const dma_strand*s){
-	return s->kind!=DMA_STRAND_BOUNCE;
+	return s->kind==DMA_STRAND_STREAM||s->kind==DMA_STRAND_COHERENT;
 }
 
 void dma_strand_add(dma_strand*s,device*dev,const iommu_domain*domain,
@@ -59,6 +59,11 @@ void dma_strand_add(dma_strand*s,device*dev,const iommu_domain*domain,
 	bool first=true;
 	uintn_t flags=spinlock_lock_irqsave(&strand_lock);
 	if(s->listed){
+		/* Its owner has given it up since. */
+		if(s->kind==DMA_STRAND_HELD&&kind==DMA_STRAND_COHERENT){
+			s->kind=kind;
+			if(!strand_held)queue_delayed_work(system_wq,&strand_work,STRAND_FIRST_MS);
+		}
 		spinlock_unlock_irqrestore(&strand_lock,flags);
 		return;
 	}
@@ -154,6 +159,7 @@ void dma_strand_failed(device*dev,const iommu_domain*domain){
 /* Under strand_retry_lock. */
 static void strand_retry_due(void){
 	dma_stream_retry_stranded();
+	dma_coherent_retry_stranded();
 }
 
 /* Under strand_retry_lock: one of the worker's tries, and what a map asked for. */
@@ -218,15 +224,18 @@ void dma_strand_release(void){
 	mutex_unlock(&strand_retry_lock);
 }
 
-void dma_strand_retry_device(device*dev){
-	uintn_t flags;
-	if(likely(!dma_strand_any()))return;
-	mutex_lock_uninterruptible(&strand_retry_lock);
-	flags=spinlock_lock_irqsave(&strand_lock);
+void dma_strand_retry_held(device*dev){
+	uintn_t flags=spinlock_lock_irqsave(&strand_lock);
 	for(dma_strand*s=strands;s;s=s->next)
 		if(s->dev==dev&&strand_retryable(s))s->due=true;
 	spinlock_unlock_irqrestore(&strand_lock,flags);
 	strand_retry_due();
+}
+
+void dma_strand_retry_device(device*dev){
+	if(likely(!dma_strand_any()))return;
+	mutex_lock_uninterruptible(&strand_retry_lock);
+	dma_strand_retry_held(dev);
 	mutex_unlock(&strand_retry_lock);
 }
 
@@ -236,7 +245,7 @@ void dma_strand_forget(device*dev){
 		dma_strand_note note={0};
 		dma_strand*s;
 		uintn_t flags=spinlock_lock_irqsave(&strand_lock);
-		for(s=strands;s&&(s->dev!=dev||strand_retryable(s));s=s->next);
+		for(s=strands;s&&(s->dev!=dev||s->kind!=DMA_STRAND_BOUNCE);s=s->next);
 		spinlock_unlock_irqrestore(&strand_lock,flags);
 		if(!s)return;
 		dma_strand_remove(s,&note);

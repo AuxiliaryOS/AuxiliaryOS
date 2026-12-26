@@ -512,10 +512,9 @@ int ci_udc_init(ci_gadget*g,ci_hdrc*ci,device*dma_dev,unsigned ep_count){
 	if(!(g->qh=dma_alloc_coherent(g->dma_dev,qh_size,&g->qh_dma)))return errno?:ENOMEM;
 	if(!(g->tds=dma_alloc_coherent(g->dma_dev,td_size,&g->tds_dma))){
 		r=errno?:ENOMEM;
-		if(!dma_free_coherent_checked(g->dma_dev,qh_size,g->qh,g->qh_dma)){
-			g->qh=NULL;
-			g->qh_dma=0;
-		}
+		dma_free_coherent(g->dma_dev,qh_size,g->qh,g->qh_dma);
+		g->qh=NULL;
+		g->qh_dma=0;
 		return r;
 	}
 	for(unsigned i=0;i<ep_count;i++)g->qh[i].td.next=CI_TD_TERMINATE;

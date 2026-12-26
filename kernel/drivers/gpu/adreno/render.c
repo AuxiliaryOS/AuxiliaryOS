@@ -888,6 +888,7 @@ out:
 	}
 	for(unsigned i=0;i<ARRAY_SIZE(memory);i++)if(memory[i].cpu){
 		int cleanup=dma_free_coherent_checked(backend.dev,memory[i].size,memory[i].cpu,memory[i].iova);
+		if(cleanup)dma_free_coherent(backend.dev,memory[i].size,memory[i].cpu,memory[i].iova);
 		if(!error)error=cleanup;
 	}
 	return error;

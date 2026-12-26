@@ -9,7 +9,9 @@
 void mhi_rddm_free(mhi_controller*c){
 	mhi_host*h=c->host;
 	if(!h||!h->rddm)return;
-	for(unsigned i=0;i<h->rddm_entries;i++)(void)mhi_free_buf(c,&h->rddm[i]);
+	/* The table goes: what cannot be unmapped now is the DMA layer's to retry. */
+	for(unsigned i=0;i<h->rddm_entries;i++)if(mhi_free_buf(c,&h->rddm[i]))
+		dma_free_coherent(c->cntrl_dev,h->rddm[i].len,h->rddm[i].buf,h->rddm[i].dma);
 	free(h->rddm);
 	h->rddm=NULL,h->rddm_entries=0,h->rddm_ready=h->rddm_done=false;
 }

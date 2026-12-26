@@ -1775,8 +1775,12 @@ static int display_fenced_bo_free(display_device*display,unsigned slot){
 	}
 	display->fenced_bo[slot]=NULL;
 	gfx_bo_put(bo);
-	if(dma_dev&&dma_cpu)
-		return dma_free_coherent_checked(dma_dev,dma_size,dma_cpu,dma_addr);
+	if(dma_dev&&dma_cpu){
+		int r=dma_free_coherent_checked(dma_dev,dma_size,dma_cpu,dma_addr);
+		/* Nothing names it any more: the DMA layer retries what stays. */
+		if(r)dma_free_coherent(dma_dev,dma_size,dma_cpu,dma_addr);
+		return r;
+	}
 	return 0;
 }
 
@@ -1795,7 +1799,7 @@ static int display_fenced_bo_alloc(display_device*display,unsigned slot,const sc
 				display->fenced_bo[slot]->cpu_managed=true;
 				return 0;
 			}
-			(void)dma_free_coherent_checked(dma_dev,size,cpu,dma);
+			dma_free_coherent(dma_dev,size,cpu,dma);
 		}else if(size){
 			(void)dma_cleanup_failed_coherent(dma_dev);
 		}
