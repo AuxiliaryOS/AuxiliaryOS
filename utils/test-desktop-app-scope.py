@@ -196,6 +196,22 @@ class ScopeDesktop(desktop.Desktop):
             wait.check(self.wait_diagnostics())
         raise AssertionError("unreachable")
 
+    def shell_pid(self):
+        output = self.command("pidof desktop-shell || true")
+        return next((int(line) for line in output.splitlines()
+                     if line.strip().isdigit()), None)
+
+    def wait_new_shell(self, before, reason):
+        for wait in Wait(f"another desktop shell runs after {reason}",
+                         timeout=30).poll(self.wait_diagnostics):
+            self.check_running()
+            pid = self.shell_pid()
+            if pid and pid != before:
+                break
+            wait.check({**self.wait_diagnostics(), "shell": pid})
+        # Its manager may have been started again with it.
+        self.desktop()
+
     def assert_fixture_scope(self, pid):
         output = self.command(
             f"cat /proc/{pid}/cgroup 2>/dev/null || true"
@@ -297,6 +313,38 @@ class ScopeDesktop(desktop.Desktop):
         raise AssertionError("unreachable")
 
 
+def check_shell_restart(guest, number):
+    """Applications stay open when the shell which started them is not there any more."""
+    guest.tap_home()
+    guest.tap_calculator()
+    calculator = guest.wait_task_pid("Calculator")
+    guest.tap_home()
+    guest.tap_fixture()
+    _, descendant, scope = guest.wait_fixture_launch(number)
+
+    def check_kept(reason):
+        assert guest.wait_task_pid("Calculator") == calculator, reason
+        assert guest.assert_fixture_scope(descendant) == scope, reason
+        print(f"PASS: applications stay open after {reason}", flush=True)
+
+    shell = guest.shell_pid()
+    # A half turn keeps the size, and has the output's shell started again.
+    guest.call("/desktop/wm/0", "SetRotation", {"rotation": 180})
+    guest.wait_new_shell(shell, "the output turns")
+    check_kept("the output turns")
+
+    shell = guest.shell_pid()
+    guest.command(f"kill -TERM {shell}")
+    guest.wait_new_shell(shell, "the shell ends")
+    check_kept("the shell ends")
+
+    guest.command("touch /tmp/desktop-app-scope-exit")
+    guest.wait_scope_removed(scope)
+    guest.command("rm /tmp/desktop-app-scope-exit")
+    print("PASS: a scope goes with its application without the shell that made it",
+          flush=True)
+
+
 def run(build, output, loops):
     guest = None
     try:
@@ -337,6 +385,7 @@ def run(build, output, loops):
             f"PASS: {loops} mobile app launches and closes left no session scopes",
             flush=True,
         )
+        check_shell_restart(guest, loops + 1)
         guest.poweroff()
     finally:
         if guest:

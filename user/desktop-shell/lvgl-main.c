@@ -180,7 +180,6 @@ enum shell_motion_owner{
 };
 #define SHELL_APP_SCOPE_RETRY_MS 100U
 #define SHELL_APP_SCOPE_CREATE_RETRIES 20U
-#define SHELL_APP_SCOPE_GRACE_MS 50U
 #define SHELL_APP_SCOPE_JOIN_TIMEOUT_MS 5000
 #define SHELL_ESYSMGR_SESSIONS "/system/esysmgr/sessions"
 #define SHELL_TOUCHPAD_RELEASE_RETRY_MS 100U
@@ -742,13 +741,6 @@ typedef struct shell_state{
 	bool mobile_foreground_app;
 	desktop_shell_input_specs pending_inputs;
 	pid_t supervisor_pid;
-	struct{
-		pid_t pid;
-		uint64_t scope;
-	}*app_scopes;
-	size_t app_scope_count;
-	size_t app_scope_capacity;
-	uint64_t app_scope_retry_after_ms;
 	bool wm_attached;
 	bool keyboard_focusable,keyboard_focused,keyboard_focus_tried,keyboard_focus_returned,keyboard_view_app;
 	int keyboard_view_mode;
@@ -5516,7 +5508,12 @@ static int shell_esysmgr_scope_call_bus(int bus,
 			snprintf(display,sizeof(display),"%u",shell_main.output);
 			ipcbus_write_key(&writer,"display");
 			ipcbus_write_string(&writer,display);
+			/* Applications stay open while the shell is started again; a kiosk's starts over with it. */
+			ipcbus_write_key(&writer,"keep");
+			ipcbus_write_bool(&writer,!shell_main.kiosk_starting);
 		}
+		ipcbus_write_key(&writer,"follow");
+		ipcbus_write_bool(&writer,true);
 	}else if(!strcmp(method,"Join")){
 		ipcbus_write_key(&writer,"scope");
 		ipcbus_write_int(&writer,(int64_t)scope);
@@ -5525,16 +5522,6 @@ static int shell_esysmgr_scope_call_bus(int bus,
 	}else if(!strcmp(method,"Remove")){
 		ipcbus_write_key(&writer,"scope");
 		ipcbus_write_int(&writer,(int64_t)scope);
-	}else if(!strcmp(method,"Signal")){
-		if(pid<=0||pid>64){
-			ipcbus_writer_fini(&writer);
-			errno=EINVAL;
-			return -1;
-		}
-		ipcbus_write_key(&writer,"scope");
-		ipcbus_write_int(&writer,(int64_t)scope);
-		ipcbus_write_key(&writer,"signal");
-		ipcbus_write_int(&writer,pid);
 	}else{
 		ipcbus_writer_fini(&writer);
 		errno=EINVAL;
@@ -5584,106 +5571,6 @@ static int shell_esysmgr_scope_join_child(uint64_t scope,pid_t pid){
 	return status;
 }
 
-static int shell_app_scope_add(shell_state*state,pid_t pid,uint64_t scope){
-	if(!state||pid<0||!scope){errno=EINVAL;return -1;}
-	if(state->app_scope_count>=state->app_scope_capacity){errno=EOVERFLOW;return -1;}
-	state->app_scopes[state->app_scope_count++]=(typeof(state->app_scopes[0])){
-		.pid=pid,.scope=scope,
-	};
-	return 0;
-}
-
-static int shell_app_scope_reserve(shell_state*state){
-	typeof(state->app_scopes)grown;
-	size_t capacity;
-	if(!state){errno=EINVAL;return -1;}
-	if(state->app_scope_count<state->app_scope_capacity)return 0;
-	capacity=state->app_scope_capacity?:8U;
-	if(capacity>SIZE_MAX/2U)capacity=SIZE_MAX/sizeof(*state->app_scopes);
-	else capacity*=2U;
-	if(capacity<state->app_scope_count+1U||capacity>SIZE_MAX/sizeof(*state->app_scopes)){
-		errno=EOVERFLOW;
-		return -1;
-	}
-	if(!(grown=realloc(state->app_scopes,capacity*sizeof(*state->app_scopes))))return -1;
-	state->app_scopes=grown,state->app_scope_capacity=capacity;
-	return 0;
-}
-
-static void shell_app_scope_kill_scope(uint64_t scope){
-	(void)shell_esysmgr_scope_call("Signal",scope,SIGTERM,NULL);
-	(void)usleep(SHELL_APP_SCOPE_GRACE_MS*1000U);
-	(void)shell_esysmgr_scope_call("Signal",scope,SIGKILL,NULL);
-}
-
-static bool shell_app_scope_leader_exited(pid_t pid){
-	siginfo_t info={0};
-	if(waitid(P_PID,pid,&info,WEXITED|WNOHANG|WNOWAIT)==0)
-		return info.si_pid==pid;
-	return errno==ECHILD;
-}
-
-static void shell_app_scope_kill_descendants(shell_state*state,size_t index){
-	if(!state||index>=state->app_scope_count)return;
-	shell_app_scope_kill_scope(state->app_scopes[index].scope);
-}
-
-static void shell_app_scope_dispose(uint64_t scope){
-	for(unsigned attempt=0;attempt<SHELL_APP_SCOPE_CREATE_RETRIES;attempt++){
-		shell_app_scope_kill_scope(scope);
-		if(shell_esysmgr_scope_call("Remove",scope,0,NULL)==0||errno==ENOENT)return;
-		(void)usleep(SHELL_APP_SCOPE_RETRY_MS*1000U);
-	}
-}
-
-static bool shell_app_scope_remove_at(shell_state*state,size_t index){
-	int saved;
-	if(!state||index>=state->app_scope_count)return true;
-	if(shell_esysmgr_scope_call("Remove",state->app_scopes[index].scope,0,NULL)==0||
-		errno==ENOENT){
-		state->app_scopes[index]=state->app_scopes[--state->app_scope_count];
-		if(!state->app_scope_count)state->app_scope_retry_after_ms=0;
-		return true;
-	}
-	saved=errno;
-	state->app_scope_retry_after_ms=shell_now_ms()+SHELL_APP_SCOPE_RETRY_MS;
-	errno=saved;
-	return false;
-}
-
-static int shell_app_scope_set_pid(shell_state*state,uint64_t scope,pid_t pid){
-	if(!state||scope==0||pid<=0){errno=EINVAL;return -1;}
-	for(size_t index=0;index<state->app_scope_count;index++)
-		if(state->app_scopes[index].scope==scope){
-			state->app_scopes[index].pid=pid;
-			return 0;
-		}
-	errno=ENOENT;
-	return -1;
-}
-
-static void shell_app_scope_abort(shell_state*state,uint64_t scope){
-	if(!state||!scope)return;
-	for(size_t index=0;index<state->app_scope_count;index++)
-		if(state->app_scopes[index].scope==scope){
-			shell_app_scope_dispose(scope);
-			(void)shell_app_scope_remove_at(state,index);
-			return;
-		}
-}
-
-static void shell_app_scope_remove(shell_state*state,pid_t pid){
-	if(!state||pid<=0)return;
-	for(size_t index=0;index<state->app_scope_count;index++){
-		if(state->app_scopes[index].pid!=pid)continue;
-		/* Keep a busy scope until its descendants have left the cgroup. */
-		state->app_scopes[index].pid=0;
-		shell_app_scope_kill_descendants(state,index);
-		(void)shell_app_scope_remove_at(state,index);
-		return;
-	}
-}
-
 static int shell_app_scope_join_ready(int fd){
 	struct pollfd ready={.fd=fd,.events=POLLIN};
 	char status;
@@ -5704,56 +5591,19 @@ static int shell_app_scope_join_ready(int fd){
 	return 0;
 }
 
-static void shell_app_scopes_retry(shell_state*state,bool force){
-	uint64_t now;
-	if(!state||!state->app_scope_count)return;
-	now=shell_now_ms();
-	if(!force&&state->app_scope_retry_after_ms&&
-		now<state->app_scope_retry_after_ms)return;
-	state->app_scope_retry_after_ms=0;
-	for(size_t index=0;index<state->app_scope_count;)
-		if(state->app_scopes[index].pid&&
-			shell_app_scope_leader_exited(state->app_scopes[index].pid))
-			state->app_scopes[index].pid=0;
-		else if(state->app_scopes[index].pid)index++;
-		else{
-			shell_app_scope_kill_descendants(state,index);
-			if(!shell_app_scope_remove_at(state,index))index++;
-		}
-}
-
-static void shell_app_scopes_remove_all(shell_state*state){
-	if(!state)return;
-	while(state->app_scope_count){
-		shell_app_scope_dispose(
-			state->app_scopes[state->app_scope_count-1U].scope
-		);
-		state->app_scope_count--;
-	}
-	free(state->app_scopes);
-	state->app_scopes=NULL,state->app_scope_capacity=0;
-}
-
-static int shell_app_scope_create(shell_state*state,uint64_t*created){
-	uint64_t scope=0;
-	int saved;
-	if(!state||!created){errno=EINVAL;return -1;}
-	shell_app_scopes_retry(state,true);
-	if(shell_app_scope_reserve(state)<0)return -1;
-	for(unsigned attempt=0;attempt<SHELL_APP_SCOPE_CREATE_RETRIES;attempt++){
-		shell_app_scopes_retry(state,true);
-		if(shell_esysmgr_scope_call("CreateScope",0,0,&scope)==0)break;
-		if(errno!=ENOSPC||attempt+1U==SHELL_APP_SCOPE_CREATE_RETRIES)return -1;
+static int shell_app_scope_create(uint64_t*created){
+	for(unsigned attempt=1;;attempt++){
+		if(shell_esysmgr_scope_call("CreateScope",0,0,created)==0)return 0;
+		if(errno!=ENOSPC||attempt==SHELL_APP_SCOPE_CREATE_RETRIES)return -1;
 		(void)usleep(SHELL_APP_SCOPE_RETRY_MS*1000U);
 	}
-	if(shell_app_scope_add(state,0,scope)<0){
-		saved=errno;
-		shell_app_scope_dispose(scope);
-		errno=saved;
-		return -1;
-	}
-	*created=scope;
-	return 0;
+}
+
+/* A scope nothing joined has no leader to end it. */
+static void shell_app_scope_abort(uint64_t scope){
+	int saved=errno;
+	if(scope)(void)shell_esysmgr_scope_call("Remove",scope,0,NULL);
+	errno=saved;
 }
 
 static int shell_start_emulated_input(void){
@@ -5836,14 +5686,14 @@ static void shell_start_app_mode(const char*program,bool fullscreen){
 		return;
 	}
 	if(!app_e2e)shell_begin_launch(&shell_main,program,app,NULL);
-	if(!app_e2e&&shell_app_scope_create(&shell_main,&scope)<0){
+	if(!app_e2e&&shell_app_scope_create(&scope)<0){
 		fprintf(stderr,"desktop-shell: app scope %s: %s\n",program,strerror(errno));
 		shell_launch_failed(&shell_main);
 		return;
 	}
 	if(!app_e2e&&pipe2(ready,O_CLOEXEC)<0){
 		int saved=errno;
-		shell_app_scope_abort(&shell_main,scope);
+		shell_app_scope_abort(scope);
 		fprintf(stderr,"desktop-shell: launch %s: %s\n",program,strerror(saved));
 		errno=saved;
 		shell_launch_failed(&shell_main);
@@ -5854,7 +5704,7 @@ static void shell_start_app_mode(const char*program,bool fullscreen){
 		int saved=errno;
 		close(ready[0]);
 		close(ready[1]);
-		shell_app_scope_abort(&shell_main,scope);
+		shell_app_scope_abort(scope);
 		fprintf(stderr,"desktop-shell: launch %s: %s\n",program,strerror(saved));
 		errno=saved;
 		if(!app_e2e)shell_launch_failed(&shell_main);
@@ -5930,23 +5780,13 @@ static void shell_start_app_mode(const char*program,bool fullscreen){
 		close(ready[0]);
 		(void)kill(child,SIGKILL);
 		while(waitpid(child,NULL,0)<0&&errno==EINTR);
-		shell_app_scope_abort(&shell_main,scope);
+		shell_app_scope_abort(scope);
 		fprintf(stderr,"desktop-shell: app scope %s: %s\n",program,strerror(saved));
 		errno=saved;
 		shell_launch_failed(&shell_main);
 		return;
 	}
 	close(ready[0]);
-	if(shell_app_scope_set_pid(&shell_main,scope,child)<0){
-		int saved=errno;
-		(void)kill(child,SIGKILL);
-		while(waitpid(child,NULL,0)<0&&errno==EINTR);
-		shell_app_scope_abort(&shell_main,scope);
-		fprintf(stderr,"desktop-shell: app scope %s: %s\n",program,strerror(saved));
-		errno=saved;
-		shell_launch_failed(&shell_main);
-		return;
-	}
 	while(setpgid(child,child)<0){
 		if(errno==EINTR)continue;
 		if(errno==EACCES||errno==ESRCH)break;
@@ -16805,7 +16645,6 @@ static int shell_wait(shell_state*state,uint64_t clock_due){
 		    state->launch_overlay_cleanup_due_ms > now)
 			shell_limit_wait(&timeout, now, state->launch_overlay_cleanup_due_ms);
 		shell_limit_wait(&timeout,now,state->ime_poll_after_ms);
-		shell_limit_wait(&timeout,now,state->app_scope_retry_after_ms);
 		shell_limit_wait(&timeout,now,state->keyboard_focus_retry_ms);
 		if(state->display_on&&state->prefs.show_fps&&state->fps_poll_after_ms)
 			shell_limit_wait(&timeout,now,state->fps_poll_after_ms);
@@ -17519,7 +17358,6 @@ int desktop_shell_main(int argc,char**argv){
 			while((child=waitpid(-1,&status,WNOHANG))>0){
 				bool launch_failed=WIFSIGNALED(status)||
 					(WIFEXITED(status)&&WEXITSTATUS(status)!=0);
-				shell_app_scope_remove(&shell_main,child);
 				desktop_shell_taskbar_launch_reap(&shell_main.taskbar_launches,child);
 				if(child==shell_main.launch_pid&&shell_main.launch_waiting){
 					if(!shell_main.launch_application[0]||launch_failed)
@@ -17535,7 +17373,6 @@ int desktop_shell_main(int argc,char**argv){
 					fprintf(stderr,"desktop-shell: pid %d exited with status %d\n",(int)child,WEXITSTATUS(status));
 			}
 		}
-		shell_app_scopes_retry(&shell_main,false);
 		shell_watch_touchpad_wm(&shell_main,shell_now_ms());
 		shell_touchpad_retry_ungrab(&shell_main);
 		shell_touchpad_retry(&shell_main,shell_now_ms());
@@ -17725,7 +17562,6 @@ int desktop_shell_main(int argc,char**argv){
 		result=0;
 	}
 close_shell:
-	shell_app_scopes_remove_all(&shell_main);
 	(void)shell_ambient_stop(&shell_main);
 	free(shell_main.wait_fds);
 	if(shell_main.battery_watch>=0)(void)ipcbus_close(shell_main.battery_watch);

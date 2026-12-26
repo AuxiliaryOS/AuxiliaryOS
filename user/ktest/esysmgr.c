@@ -978,6 +978,68 @@ static __attribute__((noinline)) void test_session_owner_death(void){
 		"empty child cgroups are removed with their scope");
 }
 
+/* What an application leaves behind does not outlive it, and nobody has to remove its scope. */
+static __attribute__((noinline)) void test_session_follow(void){
+	ipcbus_value*args=ipcbus_value_map();
+	ipcbus_result res={0};
+	char group[320]={0};
+	const char*path;
+	int64_t scope=0;
+	int fds[2],status;
+	pid_t leader,left=0;
+	bool gone=false;
+	ipcbus_value_set(args,"user",ipcbus_value_int(getuid()));
+	ipcbus_value_set(args,"leader",ipcbus_value_int(0));
+	ipcbus_value_set(args,"follow",ipcbus_value_bool(true));
+	ipcbus_value_set(args,"keep",ipcbus_value_bool(true));
+	check(session_call_new_bus("CreateScope",args)==-EINVAL,
+		"only an application's scope outlives its owner");
+	ipcbus_value_free(args);
+	args=ipcbus_value_map();
+	ipcbus_value_set(args,"user",ipcbus_value_int(getuid()));
+	ipcbus_value_set(args,"leader",ipcbus_value_int(0));
+	ipcbus_value_set(args,"follow",ipcbus_value_bool(true));
+	if(!session_call("CreateScope",args,&res)&&
+		ipcbus_view_int(ipcbus_view_get(res.value,"scope"),&scope)&&
+		(path=ipcbus_view_string(ipcbus_view_get(res.value,"group"),NULL)))
+		snprintf(group,sizeof(group),"%s",path);
+	ipcbus_result_release(bus,&res);
+	ipcbus_value_free(args);
+	check(scope>0&&group[0],"a scope to follow its leader");
+	if(!group[0]||pipe(fds)<0)return;
+	leader=fork();
+	if(!leader){
+		close(fds[0]);
+		args=ipcbus_value_map();
+		ipcbus_value_set(args,"scope",ipcbus_value_int(scope));
+		if(session_call_new_bus("Join",args))_exit(1);
+		if((left=fork())<0)_exit(1);
+		if(!left){
+			/* It does not go by itself, and is in a session of its own. */
+			signal(SIGTERM,SIG_IGN);
+			setsid();
+			left=getpid();
+			if(write(fds[1],&left,sizeof(left))!=sizeof(left))_exit(1);
+			for(;;)pause();
+		}
+		for(;;)pause();
+	}
+	close(fds[1]);
+	check(leader>0&&read(fds[0],&left,sizeof(left))==sizeof(left)&&left>0&&!access(group,F_OK),
+		"the leader joins it and starts another process");
+	close(fds[0]);
+	if(leader>0){
+		kill(leader,SIGKILL);
+		while(waitpid(leader,&status,0)<0&&errno==EINTR);
+	}
+	test_wait_while(!gone){
+		gone=access(group,F_OK)<0&&errno==ENOENT;
+		if(!gone)sleep_ms(20);
+	}
+	check(gone&&left>0&&wait_pid_gone(left,5000),
+		"the scope goes with its leader, and what that left with it");
+}
+
 static __attribute__((noinline)) void test_session_cross_owner(void){
 	ipcbus_value*args;
 	ipcbus_result res={0};
@@ -1460,6 +1522,7 @@ static void test_sessions(void){
 	test_session_access();
 	test_session_quota();
 	test_session_owner_death();
+	test_session_follow();
 	test_session_cross_owner();
 	test_session_optin();
 	test_session_leader();

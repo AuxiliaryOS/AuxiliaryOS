@@ -5,6 +5,11 @@
  * it and to its owner process, which names the user and may attach the leader.
  * The service then waits for the group to empty, signals what is left, and
  * removes it. Scopes left by a dead owner are killed and reaped.
+ *
+ * One made to follow its leader, the first process to join it, ends with that
+ * and goes by itself. That of a desktop application may also be kept when its
+ * owner is gone, the shell, which may be started again while applications are
+ * open; it still ends with the service, whose own group it is in.
  */
 #include<errno.h>
 #include<fcntl.h>
@@ -27,6 +32,8 @@
 #define SCOPES_PER_SERVICE ESYSMGR_SCOPES_PER_SERVICE
 #define SCOPES_TOTAL 1024
 #define SCOPE_CLOSE_MAX_MS 10000U
+/* What an application's leader leaves behind may end by itself for this long. */
+#define SCOPE_LEFT_MS 50U
 #ifndef SYS_pidfd_open
 #define SYS_pidfd_open 434
 #endif
@@ -39,11 +46,14 @@ typedef struct session_scope{
 	pid_t owner;
 	int leader_pidfd;
 	int owner_pidfd;
-	watch*owner_watch;
+	watch*owner_watch,*leader_watch;
 	char service[SCOPE_CGROUP_MAX];
 	cgroup_watch*cg;
-	bool closing,admin,app;
+	/* A kept one whose owner is gone has 0 for it. */
+	bool closing,admin,app,follow,keep;
 	uint64_t close_deadline_ms;
+	/* When what an ended leader left is killed. */
+	uint64_t left_deadline_ms;
 }session_scope;
 
 static list_queue scopes=list_queue_initiator;
@@ -53,6 +63,7 @@ static int changed=-1;
 static mgr_timer scope_cleanup_timer;
 
 static void scope_close(session_scope*scope);
+static void scope_owner_gone(session_scope*scope);
 static bool scope_task_gone(int pidfd);
 static void scope_arm_cleanup_timer(void);
 
@@ -64,9 +75,12 @@ static void scope_check_all(void){
 		if(scope->closing){
 			if(!cgroup_populated(scope->cg))scope_close(scope);
 		}
-		else if(scope_task_gone(scope->owner_pidfd)||
-			(!scope->admin&&(service_cgroup_of_pid(scope->owner,service,sizeof(service))||
-			strcmp(service,scope->service))))scope_close(scope);
+		else if(!scope->owner){
+			/* Kept: its leader ends it. */
+		}
+		else if(scope_task_gone(scope->owner_pidfd))scope_owner_gone(scope);
+		else if(!scope->admin&&(service_cgroup_of_pid(scope->owner,service,sizeof(service))||
+			strcmp(service,scope->service)))scope_close(scope);
 		l=next;
 	}
 }
@@ -83,17 +97,49 @@ static void scope_cleanup_fire(mgr_timer*timer){
 		session_scope*scope;
 		next=list_next(l);
 		scope=container_of(l,session_scope,node);
-		if(scope->closing&&scope->close_deadline_ms<=now)scope_close(scope);
+		if(scope->closing?scope->close_deadline_ms<=now:
+			scope->left_deadline_ms&&scope->left_deadline_ms<=now)scope_close(scope);
 	}
 	scope_arm_cleanup_timer();
 }
 
-static void owner_gone(void*data,uint32_t events){
-	session_scope*scope=data;
-	(void)events;
+static void scope_owner_gone(session_scope*scope){
 	unwatch(scope->owner_watch);
 	scope->owner_watch=NULL;
-	scope_close(scope);
+	if(!scope->keep||!scope->leader_watch){
+		scope_close(scope);
+		return;
+	}
+	close(scope->owner_pidfd);
+	scope->owner_pidfd=-1;
+	scope->owner=0;
+}
+
+static void owner_gone(void*data,uint32_t events){
+	(void)events;
+	scope_owner_gone(data);
+}
+
+static void leader_gone(void*data,uint32_t events){
+	session_scope*scope=data;
+	(void)events;
+	unwatch(scope->leader_watch);
+	scope->leader_watch=NULL;
+	if(scope->closing)return;
+	if(!cgroup_populated(scope->cg)){
+		scope_close(scope);
+		return;
+	}
+	(void)cgroup_signal(scope->cg,SIGTERM);
+	scope->left_deadline_ms=now_ms()+SCOPE_LEFT_MS;
+	scope_arm_cleanup_timer();
+}
+
+static int scope_watch_leader(session_scope*scope){
+	if(!(scope->leader_watch=watch_fd(
+		scope->leader_pidfd,EPOLLIN|EPOLLHUP|EPOLLERR,leader_gone,scope
+	)))return ENOMEM;
+	return 0;
 }
 
 static void scope_changed(void*data){
@@ -206,7 +252,7 @@ static int scope_task_child(const session_scope*scope,pid_t pid){
 	unsigned long parent;
 	int error=scope_task_field(pid,"PPid",&parent);
 	if(error)return error;
-	return parent==(unsigned long)scope->owner?0:EACCES;
+	return scope->owner&&parent==(unsigned long)scope->owner?0:EACCES;
 }
 
 static bool scope_task_gone(int pidfd){
@@ -228,6 +274,7 @@ static void scope_drop(session_scope*scope){
 	list_queue_remove(&scopes,&scope->node);
 	cgroup_close(scope->cg);
 	unwatch(scope->owner_watch);
+	unwatch(scope->leader_watch);
 	if(scope->leader_pidfd>=0)close(scope->leader_pidfd);
 	if(scope->owner_pidfd>=0)close(scope->owner_pidfd);
 	free(scope);
@@ -239,7 +286,7 @@ static void scope_arm_cleanup_timer(void){
 	uint64_t due=0;
 	for(list*l=scopes.head;l;l=list_next(l)){
 		session_scope*scope=container_of(l,session_scope,node);
-		uint64_t deadline=scope->closing?scope->close_deadline_ms:0;
+		uint64_t deadline=scope->closing?scope->close_deadline_ms:scope->left_deadline_ms;
 		if(deadline&&(!due||deadline<due))due=deadline;
 	}
 	if(due){
@@ -332,6 +379,9 @@ static int32_t on_create(int bus,ipcbus_call*call,const ipcbus_message*msg,void*
 	char name[64],service[SCOPE_CGROUP_MAX],leader_service[SCOPE_CGROUP_MAX];
 	const char*display=NULL;
 	ipcbus_view place=ipcbus_view_get(msg->value,"display");
+	ipcbus_view follows=ipcbus_view_get(msg->value,"follow");
+	ipcbus_view kept=ipcbus_view_get(msg->value,"keep");
+	bool follow=false,keep=false;
 	unsigned long leader_uid=0;
 	int64_t user,leader;
 	int error,r,owner_pidfd,leader_pidfd=-1;
@@ -348,6 +398,11 @@ static int32_t on_create(int bus,ipcbus_call*call,const ipcbus_message*msg,void*
 		if(!(display=ipcbus_view_string(place,NULL))||!delegated_display_identifier(display))
 			return reply_error(call,EINVAL,"display is the number of an output");
 	}
+	if((follows.at&&!ipcbus_view_bool(follows,&follow))||(kept.at&&!ipcbus_view_bool(kept,&keep)))
+		return reply_error(call,EINVAL,"follow and keep are booleans");
+	/* Any other is outside the group of its service, and would be left by it. */
+	if(keep&&(!follow||!place.at))
+		return reply_error(call,EINVAL,"only an application that follows its leader is kept");
 	if((owner_pidfd=scope_pidfd(msg->tgid))<0)
 		return reply_error(call,errno?errno:ESRCH,"cannot pin the scope owner");
 	if(leader){
@@ -402,6 +457,8 @@ static int32_t on_create(int bus,ipcbus_call*call,const ipcbus_message*msg,void*
 	scope->leader=(pid_t)leader;
 	scope->owner=msg->tgid;
 	scope->app=display!=NULL;
+	scope->follow=follow;
+	scope->keep=keep;
 	scope->owner_pidfd=owner_pidfd;
 	scope->leader_pidfd=leader_pidfd;
 	snprintf(scope->service,sizeof(scope->service),"%s",service);
@@ -425,8 +482,10 @@ static int32_t on_create(int bus,ipcbus_call*call,const ipcbus_message*msg,void*
 		return reply_error(call,ENOMEM,"cannot watch the scope owner");
 	}
 	if(scope->leader&&((scope->app&&(error=scope_task_child(scope,scope->leader)))||
+		(scope->follow&&(error=scope_watch_leader(scope)))||
 		(error=cgroup_join(scope->cg,scope->leader)))){
 		unwatch(scope->owner_watch);
+		unwatch(scope->leader_watch);
 		cgroup_close(scope->cg);
 		free(scope);
 		close(owner_pidfd);
@@ -440,6 +499,22 @@ static int32_t on_create(int bus,ipcbus_call*call,const ipcbus_message*msg,void*
 	if(r<0)scope_close(scope);
 	else if(scope->leader)scope_changed(scope);
 	return r;
+}
+
+/* The first process to join a scope that is to follow one is its leader. */
+static int scope_join(session_scope*scope,pid_t pid){
+	int error;
+	if(!scope->follow||scope->leader)return cgroup_join(scope->cg,pid);
+	if((scope->leader_pidfd=scope_pidfd(pid))<0)return errno?errno:ESRCH;
+	if(!(error=scope_watch_leader(scope))&&!(error=cgroup_join(scope->cg,pid))){
+		scope->leader=pid;
+		return 0;
+	}
+	unwatch(scope->leader_watch);
+	scope->leader_watch=NULL;
+	close(scope->leader_pidfd);
+	scope->leader_pidfd=-1;
+	return error;
 }
 
 static int32_t on_join(int bus,ipcbus_call*call,const ipcbus_message*msg,void*data){
@@ -458,7 +533,7 @@ static int32_t on_join(int bus,ipcbus_call*call,const ipcbus_message*msg,void*da
 		return reply_error(call,EACCES,"the process belongs to another service");
 	if(scope->app&&(error=scope_task_child(scope,(pid_t)pid)))
 		return reply_error(call,error,"the process is not a child of the scope's owner");
-	if((error=cgroup_join(scope->cg,(pid_t)pid)))return reply_error(call,error,NULL);
+	if((error=scope_join(scope,(pid_t)pid)))return reply_error(call,error,NULL);
 	scope_changed(scope);
 	return 0;
 }
