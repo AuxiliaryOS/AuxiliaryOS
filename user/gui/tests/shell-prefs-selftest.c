@@ -321,6 +321,46 @@ out:
 	shell_prefs_set_ui_dpi(SHELL_PREFS_DPI_DEFAULT);
 }
 
+/* A window of the shell that ended does not stand in the way of the next one. */
+static void test_dead_windows(void){
+	static window_fake fake,ended={.buffer_fd=-1};
+	static shell_state state;
+	const struct window_event destroyed={.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_DESTROYED};
+	struct aux_lv_window_create options={
+		.width=320,.height=240,.title="shell-prefs-dead",.ops=&window_fake_ops,
+	};
+	aux_lv_window**windows[]={&state.ime.window,&state.launcher_window,&state.shade_window};
+	memset(&state,0,sizeof(state));
+	state.ui_mode=SHELL_MODE_DESKTOP;
+	window_fake_fini(&fake);
+	window_fake_init(&fake,320,240);
+	options.ops_opaque=&fake;
+	state.ime.window=aux_lv_window_create(&options);
+	state.ime_poll_after_ms=1234;
+	shell_replace_dead_windows(&state);
+	check(state.ime.window&&!state.wm_watch_pending&&state.ime_poll_after_ms==1234,"a keyboard that is there stays");
+	shell_ime_close(&state.ime);
+	for(size_t index=0;index<sizeof(windows)/sizeof(windows[0]);index++){
+		window_fake_fini(&ended);
+		window_fake_init(&ended,320,240);
+		options.ops_opaque=&ended;
+		*windows[index]=aux_lv_window_create(&options);
+		window_fake_events(&ended,&destroyed,1);
+		(void)aux_lv_window_poll(*windows[index],0);
+		check(*windows[index]&&!aux_lv_window_alive(*windows[index]),"a window of the shell ends");
+	}
+	state.ime.visible=state.launcher_open=true;
+	state.wm_watch_pending=0;
+	shell_launcher_want=shell_launcher_want_valid=false;
+	shell_replace_dead_windows(&state);
+	check(!state.ime.window&&!state.ime.visible&&(state.wm_watch_pending&SHELL_WM_WATCH_IME)&&
+		!state.ime_poll_after_ms,"the keyboard is closed, and asked for again at once");
+	check(!state.launcher_window&&!state.launcher_open&&shell_launcher_want&&shell_launcher_want_valid,
+		"the launcher that was open is opened again");
+	check(!state.shade_window&&!state.shade_open,"and the shade that was not is made when it is needed");
+	shell_launcher_want=shell_launcher_want_valid=false;
+}
+
 /* The key of the lock screen's keypad at index can be seen whole and is what a finger on it touches. */
 static bool lock_key_reachable(const shell_lock*lock,uint32_t index){
 	lv_obj_t*screen=(lv_obj_t*)aux_lv_window_screen(lock->window);
@@ -590,6 +630,7 @@ int main(void){
 	test_output_rebuild_view(SHELL_MOBILE_HOME,true);
 	test_output_rebuild_view(SHELL_MOBILE_APP,false);
 	test_output_rebuild_view(SHELL_MOBILE_TASKS,false);
+	test_dead_windows();
 	test_lock_outputs();
 	test_parser_errors(path);
 	test_rotated_cutout();

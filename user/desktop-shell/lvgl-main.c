@@ -168,6 +168,8 @@
 /* Subscribed, the manager says when to look again; this only covers a notice that went astray. */
 #define SHELL_WM_FALLBACK_MS 2000U
 #define SHELL_WM_SUBSCRIBE_RETRY_MS 1000U
+/* Until a keyboard that is wanted and could not be opened is tried again. */
+#define SHELL_IME_OPEN_RETRY_MS 1000U
 /* The configure event of the size the shell gave its own window, which it is built for by then. */
 #define SHELL_OUTPUT_FIT_COOKIE UINT64_C(0x7368656c6c666974)
 /* How many times in a row the manager may fail to lock or unlock before it is worth a warning. */
@@ -16312,6 +16314,39 @@ static void shell_update_keyboard_focus(shell_state*state){
 	state->keyboard_focus_returned=false;
 }
 
+static bool shell_window_dead(const aux_lv_window*window){
+	return window&&!aux_lv_window_alive(window);
+}
+
+/*
+ * A window over the shell's own that ended, as when its output did not tell of
+ * its buffer for too long, is closed and, if it was up, made again at once.
+ */
+static void shell_replace_dead_windows(shell_state*state){
+	if(shell_window_dead(state->ime.window)){
+		shell_ime_close(&state->ime);
+		/* The manager is asked again whether and for whom one is wanted. */
+		state->wm_watch_pending|=SHELL_WM_WATCH_IME;
+		state->ime_poll_after_ms=0;
+	}
+	if(shell_window_dead(state->launcher_window)){
+		bool open=state->launcher_open;
+		shell_destroy_desktop_launcher(state);
+		state->launcher_open=false;
+		if(open)shell_launcher_want=shell_launcher_want_valid=true;
+	}
+	if(shell_window_dead(state->handheld_overlay_window)){
+		shell_destroy_handheld_overlay(state);
+		shell_refresh_handheld_overlay(state);
+	}
+	if(shell_window_dead(state->shade_window)||shell_window_dead(state->shade_scrim_window)){
+		bool open=state->shade_overlay&&state->shade_open;
+		if(state->shade_overlay)shell_close_shade_immediate(state);
+		shell_free_shade_window(state);
+		shell_restore_shade(state,open);
+	}
+}
+
 static int shell_dispatch(shell_state*state){
 	int count,result;
 	aux_lv_window*target=state->window;
@@ -16336,6 +16371,12 @@ static int shell_dispatch(shell_state*state){
 	}
 	if(state->session_menu.active){
 		result=shell_session_menu_poll(&state->session_menu,0);
+		if(result<0&&state->session_menu.window&&!aux_lv_window_alive(state->session_menu.window)){
+			/* It can be called up again; the shell goes on without it. */
+			shell_session_menu_close(&state->session_menu);
+			state->session_menu_prewarmed=false;
+			return 0;
+		}
 		return result<0&&errno==EINTR?0:result;
 	}
 	if(state->ime.visible)(void)shell_ime_poll(&state->ime,0);
@@ -16389,6 +16430,7 @@ static int shell_dispatch(shell_state*state){
 		(void)aux_lv_window_dispatch_input(state->shade_scrim_window);
 	if (state->shade_overlay && state->shade_window)
 		(void)shell_dispatch_launcher(state->shade_window);
+	shell_replace_dead_windows(state);
 	if(shell_shade_close_pending){
 		shell_shade_close_pending=false;
 		shell_set_shade_open(state,false);
@@ -16906,7 +16948,11 @@ static void shell_update_ime(shell_state*state,uint64_t now){
 	if(status.visible){
 		bool was_visible = state->ime.visible;
 
-		if(shell_ensure_ime(state)<0)return;
+		if(shell_ensure_ime(state)<0){
+			/* Nobody else says again that it is wanted. */
+			state->ime_poll_after_ms=now+SHELL_IME_OPEN_RETRY_MS;
+			return;
+		}
 		shell_ime_set_terminal(&state->ime, status.terminal);
 		shell_place_ime(state);
 		shell_ime_show(&state->ime,status.window_id,status.birth);
