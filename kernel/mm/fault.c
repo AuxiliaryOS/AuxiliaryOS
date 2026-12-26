@@ -219,7 +219,7 @@ bool mm_handle_fault(cpu_context*ctx){
 	uint64_t major=current?current->maj_faults:0;
 	if(mm_user_fault(&fi)){
 		fault_count++;
-		if(current&&current->maj_faults==major)current->min_faults++;
+		if(current&&current->maj_faults==major)__atomic_add_fetch(&current->min_faults,1,__ATOMIC_RELAXED);
 		return true;
 	}
 	return false;

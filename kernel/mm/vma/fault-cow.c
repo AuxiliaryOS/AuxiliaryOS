@@ -333,7 +333,7 @@ static int populate_page_storage_locked(mm_struct*mm,vm_area*a,uintn_t addr,file
 	if(swapped&&mm_swap_discard(mm,va)&&mm->swapped_pages>0)
 		mm->swapped_pages--;
 	task*current=task_current();
-	if(swapped&&current&&current->mm==mm)current->maj_faults++;
+	if(swapped&&current&&current->mm==mm)__atomic_add_fetch(&current->maj_faults,1,__ATOMIC_RELAXED);
 	return 0;
 free:
 	free_page(p);
