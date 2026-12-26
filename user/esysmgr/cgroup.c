@@ -19,6 +19,7 @@
 // a group's path and the name of a file in it, a unit's name being 255 at most
 #define CGROUP_PATH_MAX 512
 #define CGROUP_PRUNE_DEPTH_MAX 64U
+#define CGROUP_MOVE_ROUNDS 64U
 
 /*
  * cgroup.events twice over: a read takes what it says as seen by the
@@ -211,6 +212,78 @@ int cgroup_signal(cgroup_watch*cg,int sig){
 	snprintf(path,sizeof(path),"%s/cgroup.signal",cg->path);
 	snprintf(text,sizeof(text),"%d",sig);
 	return write_text(path,text);
+}
+
+// a listed id may be another process's by now: whether what has it is right in cg
+static bool holds(const cgroup_watch*cg,pid_t pid){
+	static const char root[]="/sys/fs/cgroup";
+	char where[512];
+	return !process_cgroup(pid,where,sizeof(where))&&!strcmp(where,cg->path+sizeof(root)-1);
+}
+
+/*
+ * One process at a time, each with all its threads. What one forks is in the group
+ * that it is in itself by then, so a round leaves fewer, unless they fork faster.
+ */
+static int move_all(cgroup_watch*from,cgroup_watch*to){
+	pid_t pids[64];
+	for(unsigned round=0;round<CGROUP_MOVE_ROUNDS;round++){
+		size_t count=cgroup_pids(from,pids,sizeof(pids)/sizeof(*pids));
+		// what is still in it then is in a group below
+		if(!count)return cgroup_populated(from)?EBUSY:0;
+		for(size_t i=0;i<count;i++){
+			int error=holds(from,pids[i])?cgroup_join(to,pids[i]):ESRCH;
+			if(error&&error!=ESRCH)return error;
+		}
+	}
+	return EAGAIN;
+}
+
+static void keep_first(void*ctx,pid_t pid){
+	pid_t*first=ctx;
+	if(!*first)*first=pid;
+}
+
+/*
+ * All of from into to, which is empty: 0, or an errno with all of it in from again.
+ * What cannot be taken back either is killed, and *killed set. ESRCH says that all
+ * of it has ended, which from tells of as ever.
+ */
+int cgroup_move(cgroup_watch*from,cgroup_watch*to,bool*killed){
+	char path[64],*name;
+	pid_t first=0;
+	int error,back;
+	*killed=false;
+	if(!from||!to)return EINVAL;
+	if(!cgroup_populated(from))return ESRCH;
+	(void)cgroup_each_pid_below(from,keep_first,&first);
+	if(!(error=move_all(from,to)))return cgroup_populated(to)?0:ESRCH;
+	if(!(back=move_all(to,from)))return error;
+	snprintf(path,sizeof(path),"/proc/%d/comm",(int)first);
+	if((name=read_text(path,NULL)))name[strcspn(name,"\n")]=0;
+	mgr_log(LOG_ERR,"%s (%s, pid %d): cannot move to %s: %s, nor back: %s; it is killed",
+		from->path,name?name:"ended",(int)first,to->path,strerror(error),strerror(back));
+	free(name);
+	*killed=true;
+	(void)cgroup_kill_all(from);
+	(void)cgroup_kill_all(to);
+	return error;
+}
+
+static void discarded(void*ctx){
+	cgroup_close(ctx);
+}
+
+// as cgroup_close, but what is still ending in the group is waited for to remove it
+void cgroup_discard(cgroup_watch*cg){
+	if(!cg)return;
+	if(!cgroup_populated(cg)){
+		cgroup_close(cg);
+		return;
+	}
+	cg->empty=discarded;
+	cg->ctx=cg;
+	cg->populated=true;
 }
 
 static int remove_empty_children(const char*path,unsigned depth){

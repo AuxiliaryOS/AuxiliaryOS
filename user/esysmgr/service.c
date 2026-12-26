@@ -948,7 +948,7 @@ int service_exit_code(unit*u){
 }
 
 // The cgroup of a process as /proc/<pid>/cgroup names it, once, not every service.
-static int process_cgroup(pid_t pid,char*buf,size_t len){
+int process_cgroup(pid_t pid,char*buf,size_t len){
 	char path[64],*line,*end,*name;
 	ssize_t n;
 	int fd;

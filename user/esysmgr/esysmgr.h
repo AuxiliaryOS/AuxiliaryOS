@@ -413,6 +413,8 @@ extern int bus_manager_fd(void);
 extern int bus_bind_unit(unit*target,int manager,int recipient,uint64_t lease_bus);
 // service.c: how its main process last ended, 128+N for signal N; -1 before it has
 extern int service_exit_code(unit*u);
+// service.c: the cgroup pid is in, below /sys/fs/cgroup
+extern int process_cgroup(pid_t pid,char*buf,size_t len);
 // service.c: the active service cgroup pid is in, empty with ESRCH when there is none
 extern int service_cgroup_of_pid(pid_t pid,char*out,size_t len);
 extern int service_spawn_delegated(const char*role,const char*display,
@@ -480,6 +482,8 @@ typedef void(*cgroup_pid_fn)(void*ctx,pid_t pid);
 extern int cgroup_each_pid_below(cgroup_watch*cg,cgroup_pid_fn each,void*ctx);
 extern int cgroup_kill_all(cgroup_watch*cg);
 extern int cgroup_signal(cgroup_watch*cg,int sig);
+extern int cgroup_move(cgroup_watch*from,cgroup_watch*to,bool*killed);
+extern void cgroup_discard(cgroup_watch*cg);
 extern int cgroup_remove_empty_children(cgroup_watch*cg);
 extern int cgroup_remove(cgroup_watch*cg);
 
