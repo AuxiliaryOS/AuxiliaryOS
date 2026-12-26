@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include "../../fs/tmpfs/tmpfs/tmpfs-private.h"
+#include <kernel/task/cgroup.h>
+#include <kernel/task/task-api.h>
 #include <kernel/tests/selftest.h>
 #include <kernel/mm/writeback.h>
 
@@ -94,6 +96,31 @@ static void sparse_reclaim(file *fo)
 				      takes(fo, 0),
 			      "a truncation gives back a page put away");
 	}
+}
+
+/*
+ * Only pages charged to a group are kept track of for reclaim, and tasks of the root group have none:
+ * write the pages to be put away as a task of a group of this test's own. A kernel task cannot be moved
+ * by cgroup.procs, so it takes the group itself, only while it writes them.
+ */
+static void sparse_reclaim_grouped(file *fo)
+{
+	task *self = task_current();
+	cgroup *cg = NULL, *previous;
+	char text[32] = "";
+	bool memory = !cgroup_cpuset_text(&cgroup_root, CGROUP_CPUSET_SUBTREE, text, sizeof(text)) &&
+		      strstr(text, "memory");
+
+	if (check((memory || !cgroup_cpuset_set(&cgroup_root, CGROUP_CPUSET_SUBTREE, "+memory", 7, NULL)) &&
+			  !cgroup_mkdir(&cgroup_root, "tmpfs-sparse", &cg, NULL),
+		  "make a group for the pages to be reclaimed")) {
+		previous = self->cgroup;
+		self->cgroup = cg;
+		sparse_reclaim(fo);
+		self->cgroup = previous;
+		check(!cgroup_rmdir(cg, NULL), "remove the group");
+	}
+	cgroup_put(cg);
 }
 
 static bool zeroed(const volatile uint8_t *data)
@@ -192,7 +219,7 @@ static int tmpfs_sparse_selftest(void)
 	if (r)
 		goto out;
 	sparse_limit(root, fo);
-	sparse_reclaim(fo);
+	sparse_reclaim_grouped(fo);
 	sparse_map(fo);
 	check(!file_truncate(fo, 0), "empty the file");
 	sparse_links(root);
