@@ -123,15 +123,15 @@ void mac_file_free(struct file *file)
 }
 
 /*
- * A device node is labelled by its whole path, and one which has none cannot be
- * judged by another label. Nothing is refused while nothing is enforced.
+ * Rules which go by the whole path, as those of device nodes, cannot be passed
+ * over for a file which has none. Nothing is refused while nothing is enforced.
  */
-static int device_without_path(const struct file *file,const char *operation,int error)
+static int without_path(const struct file *file,const char *operation,int error)
 {
 	static bool warned;
 	if(!__atomic_exchange_n(&warned,true,__ATOMIC_RELAXED))
-		log_warn("mac: no path for device %u:%u%s to check %s by: %s",
-			major(file->rdev),minor(file->rdev),
+		log_warn("mac: no path for a %s, device %u:%u%s, to check %s by: %s",
+			mac_file_class(file),major(file->rdev),minor(file->rdev),
 			// renamed out of what the mount it was reached through shows
 			error==ENOENT?", not within this mount":"",operation,strerror(error));
 	return mac_get_mode()==2||mac_policy_locked()?error:0;
@@ -163,7 +163,7 @@ static int file_sid(struct file *file,uint32_t *sid,bool xattrs,const char *oper
 		const char *node=opened?__atomic_load_n(&opened->node_path,__ATOMIC_ACQUIRE):NULL;
 		if(!node){
 			if(!file_get_path(file,key,sizeof(key)))
-				return device_without_path(file,operation,errno?:ENAMETOOLONG);
+				return without_path(file,operation,errno?:ENAMETOOLONG);
 			node=key;
 		}
 		*sid=mac_match_label(2,node,MAC_SID_DEVICE);
@@ -291,6 +291,7 @@ int mac_inode_init_security(struct file *file,struct file *parent)
 			if(mac_active_serial()&&mac_task_sid(task_current())==MAC_SID_KERNEL){
 				char path[FILE_PATH_MAX];
 				if(file_get_path(file,path,sizeof(path)))sid=mac_match_label(5,path,sid);
+				else error=without_path(file,"create",errno?:ENAMETOOLONG);
 			}
 		}
 		if(error)return error;

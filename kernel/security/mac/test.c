@@ -527,7 +527,7 @@ static bool path_name_test(struct mac_cred *cred)
 static bool long_path_test(void)
 {
 	static fs_driver driver={.name="kifs"};
-	enum { depth=FILE_PATH_MAX/FILE_NAME_MAX+2, count=depth+4 };
+	enum { depth=FILE_PATH_MAX/FILE_NAME_MAX+2, count=depth+5 };
 	struct filesystem *outer=calloc(1,sizeof(*outer)),*filesystem=calloc(1,sizeof(*filesystem));
 	file *files=calloc(count,sizeof(*files));
 	bool valid=outer&&filesystem&&files;
@@ -557,6 +557,14 @@ static bool long_path_test(void)
 			"a device whose path cannot be had is not judged by another label");
 		valid&=expect(mac_inode_rename(folder,top,"short")==ENAMETOOLONG,
 			"a folder whose path cannot be had does not pass the device rules");
+		// as the kernel, whose files are labelled by their path where rules name it
+		file *created=&files[depth+4];
+		created->fs=filesystem;
+		created->type=FILE_NORMAL;
+		created->parent=mounted;
+		strlcpy(created->name,"new",sizeof(created->name));
+		valid&=expect(mac_inode_init_security(created,mounted)==ENAMETOOLONG,
+			"a file the kernel makes at no path is not labelled as if no rule named it");
 	}
 	free(files);
 	free(filesystem);
