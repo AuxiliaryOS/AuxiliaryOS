@@ -877,6 +877,8 @@ static void test_value_codec(void){
 	test_value_bytes(&hive,"Empty",hive_t_REG_BINARY,bytes,0,true);
 	test_value_bytes(&hive,"None",hive_t_REG_NONE,bytes,sizeof(bytes),true);
 	test_value_bytes(&hive,"Custom",(hive_type)0x1234,bytes,sizeof(bytes),true);
+	/* The last value was renamed back after its commit. */
+	check(regedit_commit(&hive)==0&&!hive.dirty,"nothing is left to write");
 	check(registry_value_store(&hive,"","Sz","Sz",hive_t_REG_SZ,
 		REGISTRY_BASE_DECIMAL,NULL)==0&&!hive.dirty,
 		"the same name writes nothing");
