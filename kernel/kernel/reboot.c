@@ -139,7 +139,7 @@ static noreturn void reboot_freeze_without_action(void){
 
 static void reboot_busy_test_panic(void){
 	if(!reboot_busy_test)return;
-	reboot_lock.val=1;
+	spinlock_lock(&reboot_lock);
 	log_info("reboot: holding notifier registry for the panic test");
 	panic("deliberate notifier busy panic test");
 }
