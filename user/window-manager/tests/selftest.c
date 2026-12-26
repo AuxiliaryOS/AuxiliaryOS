@@ -5969,6 +5969,30 @@ static void test_tablet_open_hidden(void){
 	revision=state.navigation_revision;
 	wm_test_key(&state,11,KEY_RIGHT,1);
 	check(state.navigation_revision==revision&&!extra->layout_pending,"an arrow alone does nothing");
+	/* The divider let go near an edge takes the narrow side away. */
+	for(uint32_t side=0;side<2U;side++){
+		wm_frame*pushed=frames[side],*kept=frames[1U-side];
+		struct window_event drag={.type=WINDOW_EVENT_TOUCH_DOWN};
+		const int64_t eighth=side?1049:150,beyond=side?1050:149;
+		mock.count=0;
+		check(wm_tablet_split_open(&state,11,12,11,0)==0,"both have a side again");
+		drag.input.global_x=(int64_t)frames[0]->client_x+frames[0]->client_width+WM_TABLET_SPLIT_DIVIDER/2;
+		drag.input.global_y=frames[0]->client_y+10;
+		check(wm_tablet_split_input(&state,&drag),"the divider is taken");
+		drag.type=WINDOW_EVENT_TOUCH_UP;
+		drag.input.global_x=eighth;
+		check(wm_tablet_split_input(&state,&drag)&&state.tablet_split.active,"an eighth of the screen is a side");
+		drag.type=WINDOW_EVENT_TOUCH_DOWN;
+		drag.input.global_x=(int64_t)frames[0]->client_x+frames[0]->client_width+WM_TABLET_SPLIT_DIVIDER/2;
+		check(wm_tablet_split_input(&state,&drag),"the divider is taken where it was left");
+		drag.type=WINDOW_EVENT_TOUCH_MOTION;
+		drag.input.global_x=beyond;
+		check(wm_tablet_split_input(&state,&drag)&&state.tablet_split.active,"nothing goes before it is let go");
+		drag.type=WINDOW_EVENT_TOUCH_UP;
+		check(wm_tablet_split_input(&state,&drag)&&!state.tablet_split.active&&
+			pushed->minimized&&!pushed->visible&&kept->visible&&!wm_tablet_window_framed(&state,kept->client_id)&&
+			wm_test_focused_id==kept->client_id,"less is none, and the other fills the screen");
+	}
 	wm_test_window_fixture=false;
 	wm_test_window_count=0;
 	free(state.gesture_extra);

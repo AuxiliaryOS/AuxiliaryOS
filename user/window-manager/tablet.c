@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"wm-private.h"
+#include<aux-log.h>
 #include<errno.h>
 #include<linux/input-event-codes.h>
 #include<string.h>
@@ -592,6 +593,27 @@ static bool wm_tablet_split_divider_hit(
 	return x>=center-radius&&x<=center+radius;
 }
 
+/* The side a divider let go at x takes off the screen, or 0: the outer eighths are too narrow to keep. */
+static uint32_t wm_tablet_split_pushed(wm_state*state,int64_t x){
+	gui_rect workspace;
+	int64_t edge;
+	if(!wm_tablet_unframed(state)||wm_tablet_split_workspace(state,&workspace)<0)return 0;
+	edge=(int64_t)(workspace.width/8U);
+	if(x<(int64_t)workspace.x+edge)return state->tablet_split.left_id;
+	if(x>=(int64_t)workspace.x+(int64_t)workspace.width-edge)return state->tablet_split.right_id;
+	return 0;
+}
+
+/* Its application is put away, and the other one has the screen and the focus. */
+static int wm_tablet_split_push(wm_state*state,uint32_t client_id){
+	wm_frame*frame=wm_tablet_find(state,client_id);
+	uint32_t other=state->tablet_split.left_id==client_id?
+		state->tablet_split.right_id:state->tablet_split.left_id;
+	if(!frame){errno=ENOENT;return -1;}
+	if(wm_frame_minimize(state,frame)<0)return -1;
+	return wm_manager_activate(state,other,false);
+}
+
 bool wm_tablet_split_input(
 	wm_state*state,const struct window_event*event
 ){
@@ -638,6 +660,15 @@ bool wm_tablet_split_input(
 		event->type!=WINDOW_EVENT_TOUCH_UP)return false;
 	if(event->type==WINDOW_EVENT_POINTER_BUTTON&&event->input.input_value!=0)
 		return true;
+	if(event->type==WINDOW_EVENT_POINTER_BUTTON||event->type==WINDOW_EVENT_TOUCH_UP){
+		uint32_t pushed=wm_tablet_split_pushed(state,x);
+		if(pushed){
+			state->tablet_split.dragging=false;
+			if(wm_tablet_split_push(state,pushed)<0)
+				aux_log(AUX_LOG_WARN,"window-manager","put window %u away: %s",pushed,strerror(errno));
+			return true;
+		}
+	}
 	{
 		wm_frame*left=wm_tablet_find(state,state->tablet_split.left_id);
 		wm_frame*right=wm_tablet_find(state,state->tablet_split.right_id);
