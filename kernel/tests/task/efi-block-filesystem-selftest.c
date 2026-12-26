@@ -322,13 +322,20 @@ done:
 static bool discovery_settled(efi_domain*domain){
 	{
 		selftest_wait _do_wait=selftest_wait_begin("loop exit when discovery is idle",__FILE__,__LINE__);
+		bool pending,running;
+		unsigned retries;
+		uint64_t delay;
+		int error;
 		do{
 			uintn_t flags=spinlock_lock_irqsave(&domain->discovery_lock);
-			bool idle=!domain->discovery_pending&&!domain->discovery_running;
+			pending=domain->discovery_pending,running=domain->discovery_running;
+			retries=domain->discovery_retries,delay=domain->discovery_retry_ms,error=domain->discovery_retry_error;
 			spinlock_unlock_irqrestore(&domain->discovery_lock,flags);
-			if(idle)return true;
+			if(!pending&&!running)return true;
 			task_msleep(1);
-		}while(selftest_wait_check(&_do_wait,true,"exit_predicate=0"));
+		}while(selftest_wait_check(&_do_wait,true,"pending=%d running=%d retries=%u delay=%llu disk=%s error=%d",
+			pending,running,retries,(unsigned long long)delay,
+			domain->discovery_retry_disk[0]?domain->discovery_retry_disk:"none",error));
 	}
 	return false;
 }
