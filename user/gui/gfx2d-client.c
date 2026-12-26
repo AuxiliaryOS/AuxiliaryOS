@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include<gui/gfx2d-client.h>
 #include<errno.h>
+#include<fcntl.h>
 #include<stdlib.h>
 #include<string.h>
 #include<unistd.h>
@@ -69,7 +70,8 @@ static int gfx2d_bo(gui_window_client*client,const ipcbus_shm_ref*shm,
 	bo.id=id,bo.stride=row;
 	if(shm){
 		bo.shm=*shm;
-		bo.shm.fd=dup(shm->fd);
+		/* Not for the programs this one starts, whatever it was with the caller's. */
+		bo.shm.fd=fcntl(shm->fd,F_DUPFD_CLOEXEC,0);
 	}else if(ipcbus_view_take_shm(ipcbus_view_get(answer.value,"shm"),&bo.shm)<0){
 		bo.shm.fd=-1;
 	}

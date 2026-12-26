@@ -13,6 +13,7 @@
 #include<unistd.h>
 #include<fcntl.h>
 #include<sys/mman.h>
+#include<sys/stat.h>
 
 #define GFX_FAKE_BUFFERS 96U
 
@@ -884,6 +885,20 @@ out:
 	}
 }
 
+/* How many descriptors of the file there are, or 0 if a program started now would get one of them. */
+static unsigned kept_descriptors(int file){
+	struct stat wanted,found;
+	unsigned count=0;
+	if(fstat(file,&wanted)<0)return 0;
+	for(int fd=0;fd<1024;fd++){
+		int flags=fcntl(fd,F_GETFD);
+		if(flags<0||fstat(fd,&found)<0||found.st_dev!=wanted.st_dev||found.st_ino!=wanted.st_ino)continue;
+		if(!(flags&FD_CLOEXEC))return 0;
+		count++;
+	}
+	return count;
+}
+
 /* An image in a file is read there and never written, and its place in the cache still serves others. */
 static void test_shared_pixels(void){
 	window_fake*fake=calloc(1,sizeof(*fake));
@@ -920,6 +935,7 @@ static void test_shared_pixels(void){
 	for(unsigned i=0;i<2U;i++){lv_draw_image(root,&draw,&area);finish(root);}
 	check(gfx.pictures==1&&gfx.creates==1&&!memcmp(fake->pixels,data,8)&&
 		!memcmp(fake->pixels+fake->info.stride,data+32,8),"an image in a file is drawn from there, without a copy");
+	check(kept_descriptors(fd)>=2U,"and no program that is started gets hold of the file");
 	image.header.flags=0;
 	lv_draw_image(root,&draw,&area);finish(root);
 	check(gfx.pictures==1&&gfx.creates==2,"one that may change is copied all the same");
@@ -940,6 +956,18 @@ static void test_shared_pixels(void){
 	lv_draw_image(root,&draw,&area);finish(root);
 	check(gfx.pictures==2&&data[0]==0xff112233&&data[32]==0xff445566&&!memcmp(fake->pixels,other,8),
 		"and nothing is written to the file");
+	/* It is let go of while the engine fails, and then holds something else. */
+	image.data=(const uint8_t*)other,image.header.flags=AUX_LV_IMAGE_FLAG_IMMUTABLE;
+	lv_draw_image(root,&draw,&area);finish(root);
+	lv_draw_image(root,&draw,&area);
+	gfx.fail_wait=true;
+	aux_lv_gfx2d_release_image(display,other);
+	check(!gfx.fail_wait,"the release waits for what was still to be drawn");
+	finish(root);
+	other[0]=other[1]=0xff0a0b0c;
+	lv_draw_image(root,&draw,&area);finish(root);
+	check(!memcmp(fake->pixels,other,8),"what is drawn after a failed release is what is there now");
+	if(gfx.wait_error_fd>=0)close(gfx.wait_error_fd);
 	lv_refr_set_disp_refreshing(NULL);
 	aux_lv_window_destroy(window);
 out:

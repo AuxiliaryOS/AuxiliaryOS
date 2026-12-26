@@ -2701,7 +2701,11 @@ void aux_lv_gfx2d_expand_damage(void *display, gui_rect *damage)
 void aux_lv_gfx2d_release_image(void*display,const void*data){
 	if(!unit||!data)return;
 	for(aux_gfx_target*t=unit->targets;t;t=t->next)if(t->display==display){
-		if(flush_target(t)<0)return;
+		if(flush_target(t)<0){
+			/* The engine may still read them: they go when the image is next drawn, and are not drawn from. */
+			for(unsigned i=0;i<CACHE_SIZE;i++)if(t->images[i].key==data)t->images[i].valid=false;
+			return;
+		}
 		for(unsigned i=0;i<CACHE_SIZE;i++)if(t->images[i].key==data){
 			if(t->images[i].bo.id)(void)gui_gfx2d_bo_release(t->client,&t->images[i].bo);
 			if(t->images[i].raw.id)(void)gui_gfx2d_bo_release(t->client,&t->images[i].raw);
