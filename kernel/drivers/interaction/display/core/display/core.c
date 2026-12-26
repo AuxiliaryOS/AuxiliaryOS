@@ -40,6 +40,8 @@ typedef struct display_snapshot_hold{
 	display_layer_snapshot*snapshots;
 	size_t count;
 	area composed;
+	/* Timer ticks when the frame was begun and handed over, begun 0 unless it is profiled. */
+	uint64_t begun,queued;
 	atomic_t refs;
 	atomic_t released;
 	volatile bool tearing_down;
@@ -173,10 +175,24 @@ static void display_snapshot_hold_work(work_struct*work){
 	display_snapshot_hold_put(hold);
 }
 
+/* Its fence has signalled. */
+static void display_snapshot_hold_profile(const display_snapshot_hold*hold){
+	display_fence_state state={0};
+	uint64_t end,freq;
+	if(!hold->begun)return;
+	end=timer_read_tick(),freq=timer_read_freq();
+	display_fence_get_state(hold->fence,&state);
+	if(state.error||!freq)return;
+	display_frame_composed(hold->display,
+		(hold->composed.d.x-hold->composed.s.x)*(hold->composed.d.y-hold->composed.s.y),
+		(hold->queued-hold->begun)*1000000U/freq,(end-hold->queued)*1000000U/freq);
+}
+
 static void display_snapshot_hold_signal(display_fence_callback*callback){
 	display_snapshot_hold*hold=container_of(callback,display_snapshot_hold,callback);
 	display_device*display=hold->display;
 	bool queued=false,work_ref=false;
+	display_snapshot_hold_profile(hold);
 	uintn_t flags=spinlock_lock_irqsave(&display->layer_lock);
 	if(!__atomic_load_n(&hold->tearing_down,__ATOMIC_ACQUIRE)){
 		atomic_inc(&hold->refs);
@@ -1858,7 +1874,7 @@ static void display_area_union(area*dst,const area*src){
 
 static int display_fenced_flush(display_device*display,
 	const display_layer_view*views,size_t count,
-	display_layer_snapshot**snapshots,size_t snapshot_count,area*composed){
+	display_layer_snapshot**snapshots,size_t snapshot_count,area*composed,uint64_t begun){
 	display_frame_state clock;
 	display_present_queue*queue;
 	display_present*present=NULL;
@@ -1869,7 +1885,7 @@ static int display_fenced_flush(display_device*display,
 	display_snapshot_hold*hold=NULL;
 	bool hold_installed=false;
 	bool composed_slot=false;
-	uint64_t sequence=0;
+	uint64_t sequence=0,handed=0;
 	unsigned slot=0;
 	int r;
 	const display_driver*driver=(const display_driver*)display->dev->driver;
@@ -1920,6 +1936,7 @@ static int display_fenced_flush(display_device*display,
 		}
 	}else if(!r)r=gfx2d_queue_fence(display->fenced_gfx_queue,sequence,&acquire);
 	if(r)goto out;
+	if(begun)handed=timer_read_tick();
 	composed_slot=true;
 	queue=display_present_queue_get_display(display);
 	if(!queue){r=errno?:ENODEV;goto out;}
@@ -1953,6 +1970,7 @@ static int display_fenced_flush(display_device*display,
 	if(snapshots&&*snapshots){
 		hold->display=display,hold->snapshots=*snapshots,
 			hold->count=snapshot_count,hold->composed=compose_dirty;
+		hold->begun=begun,hold->queued=handed;
 		atomic_set(&hold->refs,2);
 		atomic_set(&hold->released,0);
 		hold->fence=acquire;
@@ -1976,6 +1994,7 @@ static int display_fenced_flush(display_device*display,
 		if(callback==EALREADY){
 			/* The reserved callback reference becomes the work reference. */
 			bool queued;
+			display_snapshot_hold_profile(hold);
 			hold_flags=spinlock_lock_irqsave(&display->layer_lock);
 			queued=!__atomic_load_n(&hold->tearing_down,__ATOMIC_ACQUIRE)&&
 				queue_work(system_wq,&hold->work);
@@ -2462,7 +2481,7 @@ static int display_screen_flush(screen*scr,const area*dirty){
 		}
 		if(hardware&&driver->ops&&driver->ops->present&&driver->ops->present_check){
 			r=display_fenced_flush(display,views,count,&snapshots,count,
-				&composed);
+				&composed,begin);
 			if(r!=ENOTSUP){
 				if(snapshots)
 					display_snapshot_release(display,snapshots,count,!r,&composed);

@@ -753,6 +753,13 @@ void test_display_frame_bus(void){
 			stats.fps_millihz>=40000&&stats.fps_millihz<=65000&&
 			stats.max_frame_ns>=39000000ULL&&stats.jank_frames==1,
 			"frame stats tracks rolling FPS, max frame time, and jank count");
+		check(!stats.compose_frames&&!stats.compose_pixels&&!stats.compose_queue_us&&!stats.compose_draw_us,
+			"frame stats has no compose times unless they are profiled");
+		display_frame_composed(&f->display.display,100,30,400);
+		display_frame_composed(&f->display.display,20,5,60);
+		check(!display_frame_stats_get(&f->dev,&stats)&&stats.compose_frames==2&&
+			stats.compose_pixels==120&&stats.compose_queue_us==35&&stats.compose_draw_us==460,
+			"frame stats adds up the profiled compose times");
 	}
 	frame_test_irq_delivery(f,conn);
 out:

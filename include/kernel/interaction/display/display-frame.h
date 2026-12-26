@@ -56,6 +56,11 @@ typedef struct display_frame_stats{
 	uint32_t fps_millihz;
 	uint32_t target_rate_millihz;
 	uint64_t timestamp_ns;
+	/* Totals since boot of what the fenced compositor drew; 0 without gfx2d_profile on the command line. */
+	uint64_t compose_frames;
+	uint64_t compose_pixels;
+	uint64_t compose_queue_us;
+	uint64_t compose_draw_us;
 }display_frame_stats;
 
 /* Callers hold output lifetime; listeners outlive successful unlisten. */

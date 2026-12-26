@@ -229,6 +229,12 @@ static int frame_bus_stats_write(ipcbus_writer*w,
 	frame_bus_number(w,"max_frame_us",stats.max_frame_ns/1000ULL);
 	frame_bus_number(w,"jank_frames",stats.jank_frames);
 	frame_bus_number(w,"timestamp_ns",frame_bus_time(stats.timestamp_ns));
+	if(stats.compose_frames){
+		frame_bus_number(w,"compose_frames",stats.compose_frames);
+		frame_bus_number(w,"compose_pixels",stats.compose_pixels);
+		frame_bus_number(w,"compose_queue_us",stats.compose_queue_us);
+		frame_bus_number(w,"compose_draw_us",stats.compose_draw_us);
+	}
 	ipcbus_write_map_end(w);
 	return 0;
 }

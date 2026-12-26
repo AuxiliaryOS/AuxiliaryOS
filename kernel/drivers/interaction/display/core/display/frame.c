@@ -253,12 +253,30 @@ int display_frame_get(device*dev,display_frame_state*state){
 	return state->connected?0:ENODEV;
 }
 
+void display_frame_composed(display_device*display,uint64_t pixels,uint64_t queue_us,uint64_t draw_us){
+	struct display_frame_clock*clock=display?display->frame_clock:NULL;
+	uint64_t frames,second=display_frame_now_ns()/1000000000ULL;
+	bool report;
+	if(!clock)return;
+	uintn_t flags=spinlock_lock_irqsave(&clock->lock);
+	frames=++clock->compose_frames;
+	clock->compose_pixels+=pixels;
+	clock->compose_queue_us+=queue_us;
+	clock->compose_draw_us+=draw_us;
+	report=clock->compose_logged_s!=second;
+	clock->compose_logged_s=second;
+	spinlock_unlock_irqrestore(&clock->lock,flags);
+	if(report)log_debug("display profile fenced frame=%"FMT_U64" pixels=%"FMT_U64" queue_us=%"FMT_U64" draw_us=%"FMT_U64,
+		frames,pixels,queue_us,draw_us);
+}
+
 int display_frame_stats_get(device*dev,display_frame_stats*stats){
 	display_device*display=display_from_device(dev);
 	struct display_frame_clock*clock=display?display->frame_clock:NULL;
 	uint64_t samples[DISPLAY_FRAME_STATS_SAMPLES];
 	uint64_t now,window_ns=1000000000ULL,cutoff,jank_threshold_ns=25000000ULL;
 	uint64_t frames_total,prev_ts=0,first_in=0,last_in=0,sum_delta=0;
+	uint64_t compose_frames,compose_pixels,compose_queue_us,compose_draw_us;
 	uint64_t last_frame_ns=0,max_frame_ns=0,jank_frames=0,in_window=0,intervals=0;
 	uint64_t burst_sum_delta=0,burst_max_ns=0,burst_jank=0,burst_intervals=0;
 	uint64_t last_burst_sum=0,last_burst_max=0,last_burst_jank=0,last_burst_intervals=0,last_burst_end=0;
@@ -273,6 +291,8 @@ int display_frame_stats_get(device*dev,display_frame_stats*stats){
 	connected=clock->state.connected;
 	frames_total=clock->state.done_count;
 	target_rate=clock->state.rate_millihz;
+	compose_frames=clock->compose_frames,compose_pixels=clock->compose_pixels;
+	compose_queue_us=clock->compose_queue_us,compose_draw_us=clock->compose_draw_us;
 	head=clock->done_head;
 	count=clock->done_samples;
 	if(count)memcpy(samples,clock->done_times,sizeof(samples));
@@ -374,6 +394,10 @@ int display_frame_stats_get(device*dev,display_frame_stats*stats){
 		.fps_millihz=fps_millihz,
 		.target_rate_millihz=target_rate,
 		.timestamp_ns=now,
+		.compose_frames=compose_frames,
+		.compose_pixels=compose_pixels,
+		.compose_queue_us=compose_queue_us,
+		.compose_draw_us=compose_draw_us,
 	};
 	return 0;
 }
