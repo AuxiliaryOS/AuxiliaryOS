@@ -6,13 +6,13 @@
 #include<gui/i18n.h>
 #include<gui/lvgl-material.h>
 #include<gui/lvgl-window.h>
-#include<gui/wm-client.h>
+
 #include<errno.h>
 #include<linux/input-event-codes.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
-#include<sys/un.h>
+
 #include<unistd.h>
 
 typedef enum confmgr_dialog_kind{
@@ -44,7 +44,7 @@ typedef struct confmgr_ui_state{
 	int chooser_dirfd;
 	char current_dir[CONF_PATH_MAX];
 	char selected[CONF_PATH_MAX];
-	char socket_path[UNIX_PATH_MAX];
+
 	char status[192];
 	char dialog_path[CONF_PATH_MAX];
 	char dialog_parent[CONF_PATH_MAX];
@@ -53,7 +53,7 @@ typedef struct confmgr_ui_state{
 	confmgr_kind dialog_value_kind;
 	confmgr_dialog_kind dialog_kind;
 	int bus;
-	uint32_t window_id;
+
 	unsigned output;
 	bool focused;
 	bool ime_visible;
@@ -218,10 +218,9 @@ static const char*node_icon(confmgr_kind kind){
 static void sync_ime(void){
 	lv_obj_t*focus=lv_group_get_focused(lv_group_get_default());
 	bool text=confmgr.dialog_value||confmgr.dialog_name||(confmgr.search&&focus==confmgr.search);
-	bool requested=confmgr.focused&&confmgr.window_id!=WINDOW_UAPI_ID_AUTO&&text;
+	bool requested=confmgr.focused&&confmgr.screen&&text;
 	if(requested==confmgr.ime_visible)return;
-	if(requested)(void)gui_wm_client_ime_show(confmgr.socket_path,confmgr.window_id);
-	else (void)gui_wm_client_ime_hide(confmgr.socket_path,confmgr.window_id);
+	(void)aux_lv_show_ime(confmgr.screen,requested);
 	confmgr.ime_visible=requested;
 }
 
@@ -1341,7 +1340,7 @@ void confmgr_build(lv_obj_t*screen,void*opaque){
 int confmgr_event(const struct window_event*event,void*opaque){
 	(void)opaque;
 	if(!event||event->version!=WINDOW_ABI_VERSION){errno=EPROTO;return -1;}
-	if(event->window_id!=WINDOW_UAPI_ID_AUTO)confmgr.window_id=event->window_id;
+
 	switch(event->type){
 	case WINDOW_EVENT_KEYBOARD_FOCUS_IN:
 		confmgr.focused=true;test_notify("keyboard focus");sync_ime();break;
@@ -1397,13 +1396,13 @@ int confmgr_ui_init(unsigned output){
 	test_frame=0;
 	test_refresh_pending=false;
 	test_refresh_registered=false;
-	confmgr.window_id=WINDOW_UAPI_ID_AUTO;
+
 	confmgr.output=output;
 	confmgr.bus=-1;
 	confmgr.chooser_fd=-1;
 	confmgr.chooser_dirfd=-1;
 	confmgr_model_init(&confmgr.model);
-	if(gui_wm_client_path(output,confmgr.socket_path,sizeof(confmgr.socket_path))<0)return -1;
+
 	if(connect_bus()==0&&confmgr_model_load(&confmgr.model,confmgr.bus)<0)
 		set_status(_("Load failed"),errno);
 	return 0;
@@ -1412,7 +1411,7 @@ int confmgr_ui_init(unsigned output){
 void confmgr_ui_destroy(void){
 	chooser_cancel();
 	file_close();
-	if(confmgr.ime_visible)(void)gui_wm_client_ime_hide(confmgr.socket_path,confmgr.window_id);
+	/* The window is gone by now, and the input method with it. */
 	confmgr.ime_visible=false;
 	confmgr.focused=false;
 	dialog_close();

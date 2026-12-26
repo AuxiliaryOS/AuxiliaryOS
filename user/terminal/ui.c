@@ -876,8 +876,7 @@ static bool terminal_ui_pointer(terminal_ui*ui,const struct window_event*event){
 			if (event->type == WINDOW_EVENT_TOUCH_UP && ui->tap_candidate &&
 			    !ui->pinch_active && !ui->app.touch[0].down && !ui->app.touch[1].down &&
 			    ui->wm_socket[0]) {
-				(void)gui_wm_client_ime_show(ui->wm_socket,
-							     aux_lv_window_id(ui->window));
+				(void)aux_lv_window_show_ime(ui->window, true);
 				ui->ime_visible = true;
 			}
 			if (!ui->app.touch[0].down && !ui->app.touch[1].down)
@@ -890,13 +889,15 @@ static bool terminal_ui_pointer(terminal_ui*ui,const struct window_event*event){
 }
 
 static void terminal_ui_back(terminal_ui*ui){
+	char path[GUI_WINDOW_PATH_MAX];
 	if (aux_m3_handle_back(aux_lv_window_display(ui->window)))
 		return;
 	if(ui->app.search_active){
 		terminal_app_search_close(&ui->app);
 		return;
 	}
-	if(ui->phone&&ui->wm_socket[0])(void)gui_wm_client_minimize(ui->wm_socket,aux_lv_window_id(ui->window),0);
+	if(ui->phone&&ui->wm_socket[0]&&aux_lv_window_manager_path(ui->window,path,sizeof(path))==0)
+		(void)gui_wm_client_minimize(path,aux_lv_window_id(ui->window),0);
 }
 
 static void terminal_ui_sync(terminal_ui *ui);
@@ -1340,8 +1341,7 @@ static void terminal_ui_sync_ime(terminal_ui*ui){
 	requested = terminal_app_wants_ime(&ui->app);
 	/* With no window manager named there is nobody to show it. */
 	if(requested==ui->ime_visible||!ui->wm_socket[0])return;
-	if(requested)(void)gui_wm_client_ime_show(ui->wm_socket,aux_lv_window_id(ui->window));
-	else (void)gui_wm_client_ime_hide(ui->wm_socket,aux_lv_window_id(ui->window));
+	(void)aux_lv_window_show_ime(ui->window,requested);
 	ui->ime_visible=requested;
 }
 
@@ -1619,7 +1619,7 @@ int terminal_ui_step(terminal_ui*ui,int timeout_ms){
 	if(!draw){
 		aux_lv_window_set_continuous_frame(ui->window, false);
 		ui->again=false;
-		if(ui->ime_visible)(void)gui_wm_client_ime_hide(ui->wm_socket,aux_lv_window_id(ui->window));
+		if(ui->ime_visible)(void)aux_lv_window_show_ime(ui->window,false);
 		ui->ime_visible=false;
 		ui->ticked=terminal_now_ms();
 		return app->running?1:0;
@@ -1725,7 +1725,7 @@ int terminal_ui_run(terminal_ui*ui){
 
 int terminal_ui_close(terminal_ui*ui){
 	int saved=0;
-	if(ui->ime_visible)(void)gui_wm_client_ime_hide(ui->wm_socket,aux_lv_window_id(ui->window));
+	if(ui->ime_visible)(void)aux_lv_window_show_ime(ui->window,false);
 	ui->ime_visible=false;
 	if(terminal_app_destroy(&ui->app)<0)saved=errno;
 	free(ui->peek_row);
@@ -1922,8 +1922,7 @@ bool terminal_ui_embed_back(terminal_ui*ui){
 void terminal_ui_embed_hide(terminal_ui*ui){
 	if(ui->app.initialized&&ui->app.tsm)terminal_app_input_lost(&ui->app);
 	ui->pointer_captured=false,ui->pinch_active=false,ui->tap_candidate=false;
-	if(ui->ime_visible&&ui->wm_socket[0])
-		(void)gui_wm_client_ime_hide(ui->wm_socket,aux_lv_window_id(ui->window));
+	if(ui->ime_visible)(void)aux_lv_window_show_ime(ui->window,false);
 	ui->ime_visible=false;
 	ui->presented=false;
 }

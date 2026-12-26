@@ -6,7 +6,7 @@
 #include<gui/shell-prefs.h>
 #include<gui/theme.h>
 #include<gui/theme-pack.h>
-#include<gui/wm-client.h>
+
 #include<errno.h>
 #include<math.h>
 #include<string.h>
@@ -660,11 +660,9 @@ static void aux_m3_textarea_ime_cb(lv_event_t *event)
 	lv_obj_t *obj = lv_event_get_current_target(event);
 	lv_display_t *display = obj ? lv_obj_get_display(obj) : NULL;
 	aux_lv_window *window = display ? aux_lv_window_for_display(display) : NULL;
-	gui_window_client *client = window ? aux_lv_window_client(window) : NULL;
-	char wm_path[GUI_WINDOW_PATH_MAX];
 	uint32_t now;
 
-	if (!client || gui_window_client_poll_fd(client) < 0)
+	if (!window)
 		return;
 	now = lv_tick_get();
 	if (lv_event_get_code(event) == LV_EVENT_CLICKED &&
@@ -672,8 +670,7 @@ static void aux_m3_textarea_ime_cb(lv_event_t *event)
 		return;
 	last_obj = obj;
 	last_tick = now;
-	if (gui_wm_client_path(client->caps.output_index, wm_path, sizeof(wm_path)) == 0)
-		(void)gui_wm_client_ime_show(wm_path, aux_lv_window_id(window));
+	(void)aux_lv_window_show_ime(window, true);
 }
 #endif
 

@@ -60,7 +60,7 @@ int main(int argc,char**argv){
 	default:editor_usage(argv[0]);return 2;
 	}
 	if(argc-optind>1){editor_usage(argv[0]);return 2;}
-	if(editor_ui_init(gui_text_editor_posix_backend(),NULL,host.output)<0){
+	if(editor_ui_init(gui_text_editor_posix_backend(),NULL)<0){
 		perror("text-editor");
 		return 1;
 	}

@@ -297,8 +297,8 @@ int aux_app_native_init(
 	state->host = *host;
 	state->backend = *gui_text_editor_posix_backend();
 	state->backend.save = text_editor_atomic_save;
-	if (text_editor_surface_init(&state->surface, &state->editor, 0) < 0 ||
-	    gui_text_editor_init(&state->editor, &state->backend, NULL) < 0) {
+	text_editor_surface_init(&state->surface, &state->editor);
+	if (gui_text_editor_init(&state->editor, &state->backend, NULL) < 0) {
 		free(state);
 		return -1;
 	}

@@ -6,14 +6,14 @@
 #include<gui/lvgl-material.h>
 #include<gui/i18n.h>
 #include<gui/lvgl-window.h>
-#include<gui/wm-client.h>
+
 #include<errno.h>
 #include<linux/input-event-codes.h>
 #include<lvgl.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
-#include<sys/un.h>
+
 
 /* FontAwesome glyphs the LVGL symbol set has no name for. */
 #define VIEWER_ICON_ROTATE "\xEF\x80\x9E"
@@ -39,8 +39,7 @@ typedef struct viewer_ctx{
 	lv_obj_t*next;
 	lv_obj_t*dialog;
 	lv_obj_t*dialog_input;
-	char socket_path[UNIX_PATH_MAX];
-	uint32_t window_id;
+
 	bool ime_visible;
 	bool sync_pending;
 }viewer_ctx;
@@ -127,11 +126,9 @@ static void viewer_draw_dialog(void){
 
 static void viewer_sync_ime(void){
 	gui_image_viewer*viewer=&viewer_main.viewer;
-	bool requested=viewer->focused&&viewer->open_dialog&&!viewer->quit_requested&&
-		viewer_main.window_id!=WINDOW_UAPI_ID_AUTO;
+	bool requested=viewer->focused&&viewer->open_dialog&&!viewer->quit_requested&&viewer_main.screen;
 	if(requested==viewer_main.ime_visible)return;
-	if(requested)(void)gui_wm_client_ime_show(viewer_main.socket_path,viewer_main.window_id);
-	else (void)gui_wm_client_ime_hide(viewer_main.socket_path,viewer_main.window_id);
+	(void)aux_lv_show_ime(viewer_main.screen,requested);
 	viewer_main.ime_visible=requested;
 }
 
@@ -308,7 +305,7 @@ int viewer_event(const struct window_event*event,void*opaque){
 		event,WINDOW_EVENT_TOUCH_DOWN,WINDOW_EVENT_TOUCH_MOTION,
 		WINDOW_EVENT_TOUCH_UP,WINDOW_EVENT_TOUCH_CANCEL,&pen
 	))event=&pen;
-	if(event->window_id!=WINDOW_UAPI_ID_AUTO)viewer_main.window_id=event->window_id;
+
 	switch(event->type){
 	case WINDOW_EVENT_KEYBOARD_FOCUS_IN:
 		viewer->focused=true;
@@ -350,10 +347,8 @@ int viewer_event(const struct window_event*event,void*opaque){
 	return viewer->quit_requested?AUX_LV_APP_EVENT_QUIT:AUX_LV_APP_EVENT_NONE;
 }
 
-int viewer_ui_init(const gui_image_viewer_backend_ops*backend,void*opaque,unsigned output){
+int viewer_ui_init(const gui_image_viewer_backend_ops*backend,void*opaque){
 	memset(&viewer_main,0,sizeof(viewer_main));
-	if(gui_wm_client_path(output,viewer_main.socket_path,sizeof(viewer_main.socket_path))<0)return -1;
-	viewer_main.window_id=WINDOW_UAPI_ID_AUTO;
 	viewer_main.canvas.viewer=&viewer_main.viewer;
 	viewer_main.canvas.changed=viewer_canvas_changed;
 	viewer_main.canvas.action=viewer_canvas_action;
@@ -361,7 +356,7 @@ int viewer_ui_init(const gui_image_viewer_backend_ops*backend,void*opaque,unsign
 }
 
 void viewer_ui_destroy(void){
-	if(viewer_main.ime_visible)(void)gui_wm_client_ime_hide(viewer_main.socket_path,viewer_main.window_id);
+	/* The window is gone by now, and the input method with it. */
 	viewer_main.ime_visible=false;
 	if(viewer_main.sync_pending)(void)lv_async_call_cancel(viewer_sync,NULL);
 	viewer_main.sync_pending=false;

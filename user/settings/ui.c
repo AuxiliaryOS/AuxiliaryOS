@@ -22,7 +22,7 @@
 #include<gui/shell-prefs.h>
 #include<gui/wallpaper-client.h>
 #include<gui/theme-pack.h>
-#include<gui/wm-client.h>
+
 #include<errno.h>
 #include<linux/input-event-codes.h>
 #include<lvgl.h>
@@ -31,7 +31,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<sys/epoll.h>
-#include<sys/un.h>
+
 #include<time.h>
 #include<unistd.h>
 
@@ -97,7 +97,6 @@ typedef struct settings_ctx{
 	settings_view_id shown;
 	settings_view_id back;
 	settings_choose_fn choose;
-	char socket_path[UNIX_PATH_MAX];
 	char status[128];
 	settings_pin_entry pin;
 	settings_cutout_entry cutout;
@@ -123,7 +122,6 @@ typedef struct settings_ctx{
 	lv_timer_t*vibration_timer;
 	int watch_fd;
 	int watched[SETTINGS_WATCH_FDS];
-	uint32_t window_id;
 	unsigned output;
 	size_t selected_policy;
 	size_t notification_channel;
@@ -258,17 +256,12 @@ static int settings_vibration_timer_start(void){
 
 static void settings_sync_ime(void){
 	bool requested=settings_pin_entry_wants_ime(
-		&settings_main.pin,settings_main.focused,
-		settings_main.window_id!=WINDOW_UAPI_ID_AUTO
+		&settings_main.pin,settings_main.focused,settings_main.screen!=NULL
 	)||settings_cutout_entry_wants_ime(
-		&settings_main.cutout,settings_main.focused,
-		settings_main.window_id!=WINDOW_UAPI_ID_AUTO
+		&settings_main.cutout,settings_main.focused,settings_main.screen!=NULL
 	);
 	if(requested==settings_main.ime_visible)return;
-	if(requested)(void)gui_wm_client_ime_show(
-		settings_main.socket_path,settings_main.window_id
-	);
-	else (void)gui_wm_client_ime_hide(settings_main.socket_path,settings_main.window_id);
+	(void)aux_lv_show_ime(settings_main.screen,requested);
 	settings_main.ime_visible=requested;
 }
 
@@ -3165,7 +3158,7 @@ static int settings_entry_key(uint16_t code,int32_t value){
 int settings_event(const struct window_event*event,void*opaque){
 	(void)opaque;
 	if(!event||event->version!=WINDOW_ABI_VERSION){errno=EPROTO;return -1;}
-	if(event->window_id!=WINDOW_UAPI_ID_AUTO)settings_main.window_id=event->window_id;
+
 	switch(event->type){
 	case WINDOW_EVENT_KEYBOARD_KEY:
 	case WINDOW_EVENT_POINTER_ENTER:case WINDOW_EVENT_POINTER_LEAVE:
@@ -3295,13 +3288,10 @@ int settings_ui_init(const settings_ui_config*config){
 	settings_main.preferences_opaque=config->preferences_opaque;
 	shell_prefs_init(&settings_main.prefs);
 	settings_row_menu_init(&settings_main.menu);
-	settings_main.window_id=WINDOW_UAPI_ID_AUTO;
+
 	settings_main.window=NULL;
 	settings_main.page=SETTINGS_VIEW_HOME;
-	if(settings_preferences_wm_socket(
-		config->output,config->socket_override,settings_main.socket_path,
-		sizeof(settings_main.socket_path)
-	)<0)return -1;
+
 	if(settings_live_information_init(
 		&settings_main.information,&settings_main.menu,config->backend,
 		settings_reset_rows,NULL,settings_back,NULL
@@ -3344,10 +3334,8 @@ void settings_ui_destroy(void){
 	settings_usb_clear();
 	settings_bt_clear();settings_bluetooth_close(&settings_main.bluetooth);
 	explicit_bzero(settings_main.bt_drafts,sizeof(settings_main.bt_drafts));
-	if(settings_main.ime_visible){
-		(void)gui_wm_client_ime_hide(settings_main.socket_path,settings_main.window_id);
-		settings_main.ime_visible=false;
-	}
+	/* The window is gone by now, and the input method with it. */
+	settings_main.ime_visible=false;
 	if(settings_main.clock_timer)lv_timer_delete(settings_main.clock_timer);
 	settings_main.clock_timer=NULL;
 	if(settings_main.service_timer)lv_timer_delete(settings_main.service_timer);

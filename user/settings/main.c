@@ -18,7 +18,7 @@
 
 static void usage(const char*name){
 	printf(
-		"Usage: %s [--display INDEX] [--socket PATH] [--service-root PATH] [--once] [--help]\n",
+		"Usage: %s [--display INDEX] [--service-root PATH] [--once] [--help]\n",
 		name
 	);
 }
@@ -102,7 +102,7 @@ int main(int argc,char**argv){
 	enum{OPT_ONCE=256};
 	static const struct option opts[]={
 		{"display",required_argument,NULL,'d'},
-		{"socket",required_argument,NULL,'s'},
+
 		{"service-root",required_argument,NULL,'r'},
 		{"once",no_argument,NULL,OPT_ONCE},
 		{"help",no_argument,NULL,'h'},
@@ -118,9 +118,9 @@ int main(int argc,char**argv){
 	};
 	settings_ui_config config={.backend=&settings_posix_backend};
 	int opt,rc;
-	while((opt=getopt_long(argc,argv,"d:s:r:h",opts,NULL))!=-1)switch(opt){
+	while((opt=getopt_long(argc,argv,"d:r:h",opts,NULL))!=-1)switch(opt){
 	case 'd':if(parse_u(optarg,WINDOW_OUTPUT_INDEX_MAX,&host.output)<0){usage(argv[0]);return 2;}break;
-	case 's':if(!optarg[0]){usage(argv[0]);return 2;}config.socket_override=optarg;break;
+
 	case 'r':if(settings_services_set_root(optarg)<0){usage(argv[0]);return 2;}break;
 	case OPT_ONCE:host.once=true;break;
 	case 'h':usage(argv[0]);return 0;

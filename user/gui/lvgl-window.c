@@ -1607,6 +1607,25 @@ uint32_t aux_lv_window_id(const aux_lv_window*window){
 	return window?window->window_id:0;
 }
 
+int aux_lv_window_manager_path(const aux_lv_window*window,char*path,size_t size){
+	if(!window||!window->alive||!window->client.caps_valid){errno=EINVAL;return -1;}
+	return gui_wm_client_path(window->client.caps.output_index,path,size);
+}
+
+int aux_lv_window_show_ime(const aux_lv_window*window,bool shown){
+	char path[GUI_WINDOW_PATH_MAX];
+	if(aux_lv_window_manager_path(window,path,sizeof(path))<0)return -1;
+	/* A window that is not on an output has no manager. */
+	if(gui_window_client_poll_fd(&window->client)<0){errno=ENOTSUP;return -1;}
+	return shown?gui_wm_client_ime_show(path,window->window_id):
+		gui_wm_client_ime_hide(path,window->window_id);
+}
+
+int aux_lv_show_ime(void*object,bool shown){
+	if(!object){errno=EINVAL;return -1;}
+	return aux_lv_window_show_ime(aux_lv_window_for_display(lv_obj_get_display(object)),shown);
+}
+
 bool aux_lv_window_alive(const aux_lv_window*window){
 	return window&&window->alive;
 }

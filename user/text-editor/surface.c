@@ -5,7 +5,7 @@
 #include<gui/lvgl-fonts.h>
 #include<gui/lvgl-material.h>
 #include<gui/i18n.h>
-#include<gui/wm-client.h>
+#include<gui/lvgl-window.h>
 #include<errno.h>
 #include<linux/input-event-codes.h>
 #include<lvgl.h>
@@ -394,11 +394,8 @@ static void surface_deleted(lv_event_t*event){
 	if(surface->obj==lv_event_get_target(event))surface->obj=surface->extent=NULL;
 }
 
-int text_editor_surface_init(text_editor_surface*surface,gui_text_editor*editor,unsigned output){
-	if(gui_wm_client_path(output,surface->socket_path,sizeof(surface->socket_path))<0)return -1;
-	surface->window_id=WINDOW_UAPI_ID_AUTO;
+void text_editor_surface_init(text_editor_surface*surface,gui_text_editor*editor){
 	surface->editor=editor;
-	return 0;
 }
 
 lv_obj_t*text_editor_surface_create(text_editor_surface*surface,lv_obj_t*parent){
@@ -448,15 +445,15 @@ void text_editor_surface_refresh(text_editor_surface*surface,bool reveal){
 void text_editor_surface_sync_ime(text_editor_surface*surface){
 	const gui_text_editor*editor=surface->editor;
 	bool requested=editor->focused&&!editor->quit_requested&&
-		editor->mode!=GUI_TEXT_EDITOR_MODE_CONFIRM_DISCARD&&surface->window_id!=WINDOW_UAPI_ID_AUTO;
+		editor->mode!=GUI_TEXT_EDITOR_MODE_CONFIRM_DISCARD&&surface->obj;
 	if(requested==surface->ime_visible)return;
-	if(requested)(void)gui_wm_client_ime_show(surface->socket_path,surface->window_id);
-	else (void)gui_wm_client_ime_hide(surface->socket_path,surface->window_id);
+	(void)aux_lv_show_ime(surface->obj,requested);
 	surface->ime_visible=requested;
 }
 
+
 void text_editor_surface_release(text_editor_surface*surface){
-	if(surface->ime_visible)(void)gui_wm_client_ime_hide(surface->socket_path,surface->window_id);
+	if(surface->ime_visible&&surface->obj)(void)aux_lv_show_ime(surface->obj,false);
 	surface->ime_visible=false;
 }
 
@@ -525,7 +522,7 @@ static void surface_window_key(text_editor_surface*surface,uint16_t code){
 
 void text_editor_surface_event(text_editor_surface*surface,const struct window_event*event){
 	gui_text_editor*editor=surface->editor;
-	if(event->window_id!=WINDOW_UAPI_ID_AUTO)surface->window_id=event->window_id;
+
 	switch(event->type){
 	case WINDOW_EVENT_TOUCH_DOWN:surface->touch_input=true;break;
 	case WINDOW_EVENT_POINTER_BUTTON:surface->touch_input=false;break;

@@ -80,7 +80,7 @@ int main(int argc,char**argv){
 	case 'h':viewer_usage(argv[0]);return 0;
 	default:viewer_usage(argv[0]);return 2;
 	}
-	if(viewer_ui_init(gui_image_viewer_posix_backend(),NULL,host.output)<0){
+	if(viewer_ui_init(gui_image_viewer_posix_backend(),NULL)<0){
 		perror("image-viewer");
 		return 1;
 	}

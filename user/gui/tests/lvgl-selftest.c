@@ -3199,6 +3199,29 @@ static void test_present_observer_lifetime(void){
 		"poll stops without using a window destroyed by its present observer");
 }
 
+/* The manager asked is that of the output the window is on now, not of the one it was made on. */
+static void test_manager_path(void){
+	present_observer_test state={0};
+	aux_lv_window*window;
+	char path[32]="";
+	mock_reset();
+	window=present_observer_window(&state,false);
+	check(window!=NULL,"a window for the manager's path is created");
+	if(!window)return;
+	aux_lv_window_client(window)->caps.output_index=3;
+	check(!aux_lv_window_manager_path(window,path,sizeof(path))&&!strcmp(path,"/desktop/wm/3"),
+		"the manager follows the window's output");
+	aux_lv_window_client(window)->caps.output_index=0;
+	check(!aux_lv_window_manager_path(window,path,sizeof(path))&&!strcmp(path,"/desktop/wm/0"),
+		"and does so again");
+	errno=0;
+	check(aux_lv_window_show_ime(window,true)<0&&errno==ENOTSUP,
+		"no manager is asked for a window on no output");
+	check(aux_lv_show_ime(NULL,true)<0&&errno==EINVAL&&
+		aux_lv_window_show_ime(NULL,false)<0&&errno==EINVAL,"nor for no window");
+	aux_lv_window_destroy(window);
+}
+
 static void test_present_timeouts(void){
 	present_observer_test state={0};
 	aux_lv_window*window;
@@ -4610,6 +4633,7 @@ int main(int argc,char**argv){
 	test_accessibility_stage1_red();
 	test_accessibility_stage1_semantics();
 	test_present_observer_lifetime();
+	test_manager_path();
 	test_present_timeouts();
 	test_active_poll_waits();
 	test_active_layout_settles();

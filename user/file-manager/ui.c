@@ -6,7 +6,7 @@
 #include<gui/lvgl-material.h>
 #include<gui/i18n.h>
 #include<gui/lvgl-window.h>
-#include<gui/wm-client.h>
+
 #include<errno.h>
 #include<linux/input-event-codes.h>
 #include<lvgl.h>
@@ -15,7 +15,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<strings.h>
-#include<sys/un.h>
+
 #include<sys/wait.h>
 #include<time.h>
 #include<unistd.h>
@@ -69,8 +69,7 @@ typedef struct files_ctx{
 	lv_obj_t*press_holder;
 	uint64_t press_key,press_ticket,press_listing,last_click_listing;
 	uint32_t last_click_tick;
-	char socket_path[UNIX_PATH_MAX];
-	uint32_t window_id;
+
 	unsigned output;
 	bool focused;
 	bool ime_visible;
@@ -814,17 +813,12 @@ static void files_draw_dialog(void){
 static void files_sync_ime(void)
 {
 	bool requested = files_main.dialog_kind == FILES_DIALOG_PROMPT &&
-		files_main.window_id != WINDOW_UAPI_ID_AUTO;
+		files_main.screen;
 
-	if (requested && !files_main.ime_visible) {
-		(void)gui_wm_client_ime_show(files_main.socket_path,
-					     files_main.window_id);
-		files_main.ime_visible = true;
-	} else if (!requested && files_main.ime_visible) {
-		(void)gui_wm_client_ime_hide(files_main.socket_path,
-					     files_main.window_id);
-		files_main.ime_visible = false;
-	}
+	if (requested == files_main.ime_visible)
+		return;
+	(void)aux_lv_show_ime(files_main.screen, requested);
+	files_main.ime_visible = requested;
 }
 
 static void files_set_enabled(lv_obj_t*button,bool enabled){
@@ -1114,7 +1108,7 @@ enum aux_lv_app_back_result files_back_step(void*opaque){
 int files_event(const struct window_event*event,void*opaque){
 	(void)opaque;
 	if(!event||event->version!=WINDOW_ABI_VERSION){errno=EPROTO;return -1;}
-	if(event->window_id!=WINDOW_UAPI_ID_AUTO)files_main.window_id=event->window_id;
+
 	switch(event->type){
 	case WINDOW_EVENT_TOUCH_DOWN:files_main.touch_input=true;break;
 	case WINDOW_EVENT_POINTER_BUTTON:files_main.touch_input=false;break;
@@ -1143,9 +1137,9 @@ int files_ui_init(
 	const gui_file_manager_backend_ops*backend,void*opaque,unsigned output,const char*path
 ){
 	memset(&files_main,0,sizeof(files_main));
-	if(gui_wm_client_path(output,files_main.socket_path,sizeof(files_main.socket_path))<0)return -1;
+
 	files_main.output=output;
-	files_main.window_id=WINDOW_UAPI_ID_AUTO;
+
 	files_main.last_click_index=SIZE_MAX;
 	file_manager_posix_context_init(&files_main.backend,output);
 	if(!(files_main.manager=calloc(1,sizeof(*files_main.manager))))return -1;
@@ -1158,7 +1152,7 @@ int files_ui_init(
 }
 
 void files_ui_destroy(void){
-	if(files_main.ime_visible)(void)gui_wm_client_ime_hide(files_main.socket_path,files_main.window_id);
+	/* The window is gone by now, and the input method with it. */
 	files_main.ime_visible=false;
 	if(files_main.sync_pending)(void)lv_async_call_cancel(files_sync,NULL);
 	files_main.sync_pending=false;

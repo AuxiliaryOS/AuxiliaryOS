@@ -68,7 +68,7 @@ void image_viewer_window_selftest(void){
 	/* On a narrow output the title bar keeps its buttons in a menu. */
 	window_mock.caps.width=1280,window_mock.caps.height=800;
 	image_viewer_test_check(
-		viewer_ui_init(&image_viewer_test_backend_ops,&window_backend,0)==0&&
+		viewer_ui_init(&image_viewer_test_backend_ops,&window_backend)==0&&
 		gui_image_viewer_set_files(viewer,paths,2,0)==0&&gui_image_viewer_load_current(viewer)>=0&&
 		viewer->image.width==2,
 		"the viewer window opens its first picture over the mock backend"

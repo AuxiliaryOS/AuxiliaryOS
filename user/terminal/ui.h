@@ -56,6 +56,7 @@ struct terminal_ui{
 	char *text_arena;
 	size_t text_arena_cap;
 	size_t text_arena_used;
+	/* The manager the window was opened with, or nothing; the window tells which one it has now. */
 	char wm_socket[sizeof(WM_BUS_PREFIX)+16];
 	shell_prefs_theme theme;
 	char theme_pack[SHELL_PREFS_THEME_PACK_MAX];

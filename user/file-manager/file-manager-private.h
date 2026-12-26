@@ -50,7 +50,7 @@ extern int files_ui_init(
 );
 /* The context the POSIX backend runs launches with. */
 extern file_manager_posix_context*files_posix_context(void);
-/* Hides an input method still shown and releases the manager. */
+/* Releases the manager, once the window is gone. */
 extern void files_ui_destroy(void);
 /* An aux_lv_app_build_fn and aux_lv_app_event_fn for the window. */
 extern void files_build(lv_obj_t*screen,void*opaque);

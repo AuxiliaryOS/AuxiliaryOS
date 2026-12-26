@@ -126,6 +126,12 @@ extern int aux_lv_window_set_accessibility_suspended(
 /* The display and client an LVGL window owns. */
 extern void*aux_lv_window_display(aux_lv_window*window);
 extern uint32_t aux_lv_window_id(const aux_lv_window*window);
+/* Where the manager of the output the window is on serves now, or -1 and errno. */
+extern int aux_lv_window_manager_path(const aux_lv_window*window,char*path,size_t size);
+/* Has that manager show or hide the input method for the window: -1 and errno without one. */
+extern int aux_lv_window_show_ime(const aux_lv_window*window,bool shown);
+/* The same for the window an LVGL object is in. */
+extern int aux_lv_show_ime(void*object,bool shown);
 /* False once the manager has destroyed the window. */
 extern bool aux_lv_window_alive(const aux_lv_window*window);
 extern bool aux_lv_window_ui_monitor(const aux_lv_window*window);

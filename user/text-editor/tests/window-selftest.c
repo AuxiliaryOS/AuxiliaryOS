@@ -197,7 +197,7 @@ void text_editor_window_selftest(void){
 	window_fake_init(&window_mock,800,600);
 	window_mock.caps.features|=WINDOW_FEATURE_ACCESSIBILITY;
 	text_editor_test_check(
-		editor_ui_init(&text_editor_test_backend_ops,&window_backend,0)==0,
+		editor_ui_init(&text_editor_test_backend_ops,&window_backend)==0,
 		"the editor window readies its document over the mock backend"
 	);
 	text_editor_test_check(aux_lv_init()==0,"LVGL initializes");

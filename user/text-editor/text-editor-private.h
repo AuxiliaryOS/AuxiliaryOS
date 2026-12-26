@@ -7,7 +7,7 @@
 #include<gui/utf8.h>
 #include<gui/lvgl-window.h>
 #include<lvgl.h>
-#include<sys/un.h>
+
 
 #define TEXT_EDITOR_TAB_COLUMNS 4U
 
@@ -68,8 +68,7 @@ struct text_editor_surface{
 	int32_t space_width;
 	int32_t gutter;
 	int32_t text_pad;
-	char socket_path[UNIX_PATH_MAX];
-	uint32_t window_id;
+
 	bool ime_visible;
 	bool touch_input;
 	bool dragging;
@@ -83,8 +82,7 @@ struct text_editor_surface{
 	void*opaque;
 };
 
-/* Binds surface to editor and the manager on output: 0, or -1 and errno. */
-extern int text_editor_surface_init(text_editor_surface*surface,gui_text_editor*editor,unsigned output);
+extern void text_editor_surface_init(text_editor_surface*surface,gui_text_editor*editor);
 /* A child of parent that shows the document and takes the input meant for it. */
 extern lv_obj_t*text_editor_surface_create(text_editor_surface*surface,lv_obj_t*parent);
 /* Sizes and draws the document as the model holds it now. */
@@ -95,6 +93,7 @@ extern void text_editor_surface_event(text_editor_surface*surface,const struct w
 extern void text_editor_surface_sync_ime(text_editor_surface*surface);
 /* Hides an input method still shown. */
 extern void text_editor_surface_release(text_editor_surface*surface);
+
 /* The file's name, or what a new one is called. */
 extern const char*text_editor_name(const gui_text_editor*editor);
 /* The line and column of the cursor in words. */
@@ -105,7 +104,7 @@ extern int text_editor_open_path(gui_text_editor*editor,const char*path);
 /* The window over one document, for main and the selftest. */
 extern gui_text_editor*editor_model(void);
 /* Readies the document with backend and the manager on output: 0, or -1 and errno. */
-extern int editor_ui_init(const gui_text_editor_backend_ops*backend,void*opaque,unsigned output);
+extern int editor_ui_init(const gui_text_editor_backend_ops*backend,void*opaque);
 /* Opens path, or names a new file there that the first save creates. */
 extern int editor_open_initial(const char*path);
 /* The menu's topmost LVGL display, used by tests while the menu is open. */

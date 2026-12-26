@@ -19,14 +19,13 @@ struct settings_ui_config{
 	void*preferences_opaque;
 	/* The preferences shown first: read from the file when NULL. */
 	const shell_prefs*prefs;
-	/* The window manager to tell when there is no session; the output's own when NULL. */
-	const char*socket_override;
+
 	unsigned output;
 };
 
 /* Readies the pages before the window opens: 0, or -1 and errno. */
 extern int settings_ui_init(const settings_ui_config*config);
-/* Hides an input method still shown and releases what the pages hold. */
+/* Releases what the pages hold, once the window is gone. */
 extern void settings_ui_destroy(void);
 extern const shell_prefs*settings_ui_prefs(void);
 /* An aux_lv_app_build_fn and aux_lv_app_event_fn for the window. */

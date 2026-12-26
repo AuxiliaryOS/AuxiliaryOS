@@ -329,9 +329,9 @@ int editor_open_initial(const char*path){
 	return path?text_editor_open_path(&editor_main.editor,path):0;
 }
 
-int editor_ui_init(const gui_text_editor_backend_ops*backend,void*opaque,unsigned output){
+int editor_ui_init(const gui_text_editor_backend_ops*backend,void*opaque){
 	memset(&editor_main,0,sizeof(editor_main));
-	if(text_editor_surface_init(&editor_main.surface,&editor_main.editor,output)<0)return -1;
+	text_editor_surface_init(&editor_main.surface,&editor_main.editor);
 	editor_main.surface.changed=editor_surface_changed;
 	return gui_text_editor_init(&editor_main.editor,backend,opaque);
 }

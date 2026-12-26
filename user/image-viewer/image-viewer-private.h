@@ -56,9 +56,9 @@ extern int image_viewer_clamp_pan(
 
 /* The window over the viewer, for main and the selftest. */
 extern gui_image_viewer*viewer_model(void);
-/* Readies the viewer with backend and the manager on output: 0, or -1 and errno. */
-extern int viewer_ui_init(const gui_image_viewer_backend_ops*backend,void*opaque,unsigned output);
-/* Hides an input method still shown and releases the viewer and its picture. */
+/* Readies the viewer with backend: 0, or -1 and errno. */
+extern int viewer_ui_init(const gui_image_viewer_backend_ops*backend,void*opaque);
+/* Releases the viewer and its picture, once the window is gone. */
 extern void viewer_ui_destroy(void);
 /* An aux_lv_app_build_fn and aux_lv_app_event_fn for the window. */
 extern void viewer_build(lv_obj_t*screen,void*opaque);
