@@ -508,12 +508,233 @@ static int root_session(void){
 	return failures?1:0;
 }
 
+/*
+ * MoveApp. --move, run as the desktop-session unit, moves apps between two displays
+ * whose managers it starts; --root-move, the unit run as root, needs no manager on
+ * record, and has scopes to move as well. The stand-in for the package daemon refuses
+ * a move while MOVE_REFUSED is there, and does not hear of its end while MOVE_LOST is.
+ */
+#define MOVE_REFUSED "/tmp/delegation-move-refused"
+#define MOVE_LOST "/tmp/delegation-move-lost"
+#define APPS "/sys/fs/cgroup/system/desktop-session/%s/apps/%llu"
+
+/* Which app of display pid belongs to, or 0. */
+static unsigned long long app_of(pid_t pid,const char*display){
+	char path[64],line[160],wanted[64];
+	unsigned long long app=0;
+	size_t length=(size_t)snprintf(wanted,sizeof(wanted),"0::/system/desktop-session/%s/apps/",display);
+	snprintf(path,sizeof(path),"/proc/%d/cgroup",(int)pid);
+	if(pid<=0||!read_line(path,line,sizeof(line))||strncmp(line,wanted,length)||
+		sscanf(line+length,"%llu",&app)!=1)return 0;
+	return app;
+}
+
+/* Whether the app's group on display goes within five seconds, or is gone. */
+static bool group_gone(const char*display,unsigned long long app){
+	char path[96];
+	snprintf(path,sizeof(path),APPS,display,app);
+	for(unsigned i=0;i<500;i++){
+		if(access(path,F_OK)<0&&errno==ENOENT)return true;
+		usleep(10000);
+	}
+	return false;
+}
+
+static int move_app(const char*key,int64_t id,const char*from,const char*to){
+	ipcbus_writer writer;
+	ipcbus_result reply={0};
+	int result;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"from");ipcbus_write_string(&writer,from);
+	ipcbus_write_key(&writer,"to");ipcbus_write_string(&writer,to);
+	ipcbus_write_key(&writer,key);ipcbus_write_int(&writer,id);
+	ipcbus_write_map_end(&writer);
+	if(writer.error)result=writer.error;
+	else if(ipcbus_call_method_writer(bus,"/system/esysmgr","MoveApp",&writer,&reply)<0)result=errno;
+	else result=reply.status<0?-reply.status:0;
+	ipcbus_writer_fini(&writer);
+	ipcbus_result_release(bus,&reply);
+	return result;
+}
+
+static bool flag(const char*path){
+	int fd=open(path,O_WRONLY|O_CREAT|O_CLOEXEC,0644);
+	if(fd>=0)close(fd);
+	return fd>=0;
+}
+
+static void move_refusals(int64_t handle,int64_t component){
+	expect(move_app("handle",handle,"63","62")==ESTALE,"an app is not moved from where it is not");
+	expect(move_app("handle",handle,"61","61")==EINVAL,"nor to where it is");
+	expect(move_app("handle",handle,"61","062")==EINVAL,"nor to a display named another way");
+	expect(move_app("handle",handle,"61","../62")==EINVAL,"nor to a path");
+	expect(move_app("handle",component,"61","62")==EPERM,"a component is not moved");
+	expect(move_app("handle",handle+1000,"61","62")==ESRCH,"nor is what is not there");
+}
+
+/* An app that keeps forking is moved whole each time. */
+static void move_forking(void){
+	int64_t pid=0,handle=0;
+	bool whole=true;
+	expect(!spawn_package("61","fixture.forking",&pid,&handle),"an app that forks starts");
+	pid_t helper=helper_of((pid_t)pid);
+	unsigned long long app=app_of((pid_t)pid,"61");
+	for(unsigned i=0;whole&&i<20;i++){
+		const char*from=i%2?"62":"61",*to=i%2?"61":"62";
+		whole=app&&!move_app("handle",handle,from,to)&&app_of((pid_t)pid,to)==app&&
+			app_of(helper,to)==app&&group_gone(from,app);
+	}
+	expect(whole,"an app that forks is moved with all it has");
+	stop(handle);
+	expect(group_gone("61",app)&&group_gone("62",app),"and leaves no group when it ends");
+}
+
+/* One that ends as it is moved is as gone as any other. */
+static void move_ending(void){
+	bool gone=true;
+	for(unsigned i=0;gone&&i<20;i++){
+		int64_t pid=0,handle=0;
+		if(spawn_app("61",&pid,&handle)){gone=false;break;}
+		unsigned long long app=app_of((pid_t)pid,"61");
+		pid_t ender=i%2?fork():0;
+		if(i%2&&!ender){
+			/* The other one is its parent's. */
+			if((bus=ipcbus_create())>=0)stop(handle);
+			_exit(0);
+		}
+		if(!(i%2))stop(handle);
+		int error=move_app("handle",handle,"61","62");
+		if(ender>0)(void)waitpid(ender,NULL,0);
+		stop(handle);
+		gone=app&&(!error||error==ESRCH)&&group_gone("61",app)&&group_gone("62",app)&&
+			move_app("handle",handle,"62","61")==ESRCH;
+	}
+	expect(gone,"an app that ends as it is moved leaves neither a group nor a record");
+}
+
+static int move_session(void){
+	int64_t pid=0,handle=0,shell=0,shell_handle=0,manager[2]={0},manager_handle[2]={0};
+	/* No targets: the components started here try nothing. */
+	unlink(TARGETS),unlink(MOVE_REFUSED),unlink(MOVE_LOST);
+	if((bus=ipcbus_create())<0)return 1;
+	expect(!spawn_app("61",&pid,&handle)&&!spawn("shell","61",NULL,0,&shell,&shell_handle),
+		"an app and a shell start");
+	pid_t leader=(pid_t)pid,helper=helper_of(leader);
+	unsigned long long app=app_of(leader,"61");
+	expect(app&&app_of(helper,"61")==app,"the app is on the first display");
+	expect(move_app("handle",handle,"61","62")==ENODEV,"nothing moves to a display without a manager");
+	expect(!spawn("wm","62",NULL,0,&manager[0],&manager_handle[0]),"the second display gets one");
+	move_refusals(handle,shell_handle);
+	expect(move_app("scope",1,"61","62")==EACCES,"only root moves a scope");
+	expect(flag(MOVE_REFUSED)&&move_app("handle",handle,"61","62")==EIO,
+		"an app stays when the package daemon does not follow");
+	unlink(MOVE_REFUSED);
+	expect(app_of(leader,"61")==app&&app_of(helper,"61")==app&&group_gone("62",app),
+		"with all that it has, and no group is left where it was to go");
+	expect(!move_app("handle",handle,"61","62"),"it moves");
+	expect(app_of(leader,"62")==app&&app_of(helper,"62")==app&&group_gone("61",app),
+		"with all that it has, and its old group is gone");
+	expect(move_app("handle",handle,"61","62")==ESTALE,"it is not moved twice");
+	expect(!spawn("wm","61",NULL,0,&manager[1],&manager_handle[1]),"the first display gets a manager");
+	expect(flag(MOVE_LOST)&&!move_app("handle",handle,"62","61")&&app_of(leader,"61")==app,
+		"a move is done when the package daemon does not hear of its end");
+	unlink(MOVE_LOST);
+	stop(handle);
+	expect(group_gone("61",app),"a moved app still ends by its handle");
+	move_forking();
+	move_ending();
+	for(size_t i=0;i<2;i++)stop(manager_handle[i]);
+	stop(shell_handle);
+	(void)ipcbus_destroy(bus);
+	return failures?1:0;
+}
+
+/* A process of this one in a scope of its own, which is an app's when display is given. */
+static int64_t scope_for(const char*display,pid_t leader){
+	ipcbus_writer writer;
+	ipcbus_result reply={0};
+	int64_t scope=0;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"user");ipcbus_write_int(&writer,0);
+	ipcbus_write_key(&writer,"leader");ipcbus_write_int(&writer,leader);
+	ipcbus_write_key(&writer,"follow");ipcbus_write_bool(&writer,true);
+	if(display){
+		ipcbus_write_key(&writer,"display");ipcbus_write_string(&writer,display);
+	}
+	ipcbus_write_map_end(&writer);
+	if(writer.error||ipcbus_call_method_writer(bus,"/system/esysmgr/sessions","CreateScope",&writer,&reply)<0||
+		reply.status<0||!ipcbus_view_int(ipcbus_view_get(reply.value,"scope"),&scope))scope=0;
+	ipcbus_writer_fini(&writer);
+	ipcbus_result_release(bus,&reply);
+	return scope;
+}
+
+static pid_t waiting_child(void){
+	pid_t child=fork();
+	if(!child)for(;;)pause();
+	return child;
+}
+
+static int move_root_session(void){
+	int64_t pid=0,handle=0,shell=0,shell_handle=0;
+	char state;
+	unlink(TARGETS),unlink(MOVE_REFUSED),unlink(MOVE_LOST);
+	if((bus=ipcbus_create())<0)return 1;
+	expect(!spawn_app("61",&pid,&handle)&&!spawn("shell","61",NULL,0,&shell,&shell_handle),
+		"an app and a shell start");
+	pid_t leader=(pid_t)pid;
+	unsigned long long app=app_of(leader,"61"),started=start_time(leader,&state);
+	move_refusals(handle,shell_handle);
+	expect(!pause_on("61",leader,started,true)&&stopped(leader,true),"root pauses the app");
+	expect(!move_app("handle",handle,"61","62")&&app&&app_of(leader,"62")==app,
+		"root moves it to a display whose manager is not on record");
+	expect(stopped(leader,false),"which the manager it leaves does not keep stopped");
+	expect(pause_on("61",leader,started,true)==EPERM,"nor may stop any more");
+	expect(!pause_on("62",leader,started,true)&&stopped(leader,true)&&
+		!pause_on("62",leader,started,false)&&stopped(leader,false),"but that of its new display may");
+	stop(handle);
+	expect(group_gone("62",app),"it ends there");
+	pid_t placed=waiting_child(),plain=waiting_child();
+	int64_t scope=placed>0?scope_for("61",placed):0,other=plain>0?scope_for(NULL,plain):0;
+	expect(scope>0&&app_of(placed,"61")==(unsigned long long)scope&&other>0,"scopes are made");
+	expect(move_app("scope",scope,"62","61")==ESTALE,"a scope is not moved from where it is not");
+	expect(move_app("scope",other,"61","62")==EPERM,"nor is one that is no application's");
+	expect(!move_app("scope",scope,"61","62")&&app_of(placed,"62")==(unsigned long long)scope&&
+		group_gone("61",(unsigned long long)scope),"an application's is moved");
+	if(placed>0){
+		(void)kill(placed,SIGKILL);
+		(void)waitpid(placed,NULL,0);
+	}
+	expect(group_gone("62",(unsigned long long)scope)&&move_app("scope",scope,"62","61")==ESRCH,
+		"and still ends with its leader");
+	if(plain>0){
+		(void)kill(plain,SIGKILL);
+		(void)waitpid(plain,NULL,0);
+	}
+	stop(shell_handle);
+	(void)ipcbus_destroy(bus);
+	return failures?1:0;
+}
+
+static int32_t move_notice(int method_bus,ipcbus_call*request,const ipcbus_message*message,void*refused){
+	(void)method_bus;(void)request;
+	if(!ipcbus_view_string(ipcbus_view_get(message->value,"from"),NULL)||
+		!ipcbus_view_string(ipcbus_view_get(message->value,"to"),NULL))return -EINVAL;
+	return access(refused,F_OK)?0:-EIO;
+}
+
 /* An app's process, moved into the group open at group; its pid, or -1. */
-static pid_t app_process(int group){
+static pid_t app_process(int group,bool forking){
 	char text[24];
 	pid_t child;
 	if(!(child=fork())){
 		if(setresgid(APP_UID,APP_UID,APP_UID)<0||setresuid(APP_UID,APP_UID,APP_UID)<0)_exit(1);
+		while(forking){
+			if(!fork())_exit(0);
+			usleep(500);
+		}
 		for(;;)pause();
 	}
 	int length=snprintf(text,sizeof(text),"%d",(int)child);
@@ -540,8 +761,8 @@ static int32_t launch(int method_bus,ipcbus_call*request,const ipcbus_message*me
 	if(taken)close(group);
 	else{
 		/* A leader and a helper, both in the app's group. */
-		child=app_process(group);
-		pid_t helper=app_process(group);
+		child=app_process(group,false);
+		pid_t helper=app_process(group,id&&!strcmp(id,"fixture.forking"));
 		close(group);
 		if(child<0||helper<0)return -EIO;
 		snprintf(path,sizeof(path),HELPER,(int)child);
@@ -576,6 +797,8 @@ static int package_daemon(void){
 	if((bus=ipcbus_create())<0||ipcbus_set_mode(bus,0777)<0||
 		ipcbus_create_method(bus,"/system/pkgd","LaunchDelegated",launch,NULL)<0||
 		ipcbus_create_method(bus,"/system/pkgd","Kill",end_app,NULL)<0||
+		ipcbus_create_method(bus,"/system/pkgd","PrepareMove",move_notice,MOVE_REFUSED)<0||
+		ipcbus_create_method(bus,"/system/pkgd","SettleMove",move_notice,MOVE_LOST)<0||
 		write(STDOUT_FILENO,"",1)!=1)return 1;
 	for(;;)if(ipcbus_poll(bus,-1)<0&&errno!=EINTR)return 1;
 }
@@ -584,6 +807,8 @@ int main(int argc,char**argv){
 	if(argc==2&&!strcmp(argv[1],"--call"))return call();
 	if(argc==2&&!strcmp(argv[1],"--pause"))return pause_session();
 	if(argc==2&&!strcmp(argv[1],"--root-pause"))return root_session();
+	if(argc==2&&!strcmp(argv[1],"--move"))return move_session();
+	if(argc==2&&!strcmp(argv[1],"--root-move"))return move_root_session();
 	if(argc==2&&!strcmp(argv[1],"--pkgd"))return package_daemon();
 	/* The components of the pause test, told apart by the display they were given. */
 	if(argc>=3&&!access(TARGETS,R_OK)&&!strcmp(argv[argc-1],"61")){

@@ -374,6 +374,14 @@ static void test_delegated_broker(void){
 	check(status==-EACCES,"root outside desktop-session cannot pause an app by naming a display");
 	ipcbus_result_release(bus,&res);
 	ipcbus_value_free(args);
+	args=ipcbus_value_map();
+	status=args&&!ipcbus_value_set(args,"from",ipcbus_value_string("0"))&&
+		!ipcbus_value_set(args,"to",ipcbus_value_string("1"))&&
+		!ipcbus_value_set(args,"handle",ipcbus_value_int(1))&&
+		!ipcbus_call_method(bus,MGR,"MoveApp",args,&res)?res.status:-EIO;
+	check(status==-EACCES,"root outside desktop-session cannot move an app");
+	ipcbus_result_release(bus,&res);
+	ipcbus_value_free(args);
 }
 
 /* The package daemon's stand-in, serving once this returns its pid. */
@@ -398,18 +406,24 @@ static pid_t delegation_pkgd(void){
 	return child;
 }
 
-/* A window manager pauses only its display's apps, and they resume when it goes. */
-static void test_delegated_pause(void){
+/*
+ * A window manager pauses only its display's apps, and they resume when it goes. The
+ * session moves an app to another display.
+ */
+static void test_delegated_apps(void){
 	const char*path="/etc/esysmgr/units/desktop-session.yaml";
-	/* A session that delegates its manager, and one that runs as root. */
-	static const char*const starts[][3]={
-		{"--pause","950","a window manager pauses its own apps only, and they resume when it goes"},
-		{"--root-pause","root","a root manager names its display, and its end resumes its apps"},
+	/* Each by a session that delegates its manager, and by one that runs as root. */
+	static const char*const starts[][4]={
+		{"--pause","950","","a window manager pauses its own apps only, and they resume when it goes"},
+		{"--root-pause","root","","a root manager names its display, and its end resumes its apps"},
+		{"--move","950","","a session moves an app to another display whole, or not at all"},
+		{"--root-move","root","  session-scopes: true\n  security:\n    role: service\n",
+			"a root session moves apps and the scopes of its own"},
 	};
-	char unit[1024];
+	char unit[1280];
 	const char*format=
 		"name: desktop-session\ntype: service\nrestart: none\nservice:\n  mode: foreground\n  console: log\n"
-		"  delegated-roles:\n"
+		"%s  delegated-roles:\n"
 		"    - name: wm\n      type: component\n      executable: /bin/delegation-test\n"
 		"      component: wm\n      uid: \"951\"\n      gid: \"989\"\n      capabilities: []\n"
 		"    - name: shell\n      type: component\n      executable: /bin/delegation-test\n"
@@ -428,11 +442,11 @@ static void test_delegated_pause(void){
 	for(size_t i=0;i<sizeof(starts)/sizeof(*starts);i++){
 		(void)call("Stop","desktop-session");
 		unlink(path);
-		snprintf(unit,sizeof(unit),format,starts[i][0],starts[i][1]);
+		snprintf(unit,sizeof(unit),format,starts[i][2],starts[i][0],starts[i][1]);
 		check(!write_file(path,unit)&&!call("DaemonReload",NULL),
-			"load a pausing fixture as desktop-session");
+			"load a fixture that has apps as desktop-session");
 		check(!call("Start","desktop-session")&&reaches("desktop-session","stopped",60000)&&
-			field_is("desktop-session","result","success"),starts[i][2]);
+			field_is("desktop-session","result","success"),starts[i][3]);
 	}
 	if(pkgd>0){
 		(void)kill(pkgd,SIGKILL);
@@ -3897,7 +3911,7 @@ void test_esysmgr(void){
 	test_roles();
 	test_delegated_broker();
 	test_delegated_arguments();
-	test_delegated_pause();
+	test_delegated_apps();
 	test_device_service();
 	test_firmware_summary();
 	bool started = !call("Start", "test-firmware-access");

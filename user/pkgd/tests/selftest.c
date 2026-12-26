@@ -2844,6 +2844,122 @@ static void adoption_tests(void){
 	}
 }
 
+#define SESSIONS_CGROUP "/sys/fs/cgroup/system/desktop-session"
+#define MOVE_FROM SESSIONS_CGROUP "/61/apps/1"
+#define MOVE_TO SESSIONS_CGROUP "/62/apps/1"
+
+/* Makes the groups of an application on two displays, or removes them. */
+static bool move_groups(bool make){
+	static const char*const groups[]={SESSIONS_CGROUP,SESSIONS_CGROUP "/61",SESSIONS_CGROUP "/61/apps",MOVE_FROM,
+		SESSIONS_CGROUP "/62",SESSIONS_CGROUP "/62/apps",MOVE_TO};
+	static bool made[ARRAY_SIZE(groups)];
+	bool ok=true;
+	for(size_t i=0;make&&i<ARRAY_SIZE(groups);i++)
+		if(!(made[i]=!mkdir(groups[i],0755))&&errno!=EEXIST)ok=false;
+	for(size_t i=ARRAY_SIZE(groups);!make&&i--;)
+		if(made[i]&&rmdir(groups[i])<0)ok=false;
+	return ok;
+}
+
+static bool move_into(const char*group,pid_t pid){
+	char path[128],text[24];
+	int fd,length=snprintf(text,sizeof(text),"%d",(int)pid);
+	bool ok;
+	snprintf(path,sizeof(path),"%s/cgroup.procs",group);
+	if((fd=open(path,O_WRONLY|O_CLOEXEC))<0)return false;
+	ok=write(fd,text,(size_t)length)==length;
+	close(fd);
+	return ok;
+}
+
+/* Whether there is a launch record of the application in group. */
+static bool move_recorded(const char*group){
+	char path[64];
+	struct stat st;
+	if(stat(group,&st)<0)return false;
+	snprintf(path,sizeof(path),"/run/pkgd/%llu",(unsigned long long)st.st_ino);
+	return !access(path,F_OK);
+}
+
+static pid_t move_launch(void){
+	int fd=open(MOVE_FROM "/cgroup.procs",O_WRONLY|O_CLOEXEC);
+	pid_t pid=fd>=0?pkgd_test_launch_in(0,0,fd):-1;
+	check(pid>0&&move_recorded(MOVE_FROM),"launch an application to move");
+	return pid;
+}
+
+/* The move is over, and nobody said so; the application is stopped. */
+static int move_lost(pid_t pid){
+	(void)pid;
+	if(pkgd_test_adopt()<0||pkgd_test_shown_on("hello-world")!=62)return 1;
+	if(move_recorded(MOVE_FROM)||!move_recorded(MOVE_TO))return 2;
+	if(pkgd_test_move(MOVE_FROM,MOVE_TO,false))return 3;
+	return pkgd_test_shown_on("hello-world")==62?0:4;
+}
+
+/* Started after Prepare, with nothing moved yet. */
+static int move_prepared(pid_t pid){
+	if(pkgd_test_adopt()<0||!pkgd_test_running("hello-world"))return 1;
+	if(!move_into(MOVE_TO,pid)||pkgd_test_move(MOVE_FROM,MOVE_TO,false))return 2;
+	if(pkgd_test_shown_on("hello-world")!=62||move_recorded(MOVE_FROM)||!move_recorded(MOVE_TO))return 3;
+	return pkgd_test_adopt()<0||pkgd_test_shown_on("hello-world")!=62?4:0;
+}
+
+/* Started with one process of it moved, and its leader not. */
+static int move_halfway(pid_t pid){
+	if(pkgd_test_adopt()<0||!pkgd_test_running("hello-world")||pkgd_test_shown_on("hello-world")!=-1)return 1;
+	if(pkgd_test_move(MOVE_FROM,MOVE_TO,false)!=EBUSY)return 2;
+	if(!move_recorded(MOVE_FROM)||!move_recorded(MOVE_TO))return 3;
+	if(!move_into(MOVE_TO,pid)||pkgd_test_move(MOVE_FROM,MOVE_TO,false))return 4;
+	return pkgd_test_shown_on("hello-world")!=62||move_recorded(MOVE_FROM)||!move_recorded(MOVE_TO)?5:0;
+}
+
+/* Runs scenario as a restarted pkgd, which then stops the application where it is. */
+static void move_restarted(int(*scenario)(pid_t),pid_t pid,const char*what){
+	pid_t restarted=fork();
+	if(!restarted){
+		int result=scenario(pid);
+		if(!result&&(pkgd_test_stop("hello-world")<0||pkgd_test_running("hello-world")))result=9;
+		_exit(result);
+	}
+	check(restarted>0&&!child_exit(restarted),what);
+	if(pkgd_test_running("hello-world"))(void)pkgd_test_stop("hello-world");
+	check(!pkgd_test_running("hello-world")&&!move_recorded(MOVE_FROM)&&!move_recorded(MOVE_TO),
+		"the application is stopped where it is, and leaves no record");
+}
+
+static void move_tests(void){
+	pid_t pid,other;
+	check(move_groups(true),"make the groups of two displays");
+	if((pid=move_launch())>0){
+		check(pkgd_test_move(MOVE_TO,MOVE_FROM,true)==ENOENT,"no move is prepared from where nothing runs");
+		check(pkgd_test_move(MOVE_FROM,SESSIONS_CGROUP "/62",true)==EINVAL,"nor to what is no application's group");
+		check(!pkgd_test_move(MOVE_FROM,MOVE_TO,true)&&move_recorded(MOVE_FROM)&&move_recorded(MOVE_TO),
+			"a prepared move has a record in both groups");
+		check(!pkgd_test_move(MOVE_FROM,MOVE_TO,false)&&move_recorded(MOVE_FROM)&&!move_recorded(MOVE_TO)&&
+			pkgd_test_running("hello-world")&&pkgd_test_shown_on("hello-world")!=62,
+			"one that did not happen leaves the application where it was");
+		check(!pkgd_test_move(MOVE_FROM,MOVE_TO,true)&&move_into(MOVE_TO,pid)&&
+			pkgd_test_shown_on("hello-world")==62,"a moved application is on its new display at once");
+		move_restarted(move_lost,pid,"a pkgd started after a move finds the application there");
+	}
+	if((pid=move_launch())>0){
+		check(!pkgd_test_move(MOVE_FROM,MOVE_TO,true),"prepare a move for a pkgd that restarts");
+		move_restarted(move_prepared,pid,"a pkgd started before the move follows it");
+	}
+	if((pid=move_launch())>0){
+		if(!(other=fork()))for(;;)pause();
+		check(!pkgd_test_move(MOVE_FROM,MOVE_TO,true)&&other>0&&move_into(MOVE_TO,other),
+			"move a part of the application");
+		move_restarted(move_halfway,pid,"a pkgd started halfway keeps both groups until the move is over");
+		if(other>0){
+			(void)kill(other,SIGKILL);
+			(void)waitpid(other,NULL,0);
+		}
+	}
+	check(move_groups(false),"the groups are empty after the moves");
+}
+
 static void running_instance_tests(const char*first,const char*hash){
 	char subject[256];pthread_t thread;prompt_operation operation={0};
 	ipcbus_value*allowed=ipcbus_value_bool(true),*denied=ipcbus_value_bool(false);
@@ -2954,6 +3070,7 @@ static void running_instance_tests(const char*first,const char*hash){
 	if(pid>0)check(kill(pid,0)<0&&errno==ESRCH,
 		"the publisher-changing override reaps the previous application process");
 	adoption_tests();
+	move_tests();
 	session_application_store_tests();
 	session_query_tests();
 	check(rmdir("/sys/fs/cgroup/" DELEGATED_CGROUP)==0,

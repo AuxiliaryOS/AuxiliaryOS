@@ -6286,6 +6286,23 @@ int pkgd_test_adopt(void){
 	ipcbus_destroy(bus);
 	return 0;
 }
+/* What esysmgr calls before and after a move: 0 or an errno. */
+int pkgd_test_move(const char*from,const char*to,bool prepare){
+	int bus=ipcbus_create(),result;
+	if(bus<0)return errno;
+	result=launch_move_step(bus,from,to,prepare);
+	ipcbus_destroy(bus);
+	return result;
+}
+/* The display that a package runs on, or -1 when it does not, or is known twice. */
+int64_t pkgd_test_shown_on(const char*id){
+	int64_t display=-1;
+	size_t count=0;
+	launch_reap();
+	for(size_t i=0;i<child_count;i++)
+		if(!strcmp(children[i].id,id)){display=launch_shown_on(&children[i]);count++;}
+	return count==1?display:-1;
+}
 /* Runs Clear in this process, where the writer hook is set, not in the service. */
 int pkgd_test_clear_writer(const char*id,bool at_root,int wakeup,int ready){
 	int result,saved;bool kept;

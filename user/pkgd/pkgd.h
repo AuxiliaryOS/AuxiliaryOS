@@ -106,6 +106,8 @@ extern void pkgd_test_system_packages(const char*directory);
 extern void pkgd_test_system_image_inventory(const char*path);
 extern int pkgd_test_reclaim_stale(void);
 extern int pkgd_test_adopt(void);
+extern int pkgd_test_move(const char*from,const char*to,bool prepare);
+extern int64_t pkgd_test_shown_on(const char*id);
 extern int pkgd_test_session(pid_t child,uid_t runtime,uid_t own,const char*cgroup,pid_t caller,uid_t uid,
 	char*session,size_t size,uid_t*found);
 extern int pkgd_test_admit(void);
