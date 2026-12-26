@@ -5,6 +5,8 @@
 #include <kernel/tests/selftest.h>
 #include <kernel/core/cmdline.h>
 #include <kernel/core/log.h>
+#include <kernel/fs/filesystem.h>
+#include <kernel/time/timer.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -129,5 +131,74 @@ static int adb_mac_shell_test(void)
 	return r;
 }
 
-REGISTER_DRIVER_SELFTEST(adb_mac_shell, "adb-mac-shell", "ADB shell MAC domain",
+#define ADB_CLOSED_TEST_MS 1000U
+
+/* A shell the host closes at once: how long its service takes to be done with it. */
+static uint64_t adb_closed_shell(char *command)
+{
+	struct adb_mac_probe *probe = zalloc(sizeof(*probe));
+	uint64_t from = timer_read_milliseconds();
+	int r;
+
+	if (!probe)
+		return UINT64_MAX;
+	adb_state *state = &probe->state;
+	adb_session *session = &state->sessions[0];
+	spinlock_init(&state->tx_lock);
+	state->changed = (wait_queue)wait_queue_initiator("adb-closed-test");
+	state->configured = state->connected = true;
+	state->peer_payload = sizeof(probe->context);
+	state->tx_notify = adb_mac_ack;
+	session->state = state;
+	session->local_id = 3;
+	session->remote_id = 7;
+	session->active = true;
+	session->close_requested = true;
+	session->closed_ms = ADB_CLOSED_TEST_MS;
+	session->destination = command;
+	r = adb_shell_service(session);
+	free(probe);
+	return r == ESHUTDOWN ? timer_read_milliseconds() - from : UINT64_MAX;
+}
+
+static int adb_closed_shell_test(void)
+{
+	/*
+	 * None says anything. The hangup ends the first ones, or they would take
+	 * a second time as long. The last one does not mind it, and is left
+	 * alone well before it ends by itself.
+	 */
+	static char commands[][48] = {
+		"shell,raw:while :; do :; done",
+		"shell,v2,raw:while :; do :; done",
+		"shell,v2,pty:while :; do :; done",
+		"exec:while :; do :; done",
+		"shell,raw:trap '' HUP; sleep 8",
+	};
+	file *shell = NULL;
+	int r = 0;
+
+	if (file_open(NULL, &shell, "/bin/sh", FILE_READ))
+		return ENOTSUP;
+	file_close(shell);
+	for (size_t i = 0; i < ARRAY_SIZE(commands); i++) {
+		uint64_t least = ADB_CLOSED_TEST_MS, most = 2 * ADB_CLOSED_TEST_MS;
+		uint64_t took = adb_closed_shell(commands[i]);
+
+		if (i == ARRAY_SIZE(commands) - 1)
+			least = most, most = 6 * ADB_CLOSED_TEST_MS;
+		if (took >= least && took < most)
+			continue;
+		log_error("FAIL: closed '%s' took %llu ms", commands[i],
+			  (unsigned long long)took);
+		r = EIO;
+	}
+	return r;
+}
+
+REGISTER_DRIVER_SELFTEST(adb_closed_shell, "adb-closed-shell",
+			 "ADB shells whose host is gone",
+			 adb_closed_shell_test, SELFTEST_ALLOW_ENOTSUP);
+
+REGISTER_DRIVER_SELFTEST(adb_mac_shell,"adb-mac-shell", "ADB shell MAC domain",
 			 adb_mac_shell_test, SELFTEST_EXPLICIT);

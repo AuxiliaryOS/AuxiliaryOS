@@ -4,6 +4,7 @@
 #include <stdatomic.h>
 #include <kernel/fs/filesystem.h>
 #include <kernel/fs/pipe.h>
+#include <kernel/time/timer.h>
 #include "../../../drivers/usb/gadget/adb/adb.h"
 #include "usb-selftest-private.h"
 
@@ -122,7 +123,8 @@ static bool adb_shell_test_sleeping(task *worker)
 	return sleeping;
 }
 
-static void adb_shell_test_idle_wait(void)
+/* closed: the host then closes the shell, whose program goes on without a word. */
+static void adb_shell_test_idle_wait(bool closed)
 {
 	struct adb_shell_test *test = zalloc(sizeof(*test));
 	file *child_input = NULL, *child_output = NULL;
@@ -161,8 +163,20 @@ static void adb_shell_test_idle_wait(void)
 			"idle shell transfer sleeps instead of polling writable stdin");
 		r = 0;
 	}
+	if (!r && closed) {
+		uintn_t flags = spinlock_lock_irqsave(&test->state.tx_lock);
+
+		test->state.sessions[0].closed_ms = 100;
+		test->state.sessions[0].close_requested = true;
+		spinlock_unlock_irqrestore(&test->state.tx_lock, flags);
+		wait_queue_wake_all(&test->state.changed);
+		check(!wait_for_completion_timeout(&test->worker_done, 5000) &&
+		      !__atomic_load_n(&test->child_finished, __ATOMIC_ACQUIRE),
+		      "a shell which the host closed is not kept by a program that goes on");
+	}
 	adb_shell_test_finish(test, &worker, &code);
-	check(!code, "finish the idle shell transfer worker");
+	check(code == (closed ? ESHUTDOWN : 0), "finish the idle shell transfer worker");
+	code = 0;
 done:
 	if (worker)
 		adb_shell_test_finish(test, &worker, &code);
@@ -175,6 +189,72 @@ done:
 		file_unref(test->output);
 		file_unref(test->error);
 	}
+	free(test);
+}
+
+/*
+ * The host closes a shell with much of its input left, which the program takes
+ * a little at a time: longer than one that takes nothing, but not for ever.
+ */
+static void adb_shell_test_slow_reader(void)
+{
+	enum { BACKLOG = 512 * 1024, PIPE = 4096, TIME = 200, MOST = 1000 };
+	struct adb_shell_test *test = zalloc(sizeof(*test));
+	uint8_t *part = malloc(PIPE), *input = malloc(BACKLOG);
+	file *child_input = NULL, *child_output = NULL;
+	uint64_t from = 0, took = 0;
+	task *worker = NULL;
+	size_t taken = 0, got;
+	int r = ENOMEM, code = 0;
+	bool done = false;
+
+	if (!test || !part || !input)
+		goto done;
+	memset(input, 'i', BACKLOG);
+	if ((r = pipe_create_sized(&child_input, &test->input, FILE_NONBLOCK, PIPE)) ||
+	    (r = pipe_create(&test->output, &child_output, FILE_NONBLOCK)))
+		goto done;
+	test->watch_child = true;
+	adb_shell_test_state_init(test, 4096);
+	test->state.sessions[0].input = input;
+	test->state.sessions[0].received = BACKLOG;
+	input = NULL;
+	test->state.sessions[0].close_requested = true;
+	test->state.sessions[0].closed_ms = TIME;
+	test->state.sessions[0].closed_max_ms = MOST;
+	worker = task_create_kernel_ex("adb-shell-slow-reader", adb_shell_test_worker,
+				       test, TASK_PRIORITY_DEFAULT, false);
+	if (!worker) {
+		r = ENOMEM;
+		goto done;
+	}
+	from = timer_read_milliseconds();
+	if ((r = task_start(worker))) {
+		task_free(worker);
+		worker = NULL;
+		goto done;
+	}
+	while (!done && timer_read_milliseconds() - from < 10000) {
+		if (!file_read(child_input, part, PIPE, &got))
+			taken += got;
+		done = !wait_for_completion_timeout(&test->worker_done, TIME / 10);
+	}
+	took = timer_read_milliseconds() - from;
+	check(done && took >= MOST && taken > PIPE && taken < BACKLOG,
+	      "a shell which the host closed is kept by a slow reader, but not for ever");
+done:
+	if (worker)
+		adb_shell_test_finish(test, &worker, &code);
+	check(!r && code == ESHUTDOWN, "complete the slow shell reader fixture");
+	file_unref(child_input);
+	file_unref(child_output);
+	if (test) {
+		free(test->state.sessions[0].input);
+		file_unref(test->input);
+		file_unref(test->output);
+	}
+	free(input);
+	free(part);
 	free(test);
 }
 
@@ -599,7 +679,9 @@ done:
 
 void test_usb_adb_shell(void)
 {
-	adb_shell_test_idle_wait();
+	adb_shell_test_idle_wait(false);
+	adb_shell_test_idle_wait(true);
+	adb_shell_test_slow_reader();
 	adb_shell_test_last_output();
 	adb_shell_test_child_wait(false);
 	adb_shell_test_child_wait(true);

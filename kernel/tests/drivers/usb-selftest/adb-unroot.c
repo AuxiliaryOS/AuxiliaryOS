@@ -243,6 +243,63 @@ static void adb_test_unroot_starting(struct adb_unroot_transport *a, struct adb_
 	check(ok, "unroot ends programs that have only just started");
 }
 
+static bool adb_unroot_finished(adb_session *s)
+{
+	for (unsigned int i = 0; s && i < ADB_WORKER_JOIN_MS / 10; i++) {
+		uintn_t flags = spinlock_lock_irqsave(&s->state->tx_lock);
+		bool finished = s->finished;
+
+		spinlock_unlock_irqrestore(&s->state->tx_lock, flags);
+		if (finished)
+			return true;
+		task_msleep(10);
+	}
+	return false;
+}
+
+/*
+ * With every session in use, and a worker stuck, a reboot still gets one, again
+ * and again, and nothing else does. One that has ended, but was not cleaned
+ * because of the stuck one, keeps what it has.
+ */
+static void adb_test_rescue_session(void)
+{
+	struct adb_unroot_transport *t = adb_unroot_transport_new();
+	adb_session *ended;
+	bool given = true;
+
+	if (!check_value(t != NULL, "allocate an ADB transport with no session left"))
+		return;
+	for (unsigned int i = 0; i < ADB_SHARED_SESSIONS; i++)
+		t->state.sessions[i].active = true;
+	check(!adb_unroot_open(t, "exec:echo ready"), "a program gets no session of the last ones");
+	ended = &t->state.sessions[0];
+	ended->finished = true;
+	ended->destination = strdup("exec:ended");
+	ended->rx_window = ADB_DELAYED_RX_MIN_WINDOW;
+	t->state.delayed_rx_committed = ADB_DELAYED_RX_MIN_WINDOW;
+	__atomic_store_n(&t->state.worker_timeout, true, __ATOMIC_RELEASE);
+	for (unsigned int i = 0; i < 2 * ADB_RESCUE_SESSIONS + 1 && given; i++) {
+		/* It only notes the time of it, and does not reboot. */
+		adb_session *s = adb_unroot_open(t, "reboot:--wtmp-only");
+
+		given = s && s >= &t->state.sessions[ADB_SHARED_SESSIONS] &&
+			adb_unroot_finished(s);
+	}
+	check(given, "a reboot does each time, also with a worker that is stuck");
+	check(!adb_unroot_open(t, "exec:echo ready"), "and a program still gets none");
+	check(ended->active && ended->destination && ended->rx_window == ADB_DELAYED_RX_MIN_WINDOW &&
+		      t->state.delayed_rx_committed == ADB_DELAYED_RX_MIN_WINDOW,
+	      "a session that was not cleaned is not used again");
+	__atomic_store_n(&t->state.worker_timeout, false, __ATOMIC_RELEASE);
+	adb_session_stop(ended);
+	check(!ended->active && !ended->destination && !t->state.delayed_rx_committed,
+	      "and is cleaned later");
+	for (unsigned int i = 0; i < ADB_SHARED_SESSIONS; i++)
+		t->state.sessions[i].active = false;
+	adb_unroot_transport_free(t);
+}
+
 void test_usb_adb_unroot(void)
 {
 	struct adb_unroot_transport *a = adb_unroot_transport_new();
@@ -251,6 +308,7 @@ void test_usb_adb_unroot(void)
 	adb_session *shell, *live, *forks, *sync, *after;
 	cgroup *cg = NULL, *keep = NULL;
 
+	adb_test_rescue_session();
 	if (!check_value(a && b && open, "allocate ADB unroot transports"))
 		goto done;
 	open->state.no_auth = true;

@@ -397,6 +397,7 @@ void adb_session_stop(adb_session *s)
 	size_t packet_bytes;
 	size_t rx_window;
 	uintn_t flags;
+	bool joined = false;
 
 	if (!state)
 		return;
@@ -409,8 +410,10 @@ void adb_session_stop(adb_session *s)
 				     s->destination ?: "adbd-service"))
 			return;
 		s->worker = NULL;
+		joined = true;
 	}
-	if (__atomic_load_n(&state->worker_timeout, __ATOMIC_ACQUIRE))
+	/* With its own worker gone nobody uses it, whichever other one is stuck. */
+	if (!joined && __atomic_load_n(&state->worker_timeout, __ATOMIC_ACQUIRE))
 		return;
 	uint8_t *input;
 	flags = spinlock_lock_irqsave(&state->tx_lock);
@@ -544,6 +547,7 @@ static int adb_handle_open(adb_state *state, uint32_t remote,
 	char *destination;
 	uintn_t flags;
 	uint32_t tx_window = 0;
+	bool rescue;
 	int r;
 
 	if (!remote || !length || !name)
@@ -572,23 +576,29 @@ static int adb_handle_open(adb_state *state, uint32_t remote,
 		return adb_queue_message(state, ADB_COMMAND_CLSE, 0, remote,
 					 NULL, 0);
 #endif
-	for (unsigned int i = 0; i < ADB_MAX_SESSIONS; i++) {
+	/* Also when a worker is stuck, which is when a reboot is needed. */
+	rescue = length >= 7 && !memcmp(name, "reboot:", 7);
+	for (unsigned int i = rescue ? ADB_SHARED_SESSIONS : 0;
+	     i < (rescue ? ADB_MAX_SESSIONS : ADB_SHARED_SESSIONS); i++) {
 		adb_session *candidate = &state->sessions[i];
 		bool available;
 
 		flags = spinlock_lock_irqsave(&state->tx_lock);
 		available = (!candidate->active || candidate->finished) &&
 				    !candidate->reserved &&
-				    !__atomic_load_n(&state->worker_timeout,
-						     __ATOMIC_ACQUIRE);
+				    (rescue ||
+				     !__atomic_load_n(&state->worker_timeout,
+						      __ATOMIC_ACQUIRE));
 		if (available)
 			candidate->reserved = true;
 
 		spinlock_unlock_irqrestore(&state->tx_lock, flags);
 		if (available) {
 			adb_session_stop(candidate);
-			if (candidate->worker ||
-			    __atomic_load_n(&state->worker_timeout, __ATOMIC_ACQUIRE)) {
+			/* Still active: it was not cleaned, and has what it had. */
+			if (candidate->worker || candidate->active ||
+			    (!rescue && __atomic_load_n(&state->worker_timeout,
+							__ATOMIC_ACQUIRE))) {
 				flags = spinlock_lock_irqsave(&state->tx_lock);
 				candidate->reserved = false;
 				spinlock_unlock_irqrestore(&state->tx_lock, flags);

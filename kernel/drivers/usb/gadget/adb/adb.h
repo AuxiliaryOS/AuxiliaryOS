@@ -32,7 +32,19 @@
 #define ADB_DELAYED_RX_GLOBAL_SIZE (32U * ADB_MAX_PAYLOAD)
 #define ADB_DELAYED_RX_MIN_WINDOW (256U * 1024U)
 #define ADB_DELAYED_RX_PACKET_COST 256U
-#define ADB_MAX_SESSIONS 32U
+/*
+ * The last ones are for the requests to reboot or power off, which use no
+ * others: those are the way out if the shared ones are stuck.
+ */
+#define ADB_SHARED_SESSIONS 32U
+#define ADB_RESCUE_SESSIONS 2U
+#define ADB_MAX_SESSIONS (ADB_SHARED_SESSIONS + ADB_RESCUE_SESSIONS)
+/*
+ * How long a program may go on once the host closed its shell, and again once
+ * it was told; and how long at most if it still takes what it was sent.
+ */
+#define ADB_SHELL_CLOSED_MS 2000U
+#define ADB_SHELL_CLOSED_MAX_MS 30000U
 #define ADB_DESTINATION_SIZE ADB_MAX_PAYLOAD
 #define ADB_AUTH_TOKEN_SIZE 20U
 #define ADB_RSA_KEY_SIZE 524U
@@ -295,9 +307,35 @@ struct adb_session {
 	bool reserved;
 	bool root;
 	bool input_closed;
+	/* Its program is waited for even if the host closed it: a reboot. */
+	bool outlives_host;
+#ifdef CONFIG_SELFTEST
+	/* Instead of the times above, if not 0. */
+	unsigned int closed_ms, closed_max_ms;
+#endif
 	unsigned int late_writes_dropped;
 };
 typedef struct adb_session adb_session;
+
+static inline unsigned int adb_shell_closed_ms(const adb_session *s)
+{
+#ifdef CONFIG_SELFTEST
+	if (s->closed_ms)
+		return s->closed_ms;
+#endif
+	(void)s;
+	return ADB_SHELL_CLOSED_MS;
+}
+
+static inline unsigned int adb_shell_closed_max_ms(const adb_session *s)
+{
+#ifdef CONFIG_SELFTEST
+	if (s->closed_max_ms)
+		return s->closed_max_ms;
+#endif
+	(void)s;
+	return ADB_SHELL_CLOSED_MAX_MS;
+}
 
 typedef enum adb_tx_stage {
 	ADB_TX_HEADER,
@@ -478,6 +516,9 @@ extern int adb_shell_transfer(adb_session *session, file *input, file *output,
  * unroot_only by unroot alone. The caller looks at both again.
  */
 extern int adb_shell_wait_child(adb_session *session, bool unroot_only,
+		adb_shell_child_done_fn child_done, void *child_opaque);
+/* As long as ms, or until the session is stopped: whether child_done came true. */
+extern bool adb_shell_wait_child_ms(adb_session *session, unsigned ms,
 		adb_shell_child_done_fn child_done, void *child_opaque);
 int adb_sync_service(adb_session *session);
 int adb_forward_service(adb_session *session);

@@ -207,7 +207,7 @@ static int adb_reverse_alloc_session(adb_state *state, const char *destination,
 	char *copy;
 	uintn_t flags;
 
-	for (unsigned int i = 0; i < ADB_MAX_SESSIONS; i++) {
+	for (unsigned int i = 0; i < ADB_SHARED_SESSIONS; i++) {
 		adb_session *candidate = &state->sessions[i];
 		bool available;
 

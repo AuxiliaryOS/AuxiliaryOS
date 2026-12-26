@@ -41,8 +41,10 @@ static bool adb_shell_child_exited(void *opaque)
 }
 
 /* It takes no signal while its image loads, and may end before it ever does. */
-static bool adb_shell_child_killable(task *child)
+static bool adb_shell_child_killable(void *opaque)
 {
+	task *child = opaque;
+
 	return __atomic_load_n(&child->signals, __ATOMIC_ACQUIRE) ||
 	       adb_shell_child_exited(child);
 }
@@ -55,7 +57,7 @@ int adb_shell_service(adb_session *s)
 				       NULL, NULL };
 	char *const *child_argv = target_argv;
 	const char *path = "/bin/sh";
-	bool reboot = false;
+	bool reboot = false, told = false;
 	char *envp[] = { "PATH=/bin:/sbin:/usr/bin:/usr/sbin", "HOME=/",
 			 "TERM=xterm", NULL };
 	file *input = NULL, *output = NULL, *error = NULL;
@@ -208,9 +210,32 @@ int adb_shell_service(adb_session *s)
 	file_unref(child_out);
 	file_unref(child_err);
 	child_in = child_out = child_err = NULL;
+	s->outlives_host=reboot;
 	r=adb_shell_transfer(s,input,output,error,v2,pty,output_limit,
 		adb_shell_child_exited,child);
 	input=NULL;
+	/*
+	 * The host closed it, and the program goes on. There are not many
+	 * sessions, and a quiet one would never find out: tell it, as a
+	 * terminal does. One that does not want to know, as below nohup, may
+	 * stay, with nothing to write to, but not with this session.
+	 */
+	if(r==ESHUTDOWN&&!reboot&&!adb_session_stopped(s)&&!adb_shell_child_exited(child)){
+		file_unref(output);
+		file_unref(error);
+		output=error=NULL;
+		/* It may still load its image: the hangup waits for that, as it would be lost. */
+		while(!adb_shell_child_killable(child)&&!adb_session_stopped(s)){
+			int error=adb_shell_wait_child(s,false,adb_shell_child_killable,child);
+			if(error&&error!=EINTR)break;
+		}
+		if(__atomic_load_n(&child->signals,__ATOMIC_ACQUIRE)){
+			(void)signal_send_pgrp(child->pgid,SIGHUP);
+			(void)signal_send_pgrp(child->pgid,SIGCONT);
+		}
+		told=adb_shell_wait_child_ms(s,adb_shell_closed_ms(s),adb_shell_child_exited,child);
+		if(!told&&!adb_session_stopped(s)&&!task_detach(child))child=NULL;
+	}
 	/* Only unroot cancels a root reboot after it reaches userspace. */
 	if(r==ESHUTDOWN&&adb_session_stopped(s)&&reboot&&
 		!adb_session_stopped_by_unroot(s))r=0;
@@ -233,7 +258,8 @@ done:
 	file_unref(child_out);
 	file_unref(child_err);
 	if (child) {
-		if (r) {
+		/* What it started and did not mind being told may stay. */
+		if (r && !told) {
 			(void)wait_event_uninterruptible(&task_child_wait,
 				adb_shell_child_killable(child));
 			(void)signal_send_pgrp(child->pgid, SIGKILL);

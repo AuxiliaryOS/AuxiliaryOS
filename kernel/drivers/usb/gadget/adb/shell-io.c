@@ -4,6 +4,7 @@
 #include <string.h>
 #include <kernel/fs/filesystem.h>
 #include <kernel/task/poll.h>
+#include <kernel/time/timer.h>
 #include <kernel/tty/tty.h>
 #include "adb.h"
 
@@ -12,7 +13,7 @@
  * end of the child included: one between the look and the sleep is not lost.
  */
 static int adb_shell_wait(adb_session *s,file *out,file *err,file *in,
-	bool receive,bool unroot_only,adb_shell_child_done_fn child_done,void *child_opaque){
+	bool receive,bool unroot_only,uint64_t until_ms,adb_shell_child_done_fn child_done,void *child_opaque){
 	wait_queue *queues[13];
 	uint64_t generations[ARRAY_SIZE(queues)];
 	wait_queue_entry entries[ARRAY_SIZE(queues)];
@@ -33,7 +34,11 @@ static int adb_shell_wait(adb_session *s,file *out,file *err,file *in,
 	if(err)ready|=!!(file_poll(err,&table)&(POLLIN|POLLHUP|POLLERR));
 	if(in)ready|=!!(file_poll(in,&table)&(POLLOUT|POLLHUP|POLLERR));
 	if(ready||table.error)return table.error;
-	r=wait_queue_prepare_many(entries,queues,table.count,0,false);
+	if(until_ms){
+		uint64_t now=timer_read_milliseconds();
+		if(now>=until_ms)return 0;
+		r=wait_queue_prepare_many(entries,queues,table.count,until_ms-now,true);
+	}else r=wait_queue_prepare_many(entries,queues,table.count,0,false);
 	if(r)return r;
 	if(poll_table_sources_changed(&table)){
 		wait_queue_cancel_prepared();
@@ -44,7 +49,17 @@ static int adb_shell_wait(adb_session *s,file *out,file *err,file *in,
 
 int adb_shell_wait_child(adb_session *s,bool unroot_only,
 	adb_shell_child_done_fn child_done,void *child_opaque){
-	return adb_shell_wait(s,NULL,NULL,NULL,false,unroot_only,child_done,child_opaque);
+	return adb_shell_wait(s,NULL,NULL,NULL,false,unroot_only,0,child_done,child_opaque);
+}
+
+bool adb_shell_wait_child_ms(adb_session *s,unsigned ms,
+	adb_shell_child_done_fn child_done,void *child_opaque){
+	uint64_t until=timer_read_milliseconds()+ms;
+	while(!child_done(child_opaque)){
+		if(adb_session_stopped(s)||timer_read_milliseconds()>=until)return false;
+		(void)adb_shell_wait(s,NULL,NULL,NULL,false,false,until,child_done,child_opaque);
+	}
+	return true;
 }
 
 int adb_shell_transfer(adb_session *s, file *input, file *output, file *error,
@@ -65,6 +80,7 @@ int adb_shell_transfer(adb_session *s, file *input, file *output, file *error,
 	int r = ENOMEM;
 	bool child_running = child_done && !child_done(child_opaque);
 	bool output_quiet_after_exit = false;
+	uint64_t closed_until = 0, closed_end = 0;
 
 	if (!in || !out)
 		goto done;
@@ -165,6 +181,18 @@ int adb_shell_transfer(adb_session *s, file *input, file *output, file *error,
 			adb_session_input_closed(s);
 			progress=true;
 		}
+		/*
+		 * Nobody is there for what it says. It is given all it was sent
+		 * while it takes that, and then some time to work on it, but one
+		 * that takes it slowly does not keep the session for ever. The
+		 * caller sees to it if it goes on.
+		 */
+		if(closing&&!s->outlives_host){
+			uint64_t now=timer_read_milliseconds();
+			if(!closed_until)closed_end=now+adb_shell_closed_max_ms(s);
+			if(!closed_until||progress)closed_until=MIN(now+adb_shell_closed_ms(s),closed_end);
+			if(now>=closed_until)break;
+		}
 		for (unsigned int n = 0; !out_pending && n < 2; n++) {
 			unsigned int i = (next_output + n) % 2;
 			file *source = i ? error : output;
@@ -232,9 +260,9 @@ int adb_shell_transfer(adb_session *s, file *input, file *output, file *error,
 		if (!progress) {
 			r=adb_shell_wait(s,stdout_done?NULL:output,
 				stderr_done?NULL:error,pending?input:NULL,
-				input&&!pending,false,
+				input&&!pending,false,closed_until,
 				child_running?child_done:NULL,child_opaque);
-			if(r&&r!=EINTR)goto done;
+			if(r&&r!=EINTR&&r!=ETIMEDOUT)goto done;
 		}
 	}
 	r = (adb_session_stopped(s) || adb_session_close_requested(s)) ? ESHUTDOWN : 0;
