@@ -505,17 +505,24 @@ static void tree_deep(file *root)
 	memset(name, 'd', part), name[part] = 0;
 	for (unsigned i = 0; i < levels && made; i++)
 		made = !file_mkdir(i ? dirs[i - 1] : root, &dirs[i], name, 0700);
+	if (!check(made, "make deep folders"))
+		goto out;
 	memset(name, 'f', last), name[last] = 0;
-	made = made && !file_create(dirs[levels - 1], &fits, name, FILE_RW, 0600);
-	memset(name, 'g', last + 2), name[last + 2] = 0;
-	made = made && !file_create(dirs[levels - 1], &over, name, FILE_RW, 0600);
-	if (check(made, "make files deep in folders")) {
+	if (check(!file_create(dirs[levels - 1], &fits, name, FILE_RW, 0600), "make the deepest file that fits"))
 		check(file_get_path(fits, path, sizeof(path)) && strlen(path) == FILE_PATH_MAX - 2,
 		      "the longest path is written whole");
-		check(!file_get_path(over, path, sizeof(path)), "a longer one is refused, not cut");
+	/* Only a component is limited as it is made, unless something then needs the whole path. */
+	memset(name, 'g', last + 2), name[last + 2] = 0;
+	const int r = file_create(dirs[levels - 1], &over, name, FILE_RW, 0600);
+	if (check(!r || r == ENAMETOOLONG, "a file past the limit is made, or refused for its length") && !r) {
+		errno = 0;
+		check(!file_get_path(over, path, sizeof(path)) && errno == ENAMETOOLONG,
+		      "a longer path is refused, not cut");
 	}
+out:
+	/* file_remove() goes by the path, which this one has none of */
 	if (over)
-		(void)file_remove(over);
+		(void)file_remove_kernel(over);
 	if (fits)
 		(void)file_remove(fits);
 	file_unref(over);
