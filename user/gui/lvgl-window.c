@@ -7,6 +7,7 @@
 #include<gui/wm-protocol.h>
 #include<gui/gfx2d-client.h>
 #include<gui/bus.h>
+#include"ime-request.h"
 #include"lvgl-accessibility.h"
 #include"lvgl-gfx2d.h"
 #include<errno.h>
@@ -218,6 +219,7 @@ struct aux_lv_window{
 	struct aux_lv_scene_timer*scene_timers;
 	struct aux_lv_scene_animation*scene_animations;
 	aux_lv_accessibility*accessibility;
+	gui_ime_request ime;
 	unsigned callers;
 	bool destroying;
 	uint64_t render_at;
@@ -1279,6 +1281,7 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 	window=calloc(1,sizeof(*window));
 	if(!window)return NULL;
 	window->wake_fd=-1;
+	gui_ime_request_init(&window->ime);
 	window->ui_monitor=options->monitor_ui;
 	window->map_volume_keys=options->map_volume_keys;
 	gui_window_client_init(&window->client);
@@ -1462,6 +1465,7 @@ void aux_lv_window_destroy(aux_lv_window*window){
 		window->scene_animations=entry->next;
 		free(entry);
 	}
+	gui_ime_request_close(&window->ime);
 	gui_window_client_close(&window->client);
 	aux_lv_accessibility_destroy(window->accessibility);
 	free(window->application);
@@ -1633,18 +1637,33 @@ int aux_lv_window_manager_path(const aux_lv_window*window,char*path,size_t size)
 	return gui_wm_client_path(window->client.caps.output_index,path,size);
 }
 
-int aux_lv_window_show_ime(const aux_lv_window*window,bool shown){
+static int aux_lv_window_ask_ime(aux_lv_window*window,bool shown,bool again){
 	char path[GUI_WINDOW_PATH_MAX];
+	/* Asked for on the output it is made again on. */
+	if(window&&window->lost){
+		window->ime.wanted=shown;
+		return 0;
+	}
 	if(aux_lv_window_manager_path(window,path,sizeof(path))<0)return -1;
 	/* A window that is not on an output has no manager. */
 	if(gui_window_client_poll_fd(&window->client)<0){errno=ENOTSUP;return -1;}
-	return shown?gui_wm_client_ime_show(path,window->window_id):
-		gui_wm_client_ime_hide(path,window->window_id);
+	gui_ime_request_set(&window->ime,path,window->window_id,shown,again);
+	return 0;
 }
 
-int aux_lv_show_ime(void*object,bool shown){
-	if(!object){errno=EINVAL;return -1;}
-	return aux_lv_window_show_ime(aux_lv_window_for_display(lv_obj_get_display(object)),shown);
+int aux_lv_window_show_ime(aux_lv_window*window,bool shown){
+	return aux_lv_window_ask_ime(window,shown,true);
+}
+
+int aux_lv_window_sync_ime(aux_lv_window*window,bool shown){
+	return aux_lv_window_ask_ime(window,shown,false);
+}
+
+int aux_lv_sync_ime(void*object,bool shown){
+	lv_display_t*display=object?lv_obj_get_display(object):NULL;
+	/* One that is in no window is not in the default one. */
+	if(!display){errno=EINVAL;return -1;}
+	return aux_lv_window_sync_ime(aux_lv_window_for_display(display),shown);
 }
 
 bool aux_lv_window_alive(const aux_lv_window*window){
@@ -2814,8 +2833,10 @@ static int aux_lv_dispatch_input_event(
 		event->activity.state==WINDOW_ACTIVITY_DESTROYED))&&aux_lv_window_lose(window))return 0;
 	window->input_consumed = false;
 	if(event->flags&WINDOW_EVENT_OVERFLOW)window->ui_probe_resync=true;
-	if(event->type==WINDOW_EVENT_KEYBOARD_FOCUS_IN)window->keyboard_focused=true;
-	else if(event->type==WINDOW_EVENT_KEYBOARD_FOCUS_OUT)window->keyboard_focused=false;
+	if(event->type==WINDOW_EVENT_KEYBOARD_FOCUS_IN){
+		window->keyboard_focused=true;
+		gui_ime_request_retry(&window->ime);
+	}else if(event->type==WINDOW_EVENT_KEYBOARD_FOCUS_OUT)window->keyboard_focused=false;
 	/* A focus event may be among those lost, so ask what holds now. */
 	if(event->flags&WINDOW_EVENT_OVERFLOW){
 		gui_window_info info;
@@ -3368,6 +3389,7 @@ static void aux_lv_window_detach(aux_lv_window*window){
 	window->click_pending=window->motion_pending=window->keyboard_focused=false;
 	window->ui_probe_pending=window->ui_probe_resync=window->ui_expired=false;
 	window->needs_present=false,window->present_timeouts=0;
+	gui_ime_request_forget(&window->ime);
 	/* The program sees a window that is not shown, and saves what it saves then. */
 	if(activity&&window->event_observer)window->event_observer(window->event_opaque,window,&stopped);
 	aux_lv_window_release_output(window);
@@ -3431,6 +3453,7 @@ static int aux_lv_window_attach(aux_lv_window*window,const struct aux_lv_window_
 		if(window->lost){errno=ENODEV;goto fail;}
 	}
 	aux_lv_window_set_refresh(window,window->refresh_requested);
+	if(window->ime.wanted)(void)aux_lv_window_sync_ime(window,true);
 	return 0;
 fail:
 	saved=errno;

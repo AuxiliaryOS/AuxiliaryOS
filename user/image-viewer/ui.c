@@ -6,14 +6,12 @@
 #include<gui/lvgl-material.h>
 #include<gui/i18n.h>
 #include<gui/lvgl-window.h>
-
 #include<errno.h>
 #include<linux/input-event-codes.h>
 #include<lvgl.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
-
 
 /* FontAwesome glyphs the LVGL symbol set has no name for. */
 #define VIEWER_ICON_ROTATE "\xEF\x80\x9E"
@@ -39,8 +37,6 @@ typedef struct viewer_ctx{
 	lv_obj_t*next;
 	lv_obj_t*dialog;
 	lv_obj_t*dialog_input;
-
-	bool ime_visible;
 	bool sync_pending;
 }viewer_ctx;
 
@@ -126,10 +122,9 @@ static void viewer_draw_dialog(void){
 
 static void viewer_sync_ime(void){
 	gui_image_viewer*viewer=&viewer_main.viewer;
-	bool requested=viewer->focused&&viewer->open_dialog&&!viewer->quit_requested&&viewer_main.screen;
-	if(requested==viewer_main.ime_visible)return;
-	(void)aux_lv_show_ime(viewer_main.screen,requested);
-	viewer_main.ime_visible=requested;
+	if(viewer_main.screen)(void)aux_lv_sync_ime(
+		viewer_main.screen,viewer->focused&&viewer->open_dialog&&!viewer->quit_requested
+	);
 }
 
 static void viewer_set_enabled(lv_obj_t*button,bool enabled){
@@ -305,7 +300,6 @@ int viewer_event(const struct window_event*event,void*opaque){
 		event,WINDOW_EVENT_TOUCH_DOWN,WINDOW_EVENT_TOUCH_MOTION,
 		WINDOW_EVENT_TOUCH_UP,WINDOW_EVENT_TOUCH_CANCEL,&pen
 	))event=&pen;
-
 	switch(event->type){
 	case WINDOW_EVENT_KEYBOARD_FOCUS_IN:
 		viewer->focused=true;
@@ -356,8 +350,6 @@ int viewer_ui_init(const gui_image_viewer_backend_ops*backend,void*opaque){
 }
 
 void viewer_ui_destroy(void){
-	/* The window is gone by now, and the input method with it. */
-	viewer_main.ime_visible=false;
 	if(viewer_main.sync_pending)(void)lv_async_call_cancel(viewer_sync,NULL);
 	viewer_main.sync_pending=false;
 	viewer_main.screen=viewer_main.dialog=viewer_main.dialog_input=NULL;

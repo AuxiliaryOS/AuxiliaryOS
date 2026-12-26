@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
+#include<gui/bus.h>
 #include<gui/lvgl-window.h>
 #include<gui/watch-ambient-lvgl.h>
 #include<gui/lvgl-dialog.h>
@@ -24,6 +25,7 @@
 #include<linux/input-event-codes.h>
 #include<ipcbus.h>
 #include"window-fake.h"
+#include"../ime-request.h"
 #include"../lvgl-accessibility.h"
 
 static void mock_reset(void);
@@ -3217,9 +3219,107 @@ static void test_manager_path(void){
 	errno=0;
 	check(aux_lv_window_show_ime(window,true)<0&&errno==ENOTSUP,
 		"no manager is asked for a window on no output");
-	check(aux_lv_show_ime(NULL,true)<0&&errno==EINVAL&&
-		aux_lv_window_show_ime(NULL,false)<0&&errno==EINVAL,"nor for no window");
+	check(aux_lv_sync_ime(NULL,true)<0&&errno==EINVAL&&
+		aux_lv_window_sync_ime(NULL,false)<0&&errno==EINVAL,"nor for no window");
 	aux_lv_window_destroy(window);
+}
+
+#define IME_TEST_PATH "/test/gui-lvgl/wm/0"
+
+typedef struct ime_manager{
+	int bus;
+	unsigned shows,hides;
+	int64_t window;
+	/* What it answers instead of doing it. */
+	int32_t refusal;
+}ime_manager;
+
+static int32_t ime_manager_show(int bus,ipcbus_call*call,const ipcbus_message*message,void*opaque){
+	ime_manager*manager=opaque;
+	(void)bus,(void)call;
+	manager->shows++;
+	(void)ipcbus_view_int(ipcbus_view_get(message->value,"id"),&manager->window);
+	return manager->refusal;
+}
+
+static int32_t ime_manager_hide(int bus,ipcbus_call*call,const ipcbus_message*message,void*opaque){
+	ime_manager*manager=opaque;
+	(void)bus,(void)call;
+	manager->hides++;
+	(void)ipcbus_view_int(ipcbus_view_get(message->value,"id"),&manager->window);
+	return 0;
+}
+
+static void ime_manager_start(ime_manager*manager){
+	*manager=(ime_manager){.bus=ipcbus_create()};
+	check(manager->bus>=0&&
+		ipcbus_create_method(manager->bus,IME_TEST_PATH,"ImeHide",ime_manager_hide,manager)>=0&&
+		ipcbus_create_method(manager->bus,IME_TEST_PATH,"ImeShow",ime_manager_show,manager)>=0,
+		"a manager with an input method starts");
+}
+
+/* Longer than all of it takes; nothing here waits for a time to pass. */
+static void ime_settle(ime_manager*manager){
+	for(unsigned round=0;round<50U;round++){
+		if(manager->bus>=0)(void)ipcbus_poll(manager->bus,0);
+		(void)gui_bus_dispatch();
+		usleep(1000);
+	}
+}
+
+/* What a window wants of the input method is done as soon as there is a manager that does it. */
+static __attribute__((noinline)) void test_ime_request(void){
+	static ime_manager manager={.bus=-1};
+	static gui_ime_request request;
+	gui_ime_request_init(&request);
+	gui_ime_request_set(&request,IME_TEST_PATH,7,false,false);
+	check(request.call<0&&request.watch<0,"a window that never had it need not hide it");
+	gui_ime_request_set(&request,IME_TEST_PATH,7,true,false);
+	ime_settle(&manager);
+	check(!request.known&&!request.shown,"without a manager nothing is shown, and nothing said to be");
+	ime_manager_start(&manager);
+	ime_settle(&manager);
+	check(manager.shows==1&&manager.window==7&&request.known&&request.shown,
+		"a manager that comes later is asked by itself");
+	gui_ime_request_set(&request,IME_TEST_PATH,7,true,false);
+	gui_ime_request_retry(&request);
+	ime_settle(&manager);
+	check(manager.shows==1,"what is done is not asked for again");
+	gui_ime_request_set(&request,IME_TEST_PATH,7,true,true);
+	ime_settle(&manager);
+	check(manager.shows==2,"but for a tap");
+	(void)ipcbus_destroy(manager.bus);
+	manager.bus=-1;
+	ime_settle(&manager);
+	check(!request.known,"a manager that went shows nothing");
+	ime_manager_start(&manager);
+	ime_settle(&manager);
+	check(manager.shows==1&&request.known&&request.shown,"one that starts again is asked again, once");
+
+	gui_ime_request_set(&request,IME_TEST_PATH,7,false,false);
+	ime_settle(&manager);
+	check(manager.hides==1&&request.known&&!request.shown,"it is hidden");
+	manager.refusal=-EBUSY;
+	gui_ime_request_set(&request,IME_TEST_PATH,7,true,false);
+	ime_settle(&manager);
+	check(manager.shows==2&&!request.known&&!request.shown,"a refusal is not taken for done, nor asked over and over");
+	gui_ime_request_retry(&request);
+	ime_settle(&manager);
+	check(manager.shows==3&&!request.known,"it is asked again when the window has the keys");
+	manager.refusal=0;
+	gui_ime_request_set(&request,IME_TEST_PATH,7,true,false);
+	ime_settle(&manager);
+	check(manager.shows==4&&request.known&&request.shown,"and when it is wanted again");
+
+	gui_ime_request_set(&request,IME_TEST_PATH,8,true,false);
+	ime_settle(&manager);
+	check(manager.hides==2&&manager.shows==5&&manager.window==8,"another window takes it over");
+	gui_ime_request_close(&request);
+	ime_settle(&manager);
+	check(manager.hides==3&&manager.window==8&&request.watch<0&&request.call<0,
+		"a window that ends does not leave it up");
+	(void)ipcbus_destroy(manager.bus);
+	manager.bus=-1;
 }
 
 static int output_gone(window_fake*fake,const char*method,ipcbus_view args,gui_window_answer*answer){
@@ -4733,6 +4833,7 @@ int main(int argc,char**argv){
 	test_accessibility_stage1_red();
 	test_accessibility_stage1_semantics();
 	test_present_observer_lifetime();
+	test_ime_request();
 	test_lost_window();
 	test_manager_path();
 	test_present_timeouts();

@@ -102,7 +102,6 @@ int main(int argc,char**argv){
 	enum{OPT_ONCE=256};
 	static const struct option opts[]={
 		{"display",required_argument,NULL,'d'},
-
 		{"service-root",required_argument,NULL,'r'},
 		{"once",no_argument,NULL,OPT_ONCE},
 		{"help",no_argument,NULL,'h'},
@@ -120,7 +119,6 @@ int main(int argc,char**argv){
 	int opt,rc;
 	while((opt=getopt_long(argc,argv,"d:r:h",opts,NULL))!=-1)switch(opt){
 	case 'd':if(parse_u(optarg,WINDOW_OUTPUT_INDEX_MAX,&host.output)<0){usage(argv[0]);return 2;}break;
-
 	case 'r':if(settings_services_set_root(optarg)<0){usage(argv[0]);return 2;}break;
 	case OPT_ONCE:host.once=true;break;
 	case 'h':usage(argv[0]);return 0;

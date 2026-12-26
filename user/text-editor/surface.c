@@ -444,17 +444,12 @@ void text_editor_surface_refresh(text_editor_surface*surface,bool reveal){
 
 void text_editor_surface_sync_ime(text_editor_surface*surface){
 	const gui_text_editor*editor=surface->editor;
-	bool requested=editor->focused&&!editor->quit_requested&&
-		editor->mode!=GUI_TEXT_EDITOR_MODE_CONFIRM_DISCARD&&surface->obj;
-	if(requested==surface->ime_visible)return;
-	(void)aux_lv_show_ime(surface->obj,requested);
-	surface->ime_visible=requested;
+	if(surface->obj)(void)aux_lv_sync_ime(surface->obj,editor->focused&&!editor->quit_requested&&
+		editor->mode!=GUI_TEXT_EDITOR_MODE_CONFIRM_DISCARD);
 }
 
-
 void text_editor_surface_release(text_editor_surface*surface){
-	if(surface->ime_visible&&surface->obj)(void)aux_lv_show_ime(surface->obj,false);
-	surface->ime_visible=false;
+	if(surface->obj)(void)aux_lv_sync_ime(surface->obj,false);
 }
 
 static void surface_track_modifier(text_editor_surface*surface,uint16_t code,bool down){
@@ -522,7 +517,6 @@ static void surface_window_key(text_editor_surface*surface,uint16_t code){
 
 void text_editor_surface_event(text_editor_surface*surface,const struct window_event*event){
 	gui_text_editor*editor=surface->editor;
-
 	switch(event->type){
 	case WINDOW_EVENT_TOUCH_DOWN:surface->touch_input=true;break;
 	case WINDOW_EVENT_POINTER_BUTTON:surface->touch_input=false;break;

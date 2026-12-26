@@ -22,7 +22,6 @@
 #include<gui/shell-prefs.h>
 #include<gui/wallpaper-client.h>
 #include<gui/theme-pack.h>
-
 #include<errno.h>
 #include<linux/input-event-codes.h>
 #include<lvgl.h>
@@ -31,7 +30,6 @@
 #include<stdlib.h>
 #include<string.h>
 #include<sys/epoll.h>
-
 #include<time.h>
 #include<unistd.h>
 
@@ -132,7 +130,6 @@ typedef struct settings_ctx{
 	int focus_index;
 	bool focused,activity_paused,activity_hidden;
 	bool restore_focus;
-	bool ime_visible;
 	bool render_pending;
 	/* The page on screen asks the user to confirm a pairing or a USB trial. */
 	bool confirming;
@@ -260,9 +257,7 @@ static void settings_sync_ime(void){
 	)||settings_cutout_entry_wants_ime(
 		&settings_main.cutout,settings_main.focused,settings_main.screen!=NULL
 	);
-	if(requested==settings_main.ime_visible)return;
-	(void)aux_lv_show_ime(settings_main.screen,requested);
-	settings_main.ime_visible=requested;
+	if(settings_main.screen)(void)aux_lv_sync_ime(settings_main.screen,requested);
 }
 
 static void settings_render_async(void*unused);
@@ -3158,7 +3153,6 @@ static int settings_entry_key(uint16_t code,int32_t value){
 int settings_event(const struct window_event*event,void*opaque){
 	(void)opaque;
 	if(!event||event->version!=WINDOW_ABI_VERSION){errno=EPROTO;return -1;}
-
 	switch(event->type){
 	case WINDOW_EVENT_KEYBOARD_KEY:
 	case WINDOW_EVENT_POINTER_ENTER:case WINDOW_EVENT_POINTER_LEAVE:
@@ -3288,10 +3282,8 @@ int settings_ui_init(const settings_ui_config*config){
 	settings_main.preferences_opaque=config->preferences_opaque;
 	shell_prefs_init(&settings_main.prefs);
 	settings_row_menu_init(&settings_main.menu);
-
 	settings_main.window=NULL;
 	settings_main.page=SETTINGS_VIEW_HOME;
-
 	if(settings_live_information_init(
 		&settings_main.information,&settings_main.menu,config->backend,
 		settings_reset_rows,NULL,settings_back,NULL
@@ -3334,8 +3326,6 @@ void settings_ui_destroy(void){
 	settings_usb_clear();
 	settings_bt_clear();settings_bluetooth_close(&settings_main.bluetooth);
 	explicit_bzero(settings_main.bt_drafts,sizeof(settings_main.bt_drafts));
-	/* The window is gone by now, and the input method with it. */
-	settings_main.ime_visible=false;
 	if(settings_main.clock_timer)lv_timer_delete(settings_main.clock_timer);
 	settings_main.clock_timer=NULL;
 	if(settings_main.service_timer)lv_timer_delete(settings_main.service_timer);

@@ -6,7 +6,6 @@
 #include<gui/lvgl-material.h>
 #include<gui/i18n.h>
 #include<gui/lvgl-window.h>
-
 #include<errno.h>
 #include<linux/input-event-codes.h>
 #include<lvgl.h>
@@ -15,7 +14,6 @@
 #include<stdlib.h>
 #include<string.h>
 #include<strings.h>
-
 #include<sys/wait.h>
 #include<time.h>
 #include<unistd.h>
@@ -69,10 +67,8 @@ typedef struct files_ctx{
 	lv_obj_t*press_holder;
 	uint64_t press_key,press_ticket,press_listing,last_click_listing;
 	uint32_t last_click_tick;
-
 	unsigned output;
 	bool focused;
-	bool ime_visible;
 	bool touch_input;
 	bool shift;
 	bool control;
@@ -812,13 +808,9 @@ static void files_draw_dialog(void){
 
 static void files_sync_ime(void)
 {
-	bool requested = files_main.dialog_kind == FILES_DIALOG_PROMPT &&
-		files_main.screen;
-
-	if (requested == files_main.ime_visible)
-		return;
-	(void)aux_lv_show_ime(files_main.screen, requested);
-	files_main.ime_visible = requested;
+	if (files_main.screen)
+		(void)aux_lv_sync_ime(files_main.screen,
+				      files_main.dialog_kind == FILES_DIALOG_PROMPT);
 }
 
 static void files_set_enabled(lv_obj_t*button,bool enabled){
@@ -1108,7 +1100,6 @@ enum aux_lv_app_back_result files_back_step(void*opaque){
 int files_event(const struct window_event*event,void*opaque){
 	(void)opaque;
 	if(!event||event->version!=WINDOW_ABI_VERSION){errno=EPROTO;return -1;}
-
 	switch(event->type){
 	case WINDOW_EVENT_TOUCH_DOWN:files_main.touch_input=true;break;
 	case WINDOW_EVENT_POINTER_BUTTON:files_main.touch_input=false;break;
@@ -1137,9 +1128,7 @@ int files_ui_init(
 	const gui_file_manager_backend_ops*backend,void*opaque,unsigned output,const char*path
 ){
 	memset(&files_main,0,sizeof(files_main));
-
 	files_main.output=output;
-
 	files_main.last_click_index=SIZE_MAX;
 	file_manager_posix_context_init(&files_main.backend,output);
 	if(!(files_main.manager=calloc(1,sizeof(*files_main.manager))))return -1;
@@ -1152,8 +1141,6 @@ int files_ui_init(
 }
 
 void files_ui_destroy(void){
-	/* The window is gone by now, and the input method with it. */
-	files_main.ime_visible=false;
 	if(files_main.sync_pending)(void)lv_async_call_cancel(files_sync,NULL);
 	files_main.sync_pending=false;
 	aux_m3_recycler_destroy(files_main.recycler);

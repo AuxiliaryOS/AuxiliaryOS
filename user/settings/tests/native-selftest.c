@@ -32,7 +32,8 @@ static uint64_t fake_generation;
 static uint32_t fake_dpi;
 static int backlight_applied,connect_error,bluetooth_error,reply_error,refresh_error;
 static ipcbus_value*service_state;
-static char ime_shown[64],ime_hidden[64];
+static bool ime_wanted;
+static unsigned ime_syncs;
 static gui_file_chooser_done_fn chooser_done;
 static bool chooser_writable;
 static struct{char method[32];int64_t handle;bool accept;}calls[FAKE_CALL_MAX];
@@ -80,11 +81,6 @@ static int fake_backlight_output(unsigned output,uint32_t percentage){
 	return 0;
 }
 
-static int fake_wm_socket(unsigned output,const char*override_path,char*path,size_t size){
-	(void)override_path;
-	(void)snprintf(path,size,"/run/test-wm-%u",output);
-	return 0;
-}
 
 static settings_services*fake_services_state(void){return &fake_services;}
 
@@ -130,15 +126,10 @@ static int fake_bluetooth_call(settings_bluetooth*bt,const char*adapter,const ch
 	return -1;
 }
 
-static int fake_ime_show(const char*path,uint32_t window_id){
-	(void)window_id;
-	strlcpy(ime_shown,path,sizeof(ime_shown));
-	return 0;
-}
-
-static int fake_ime_hide(const char*path,uint32_t window_id){
-	(void)window_id;
-	strlcpy(ime_hidden,path,sizeof(ime_hidden));
+static int fake_sync_ime(aux_lv_window*window,bool shown){
+	(void)window;
+	ime_wanted=shown;
+	ime_syncs++;
 	return 0;
 }
 
@@ -158,14 +149,12 @@ static gui_file_chooser_call*fake_chooser_request(int bus,
 #define gui_window_output_caps fake_output_caps
 #define gui_window_output_dpi fake_output_dpi
 #define settings_backlight_apply_output fake_backlight_output
-#define settings_preferences_wm_socket fake_wm_socket
 #define settings_services_state fake_services_state
 #define settings_services_refresh_wifi fake_refresh_wifi
 #define settings_services_wifi_connect_ap fake_connect_ap
 #define settings_bluetooth_refresh fake_bluetooth_refresh
 #define settings_bluetooth_call fake_bluetooth_call
-#define gui_wm_client_ime_show fake_ime_show
-#define gui_wm_client_ime_hide fake_ime_hide
+#define aux_lv_window_sync_ime fake_sync_ime
 #define gui_file_chooser_request fake_chooser_request
 
 #include"../../../apps/settings/native.c"
@@ -202,7 +191,7 @@ static const struct aux_app_native_host fake_host={
 
 static void reset(struct settings_state*state,enum settings_view view){
 	*state=(struct settings_state){
-		.host=&fake_host,.view=view,.image_fd=-1,.window_id=WINDOW_UAPI_ID_AUTO,
+		.host=&fake_host,.view=view,.image_fd=-1,
 		.bluetooth={.bus=-1},.usb={.bus=-1,.subscription=-1},.bluetooth_subscription=-1,
 	};
 	shell_prefs_init(&state->prefs);
@@ -335,22 +324,35 @@ static void test_output(struct settings_state*state){
 	fake_generation=1;
 	fake_dpi=160;
 	backlight_applied=0;
-	check(!output_sync(state)&&state->output_dpi==160&&backlight_applied==1&&
-		!strcmp(state->socket_path,"/run/test-wm-0"),"the window's output is looked up");
+	check(!output_sync(state)&&state->output_dpi==160&&backlight_applied==1,
+		"the window's output is looked up");
 	fake_dpi=240;
 	check(!output_sync(state)&&state->output_dpi==160&&backlight_applied==1,
 		"an unchanged output is not looked up again");
 	fake_client.caps.output_index=1;
-	check(!output_sync(state)&&state->output==1&&state->output_dpi==240&&backlight_applied==2&&
-		!strcmp(state->socket_path,"/run/test-wm-1"),"a window on another output follows it");
+	check(!output_sync(state)&&state->output==1&&state->output_dpi==240&&backlight_applied==2,
+		"a window on another output follows it");
 	fake_generation=2;
 	fake_dpi=320;
 	check(!output_sync(state)&&state->output_dpi==320&&backlight_applied==3,
 		"a new generation of the output is looked up again");
-	state->ime_visible=true;
-	fake_client.caps.output_index=0;
-	check(!output_sync(state)&&state->ime_visible&&!strcmp(ime_hidden,"/run/test-wm-1")&&
-		!strcmp(ime_shown,"/run/test-wm-0"),"an open keyboard moves to the new output");
+}
+
+/* The page says what it wants each time; which manager does it, and when, is the window's matter. */
+static void test_ime(struct settings_state*state){
+	reset(state,VIEW_PIN);
+	settings_foreground=true;
+	ime_syncs=0;
+	sync_ime(state);
+	check(ime_syncs==1&&!ime_wanted,"a page without an entry wants no keyboard");
+	state->pin.stage=SETTINGS_PIN_STAGE_ENTER;
+	sync_ime(state);
+	sync_ime(state);
+	check(ime_syncs==3&&ime_wanted,"an entry wants it, as often as it is asked");
+	settings_foreground=false;
+	sync_ime(state);
+	check(ime_syncs==4&&!ime_wanted,"but not behind another window");
+	state->pin.stage=SETTINGS_PIN_STAGE_IDLE;
 }
 
 static void test_image_mode(struct settings_state*state,const char*directory){
@@ -419,6 +421,7 @@ int main(int argc,char**argv){
 	test_passkey(&state);
 	test_hide_pairing(&state);
 	test_output(&state);
+	test_ime(&state);
 	test_image_mode(&state,directory);
 	printf("settings native selftest: %d failures\n",failures);
 	return failures?1:0;

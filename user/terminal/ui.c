@@ -877,7 +877,6 @@ static bool terminal_ui_pointer(terminal_ui*ui,const struct window_event*event){
 			    !ui->pinch_active && !ui->app.touch[0].down && !ui->app.touch[1].down &&
 			    ui->wm_socket[0]) {
 				(void)aux_lv_window_show_ime(ui->window, true);
-				ui->ime_visible = true;
 			}
 			if (!ui->app.touch[0].down && !ui->app.touch[1].down)
 				ui->tap_candidate = false;
@@ -1334,15 +1333,9 @@ static void terminal_ui_sync(terminal_ui *ui)
 }
 
 static void terminal_ui_sync_ime(terminal_ui*ui){
-	bool requested;
-
-	if (!ui->presented)
-		return;
-	requested = terminal_app_wants_ime(&ui->app);
 	/* With no window manager named there is nobody to show it. */
-	if(requested==ui->ime_visible||!ui->wm_socket[0])return;
-	(void)aux_lv_window_show_ime(ui->window,requested);
-	ui->ime_visible=requested;
+	if(ui->presented&&ui->wm_socket[0])
+		(void)aux_lv_window_sync_ime(ui->window,terminal_app_wants_ime(&ui->app));
 }
 
 static aux_theme_pack*terminal_ui_pack(terminal_ui*ui,shell_prefs_theme kind){
@@ -1619,8 +1612,7 @@ int terminal_ui_step(terminal_ui*ui,int timeout_ms){
 	if(!draw){
 		aux_lv_window_set_continuous_frame(ui->window, false);
 		ui->again=false;
-		if(ui->ime_visible)(void)aux_lv_window_show_ime(ui->window,false);
-		ui->ime_visible=false;
+		(void)aux_lv_window_sync_ime(ui->window,false);
 		ui->ticked=terminal_now_ms();
 		return app->running?1:0;
 	}
@@ -1725,8 +1717,7 @@ int terminal_ui_run(terminal_ui*ui){
 
 int terminal_ui_close(terminal_ui*ui){
 	int saved=0;
-	if(ui->ime_visible)(void)aux_lv_window_show_ime(ui->window,false);
-	ui->ime_visible=false;
+	if(ui->window)(void)aux_lv_window_sync_ime(ui->window,false);
 	if(terminal_app_destroy(&ui->app)<0)saved=errno;
 	free(ui->peek_row);
 	ui->peek_row = NULL;
@@ -1922,8 +1913,7 @@ bool terminal_ui_embed_back(terminal_ui*ui){
 void terminal_ui_embed_hide(terminal_ui*ui){
 	if(ui->app.initialized&&ui->app.tsm)terminal_app_input_lost(&ui->app);
 	ui->pointer_captured=false,ui->pinch_active=false,ui->tap_candidate=false;
-	if(ui->ime_visible)(void)aux_lv_window_show_ime(ui->window,false);
-	ui->ime_visible=false;
+	if(ui->window)(void)aux_lv_window_sync_ime(ui->window,false);
 	ui->presented=false;
 }
 

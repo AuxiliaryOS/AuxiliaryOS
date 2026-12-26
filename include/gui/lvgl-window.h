@@ -154,10 +154,18 @@ extern void*aux_lv_window_display(aux_lv_window*window);
 extern uint32_t aux_lv_window_id(const aux_lv_window*window);
 /* Where the manager of the output the window is on serves now, or -1 and errno. */
 extern int aux_lv_window_manager_path(const aux_lv_window*window,char*path,size_t size);
-/* Has that manager show or hide the input method for the window: -1 and errno without one. */
-extern int aux_lv_window_show_ime(const aux_lv_window*window,bool shown);
+/*
+ * Has that manager show or hide the input method for the window. Nobody waits
+ * for it, and what it could not do is asked for again by itself: when it is
+ * back, and when the window has the keys. -1 and errno for a window that is on
+ * no output. show asks in any case, as for a tap on a field whose keyboard the
+ * user may have put away; sync says what is wanted, as often as one likes, and
+ * asks only for a change. The window's end hides it.
+ */
+extern int aux_lv_window_show_ime(aux_lv_window*window,bool shown);
+extern int aux_lv_window_sync_ime(aux_lv_window*window,bool shown);
 /* The same for the window an LVGL object is in. */
-extern int aux_lv_show_ime(void*object,bool shown);
+extern int aux_lv_sync_ime(void*object,bool shown);
 /* False once the manager has destroyed the window, or it is lost. */
 extern bool aux_lv_window_alive(const aux_lv_window*window);
 extern bool aux_lv_window_ui_monitor(const aux_lv_window*window);

@@ -8,7 +8,6 @@
 #include<gui/lvgl-window.h>
 #include<lvgl.h>
 
-
 #define TEXT_EDITOR_TAB_COLUMNS 4U
 
 /* The buttons of a prompt or of the question whether to save. */
@@ -68,8 +67,6 @@ struct text_editor_surface{
 	int32_t space_width;
 	int32_t gutter;
 	int32_t text_pad;
-
-	bool ime_visible;
 	bool touch_input;
 	bool dragging;
 	uint32_t tap_time;

@@ -19,7 +19,6 @@ struct settings_ui_config{
 	void*preferences_opaque;
 	/* The preferences shown first: read from the file when NULL. */
 	const shell_prefs*prefs;
-
 	unsigned output;
 };
 

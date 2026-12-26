@@ -23,16 +23,6 @@ static void settings_pin_clear(void*memory,size_t length){
 	while(length--)*bytes++=0;
 }
 
-int settings_preferences_wm_socket(
-	unsigned output,const char*override_path,char*path,size_t path_size
-){
-	int written;
-	if(!path||!path_size||(override_path&&!override_path[0])){errno=EINVAL;return -1;}
-	if(!override_path)return gui_wm_client_path(output,path,path_size);
-	written=snprintf(path,path_size,"%s",override_path);
-	if(written<0||(size_t)written>=path_size){errno=ENAMETOOLONG;return -1;}
-	return 0;
-}
 
 uint32_t settings_preferences_step_dpi(uint32_t dpi,bool increase){
 	if(dpi<SETTINGS_PREFERENCES_DPI_MIN)return SETTINGS_PREFERENCES_DPI_MIN;

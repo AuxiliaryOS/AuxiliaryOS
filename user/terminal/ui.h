@@ -80,7 +80,6 @@ struct terminal_ui{
 	bool drawn_had_history;
 	bool accessibility_dirty;
 	bool pointer_captured;
-	bool ime_visible;
 	bool again;
 	bool prefs_due;
 	/* The shell lays windows out as a phone's: Back sends this one to the background. */

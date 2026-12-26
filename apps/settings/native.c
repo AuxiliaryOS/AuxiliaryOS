@@ -32,7 +32,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -86,9 +85,7 @@ struct settings_state {
 	int image_fd;
 	char image_path[GUI_FILE_CHOOSER_PATH_MAX];
 	char status[128];
-	char socket_path[sizeof(((struct sockaddr_un *)0)->sun_path)];
 	enum settings_view view;
-	uint32_t window_id;
 	uint32_t output;
 	uint32_t output_dpi;
 	uint64_t output_generation;
@@ -102,7 +99,6 @@ struct settings_state {
 	uint64_t usb_watch;
 	uint64_t window_watch;
 	int bluetooth_subscription;
-	bool ime_visible;
 	bool keep_status;
 	/* The chooser open now was asked for a file to write. */
 	bool chooser_writable;
@@ -308,8 +304,8 @@ static void set_confirming(struct settings_state *state, bool confirming)
 }
 
 /*
- * Brightness, density and the window manager's socket are those of the output the
- * window is on now, so every use looks and follows the window when that changed.
+ * Brightness and density are those of the output the window is on now, so every use
+ * looks and follows the window when that changed.
  */
 static int output_sync(struct settings_state *state)
 {
@@ -331,18 +327,9 @@ static int output_sync(struct settings_state *state)
 		generation = client->caps.output_generation;
 	if (state->output_known && output == state->output && generation == state->output_generation)
 		return 0;
-	/* A keyboard shown by the old output's window manager moves to the new one. */
-	if (state->ime_visible)
-		(void)gui_wm_client_ime_hide(state->socket_path, state->window_id);
 	state->output = output;
 	state->output_generation = generation;
 	state->output_known = true;
-	if (settings_preferences_wm_socket(output, NULL, state->socket_path,
-		    sizeof(state->socket_path)) < 0)
-		state->socket_path[0] = 0;
-	if (state->ime_visible && (!state->socket_path[0] ||
-	    gui_wm_client_ime_show(state->socket_path, state->window_id) < 0))
-		state->ime_visible = false;
 	if (gui_window_output_dpi(output, &state->output_dpi) < 0)
 		state->output_dpi = 0;
 	/* Apply the stored brightness; a missing panel is not an error at startup. */
@@ -398,18 +385,12 @@ static void wipe_field(struct settings_state *state, const char *name)
 /* The C version shows the on-screen keyboard while a number is being entered. */
 static void sync_ime(struct settings_state *state)
 {
-	bool wanted = (settings_pin_entry_active(&state->pin) ||
-		settings_cutout_entry_active(&state->cutout)) &&
-		settings_foreground && state->window_id != WINDOW_UAPI_ID_AUTO;
+	aux_lv_window *window = app_window(state);
 
 	(void)output_sync(state);
-	if (wanted == state->ime_visible || !state->socket_path[0])
-		return;
-	if (wanted)
-		(void)gui_wm_client_ime_show(state->socket_path, state->window_id);
-	else
-		(void)gui_wm_client_ime_hide(state->socket_path, state->window_id);
-	state->ime_visible = wanted;
+	if (window)
+		(void)aux_lv_window_sync_ime(window, (settings_pin_entry_active(&state->pin) ||
+			settings_cutout_entry_active(&state->cutout)) && settings_foreground);
 }
 
 static void usb_clear(struct settings_state *state)
@@ -2295,8 +2276,6 @@ static bool window_event(const struct window_event *event, void *opaque)
 {
 	struct settings_state *state = opaque;
 
-	if (event->window_id != WINDOW_UAPI_ID_AUTO)
-		state->window_id = event->window_id;
 	switch (event->type) {
 	case WINDOW_EVENT_KEYBOARD_FOCUS_IN:
 		__atomic_store_n(&settings_foreground, true, __ATOMIC_RELEASE);
@@ -2489,7 +2468,6 @@ int aux_app_native_init(
 	state->usb = (settings_gadget){.bus = -1, .subscription = -1};
 	state->image_fd = -1;
 	state->read_only = state->removable = true;
-	state->window_id = WINDOW_UAPI_ID_AUTO;
 	settings_row_menu_init(&state->menu);
 	if (settings_live_information_init(&state->information, &state->menu,
 		    &settings_posix_backend, reset_rows, state, information_back, state) < 0) {

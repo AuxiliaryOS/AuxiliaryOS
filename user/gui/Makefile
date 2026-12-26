@@ -18,6 +18,7 @@ target-user-gui-lvgl += $(O)/user/gui/image-raster.c.o
 target-user-gui-lvgl += $(O)/user/gui/image-pixels.c.o
 target-user-gui-lvgl += $(target-libs-nanosvg)
 target-user-gui-lvgl += $(O)/user/gui/wm-client.c.o
+target-user-gui-lvgl += $(O)/user/gui/ime-request.c.o
 target-user-gui-lvgl += $(O)/user/gui/image-client.c.o
 target-user-gui-lvgl += $(O)/user/gui/image-animation.c.o
 target-user-gui-lvgl += $(O)/user/gui/gfx2d-client.c.o

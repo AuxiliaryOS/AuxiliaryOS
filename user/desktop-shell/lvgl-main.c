@@ -5821,7 +5821,6 @@ static void shell_start_app_mode(const char*program,bool fullscreen){
 			free(line);
 			_exit(127);
 		}
-
 		execv(program,arguments);
 		fprintf(stderr,"desktop-shell: run %s: %s\n",program,strerror(errno));
 		_exit(127);

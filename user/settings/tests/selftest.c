@@ -33,7 +33,6 @@
 #include<stdio.h>
 #include<string.h>
 #include<sys/resource.h>
-#include<sys/un.h>
 #include<sys/stat.h>
 #include<sys/mman.h>
 #include<sys/wait.h>
@@ -1607,30 +1606,6 @@ static void test_wifi_tkip_capability(void){
 	check(child>0&&WIFEXITED(status)&&!WEXITSTATUS(status),"the scan owner stops cleanly");
 }
 
-static void test_preferences_wm_socket(void){
-	char path[UNIX_PATH_MAX],long_path[UNIX_PATH_MAX+1];
-	check(settings_preferences_wm_socket(
-		0,NULL,path,sizeof(path)
-	)==0&&!strcmp(path,"/desktop/wm/0"),
-		"default settings notifications target the primary output manager");
-	check(settings_preferences_wm_socket(
-		17,NULL,path,sizeof(path)
-	)==0&&!strcmp(path,"/desktop/wm/17"),
-		"nonzero outputs select their matching window manager");
-	check(settings_preferences_wm_socket(
-		17,"/test/settings-wm",path,sizeof(path)
-	)==0&&!strcmp(path,"/test/settings-wm"),
-		"an explicit manager path overrides output-derived routing");
-	errno=0;
-	check(settings_preferences_wm_socket(
-		0,"",path,sizeof(path)
-	)<0&&errno==EINVAL,"empty explicit settings sockets are rejected");
-	memset(long_path,'x',sizeof(long_path)-1),long_path[sizeof(long_path)-1]=0;
-	errno=0;
-	check(settings_preferences_wm_socket(
-		0,long_path,path,sizeof(path)
-	)<0&&errno==ENAMETOOLONG,"settings socket paths cannot exceed the UNIX ABI limit");
-}
 
 static void menu_action(void*user){
 	(void)user;
@@ -4262,7 +4237,6 @@ int main(int argc,char**argv){
 	if(argc==2&&!strcmp(argv[1],"mock-owner"))return mock_owner_main();
 	if(argc!=1&&!(argc==2&&!strcmp(argv[1],"--test")))return 2;
 	test_datetime();
-	test_preferences_wm_socket();
 	test_dynamic_menu();
 	test_dynamic_information_storage();
 	test_wifi_security();

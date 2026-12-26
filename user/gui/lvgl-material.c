@@ -6,7 +6,6 @@
 #include<gui/shell-prefs.h>
 #include<gui/theme.h>
 #include<gui/theme-pack.h>
-
 #include<errno.h>
 #include<math.h>
 #include<string.h>
