@@ -1171,6 +1171,8 @@ static int adreno_exec_selftest(void){
 	error=failed?EIO:0;
 out:
 	log_info("=== Adreno execution self test: %u passed, %u failed ===",passed,failed);
+	/* A check that fails leaves the model running, with work that may still be due. */
+	(void)adreno_exec_abort(&m->exec);
 	free_model(m);
 	#undef REQUIRE
 	return failed?EIO:error;
