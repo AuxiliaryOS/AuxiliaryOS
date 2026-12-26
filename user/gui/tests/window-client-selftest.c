@@ -486,14 +486,16 @@ static void test_controls(gui_window_client*client){
 			client->info.gesture_exclusion_epoch,1
 		)<0&&errno==EINVAL&&test.output.calls==calls,
 			"an app cannot exceed the exclusion rectangle limit");
-		check(gui_window_client_set_navigation(client,true,false,true,
-			client->info.navigation_epoch,client->info.navigation_revision)==0&&
+		const uint64_t epoch=client->info.navigation_epoch,revision=client->info.navigation_revision;
+		check(gui_window_client_set_navigation(client,true,false,true,epoch,revision)==0&&
 			!strcmp(test.method,"SetNavigation")&&arg_int("schema")==1&&
-			arg_int("expectedEpoch")==client->info.navigation_epoch&&
-			arg_int("expectedRevision")==client->info.navigation_revision&&
+			arg_int("expectedEpoch")==(int64_t)epoch&&arg_int("expectedRevision")==(int64_t)revision&&
 			arg_int("immersive")==1&&arg_int("handleVisible")==0&&
 			arg_int("backHandler")==1,
 			"an app publishes versioned per-window navigation state");
+		check(client->info.navigation_revision==revision+1U&&client->info.navigation_immersive&&
+			!client->info.navigation_handle_visible&&client->info.navigation_back_handler,
+			"and knows the state the window has from then on");
 	}
 	memset(long_title,'x',sizeof(long_title)-1),long_title[sizeof(long_title)-1]=0;
 	errno=0;
