@@ -552,7 +552,9 @@ static void wm_tablet_split_again(wm_state*state,const wm_tablet_split*before,ui
 		state->tablet_split.by_hinge=before->by_hinge;
 		/* What floated over the sides does so again. */
 		frame=wm_tablet_find(state,focused_id);
-		if(frame&&frame->visible)(void)wm_restack_frame(state,frame);
+		if(frame&&frame->visible&&wm_restack_frame(state,frame)<0&&wm_restack_frame(state,frame)<0)
+			aux_log(AUX_LOG_WARN,"window-manager","raise window %u over the split again: %s",
+				focused_id,strerror(errno));
 	}else aux_log(AUX_LOG_WARN,"window-manager","split windows %u and %u again: %s",
 		before->left_id,before->right_id,strerror(errno));
 	wm_reveal_undo(state,&left);
