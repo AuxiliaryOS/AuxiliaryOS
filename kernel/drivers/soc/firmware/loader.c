@@ -208,7 +208,7 @@ static void firmware_log_loading(device*dev,const char*name){
 	else log_verb("loading firmware %s",name?:"(null)");
 }
 
-int request_firmware(const firmware**out,const char*name,device*dev){
+int request_firmware_max(const firmware**out,const char*name,device*dev,size_t max){
 	char path[FILE_PATH_MAX];
 	firmware*fw=NULL;
 	file*fo=NULL;
@@ -219,7 +219,19 @@ int request_firmware(const firmware**out,const char*name,device*dev){
 	*out=NULL;
 	firmware_log_loading(dev,name);
 	if((r=firmware_open(&fo,name,path))!=0)goto fail;
+	if(max!=SIZE_MAX){
+		if(unlikely((r=file_get_size(fo,&size))!=0))goto fail;
+		if(size>max){
+			r=EFBIG;
+			goto fail;
+		}
+	}
 	if(unlikely((r=security_read_file_all(fo,READING_FIRMWARE,&data,&size))!=0))goto fail;
+	/* It may have grown since. */
+	if(unlikely(size>max)){
+		r=EFBIG;
+		goto fail;
+	}
 	if(unlikely(!(fw=zalloc(sizeof(*fw)))||!(fw->name=strdup(path)))){
 		r=ENOMEM;
 		goto fail;
@@ -237,7 +249,15 @@ fail:
 	return r;
 }
 
+int request_firmware(const firmware**out,const char*name,device*dev){
+	return request_firmware_max(out,name,dev,SIZE_MAX);
+}
+
 int request_firmware_in(const firmware**out,const char*directory,const char*name,device*dev){
+	return request_firmware_in_max(out,directory,name,dev,SIZE_MAX);
+}
+
+int request_firmware_in_max(const firmware**out,const char*directory,const char*name,device*dev,size_t max){
 	char path[FILE_PATH_MAX];
 	const char*base,*separator;
 	int written;
@@ -250,7 +270,7 @@ int request_firmware_in(const firmware**out,const char*directory,const char*name
 	separator=directory[strlen(directory)-1U]=='/'?"":"/";
 	written=snprintf(path,sizeof(path),"%s%s%s",directory,separator,base);
 	if(unlikely(written<0||(size_t)written>=sizeof(path)))return ENAMETOOLONG;
-	return request_firmware(out,path,dev);
+	return request_firmware_max(out,path,dev,max);
 }
 
 static int request_firmware_into_buf_common(

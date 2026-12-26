@@ -39,6 +39,8 @@
 #define TQFTP_MAX_RW_FILE_SIZE (256U*1024U)
 #define TQFTP_MAX_RW_TOTAL (2U*1024U*1024U)
 #define TQFTP_MAX_SESSIONS 16U
+/* What all sessions together may hold of firmware. What is asked for this way takes a few MiB. */
+#define TQFTP_MAX_FIRMWARE_TOTAL (32U*1024U*1024U)
 
 #define TFTP_OP_RRQ 1U
 #define TFTP_OP_WRQ 2U
@@ -95,6 +97,8 @@ static delayed_work tqftp_timeout_work;
 static struct tqftp_session*tqftp_sessions;
 static struct tqftp_rw_file tqftp_rw_files[TQFTP_MAX_RW_FILES];
 static size_t tqftp_rw_total;
+/* As the sessions, only touched on the ordered queue. */
+static size_t tqftp_firmware_total;
 static void tqftp_session_destroy(struct tqftp_session*s);
 
 static void tqftp_timeout_dispatch(work_struct*work){
@@ -245,9 +249,15 @@ bool tqftp_is_firmware(const file*fo){
 }
 
 static int tqftp_open_firmware(const char*name,const firmware**fw_out){
-	int r=qcom_request_firmware_partitions(fw_out,name,NULL);
-	if(r)r=request_firmware(fw_out,name,NULL);
-	if(r||tqftp_is_firmware((*fw_out)->source))return r;
+	size_t max=TQFTP_MAX_FIRMWARE_TOTAL-tqftp_firmware_total;
+	int r=qcom_request_firmware_partitions_max(fw_out,name,NULL,max);
+	if(r&&r!=EFBIG)r=request_firmware_max(fw_out,name,NULL,max);
+	if(r==EFBIG)log_warn("no room for %s: %zu bytes are left",name,max);
+	if(r)return r;
+	if(tqftp_is_firmware((*fw_out)->source)){
+		tqftp_firmware_total+=(*fw_out)->size;
+		return 0;
+	}
 	log_warn("%s leads out of the firmware directories",name);
 	release_firmware(*fw_out);
 	*fw_out=NULL;
@@ -258,7 +268,10 @@ static void tqftp_session_destroy(struct tqftp_session*s){
 	if(!s)return;
 	if(s->client)qrtr_client_close(s->client);
 	skb_queue_purge(&s->rx);
-	if(s->fw)release_firmware(s->fw);
+	if(s->fw){
+		tqftp_firmware_total-=s->fw->size;
+		release_firmware(s->fw);
+	}
 	free(s->rw_buf);
 	free(s);
 }
@@ -316,11 +329,11 @@ static bool tqftp_session_process(struct tqftp_session*s){
 						if(dlen)memcpy(s->rw_buf+s->offset,skb->data+4,dlen);
 						s->offset+=dlen;
 						s->block=blk;
-						tqftp_send_ack(s->client,&s->peer,blk);
-						if(dlen<s->blksize){
-							(void)tqftp_store_rw(s->path,s->rw_buf,s->offset);
-							done=true;
-						}
+						/* The last one is only acknowledged once the file is kept. */
+						done=dlen<s->blksize;
+						if(done&&tqftp_store_rw(s->path,s->rw_buf,s->offset))
+							tqftp_send_error(s->client,&s->peer,TFTP_ERR_DISK_FULL,"no room");
+						else tqftp_send_ack(s->client,&s->peer,blk);
 					}
 				}
 			}else if(op==TFTP_OP_ERROR){
@@ -448,8 +461,10 @@ static void tqftp_handle_request(const qrtr_address*peer,const uint8_t*data,size
 		}
 		mutex_unlock(&tqftp_lock);
 		if(!found_rw){
-			if(access!=TQFTP_FIRMWARE||tqftp_open_firmware(name,&s->fw)){
-				tqftp_send_error(s->client,peer,TFTP_ERR_NOT_FOUND,"file not found");
+			int r=access==TQFTP_FIRMWARE?tqftp_open_firmware(name,&s->fw):ENOENT;
+			if(r){
+				if(r==EFBIG)tqftp_send_error(s->client,peer,TFTP_ERR_DISK_FULL,"too large");
+				else tqftp_send_error(s->client,peer,TFTP_ERR_NOT_FOUND,"file not found");
 				tqftp_session_destroy(s);
 				return;
 			}
@@ -489,13 +504,25 @@ static void tqftp_handle_request(const qrtr_address*peer,const uint8_t*data,size
 	mod_delayed_work(tqftp_wq,&tqftp_timeout_work,1000);
 }
 
+/* Nobody is left to go on with these, and the processor asks anew when it is back. */
+static void tqftp_drop_node(uint32_t node){
+	for(struct tqftp_session**at=&tqftp_sessions;*at;){
+		struct tqftp_session*s=*at;
+		if(s->peer.node==node){
+			*at=s->next;
+			tqftp_session_destroy(s);
+		}else at=&s->next;
+	}
+}
+
 static void tqftp_rx_dispatch(work_struct*work){
 	struct sk_buff*skb;
 	(void)work;
 	while((skb=skb_dequeue(&tqftp_rx))){
 		qrtr_address peer;
 		memcpy(&peer,skb->cb,sizeof(peer));
-		tqftp_handle_request(&peer,skb->data,skb->len);
+		if(skb->len)tqftp_handle_request(&peer,skb->data,skb->len);
+		else tqftp_drop_node(peer.node);
 		kfree_skb(skb);
 	}
 	for(struct tqftp_session**at=&tqftp_sessions;*at;){
@@ -520,6 +547,17 @@ static void tqftp_server_rx(void*priv,const qrtr_address*source,const void*data,
 	queue_work(tqftp_wq,&tqftp_rx_work);
 }
 
+/* Between the requests from before and after, as one which is empty. Without memory they time out. */
+static void tqftp_node_down(void*priv,uint32_t node){
+	qrtr_address peer={.node=node};
+	struct sk_buff*skb=alloc_skb(1,GFP_KERNEL);
+	(void)priv;
+	if(!skb)return;
+	memcpy(skb->cb,&peer,sizeof(peer));
+	skb_queue_tail(&tqftp_rx,skb);
+	queue_work(tqftp_wq,&tqftp_rx_work);
+}
+
 static void qcom_tqftp_init(void){
 	int r;
 	if(!qcom_pdm_platform_supported())return;
@@ -534,6 +572,7 @@ static void qcom_tqftp_init(void){
 		tqftp_wq=NULL;
 		return;
 	}
+	(void)qrtr_client_set_node_down(tqftp_server_client,tqftp_node_down,NULL);
 	if((r=qrtr_server_publish(tqftp_server_client,TQFTP_SERVICE_ID,
 		TQFTP_VERSION,TQFTP_INSTANCE))){
 		log_warn("publish TFTP service failed: %s",strerror(r));

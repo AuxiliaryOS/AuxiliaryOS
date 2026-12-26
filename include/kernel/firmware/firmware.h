@@ -44,6 +44,11 @@ extern int firmware_partition_url(const char*partition,const char*directory,char
 /* Detect a GPT partition's filesystem and load through its read-only URL. */
 extern int request_firmware_partition(const firmware**out,const char*partition,
 	const char*directory,const char*name,device*dev);
+/* As those without max, but EFBIG for a file of more than max bytes, which is not read then. */
+extern int request_firmware_max(const firmware**out,const char*name,device*dev,size_t max);
+extern int request_firmware_in_max(const firmware**out,const char*directory,const char*name,device*dev,size_t max);
+extern int request_firmware_partition_max(const firmware**out,const char*partition,
+	const char*directory,const char*name,device*dev,size_t max);
 
 /*
  * The image is not there: no such file, or no such device yet. Drivers map

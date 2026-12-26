@@ -8,17 +8,21 @@
 #include<kernel/core/log.h>
 
 int qcom_request_firmware_partitions(const firmware**out,const char*name,device*dev){
+	return qcom_request_firmware_partitions_max(out,name,dev,SIZE_MAX);
+}
+
+int qcom_request_firmware_partitions_max(const firmware**out,const char*name,device*dev,size_t max){
 	char partition[FILE_NAME_MAX];
 	const char*suffix=board_slot_suffix();
-	int first=request_firmware_in(out,QCOM_FIRMWARE_PARTITION_DIR,name,dev);
+	int first=request_firmware_in_max(out,QCOM_FIRMWARE_PARTITION_DIR,name,dev,max);
 	if(!firmware_missing(first))return first;
 	bool unavailable=first==ENXIO||first==ENODEV;
 	int length=snprintf(partition,sizeof(partition),"vendor%s",suffix);
 	if(length<0||(size_t)length>=sizeof(partition))return ENAMETOOLONG;
-	int error=request_firmware_partition(out,partition,"firmware",name,dev);
+	int error=request_firmware_partition_max(out,partition,"firmware",name,dev,max);
 	if(firmware_missing(error)&&suffix[0]){
 		unavailable|=error==ENXIO||error==ENODEV;
-		error=request_firmware_partition(out,"vendor","firmware",name,dev);
+		error=request_firmware_partition_max(out,"vendor","firmware",name,dev,max);
 	}
 	/* A RAM boot can run from a slot that has no system installed. */
 	for(char slot='a';firmware_missing(error)&&slot<='b';slot++){
@@ -26,7 +30,7 @@ int qcom_request_firmware_partitions(const firmware**out,const char*name,device*
 			continue;
 		unavailable|=error==ENXIO||error==ENODEV;
 		snprintf(partition,sizeof(partition),"vendor_%c",slot);
-		error=request_firmware_partition(out,partition,"firmware",name,dev);
+		error=request_firmware_partition_max(out,partition,"firmware",name,dev,max);
 		if(!error)
 			log_warning("firmware %s comes from %s, not the boot slot's vendor partition",
 				name,partition);

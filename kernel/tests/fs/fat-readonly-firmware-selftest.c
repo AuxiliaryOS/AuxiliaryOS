@@ -243,6 +243,11 @@ static int read_image(fat_kind kind,bool hardware){
 		fw->source->fs->mount_flags&MS_RDONLY,
 		"detect the partition filesystem and load firmware through a read-only URL");
 	release_firmware(fw),fw=NULL;
+	r=request_firmware_partition_max(&fw,"fat-ro-firmware","image","firmware.bin",NULL,sizeof(payload));
+	check(!r&&fw&&fw->size==sizeof(payload),"load firmware which is just as large as it may be");
+	if(fw)release_firmware(fw),fw=NULL;
+	check(request_firmware_partition_max(&fw,"fat-ro-firmware","image","firmware.bin",NULL,
+		sizeof(payload)-1U)==EFBIG&&!fw,"and refuse it with a byte more");
 	image->fail_reads=1U;
 	r=request_firmware_partition(&fw,"fat-ro-firmware","image","firmware.bin",NULL);
 	check(!image->fail_reads&&!r&&fw&&fw->size==sizeof(payload)&&

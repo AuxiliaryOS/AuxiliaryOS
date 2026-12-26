@@ -40,11 +40,16 @@ out:
 
 int request_firmware_partition(const firmware**out,const char*partition,
 	const char*directory,const char*name,device*dev){
+	return request_firmware_partition_max(out,partition,directory,name,dev,SIZE_MAX);
+}
+
+int request_firmware_partition_max(const firmware**out,const char*partition,
+	const char*directory,const char*name,device*dev,size_t max){
 	char path[FILE_PATH_MAX];
 	int error;
 	if(!out)return EINVAL;
 	*out=NULL;
 	if(!name)return EINVAL;
 	if((error=firmware_partition_url(partition,directory,path,sizeof(path))))return error;
-	return request_firmware_in(out,path,name,dev);
+	return request_firmware_in_max(out,path,name,dev,max);
 }
