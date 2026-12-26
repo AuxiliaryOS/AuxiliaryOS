@@ -42,7 +42,7 @@ static page_cache caches[CPU_MAX_COUNT];
 static unsigned page_cache_off;
 /* 0: not in use */
 static unsigned page_cache_high,page_cache_batch;
-static uint32_t page_cache_wanted=0;
+static uint32_t page_cache_wanted=1;
 
 REGISTER_CMDLINE(page_pcp){
 	.key="page_pcp=",.type=cmd_cb_unsigned,
