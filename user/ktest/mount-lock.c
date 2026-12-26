@@ -52,7 +52,8 @@ static int peer_rename(const char*from,const char*to,unsigned flags){
 	if(!stuck)return rename(BACK "/x",BACK "/y")?-errno:0;
 	(void)write(entered,"r",1);
 	// a byte lets the rename go through
-	if(read(never,&byte,1)!=1)return -EIO;
+	// and an 'f' has it fail, with the server still there
+	if(read(never,&byte,1)!=1||byte=='f')return -EIO;
 	renamed=true;
 	return 0;
 }
@@ -425,6 +426,224 @@ static void clone_case(void){
 	close(p.entered);close(p.never);
 }
 
+/* One file system at two paths, A and B, and a folder of it at S. */
+#define A      ROOT "/a"
+#define B      ROOT "/b"
+#define S      ROOT "/s"
+
+/* A mount with a file which tells it from the folder it covers. */
+static bool marked(const char*at){
+	char path[256];
+	snprintf(path,sizeof(path),"%s/marker",at);
+	return !mount("tmpfs",at,"tmpfs",0,"size=64k")&&touch(path);
+}
+
+static bool seen(const char*at){
+	char path[256];
+	snprintf(path,sizeof(path),"%s/marker",at);
+	return !access(path,F_OK);
+}
+
+static bool two_paths(void){
+	return !mount("tmpfs",A,"tmpfs",0,"size=1m")&&!mount(A,B,NULL,MS_BIND,NULL);
+}
+
+/* A failed case leaves nothing for the next. */
+static void two_paths_end(void){
+	const bool down=!umount(B)&&!umount(A);
+	check(down,"take both down");
+	if(!down){(void)umount2(B,MNT_DETACH);(void)umount2(A,MNT_DETACH);}
+}
+
+/* A mount put on by one path stays on the folder when that is renamed by another. */
+static void alias_case(const char*on,const char*by){
+	char from[128],to[128],point[128],moved[128],other[128];
+	if(!two_paths()){check(false,"one file system at two paths");return;}
+	snprintf(from,sizeof(from),"%s/up",by);
+	snprintf(to,sizeof(to),"%s/up2",by);
+	snprintf(point,sizeof(point),"%s/up/dir",on);
+	snprintf(moved,sizeof(moved),"%s/up2/dir",on);
+	snprintf(other,sizeof(other),"%s/up2/dir/y",on);
+	check(!mkdir(A "/up",0755)&&!mkdir(A "/up/dir",0755)&&marked(point),"mount below a folder");
+	char inner[128];
+	snprintf(inner,sizeof(inner),"%s/y",point);
+	check(!mkdir(inner,0755)&&marked(inner),"and another on that");
+	check(!rename(from,to),"rename the folder by the other path");
+	check(seen(moved)&&seen(other),"both are found where the folder went");
+	check(!mkdir(from,0755)&&!mkdir(strcat(from,"/dir"),0755),"a new folder of the old name");
+	snprintf(from,sizeof(from),"%s/up/dir",on);
+	check(!seen(from),"has nothing mounted on it");
+	check(!umount(other)&&!umount(moved),"and both unmount at the new path");
+	two_paths_end();
+}
+
+/* The two roots differ: S is A/sub, and follows that folder when it is renamed. */
+static void subtree_case(void){
+	if(mount("tmpfs",A,"tmpfs",0,"size=1m")||mkdir(A "/sub",0755)||mkdir(A "/sub/dir",0755)||
+		mkdir(A "/sub/dir/x",0755)||mount(A "/sub",S,NULL,MS_BIND,NULL)){
+		check(false,"bind a folder of a file system");
+		return;
+	}
+	check(marked(S "/dir/x"),"mount by the folder's own path");
+	check(!rename(A "/sub/dir",A "/sub/d2")&&seen(S "/d2/x"),"it follows a rename by the whole one");
+	check(!umount(S "/d2/x"),"unmount it");
+	check(marked(A "/sub/d2/x"),"mount by the whole path");
+	check(!rename(S "/d2",S "/d3")&&seen(A "/sub/d3/x"),"it follows a rename by the folder's");
+	check(!rename(A "/sub",A "/sub2")&&seen(A "/sub2/d3/x"),"the bound folder itself moves");
+	check(marked(S "/d3/x")&&!rename(A "/sub2/d3",A "/sub2/d4")&&seen(S "/d4/x"),
+		"and what is mounted under its bind still follows");
+	check(!umount(S "/d4/x")&&!umount(A "/sub2/d4/x"),"unmount both");
+	check(marked(S "/d4/x"),"mount again");
+	check(rename(A "/sub2/d4",A "/out")&&errno==EBUSY&&seen(S "/d4/x"),
+		"a mount point does not leave what is bound");
+	const bool down=!umount(S "/d4/x")&&!umount(S)&&!umount(A);
+	check(down,"take them down");
+	if(!down){(void)umount2(S,MNT_DETACH);(void)umount2(A,MNT_DETACH);}
+}
+
+static void refused_case(void){
+	if(!two_paths()||mkdir(A "/dir",0755)||mkdir(A "/dir/x",0755)||mkdir(A "/full",0755)||
+		mkdir(A "/full/x",0755)){check(false,"folders at two paths");return;}
+	check(marked(B "/dir/x"),"mount by one path");
+	check(rename(A "/dir/x",A "/dir/z")&&errno==EBUSY,"a mount point by another path is busy");
+	check(rename(A "/full",A "/dir/x")&&errno==EBUSY,"as is a rename over it");
+	check(rename(A "/dir",A "/full")&&errno==ENOTEMPTY&&seen(B "/dir/x"),
+		"a rename which fails moves nothing");
+	check(!umount(B "/dir/x"),"unmount it");
+	two_paths_end();
+}
+
+static bool alias_setup(void){
+	return marked(B "/dir/x");
+}
+
+static int alias_work(void){
+	if(!seen(B "/d2/x"))return 1;
+	return umount(B "/d2/x")?2:0;
+}
+
+static void alias_namespace_case(void){
+	side other;
+	if(!two_paths()||mkdir(A "/dir",0755)||mkdir(A "/dir/x",0755)){check(false,"folders at two paths");return;}
+	if(!side_start(&other,alias_setup,alias_work)){check(false,"a namespace with a mount there");return;}
+	check(!rename(A "/dir",A "/d2"),"rename while another namespace has a mount");
+	check(write(other.go,"g",1)==1&&ends(other.pid,NULL),"which follows in that namespace");
+	close(other.go);
+	two_paths_end();
+}
+
+/*
+ * Through a bind of a deep folder, a mount point's path is short but its name in
+ * the file system is over PATH_MAX: only a rename of a folder above it cares.
+ */
+static void long_case(void){
+	char name[201],deep[1024],point[240];
+	memset(name,'n',sizeof(name)-1);
+	name[sizeof(name)-1]=0;
+	if(mount("tmpfs",A,"tmpfs",0,"size=1m")||mkdir(A "/top",0755)||mkdir(A "/other",0755)){
+		check(false,"a file system for a deep folder");
+		return;
+	}
+	strcpy(deep,A "/top");
+	bool made=true;
+	for(int i=0;i<5;i++){
+		strcat(deep,"/");
+		// the last one is shorter, to keep the folder itself in reach
+		strcat(deep,i<4?name:name+110);
+		made=made&&!mkdir(deep,0755);
+	}
+	snprintf(point,sizeof(point),"%s/%s",S,name);
+	if(!made||mount(deep,S,NULL,MS_BIND,NULL)||mkdir(point,0755)||!marked(point)){
+		check(false,"mount deep through a bind");
+		(void)umount2(A,MNT_DETACH);
+		return;
+	}
+	check(!rename(A "/other",A "/other2"),"rename what has nothing to do with it");
+	check(rename(A "/top",A "/top2")&&errno==ENAMETOOLONG&&seen(point),
+		"a name too long to record is not moved");
+	char other[201],file[240],to[240],folder[240],below[240];
+	memset(other,'f',sizeof(other)-1);
+	other[sizeof(other)-1]=0;
+	snprintf(file,sizeof(file),"%s/%s",S,other);
+	check(touch(file)&&!rename(file,S "/short")&&!rename(S "/short",file),
+		"rename a file to and from a name too long to record");
+	memset(other,'g',sizeof(other)-1);
+	snprintf(to,sizeof(to),"%s/%s",S,other);
+	check(!rename(file,to),"and between two such names");
+	memset(other,'d',sizeof(other)-1);
+	snprintf(folder,sizeof(folder),"%s/%s",S,other);
+	strcpy(below,folder);
+	strcat(below,"/m");
+	check(!mkdir(folder,0755)&&!mkdir(below,0755)&&marked(below),"mount below such a folder");
+	memset(other,'e',sizeof(other)-1);
+	snprintf(to,sizeof(to),"%s/%s",S,other);
+	check(rename(folder,to)&&errno==ENAMETOOLONG&&seen(below),"which cannot move to another such name");
+	check(rename(folder,S "/short-folder")&&errno==ENAMETOOLONG&&seen(below),
+		"nor to a short one");
+	check(!umount(below),"unmount it");
+	const bool down=!umount(point)&&!umount(S)&&!umount(A);
+	check(down,"take them down");
+	if(!down){(void)umount2(S,MNT_DETACH);(void)umount2(A,MNT_DETACH);}
+}
+
+/* Another namespace which has the same folder back through another bind. */
+static bool rebound_setup(void){
+	return !umount(A)&&!mount(B,A,NULL,MS_BIND,NULL)&&marked(A "/dir/x");
+}
+
+static int rebound_work(void){
+	if(!seen(A "/d2/x"))return 1;
+	return umount(A "/d2/x")?2:0;
+}
+
+static void rebound_namespace_case(void){
+	side other;
+	if(!two_paths()||mkdir(A "/dir",0755)||mkdir(A "/dir/x",0755)){check(false,"folders at two paths");return;}
+	if(!side_start(&other,rebound_setup,rebound_work)){
+		check(false,"a namespace with another bind at the same path");
+		two_paths_end();
+		return;
+	}
+	check(!rename(A "/dir",A "/d2"),"rename while it has a mount there");
+	check(write(other.go,"g",1)==1&&ends(other.pid,NULL),"which follows through the other bind");
+	close(other.go);
+	two_paths_end();
+}
+
+/* A server's rename which fails leaves the other path's mounts as they were. */
+static void failed_case(void){
+	peer p;
+	char byte;
+	int status=0;
+	if(!peer_start_at(&p,true,SAME)){check(false,"mount a server which holds a rename");return;}
+	check(!mount(SAME,B,NULL,MS_BIND,NULL)&&marked(B "/dir/inner"),"mount by a second path");
+	const pid_t child=fork();
+	if(!child)_exit(rename(SAME "/dir",SAME "/d2")?errno:0);
+	check(child>0&&read(p.entered,&byte,1)==1,"the server has the rename");
+	check(write(p.never,"f",1)==1,"let it fail");
+	(void)ends(child,&status);
+	check(WIFEXITED(status)&&WEXITSTATUS(status)==EIO,"the rename fails");
+	check(seen(B "/dir/inner")&&!umount(B "/dir/inner"),"and the mount is where it was");
+	const bool down=!umount(B)&&!umount(SAME);
+	check(down,"take them down");
+	if(!down){(void)umount2(B,MNT_DETACH);(void)umount2(SAME,MNT_DETACH);}
+	(void)ends(p.pid,NULL);
+	close(p.entered);close(p.never);
+}
+
+static void paths_cases(void){
+	mkdir(A,0755);mkdir(B,0755);mkdir(S,0755);
+	alias_case(B,A);
+	alias_case(A,B);
+	subtree_case();
+	refused_case();
+	alias_namespace_case();
+	rebound_namespace_case();
+	long_case();
+	failed_case();
+	rmdir(A);rmdir(B);rmdir(S);
+}
+
 /* Several processors rename on two file systems and devtmpfs, while another mounts. */
 static void stress_case(void){
 	static const char*const dirs[]={LOCAL,BACK,"/dev/mount-lock"};
@@ -469,6 +688,7 @@ void test_mount_lock(void){
 	unrelated_case(true);
 	clone_case();
 	plain_clone_case();
+	paths_cases();
 	(void)umount(LOCAL);(void)umount(BACK);
 	rmdir(SAME);rmdir(MNT);rmdir(BACK);rmdir(LOCAL);rmdir(SPARE);rmdir(ROOT);
 }
