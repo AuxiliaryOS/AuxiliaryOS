@@ -13,6 +13,7 @@ typedef struct dpu_handoff {
 	size_t size;
 	uint32_t stride;
 	qcom_dpu_handoff_saved saved;
+	mm_pinned_region *memory;
 	bool mapped;
 } dpu_handoff;
 
@@ -141,6 +142,7 @@ static int dpu_handoff_prepare(display_crtc *crtc, const display_timing *timing,
 	if (!handoff)
 		return ENOMEM;
 	handoff->pipe = pipe;
+	handoff->memory = frame->memory;
 	handoff->address = address;
 	handoff->size = round_up(size, PAGE_SIZE);
 	handoff->stride = (uint32_t)mode->stride;
@@ -216,9 +218,15 @@ static void dpu_handoff_release(display_crtc *crtc, void *prepared)
 	if (handoff->mapped &&
 	    iommu_unmap_device(dma_dev, handoff->address, handoff->size) == handoff->size)
 		handoff->mapped = false;
-	/* A mapping that could not be removed stays reachable, not freed. */
-	if (!handoff->mapped)
+	/* A mapping that could not be removed stays reachable, not freed,
+	 * and the frame stays pinned: the core drops its own reference. */
+	if (!handoff->mapped) {
 		free(handoff);
+		return;
+	}
+	(void)mm_pinned_ref(handoff->memory);
+	dev_warn(handoff->pipe->dpu->dev, "handoff frame %#llx retained: still mapped",
+		 (unsigned long long)handoff->address);
 }
 
 static int dpu_handoff_commit(display_crtc *crtc, void *prepared)
