@@ -37,9 +37,11 @@ static void shell_lock_refresh_pin(shell_lock*lock){
 	lv_label_set_text(lock->pin_label,dots);
 }
 
-/* The keypad once a PIN is asked for; the swipe prompt until then. */
+/* The keypad once a PIN is asked for, in place of the clock where both do not fit; the swipe prompt until then. */
 static void shell_lock_update_mode(shell_lock*lock){
 	if(!lock||!lock->keypad||!lock->swipe)return;
+	if(lock->pin_mode&&lock->cramped)lv_obj_add_flag(lock->top,LV_OBJ_FLAG_HIDDEN);
+	else lv_obj_remove_flag(lock->top,LV_OBJ_FLAG_HIDDEN);
 	if(lock->pin_mode){
 		lv_obj_remove_flag(lock->keypad,LV_OBJ_FLAG_HIDDEN);
 		lv_obj_add_flag(lock->swipe,LV_OBJ_FLAG_HIDDEN);
@@ -220,12 +222,33 @@ void shell_lock_set_backdrop(shell_lock*lock,lv_image_dsc_t*image){
 	free(old);
 }
 
+static int32_t shell_lock_line(uint32_t size){
+	return lv_font_get_line_height(aux_lv_font_px(size));
+}
+
+/* The keys as large as they are meant to be, or as the screen has room for: all of them stay on it. */
+static void shell_lock_measure(shell_lock*lock,int32_t*pad,int32_t*key,int32_t*gap){
+	int32_t width=(int32_t)lock->width,height=(int32_t)lock->height,room;
+	int32_t top=shell_lock_line(88)+shell_lock_px(lock,4)+shell_lock_line(18);
+	int32_t prompt=shell_lock_line(18)+shell_lock_line(28)+2*shell_lock_px(lock,12);
+	*pad=shell_lock_px(lock,48);
+	*key=shell_lock_px(lock,SHELL_LOCK_KEY_SIZE);
+	*gap=shell_lock_px(lock,SHELL_LOCK_KEY_GAP);
+	lock->cramped=2**pad+top+prompt+4**key+3**gap>height;
+	if(lock->cramped)*pad=LV_MIN(shell_lock_px(lock,12),height/16);
+	room=LV_MAX(LV_MIN((height-2**pad-prompt)/4,width/3),2);
+	if(*key+*gap<=room)return;
+	*gap=LV_MIN(*gap,room/5);
+	*key=room-*gap;
+}
+
 static void shell_lock_build(shell_lock*lock){
 	static int32_t columns[4],rows[5];
 	lv_obj_t*screen=(lv_obj_t*)aux_lv_window_screen(lock->window);
 	aux_m3_scheme scheme;
 	lv_obj_t*top,*button;
-	int32_t key=shell_lock_px(lock,SHELL_LOCK_KEY_SIZE);
+	int32_t pad,key,gap;
+	shell_lock_measure(lock,&pad,&key,&gap);
 	/* The lock screen keeps the dark scheme whatever the desktop's, over its own backdrop. */
 	aux_m3_scheme_for(&scheme,lock->prefs&&lock->prefs->theme==SHELL_PREFS_THEME_HIGH_CONTRAST?
 		SHELL_PREFS_THEME_HIGH_CONTRAST:SHELL_PREFS_THEME_DARK);
@@ -239,12 +262,12 @@ static void shell_lock_build(shell_lock*lock){
 	lv_obj_set_size(lock->root,LV_PCT(100),LV_PCT(100));
 	lv_obj_set_flex_flow(lock->root,LV_FLEX_FLOW_COLUMN);
 	lv_obj_set_flex_align(lock->root,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
-	lv_obj_set_style_pad_ver(lock->root,shell_lock_px(lock,48),0);
+	lv_obj_set_style_pad_ver(lock->root,pad,0);
 	lv_obj_remove_flag(lock->root,LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_add_flag(lock->root,LV_OBJ_FLAG_CLICKABLE);
 	lv_obj_add_event_cb(lock->root,shell_lock_gesture,LV_EVENT_ALL,lock);
 
-	top=shell_lock_box(lock->root,LV_FLEX_FLOW_COLUMN);
+	lock->top=top=shell_lock_box(lock->root,LV_FLEX_FLOW_COLUMN);
 	lv_obj_set_style_pad_row(top,shell_lock_px(lock,4),0);
 	lock->clock=shell_lock_label(top,"--:--",88,scheme.on_surface);
 	lock->date=shell_lock_label(top,"",18,scheme.on_surface_variant);
@@ -263,7 +286,7 @@ static void shell_lock_build(shell_lock*lock){
 		for(unsigned index=0;index<4U;index++)rows[index]=key;
 		rows[4]=LV_GRID_TEMPLATE_LAST;
 		lv_obj_set_grid_dsc_array(grid,columns,rows);
-		lv_obj_set_style_pad_gap(grid,shell_lock_px(lock,SHELL_LOCK_KEY_GAP),0);
+		lv_obj_set_style_pad_gap(grid,gap,0);
 		lv_obj_set_size(grid,LV_SIZE_CONTENT,LV_SIZE_CONTENT);
 		lv_obj_remove_flag(grid,LV_OBJ_FLAG_SCROLLABLE);
 		for(uint32_t digit=1;digit<=9U;digit++){
@@ -301,6 +324,8 @@ int shell_lock_open(
 	lock->dpi=dpi?dpi:SHELL_PREFS_DPI_DEFAULT;
 	lock->prefs=prefs;
 	if(gui_window_output_caps(output,&caps)<0)return -1;
+	lock->width=caps.width;
+	lock->height=caps.height;
 	options=(struct aux_lv_window_create){
 		.output=output,
 		.width=caps.width,
@@ -361,10 +386,35 @@ int shell_lock_show(shell_lock*lock){
 	return 0;
 }
 
-int shell_lock_fit(shell_lock*lock,uint32_t width,uint32_t height){
+/* Builds it again for the size it has now, behind the frame that still covers the output. */
+static void shell_lock_rebuild(shell_lock*lock){
+	lv_display_t*display=lv_display_get_default();
+	lv_group_t*group=lv_group_get_default();
+	lv_image_dsc_t*backdrop=lock->backdrop_image;
+	explicit_bzero(lock->pin_buf,sizeof(lock->pin_buf));
+	lock->dragging=false;
+	/* Its object goes with the others, its picture stays. */
+	lock->backdrop=NULL;
+	lock->backdrop_image=NULL;
+	aux_lv_window_set_dpi(lock->window,lock->dpi);
+	aux_lv_window_become_default(lock->window);
+	shell_lock_build(lock);
+	shell_lock_set_backdrop(lock,backdrop);
+	lv_display_set_default(display);
+	lv_group_set_default(group);
+}
+
+int shell_lock_fit(shell_lock*lock,uint32_t width,uint32_t height,uint32_t dpi){
 	if(!lock||!lock->window)return 0;
-	/* All in it is placed by the size of the screen, which follows. */
+	if(!dpi)dpi=SHELL_PREFS_DPI_DEFAULT;
 	if(aux_lv_window_resize(lock->window,width,height,8)<0)return -1;
+	if(lock->width!=width||lock->height!=height||lock->dpi!=dpi){
+		lock->width=width;
+		lock->height=height;
+		lock->dpi=dpi;
+		shell_lock_rebuild(lock);
+		if(lock->active)lv_refr_now(aux_lv_window_display(lock->window));
+	}
 	return !lock->active||aux_lv_window_present(lock->window)>=0?0:-1;
 }
 

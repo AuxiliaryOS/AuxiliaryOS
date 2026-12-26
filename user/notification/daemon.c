@@ -561,7 +561,21 @@ int notification_daemon_remove_channel(
 static void notification_on_outputs(int bus,int subscription,const ipcbus_message*message,void*opaque){
 	notification_daemon*daemon=opaque;
 	(void)bus,(void)subscription;
-	if(message->type==IPCBUS_MSG_EVENT||message->type==IPCBUS_MSG_LOST)daemon->outputs_changed=true;
+	if(message->type!=IPCBUS_MSG_EVENT&&message->type!=IPCBUS_MSG_LOST&&
+		message->type!=IPCBUS_MSG_UP)return;
+	daemon->outputs_changed=true;
+	desktop_shell_backoff_reset(&daemon->outputs_backoff);
+}
+
+/* An output that is gone takes its window with it; one that only fails now is asked again. */
+static void notification_outputs_follow(notification_daemon*daemon,uint64_t now_ms){
+	if(!daemon->outputs_changed||!desktop_shell_backoff_due(&daemon->outputs_backoff,now_ms))return;
+	if(notification_outputs_fit(daemon)<0){
+		if(!desktop_shell_backoff_turn_failed(&daemon->outputs_backoff,now_ms))return;
+		aux_log(AUX_LOG_WARN,"notificationd","size of an output: %s",strerror(errno));
+	}
+	daemon->outputs_changed=false;
+	desktop_shell_backoff_reset(&daemon->outputs_backoff);
 }
 
 int notification_daemon_open(notification_daemon*daemon){
@@ -765,6 +779,11 @@ int notification_daemon_step(notification_daemon*daemon,int timeout_ms){
 	if(expiry_timeout>=0&&(timeout_ms<0||expiry_timeout<timeout_ms))timeout_ms=expiry_timeout;
 	int bus_timeout=ipcbus_timeout(daemon->bus);
 	if(bus_timeout>=0&&(timeout_ms<0||bus_timeout<timeout_ms))timeout_ms=bus_timeout;
+	if(daemon->outputs_changed){
+		uint64_t after_ms=daemon->outputs_backoff.after_ms;
+		int retry_timeout=after_ms>now_ms?(int)(after_ms-now_ms):0;
+		if(timeout_ms<0||retry_timeout<timeout_ms)timeout_ms=retry_timeout;
+	}
 	if(notification_poll_build(daemon,&count)<0)return -1;
 	for(size_t index=0;index<daemon->output_count;index++)
 		if(notification_output_pending(daemon->outputs[index]))timeout_ms=0;
@@ -780,10 +799,7 @@ int notification_daemon_step(notification_daemon*daemon,int timeout_ms){
 		if(notification_policy_publish(daemon)<0)return -1;
 		daemon->policy_dirty=false;
 	}
-	if(daemon->outputs_changed){
-		daemon->outputs_changed=false;
-		notification_outputs_fit(daemon);
-	}
+	notification_outputs_follow(daemon,now_ms);
 	if(notification_model_expire(&daemon->model,now_ms))daemon->dirty=true;
 	notification_portal_cancel(daemon,false);
 	notification_waiters_refresh(daemon);

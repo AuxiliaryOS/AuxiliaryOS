@@ -408,17 +408,24 @@ int notification_outputs_refresh(notification_daemon*daemon){
 	return 0;
 }
 
-void notification_outputs_fit(notification_daemon*daemon){
+int notification_outputs_fit(notification_daemon*daemon){
 	gui_window_caps caps;
+	int error=0;
 	for(size_t index=0;index<daemon->output_count;index++){
 		notification_output*output=daemon->outputs[index];
-		/* One that is gone takes its window with it. */
-		if(!output->active||gui_window_output_caps(output->index,&caps)<0||
-			(caps.width==output->width&&caps.height==output->height&&
-				caps.rotation==output->rotation))continue;
+		if(!output->active)continue;
+		if(gui_window_output_caps(output->index,&caps)<0){
+			error=errno;
+			continue;
+		}
+		if(caps.width==output->width&&caps.height==output->height&&
+			caps.rotation==output->rotation)continue;
 		(void)notification_output_destroy(output);
 		daemon->dirty=true;
 	}
+	if(!error)return 0;
+	errno=error;
+	return -1;
 }
 
 void notification_outputs_destroy(notification_daemon*daemon){

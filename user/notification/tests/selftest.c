@@ -1564,6 +1564,35 @@ static void test_window_missing_output(void){
 	notification_outputs_destroy(&test_daemon);
 }
 
+/* An output that turned and does not say its size at once is asked again, and its card moves. */
+static void test_window_output_turns(void){
+	notification_message message=test_message("Turned");
+	memset(&test_daemon,0,sizeof(test_daemon)),test_window_reset(),test_daemon_now=100;
+	check(gui_window_output_set_transport(&window_fake_ops,&test_window)==0&&
+		notification_daemon_init(&test_daemon,&test_daemon_config)==0&&
+		notification_daemon_open(&test_daemon)==0&&
+		notification_model_submit(&test_daemon.model,&message,test_daemon_now,NULL)==0&&
+		notification_outputs_refresh(&test_daemon)==0&&test_daemon.output_count==1,
+		"a card shows on the output that is going to turn");
+	if(test_daemon.output_count==1){
+		test_window.caps.width=TEST_WINDOW_HEIGHT,test_window.caps.height=TEST_WINDOW_WIDTH;
+		test_window.fail_method="Caps",test_window.fail_errno=EIO;
+		test_daemon.outputs_changed=true;
+		check(notification_daemon_step(&test_daemon,0)>=0&&test_daemon.outputs_changed&&
+			test_window.creates==1,"an output that does not answer is asked again");
+		check(notification_daemon_step(&test_daemon,0)>=0&&test_daemon.outputs_changed&&
+			test_window.creates==1,"but not at once");
+		test_daemon_now+=DESKTOP_SHELL_TURN_MIN_MS;
+		check(notification_daemon_step(&test_daemon,0)>=0&&!test_daemon.outputs_changed&&
+			test_window.creates==2&&test_daemon.output_count==1&&
+			test_daemon.outputs[0]->width==TEST_WINDOW_HEIGHT&&
+			test_daemon.outputs[0]->height==TEST_WINDOW_WIDTH,
+			"the next answer moves the card to the output's new size");
+	}
+	check(notification_daemon_destroy(&test_daemon)==0,"the turned output's daemon closes");
+	(void)gui_window_output_set_transport(NULL,NULL);
+}
+
 static notification_message test_action_message(const char*title){
 	notification_message message=test_message(title);
 	message.action_count=1;
@@ -1655,6 +1684,7 @@ int main(void){
 	test_window_density();
 	test_window_two_densities();
 	test_window_missing_output();
+	test_window_output_turns();
 	test_window_actions();
 	test_window_default_action();
 	check(notification_daemon_destroy(&empty)==0,

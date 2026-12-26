@@ -14,6 +14,8 @@ typedef struct shell_lock shell_lock;
 struct shell_lock{
 	aux_lv_window*window;
 	lv_obj_t*root;
+	/* The clock and the date. */
+	lv_obj_t*top;
 	lv_obj_t*clock;
 	lv_obj_t*date;
 	lv_obj_t*hint;
@@ -28,12 +30,17 @@ struct shell_lock{
 	char pin_buf[16];
 	bool unlocked_pending;
 	bool pin_mode;
+	/* The screen has no room for the clock over the keypad. */
+	bool cramped;
 	bool active;
 	/* The display is off: the clock stands until it is lit. */
 	bool dark;
 	int32_t drag_start_y;
 	bool dragging;
 	unsigned output;
+	/* The screen it is laid out for. */
+	uint32_t width;
+	uint32_t height;
 	uint32_t dpi;
 	shell_prefs*prefs;
 };
@@ -45,8 +52,8 @@ extern void shell_lock_set_backdrop(shell_lock*lock,lv_image_dsc_t*image);
 /* Draws the lock screen as it first shows, still hidden: the manager locks before it is seen. */
 extern int shell_lock_prepare(shell_lock*lock);
 extern int shell_lock_show(shell_lock*lock);
-/* Covers an output of this size, shown or not. */
-extern int shell_lock_fit(shell_lock*lock,uint32_t width,uint32_t height);
+/* Covers an output of this size and density, shown or not; what was typed of a PIN on another is gone. */
+extern int shell_lock_fit(shell_lock*lock,uint32_t width,uint32_t height,uint32_t dpi);
 /* Lowered at once where no manager takes it away; one that does may still be showing it go. */
 extern void shell_lock_hide(shell_lock*lock,bool lower);
 extern void shell_lock_set_lit(shell_lock*lock,bool lit);

@@ -24,6 +24,7 @@ target-user-notification-ui += $(target-user-notification-core)
 target-user-notification-ui += $(O)/user/notification/daemon.c.o
 target-user-notification-ui += $(O)/user/notification/daemon-storage.c.o
 target-user-notification-ui += $(O)/user/notification/window.c.o
+target-user-notification-ui += $(O)/user/desktop-shell/backoff.c.o
 target-user-notification-ui += $(O)/user/desktop-shell/icons.c.o
 target-user-notification-ui += $(O)/user/desktop-shell/icons.S.o
 

@@ -4060,6 +4060,17 @@ static int shell_apply_output_caps(shell_state*state,const gui_window_caps*caps)
 		memcmp(&old_safe_insets,&state->safe_insets,sizeof(old_safe_insets))!=0;
 }
 
+/* The density the shell is going to have on such an output. */
+static uint32_t shell_output_ui_dpi(const shell_state*state,const gui_window_caps*caps){
+	uint32_t detected;
+	if(gui_window_caps_dpi(caps,&detected)<0)detected=0;
+	return gui_tv_resolve_dpi(
+		state->mode_set?state->output_mode:state->prefs.mode,
+		caps->features,shell_output_form_factor(caps),
+		state->dpi_auto?SHELL_PREFS_DPI_AUTO:state->prefs.dpi,detected
+	);
+}
+
 static void shell_destroy_fps_overlay(shell_state*state);
 static lv_image_dsc_t*shell_lock_backdrop(const shell_state*state);
 
@@ -4083,7 +4094,7 @@ static int shell_refresh_output_caps(shell_state*state){
 	int result,saved;
 	if(gui_window_output_caps(state->output,&caps)<0)return -1;
 	/* Before all else: a lock screen leaves nothing of a turned output to be seen. */
-	if(shell_lock_fit(&state->lock,caps.width,caps.height)<0){
+	if(shell_lock_fit(&state->lock,caps.width,caps.height,shell_output_ui_dpi(state,&caps))<0){
 		fprintf(stderr,"desktop-shell: lock screen for the output's new size: %s\n",strerror(errno));
 		/* Another shell gives a locked output a lock screen again. */
 		shell_stopping=1;
@@ -14482,9 +14493,10 @@ static int shell_build_ui(shell_state*state){
 		state->wallpaper_object = NULL;
 	}
 	shell_invalidate_mobile_home_snapshot(state);
-	if (state->mobile_home_snapshot_dsc.data && state->window)
-		aux_lv_gfx2d_release_image(aux_lv_window_display(state->window),
-					   state->mobile_home_snapshot_dsc.data);
+	if(state->mobile_home_snapshot_dsc.data&&state->window){
+		aux_lv_gfx2d_release_snapshot(aux_lv_window_display(state->window));
+		state->mobile_home_snapshot_dsc=(lv_image_dsc_t){0};
+	}
 	state->mobile_bars_opa = LV_OPA_TRANSP;
 	state->shade_signature_valid = false;
 	state->shade_panel_signature_valid = false;

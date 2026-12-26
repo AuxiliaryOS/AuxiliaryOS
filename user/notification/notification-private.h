@@ -4,6 +4,7 @@
 #define AUXILIARYOS_USER_NOTIFICATION_PRIVATE_H
 
 #include"protocol.h"
+#include"../desktop-shell/backoff.h"
 #include<gui/lvgl-window.h>
 #include<gui/window-client.h>
 #include<poll.h>
@@ -169,8 +170,9 @@ struct notification_daemon{
 	bool running;
 	bool dirty;
 	bool policy_dirty;
-	/* An output may have turned or have another size. */
+	/* An output may have turned or have another size; asked again while one does not say. */
 	bool outputs_changed;
+	desktop_shell_backoff outputs_backoff;
 };
 
 extern const notification_clock_ops notification_posix_clock;
@@ -220,7 +222,7 @@ extern int notification_output_poll(
 extern bool notification_output_pending(const notification_output*output);
 extern int notification_outputs_refresh(notification_daemon*daemon);
 /* Windows on outputs that are not as they were go, for the next refresh to make anew. */
-extern void notification_outputs_fit(notification_daemon*daemon);
+extern int notification_outputs_fit(notification_daemon*daemon);
 extern void notification_outputs_destroy(notification_daemon*daemon);
 
 extern int notification_daemon_init(

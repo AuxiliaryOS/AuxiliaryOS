@@ -288,6 +288,92 @@ out:
 	shell_prefs_set_ui_dpi(SHELL_PREFS_DPI_DEFAULT);
 }
 
+/* The key of the lock screen's keypad at index can be seen whole and is what a finger on it touches. */
+static bool lock_key_reachable(const shell_lock*lock,uint32_t index){
+	lv_obj_t*screen=(lv_obj_t*)aux_lv_window_screen(lock->window);
+	lv_obj_t*key=lv_obj_get_child(lv_obj_get_child(lock->keypad,-1),(int32_t)index);
+	lv_area_t area;
+	lv_point_t point;
+	if(!key)return false;
+	lv_obj_get_coords(key,&area);
+	point=(lv_point_t){(area.x1+area.x2)/2,(area.y1+area.y2)/2};
+	return area.x1>=0&&area.y1>=0&&area.x2<(int32_t)lock->width&&area.y2<(int32_t)lock->height&&
+		lv_area_get_width(&area)>=16&&lv_area_get_height(&area)>=16&&
+		lv_indev_search_obj(screen,&point)==key;
+}
+
+static void lock_key_click(const shell_lock*lock,uint32_t index){
+	lv_obj_t*key=lv_obj_get_child(lv_obj_get_child(lock->keypad,-1),(int32_t)index);
+	if(key)(void)lv_obj_send_event(key,LV_EVENT_CLICKED,NULL);
+}
+
+/* A locked output that turns or has another size still has every key on it, and unlocks. */
+static void test_lock_outputs(void){
+	/* In the order of the keypad: 1 to 9, backspace, 0 and the key that enters the PIN. */
+	enum{LOCK_KEY_ZERO=10,LOCK_KEY_ENTER=11,LOCK_KEY_COUNT=12};
+	static const struct{uint32_t width,height,dpi;}outputs[]={
+		{2400,1080,440},{1080,2400,440},{1280,720,160},{720,1280,320},{800,480,240},{480,320,160},
+	};
+	static window_fake output,surface;
+	static shell_state state;
+	struct aux_lv_window_create options={
+		.width=1080,.height=2400,.title="Lock Screen",.secure_input=true,
+		.ops=&window_fake_ops,.ops_opaque=&surface,
+	};
+	shell_lock*lock=&state.lock;
+	unsigned presents;
+	int stopping=shell_stopping;
+	memset(&state,0,sizeof(state));
+	window_fake_init(&output,1080,2400);
+	window_fake_init(&surface,1080,2400);
+	output.caps.form_factor=WINDOW_FORM_FACTOR_TABLET;
+	output.caps.features|=WINDOW_FEATURE_PHYSICAL_SIZE;
+	check(gui_window_output_set_transport(&window_fake_ops,&output)==0,"the locked output answers the test");
+	shell_prefs_init(&state.prefs);
+	state.dpi_auto=true;
+	state.locked=true;
+	lock->prefs=&state.prefs;
+	lock->window=aux_lv_window_create(&options);
+	check(lock->window!=NULL,"the lock test creates a fake window");
+	if(!lock->window)goto out;
+	lock->active=lock->pin_mode=true;
+	for(size_t index=0;index<sizeof(outputs)/sizeof(outputs[0]);index++){
+		bool reachable=true;
+		output.caps.width=outputs[index].width,output.caps.height=outputs[index].height;
+		output.caps.dpi_x=output.caps.dpi_y=outputs[index].dpi;
+		strcpy(lock->pin_buf,"12");
+		presents=surface.presents;
+		check(shell_refresh_output_caps(&state)==0&&surface.info.width==outputs[index].width&&
+			surface.info.height==outputs[index].height&&surface.presents>presents,
+			"the lock screen covers the output's new size");
+		check(lock->dpi==state.prefs.dpi&&lock->dpi==outputs[index].dpi,"it has the density of the shell");
+		check(lock->active&&!lock->unlocked_pending&&!lock->pin_buf[0],
+			"it stays locked, and what was typed before is gone");
+		for(uint32_t key=0;key<LOCK_KEY_COUNT;key++)
+			if(!lock_key_reachable(lock,key))reachable=false;
+		check(reachable,"every key is on the screen and can be touched");
+		if(!reachable)printf("  %ux%u at %u dpi\n",outputs[index].width,outputs[index].height,outputs[index].dpi);
+		lock_key_click(lock,0),lock_key_click(lock,8),lock_key_click(lock,LOCK_KEY_ZERO);
+		check(!strcmp(lock->pin_buf,"190"),"the keys type their digits");
+		check(shell_refresh_output_caps(&state)==0&&!strcmp(lock->pin_buf,"190"),
+			"an output that did not change leaves what is typed");
+		lock_key_click(lock,LOCK_KEY_ENTER);
+		check(shell_lock_consume_unlock(lock),"and the lock screen unlocks");
+	}
+	output.caps.width=1080,output.caps.height=2400;
+	surface.fail_method="Resize",surface.fail_errno=EIO;
+	check(shell_refresh_output_caps(&state)<0&&shell_stopping&&lock->active&&!lock->unlocked_pending,
+		"a lock screen that cannot cover the output is another shell's to show, and nothing unlocks");
+	shell_stopping=stopping;
+out:
+	shell_lock_close(lock);
+	(void)gui_window_output_set_transport(NULL,NULL);
+	desktop_shell_mobile_history_destroy(&state.mobile_history);
+	window_fake_fini(&surface);
+	window_fake_fini(&output);
+	shell_prefs_set_ui_dpi(SHELL_PREFS_DPI_DEFAULT);
+}
+
 static void test_parser_errors(const char*path){
 	shell_prefs prefs;
 	shell_prefs_wallpaper wallpaper;
@@ -427,6 +513,7 @@ int main(void){
 	test_output_rebuild_view(SHELL_MOBILE_HOME,true);
 	test_output_rebuild_view(SHELL_MOBILE_APP,false);
 	test_output_rebuild_view(SHELL_MOBILE_TASKS,false);
+	test_lock_outputs();
 	test_parser_errors(path);
 	test_rotated_cutout();
 	test_eink_mode();
