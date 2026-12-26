@@ -67,6 +67,25 @@ typedef struct fastrpc_direct_config {
 	bool has_region;
 } fastrpc_direct_config;
 
+#define FASTRPC_MAX_BANKS 16U
+
+/* What a device tree gives a context bank for, in "pd-type". Mainline has none. */
+typedef enum fastrpc_bank_type {
+	FASTRPC_BANK_ANY = 0,
+	FASTRPC_BANK_ROOT = 1,
+	FASTRPC_BANK_SENSORS = 3,
+	FASTRPC_BANK_USER = 7,
+} fastrpc_bank_type;
+
+typedef struct fastrpc_bank_desc {
+	of_node node;
+	uint32_t session;
+	uint32_t type;
+	bool has_session;
+	/* It, or the node around it, says which DSP it is for. */
+	bool named;
+} fastrpc_bank_desc;
+
 typedef struct fastrpc_remote_buf {
 	uint64_t pv;
 	uint64_t length;
@@ -281,10 +300,23 @@ extern bool fastrpc_channel_match(const union of_node *node,
 extern int fastrpc_select_iommu_node(const union of_node *node,
 				     fastrpc_domain domain,
 				     union of_node *iommu_node);
-/* smmu: there is one; context: what it translates the DSP's accesses by, or NULL if it leaves them as they are */
-extern bool fastrpc_sensors_allowed(fastrpc_domain domain, bool smmu,
-				    const union of_node *context,
-				    const fastrpc_direct_config *direct);
+/* Without an SMMU that translates. smmu: there is one, but it leaves the DSP's accesses as they are. */
+extern bool fastrpc_sensors_direct(fastrpc_domain domain, bool smmu,
+				   const fastrpc_direct_config *direct);
+/* The banks next to node, itself included, that are for domain. At most max, and how many there are. */
+extern size_t fastrpc_banks_parse(const union of_node *node,
+				  fastrpc_domain domain,
+				  fastrpc_bank_desc *banks, size_t max);
+/*
+ * The one to take for a process domain out of those that are not in use, a
+ * bit for each. EBUSY if it would have to be one of these, ENODEV if there is
+ * none for it at all.
+ */
+extern int fastrpc_banks_pick(const fastrpc_bank_desc *banks, size_t count,
+			      uint32_t used, unsigned int process_domain,
+			      size_t *index);
+/* Where the number of a session is in the addresses given to the DSP. */
+extern unsigned int fastrpc_session_shift(const union of_node *node);
 extern int fastrpc_direct_config_parse(const union of_node *node,
 				       fastrpc_direct_config *config);
 extern int fastrpc_select_direct_config(const union of_node *node,

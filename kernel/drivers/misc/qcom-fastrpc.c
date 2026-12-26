@@ -65,6 +65,7 @@ static unsigned int fastrpc_dma_scan_generation;
 
 static void fastrpc_channel_put(fastrpc_channel *channel);
 static int fastrpc_pool_free(fastrpc_channel *channel);
+static int fastrpc_banks_release(fastrpc_channel *channel);
 static bool fastrpc_user_get(fastrpc_user *user);
 static void fastrpc_user_put(fastrpc_user *user);
 static void fastrpc_user_publish(fastrpc_user *user);
@@ -121,6 +122,9 @@ struct fastrpc_context {
 	uint64_t *pages;
 	void *payload;
 	dma_addr_t payload_dma;
+	/* Whose addresses these are, and the first one as the DSP is to use it. */
+	device *payload_dev;
+	uint64_t remote_address;
 	size_t payload_size;
 	size_t payload_allocation;
 	size_t nscalars;
@@ -155,6 +159,19 @@ struct fastrpc_pool {
 	bool fixed;
 };
 
+/*
+ * A context bank, with an address space of its own. A file has one for itself
+ * from its first call on, and until the last of its contexts is gone, also of
+ * those that the DSP never answered.
+ */
+struct fastrpc_bank {
+	/* Only what is mapped for the DSP knows this one. */
+	device dev;
+	bool attached;
+	/* The DSP did not say that it let go of it: nobody else gets it. */
+	bool retired;
+};
+
 struct fastrpc_channel {
 	rpmsg_device *rpdev;
 	device *dev;
@@ -176,10 +193,16 @@ struct fastrpc_channel {
 	unsigned char index;
 	dev_t devt;
 	bool devfs_registered;
-	bool iommu_attached;
-	bool iommu_owned;
-	of_node iommu_node;
-	bool sensors;
+	/* What the DSP's accesses are translated by; used if that is so. */
+	struct fastrpc_bank *banks;
+	fastrpc_bank_desc *bank_descs;
+	size_t bank_count;
+	uint32_t banks_used;
+	unsigned int session_shift;
+	bool translated;
+	/* Held while one is given to a file, and made ready for that. */
+	mutex bank_lock;
+	bool sensors_direct;
 	bool removing;
 	bool orphan;
 	bool release_claimed;
@@ -195,6 +218,8 @@ struct fastrpc_user {
 	unsigned int refs;
 	int32_t client_id;
 	unsigned int process_domain;
+	/* Under the channel's lock; does not change while there are contexts. */
+	struct fastrpc_bank *bank;
 	bool attached;
 	bool closing;
 	bool released;
@@ -571,9 +596,13 @@ static void fastrpc_user_put(fastrpc_user *user)
 	uint64_t flags = spinlock_lock_irqsave(&channel->lock);
 	bool free_user = !--user->refs;
 
-	if (free_user)
+	if (free_user) {
 		user->released = true;
-
+		if (user->bank && !user->bank->retired)
+			channel->banks_used &=
+			    ~(UINT32_C(1) << (user->bank - channel->banks));
+		user->bank = NULL;
+	}
 	spinlock_unlock_irqrestore(&channel->lock, flags);
 	if (!free_user)
 		return;
@@ -1219,50 +1248,134 @@ parent:
 }
 
 /*
- * The sensor domain of a DSP reads what it is given with the rights of its
- * context bank, so that has to be the one the device tree names. The session
- * is not in the addresses sent, which makes them those of session 0.
- *
  * Only a sensor DSP does without an SMMU. What it is given lies in a region of
  * its own then, which is assigned to the owners in the device tree: that DSP,
  * this system, and on some SoCs the ADSP and the modem as well.
  */
-bool fastrpc_sensors_allowed(fastrpc_domain domain, bool smmu,
-			     const of_node *context,
-			     const fastrpc_direct_config *direct)
+bool fastrpc_sensors_direct(fastrpc_domain domain, bool smmu,
+			    const fastrpc_direct_config *direct)
 {
-	fastrpc_domain labelled;
-	const fdt32_t *session;
-	const char *label;
-	int length, parent;
-	fdt tree;
+	if (smmu || domain != FASTRPC_DOMAIN_SDSP || !direct ||
+	    !direct->has_region)
+		return false;
+	for (unsigned int i = 0; i < direct->vmcount; i++)
+		if (direct->vmids[i] == QCOM_SCM_VMID_SSC_Q6)
+			return true;
+	return false;
+}
 
-	if (!context) {
-		if (smmu || domain != FASTRPC_DOMAIN_SDSP || !direct ||
-		    !direct->has_region)
-			return false;
-		for (unsigned int i = 0; i < direct->vmcount; i++)
-			if (direct->vmids[i] == QCOM_SCM_VMID_SSC_Q6)
-				return true;
+/* A number of one cell, or false if there is none or it has another size. */
+static bool fastrpc_bank_u32(fdt tree, int node, const char *name,
+			     uint32_t *value)
+{
+	int length;
+	const fdt32_t *cell = fdt_getprop(tree, node, name, &length);
+
+	if (!cell || length != sizeof(*cell))
 		return false;
+	*value = fdt32_to_cpu(*cell);
+	return true;
+}
+
+size_t fastrpc_banks_parse(const of_node *node, fastrpc_domain domain,
+			   fastrpc_bank_desc *banks, size_t max)
+{
+	fdt tree = node ? of_node_get_fdt((of_node *)node) : NULL;
+	fastrpc_domain around = FASTRPC_DOMAIN_INVALID;
+	const char *label;
+	int parent, length;
+	size_t count = 0;
+
+	if (!tree || !banks || !max)
+		return 0;
+	if (!fastrpc_is_compute_cb(tree, node->node)) {
+		banks[0] = (fastrpc_bank_desc){.node = *node};
+		return 1;
 	}
-	tree = of_node_get_fdt((of_node *)context);
-	if (!tree || !fastrpc_is_compute_cb(tree, context->node))
-		return false;
+	parent = of_parent_offset(tree, node->node);
+	if (parent < 0)
+		return 0;
 	/* Mainline names the DSP at the node around its banks, others at each. */
-	labelled = fastrpc_compute_cb_domain(tree, context->node);
-	if (labelled == FASTRPC_DOMAIN_INVALID) {
-		parent = of_parent_offset(tree, context->node);
-		label = parent < 0 ? NULL :
-			fdt_getprop(tree, parent, "label", &length);
-		if (label)
-			labelled = fastrpc_label_domain(label, length);
+	label = fdt_getprop(tree, parent, "label", &length);
+	if (label)
+		around = fastrpc_label_domain(label, length);
+	for (int child = fdt_first_subnode(tree, parent);
+	     child >= 0 && count < max; child = fdt_next_subnode(tree, child)) {
+		fastrpc_domain named;
+		fastrpc_bank_desc *bank = &banks[count];
+
+		if (!fdt_is_enabled(tree, child) ||
+		    !fastrpc_is_compute_cb(tree, child) ||
+		    !fdt_getprop(tree, child, "iommus", NULL))
+			continue;
+		named = fastrpc_compute_cb_domain(tree, child);
+		if (named == FASTRPC_DOMAIN_INVALID)
+			named = around;
+		if (named != FASTRPC_DOMAIN_INVALID && named != domain)
+			continue;
+		*bank = (fastrpc_bank_desc){
+		    .node = {.fdt = node->fdt, .node = child},
+		    .named = named != FASTRPC_DOMAIN_INVALID,
+		};
+		bank->has_session = fastrpc_bank_u32(tree, child, "reg",
+						     &bank->session);
+		if (fdt_getprop(tree, child, "pd-type", NULL) &&
+		    !fastrpc_bank_u32(tree, child, "pd-type", &bank->type))
+			continue;
+		count++;
 	}
-	if (labelled == FASTRPC_DOMAIN_INVALID || labelled != domain)
-		return false;
-	session = fdt_getprop(tree, context->node, "reg", &length);
-	return session && length == sizeof(*session) &&
-	       !fdt32_to_cpu(*session);
+	return count;
+}
+
+/*
+ * How well a bank suits a process domain: 0 is not at all. The sensor domain
+ * reads what it is given with the rights of its bank, so that has to be one
+ * that the device tree has for it, or for nothing else.
+ */
+static unsigned int fastrpc_bank_suits(const fastrpc_bank_desc *bank,
+				       unsigned int process_domain)
+{
+	if (process_domain == FASTRPC_SENSORS_PD) {
+		if (!bank->named || !bank->has_session)
+			return 0;
+		return bank->type == FASTRPC_BANK_SENSORS ? 3 :
+		       bank->type == FASTRPC_BANK_ANY ? 2 : 0;
+	}
+	return bank->type == FASTRPC_BANK_ROOT ? 3 :
+	       bank->type == FASTRPC_BANK_ANY ? 2 :
+	       bank->type == FASTRPC_BANK_USER ? 1 : 0;
+}
+
+int fastrpc_banks_pick(const fastrpc_bank_desc *banks, size_t count,
+		       uint32_t used, unsigned int process_domain, size_t *index)
+{
+	unsigned int best = 0;
+	bool any = false;
+
+	for (size_t i = 0; i < count; i++) {
+		unsigned int suits = fastrpc_bank_suits(&banks[i],
+							process_domain);
+
+		any |= suits != 0;
+		if (suits <= best || used & (UINT32_C(1) << i))
+			continue;
+		best = suits;
+		*index = i;
+	}
+	return best ? 0 : any ? EBUSY : ENODEV;
+}
+
+unsigned int fastrpc_session_shift(const of_node *node)
+{
+	fdt tree = node ? of_node_get_fdt((of_node *)node) : NULL;
+
+	if (!tree)
+		return 32;
+	for (int at = node->node, depth = 0; at >= 0 && depth < 3;
+	     at = of_parent_offset(tree, at), depth++)
+		if (fastrpc_is_compatible(tree, at, "qcom,kaanapali-fastrpc"))
+			return 56;
+	return 32;
 }
 
 static size_t fastrpc_align(size_t value, size_t alignment)
@@ -1627,8 +1740,8 @@ static int fastrpc_channel_release_owned(fastrpc_channel *channel)
 		goto retry;
 	if (fastrpc_pool_free(channel))
 		goto retry;
-	if (channel->iommu_owned)
-		(void)iommu_detach_device(channel->dev);
+	if (fastrpc_banks_release(channel))
+		goto retry;
 	flags = spinlock_lock_irqsave(&fastrpc_lock);
 	for (fastrpc_channel **at = &fastrpc_orphans; *at;
 	     at = &(*at)->orphan_next)
@@ -2049,7 +2162,42 @@ int fastrpc_test_timeout_retention(void)
 	return pending ? EIO : 0;
 }
 
-static int fastrpc_attach_iommu(fastrpc_channel *channel)
+static int fastrpc_bank_attach(struct fastrpc_bank *bank)
+{
+	int r;
+
+	if (bank->attached)
+		return 0;
+	r = iommu_attach_device_from_node(&bank->dev, &bank->dev.of);
+	if (!r)
+		bank->attached = iommu_device_is_attached(&bank->dev);
+	return r;
+}
+
+/* EBUSY if something is still mapped there: they are kept then. */
+static int fastrpc_banks_release(fastrpc_channel *channel)
+{
+	for (size_t i = 0; i < channel->bank_count; i++) {
+		struct fastrpc_bank *bank = &channel->banks[i];
+		int r = bank->attached ? iommu_detach_device(&bank->dev) : 0;
+
+		if (r)
+			return r;
+		bank->attached = false;
+	}
+	channel->bank_count = 0;
+	free(channel->banks);
+	free(channel->bank_descs);
+	channel->banks = NULL;
+	channel->bank_descs = NULL;
+	return 0;
+}
+
+/*
+ * The first bank tells whether there is an SMMU that translates. The others
+ * are attached when a file gets them.
+ */
+static int fastrpc_banks_init(fastrpc_channel *channel)
 {
 	of_node *node = channel->rpdev->of;
 	of_node iommu_node;
@@ -2069,15 +2217,99 @@ static int fastrpc_attach_iommu(fastrpc_channel *channel)
 	}
 	if (r)
 		return r;
-	r = iommu_attach_device_from_node(channel->dev, &iommu_node);
+	channel->bank_descs = calloc(FASTRPC_MAX_BANKS,
+				     sizeof(*channel->bank_descs));
+	channel->banks = calloc(FASTRPC_MAX_BANKS, sizeof(*channel->banks));
+	if (!channel->bank_descs || !channel->banks)
+		return ENOMEM;
+	channel->bank_count = fastrpc_banks_parse(
+	    &iommu_node, channel->domain.domain, channel->bank_descs,
+	    FASTRPC_MAX_BANKS);
+	channel->session_shift = fastrpc_session_shift(&iommu_node);
+	for (size_t i = 0; i < channel->bank_count; i++) {
+		device *dev = &channel->banks[i].dev;
+
+		snprintf(dev->id, sizeof(dev->id), "fastrpc-%s-bank%zu",
+			 channel->domain.name, i);
+		dev->of = channel->bank_descs[i].node;
+		dev->parent = channel->dev;
+		dev->numa_nid = -1;
+		r = dma_set_mask_and_coherent(dev, UINT32_MAX);
+		if (r)
+			return r;
+	}
+	if (!channel->bank_count)
+		return 0;
+	r = fastrpc_bank_attach(&channel->banks[0]);
+	if (!r)
+		channel->translated = channel->banks[0].attached &&
+				      !iommu_device_dma_direct(
+					  &channel->banks[0].dev);
+	return r;
+}
+
+/*
+ * Give the file a bank for the process domain, before it has the DSP touch
+ * any memory. It keeps the one it has if that is as good. Another one only
+ * comes in its place while there is nothing the DSP may still use.
+ */
+static int fastrpc_user_take_bank(fastrpc_user *user,
+				  unsigned int process_domain)
+{
+	fastrpc_channel *channel = user->channel;
+	struct fastrpc_bank *bank = NULL, *old;
+	uint64_t flags;
+	size_t index = 0;
+	int r;
+
+	if (!channel->translated) {
+		if (process_domain == FASTRPC_SENSORS_PD &&
+		    !channel->sensors_direct)
+			return ENODEV;
+		user->process_domain = process_domain;
+		return 0;
+	}
+	r = mutex_lock_uninterruptible(&channel->bank_lock);
 	if (r)
 		return r;
-	if (iommu_device_is_attached(channel->dev)) {
-		channel->iommu_attached = true;
-		channel->iommu_owned = true;
-		channel->iommu_node = iommu_node;
+	flags = spinlock_lock_irqsave(&channel->lock);
+	old = user->bank;
+	if (old && fastrpc_bank_suits(
+		       &channel->bank_descs[old - channel->banks],
+		       process_domain)) {
+		user->process_domain = process_domain;
+		spinlock_unlock_irqrestore(&channel->lock, flags);
+		goto out;
 	}
-	return 0;
+	if (old && (user->attached || user->refs > 1))
+		r = EBUSY;
+	else
+		r = fastrpc_banks_pick(channel->bank_descs, channel->bank_count,
+				       channel->banks_used, process_domain,
+				       &index);
+	if (!r) {
+		bank = &channel->banks[index];
+		channel->banks_used |= UINT32_C(1) << index;
+	}
+	spinlock_unlock_irqrestore(&channel->lock, flags);
+	if (r)
+		goto out;
+	r = fastrpc_bank_attach(bank);
+	if (!r && (!bank->attached || iommu_device_dma_direct(&bank->dev)))
+		r = ENODEV;
+	flags = spinlock_lock_irqsave(&channel->lock);
+	if (!r) {
+		user->bank = bank;
+		user->process_domain = process_domain;
+		bank = old;
+	}
+	/* The one that is not used after all, or not any more. */
+	if (bank && !bank->retired)
+		channel->banks_used &= ~(UINT32_C(1) << (bank - channel->banks));
+	spinlock_unlock_irqrestore(&channel->lock, flags);
+out:
+	mutex_unlock(&channel->bank_lock);
+	return r;
 }
 
 /* Free a context that has already been claimed under channel->lock. */
@@ -2095,7 +2327,7 @@ static void fastrpc_context_destroy(fastrpc_context *context)
 				    (uintptr_t)context->payload,
 				    context->payload_allocation);
 	else if (context->payload)
-		dma_free_coherent(context->channel->dev,
+		dma_free_coherent(context->payload_dev,
 				  context->payload_allocation,
 				  context->payload,
 				  context->payload_dma);
@@ -2499,6 +2731,11 @@ static int fastrpc_prepare_context(fastrpc_user *user,
 		return ESHUTDOWN;
 	}
 	INIT_DELAYED_WORK(&context->reaper, fastrpc_context_reap);
+	/* From here on the file cannot get another one. */
+	r = fastrpc_user_take_bank(user, user->process_domain);
+	if (r)
+		goto fail;
+	r = ENOMEM;
 	context->nscalars = nscalars;
 	context->buffers = calloc(nscalars, sizeof(*context->buffers));
 	if (!context->buffers)
@@ -2545,13 +2782,26 @@ static int fastrpc_prepare_context(fastrpc_user *user,
 		    channel->pool.gen, context->payload_allocation,
 		    &context->payload_dma, PAGE_SIZE);
 		context->payload_pool = context->payload != NULL;
-	} else
+	} else {
+		context->payload_dev = user->bank ? &user->bank->dev :
+						    channel->dev;
 		context->payload = dma_alloc_noncontiguous(
-		    channel->dev, context->payload_allocation,
+		    context->payload_dev, context->payload_allocation,
 		    &context->payload_dma);
+	}
 	if (!context->payload) {
 		r = errno ?: ENOMEM;
 		goto fail;
+	}
+	/* The session is what the DSP finds the bank by. */
+	context->remote_address = context->payload_dma;
+	if (user->bank) {
+		const fastrpc_bank_desc *bank =
+		    &channel->bank_descs[user->bank - channel->banks];
+
+		if (bank->has_session)
+			context->remote_address |= (uint64_t)bank->session
+						   << channel->session_shift;
 	}
 	size_t inline_offset = inline_base;
 
@@ -2565,11 +2815,11 @@ static int fastrpc_prepare_context(fastrpc_user *user,
 			continue;
 		buffer->offset = inline_offset;
 		inline_offset += round_up(buffer->length, PAGE_SIZE);
-		if (context->payload_dma > UINT64_MAX - buffer->offset) {
+		if (context->remote_address > UINT64_MAX - buffer->offset) {
 			r = EOVERFLOW;
 			goto fail;
 		}
-		context->pages[i] = context->payload_dma + buffer->offset;
+		context->pages[i] = context->remote_address + buffer->offset;
 		if (!buffer->input)
 			continue;
 		if (kernel)
@@ -2592,7 +2842,7 @@ static int fastrpc_prepare_context(fastrpc_user *user,
 		buffers[i] = (fastrpc_protocol_buffer){
 		    .remote_address =
 			buffer->length
-			    ? context->payload_dma + buffer->offset
+			    ? context->remote_address + buffer->offset
 			    : 0,
 		    .length = buffer->length,
 		};
@@ -2661,7 +2911,7 @@ static int fastrpc_send_context(fastrpc_context *context,
 	request.ctx = context->id;
 	request.handle = handle;
 	request.sc = scalars;
-	request.address = context->payload_dma;
+	request.address = context->remote_address;
 	request.size = round_up(context->payload_size, PAGE_SIZE);
 	r = mutex_lock_uninterruptible(&channel->tx_lock);
 	if (r)
@@ -2829,6 +3079,16 @@ static int fastrpc_get_dsp_info(fastrpc_user *user, mm_struct *mm,
 	return r;
 }
 
+/* Nobody gets it after this file, until the DSP is started anew. */
+static void fastrpc_bank_retire(fastrpc_user *user)
+{
+	uint64_t flags = spinlock_lock_irqsave(&user->channel->lock);
+
+	if (user->bank)
+		user->bank->retired = true;
+	spinlock_unlock_irqrestore(&user->channel->lock, flags);
+}
+
 static int fastrpc_init_attach(fastrpc_user *user, unsigned int process_domain)
 {
 	struct fastrpc_invoke_args args[1];
@@ -2837,9 +3097,13 @@ static int fastrpc_init_attach(fastrpc_user *user, unsigned int process_domain)
 	int32_t status;
 	int r;
 
-	if (process_domain == FASTRPC_SENSORS_PD && !user->channel->sensors)
-		return ENODEV;
-	user->process_domain = process_domain;
+	/* A node that others may open is no way to a domain with rights. */
+	if (process_domain == FASTRPC_SENSORS_PD && user->channel->translated &&
+	    !user->channel->domain.secure)
+		return EACCES;
+	r = fastrpc_user_take_bank(user, process_domain);
+	if (r)
+		return r;
 	args[0] = (struct fastrpc_invoke_args){
 	    .ptr = (uintptr_t)&client_id,
 	    .length = sizeof(client_id),
@@ -2847,6 +3111,9 @@ static int fastrpc_init_attach(fastrpc_user *user, unsigned int process_domain)
 	};
 	r = fastrpc_invoke(user, true, FASTRPC_INIT_HANDLE, scalars, args,
 			   &status);
+	/* It may have been done, only too late for anyone to know. */
+	if (r == ETIMEDOUT)
+		fastrpc_bank_retire(user);
 	if (!r)
 		r = fastrpc_remote_errno(status);
 	if (r)
@@ -2940,13 +3207,18 @@ static int fastrpc_device_close(file *fo)
 	fastrpc_user *user = fo ? fo->private : NULL;
 	int release_error;
 	uint64_t flags;
+	bool attached;
 
 	if (!user)
 		return 0;
+	attached = user->attached;
 	release_error = fastrpc_init_release(user);
 	if (release_error)
 		dev_warn(user->channel->dev, "FastRPC release failed: %s",
 			 strerror(release_error));
+	/* What it attached to may go on there. */
+	if (attached && release_error)
+		fastrpc_bank_retire(user);
 	flags = spinlock_lock_irqsave(&user->channel->lock);
 	user->closing = true;
 	spinlock_unlock_irqrestore(&user->channel->lock, flags);
@@ -3202,6 +3474,7 @@ static int fastrpc_rpmsg_probe(rpmsg_device *rpdev)
 	channel->next_context = 0;
 	channel->next_client = 0;
 	mutex_init(&channel->tx_lock, "qcom-fastrpc-tx");
+	mutex_init(&channel->bank_lock, "qcom-fastrpc-bank");
 	completion_init(&channel->idle, "qcom-fastrpc-idle");
 	channel->lock = (spinlock)spinlock_initiator;
 	written = snprintf(channel->node_name,
@@ -3233,37 +3506,38 @@ static int fastrpc_rpmsg_probe(rpmsg_device *rpdev)
 	r = dma_set_mask_and_coherent(channel->dev, UINT32_MAX);
 	if (r)
 		goto unlink;
-	r = fastrpc_attach_iommu(channel);
+	r = fastrpc_banks_init(channel);
 	if (r)
-		goto unlink;
-	if (!channel->iommu_attached ||
-	    iommu_device_dma_direct(channel->dev)) {
+		goto detach;
+	if (!channel->translated) {
 		r = fastrpc_pool_init(channel, &direct);
 		if (r)
 			goto detach;
 		r = fastrpc_pool_assign(channel);
 		if (r)
 			goto detach;
-		channel->sensors = fastrpc_sensors_allowed(
-		    domain.domain, iommu_device_is_attached(channel->dev),
-		    NULL, &direct);
-	} else {
-		channel->sensors = fastrpc_sensors_allowed(
-		    domain.domain, true, &channel->iommu_node, NULL);
+		channel->sensors_direct = fastrpc_sensors_direct(
+		    domain.domain,
+		    channel->bank_count ||
+			iommu_device_is_attached(channel->dev),
+		    &direct);
 	}
 	r = fastrpc_register_node(channel->node_name, channel->devt,
 				  channel->domain.secure, channel);
 	if (r)
 		goto detach;
 	channel->devfs_registered = true;
-	dev_info(channel->dev,
-		 "FastRPC %s transport ready at /dev/%s%s",
-		 domain.name,
-		 channel->node_name,
-		 channel->iommu_attached ? ", SMMU" : ", direct");
+	if (channel->translated)
+		dev_info(channel->dev,
+			 "FastRPC %s transport ready at /dev/%s, SMMU, %zu banks",
+			 domain.name, channel->node_name, channel->bank_count);
+	else
+		dev_info(channel->dev,
+			 "FastRPC %s transport ready at /dev/%s, direct",
+			 domain.name, channel->node_name);
 	return 0;
 detach:
-	if (fastrpc_pool_free(channel)) {
+	if (fastrpc_pool_free(channel) || fastrpc_banks_release(channel)) {
 		fastrpc_channel_unpublish(channel);
 		spinlock_lock(&channel->lock);
 		channel->refs = 0;
@@ -3272,8 +3546,6 @@ detach:
 		fastrpc_orphan_reap();
 		return r;
 	}
-	if (channel->iommu_owned)
-		(void)iommu_detach_device(channel->dev);
 unlink:
 	fastrpc_channel_unpublish(channel);
 fail:
@@ -3636,6 +3908,133 @@ int fastrpc_test_parallel_calls(void)
 	if (channel->quarantine || user->refs != 1)
 		r = EIO;
 	fastrpc_user_put(user);
+	return r;
+}
+
+static fastrpc_user *fastrpc_test_bank_user(fastrpc_channel *channel)
+{
+	fastrpc_user *user = zalloc(sizeof(*user));
+
+	if (!user)
+		return NULL;
+	user->channel = channel;
+	user->refs = 1;
+	mutex_init(&user->dma_lock, "qcom-fastrpc-bank-dma");
+	channel->refs++;
+	return user;
+}
+
+/* Who gets which bank, for how long, and what the DSP is told of it. */
+int fastrpc_test_banks(void)
+{
+	static rpmsg_endpoint endpoint;
+	static rpmsg_device rpdev = {.endpoint = &endpoint};
+	static device parent;
+	static struct fastrpc_bank banks[3];
+	static fastrpc_bank_desc descs[ARRAY_SIZE(banks)];
+	fastrpc_channel *channel = zalloc(sizeof(*channel));
+	fastrpc_user *users[4] = {0};
+	fastrpc_context *context = NULL;
+	uint32_t value = 0x5a5a5a5a;
+	const struct fastrpc_invoke_args args = {
+	    .ptr = (uintptr_t)&value, .length = sizeof(value), .fd = -1};
+	const uint64_t session = UINT64_C(4) << 32;
+	int r = EIO;
+
+	if (!channel)
+		return ENOMEM;
+	memzero(banks, sizeof(banks));
+	strlcpy(parent.id, "qcom-fastrpc-bank-test", sizeof(parent.id));
+	descs[0] = (fastrpc_bank_desc){.session = 3, .type = FASTRPC_BANK_ROOT,
+				       .has_session = true, .named = true};
+	descs[1] = (fastrpc_bank_desc){.session = 4, .type = FASTRPC_BANK_SENSORS,
+				       .has_session = true, .named = true};
+	descs[2] = (fastrpc_bank_desc){.session = 5, .type = FASTRPC_BANK_USER,
+				       .has_session = true, .named = true};
+	for (size_t i = 0; i < ARRAY_SIZE(banks); i++) {
+		strlcpy(banks[i].dev.id, "qcom-fastrpc-bank", sizeof(banks[i].dev.id));
+		banks[i].dev.numa_nid = -1;
+		(void)dma_set_mask_and_coherent(&banks[i].dev, UINT32_MAX);
+		banks[i].attached = true;
+	}
+	channel->lock = (spinlock)spinlock_initiator;
+	mutex_init(&channel->tx_lock, "qcom-fastrpc-bank-tx");
+	mutex_init(&channel->bank_lock, "qcom-fastrpc-bank-test");
+	completion_init(&channel->idle, "qcom-fastrpc-bank-idle");
+	channel->dev = &parent;
+	channel->rpdev = &rpdev;
+	channel->refs = 1;
+	channel->banks = banks;
+	channel->bank_descs = descs;
+	channel->bank_count = ARRAY_SIZE(banks);
+	channel->session_shift = 32;
+	channel->translated = true;
+	for (unsigned int i = 0; i < ARRAY_SIZE(users); i++) {
+		users[i] = fastrpc_test_bank_user(channel);
+		if (!users[i]) {
+			r = ENOMEM;
+			goto done;
+		}
+	}
+	/* A node that anybody may open does not lead to the sensors. */
+	if (fastrpc_init_attach(users[0], FASTRPC_SENSORS_PD) != EACCES ||
+	    channel->banks_used)
+		goto done;
+	/* Two files in the root domain do not share one, and a third gets none. */
+	if (fastrpc_user_take_bank(users[0], FASTRPC_ROOT_PD) ||
+	    fastrpc_user_take_bank(users[0], FASTRPC_ROOT_PD) ||
+	    fastrpc_user_take_bank(users[1], FASTRPC_ROOT_PD) ||
+	    fastrpc_user_take_bank(users[2], FASTRPC_ROOT_PD) != EBUSY ||
+	    users[0]->bank != &banks[0] || users[1]->bank != &banks[2] ||
+	    users[2]->bank || channel->banks_used != 5U)
+		goto done;
+	/* One that asks for the sensors gives back what it had, and only then. */
+	if (fastrpc_user_take_bank(users[0], FASTRPC_SENSORS_PD) ||
+	    users[0]->bank != &banks[1] || channel->banks_used != 6U ||
+	    fastrpc_user_take_bank(users[1], FASTRPC_SENSORS_PD) != EBUSY ||
+	    users[1]->bank != &banks[2] ||
+	    users[1]->process_domain != FASTRPC_ROOT_PD)
+		goto done;
+	/* The address has the session, and the memory is of that bank. */
+	if (fastrpc_prepare_context(users[0], true, FASTRPC_SCALARS(1, 1, 0),
+				    &args, &context) ||
+	    context->payload_dev != &banks[1].dev ||
+	    context->payload_dma >> 32 ||
+	    context->remote_address != (session | context->payload_dma) ||
+	    context->pages[0] !=
+		context->remote_address + context->buffers[0].offset)
+		goto done;
+	/* As long as the DSP may use that, there is no other one for the file, */
+	if (fastrpc_user_take_bank(users[0], FASTRPC_ROOT_PD) != EBUSY)
+		goto done;
+	/* and it is not for others, though the file is closed. */
+	fastrpc_user_put(users[0]);
+	users[0] = NULL;
+	if (channel->banks_used != 6U ||
+	    fastrpc_user_take_bank(users[2], FASTRPC_SENSORS_PD) != EBUSY)
+		goto done;
+	fastrpc_context_free(context);
+	context = NULL;
+	if (channel->banks_used != 4U ||
+	    fastrpc_user_take_bank(users[2], FASTRPC_SENSORS_PD) ||
+	    users[2]->bank != &banks[1])
+		goto done;
+	/* Without word that the DSP let go of it nobody gets it again. */
+	fastrpc_bank_retire(users[2]);
+	fastrpc_user_put(users[2]);
+	users[2] = NULL;
+	if (channel->banks_used != 6U ||
+	    fastrpc_user_take_bank(users[3], FASTRPC_SENSORS_PD) != EBUSY)
+		goto done;
+	r = 0;
+done:
+	fastrpc_context_free(context);
+	for (unsigned int i = 0; i < ARRAY_SIZE(users); i++)
+		if (users[i])
+			fastrpc_user_put(users[i]);
+	if (!r && (channel->banks_used != 2U || channel->refs != 1U))
+		r = EIO;
+	free(channel);
 	return r;
 }
 

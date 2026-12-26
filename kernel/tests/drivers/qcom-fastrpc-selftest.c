@@ -70,6 +70,18 @@ extern int fastrpc_test_late_response_lookup(void);
 extern int fastrpc_test_late_response_callback(void);
 extern int fastrpc_test_parallel_calls(void);
 extern int fastrpc_test_user_limit(void);
+extern int fastrpc_test_banks(void);
+
+/* The session of the bank that the sensors of a DSP get, or the error, negative. */
+static int fastrpc_test_sensor_bank(const of_node *node, fastrpc_domain domain)
+{
+	fastrpc_bank_desc banks[4];
+	size_t count = fastrpc_banks_parse(node, domain, banks,
+					   ARRAY_SIZE(banks)), index = 0;
+	int r = fastrpc_banks_pick(banks, count, 0, FASTRPC_SENSORS_PD, &index);
+
+	return r ? -r : (int)banks[index].session;
+}
 extern int fastrpc_test_dma_table_reclaim(void);
 extern int fastrpc_test_devfs_terminal_error(void);
 
@@ -357,6 +369,8 @@ static int qcom_fastrpc_selftest(void)
 	      "route a late DSP response after a context slot is reused");
 	check(!fastrpc_test_parallel_calls(),
 	      "a call the DSP does not answer holds up no other and no removal");
+	check(!fastrpc_test_banks(),
+	      "give each file a bank, for as long as the DSP may use it");
 	check(!fastrpc_test_user_limit(),
 	      "calls of a user that were never answered count towards its limit");
 	r = fastrpc_select_domain(&fixture->fastrpc, &domain);
@@ -546,59 +560,86 @@ static int qcom_fastrpc_selftest(void)
 	const fastrpc_direct_config no_region = {
 	    .vmids = {QCOM_SCM_VMID_SSC_Q6}, .vmcount = 1};
 
-	check(fastrpc_sensors_allowed(FASTRPC_DOMAIN_SDSP, false, NULL,
-				      &assigned) &&
-		  !fastrpc_sensors_allowed(FASTRPC_DOMAIN_ADSP, false, NULL,
-					   &assigned),
+	check(fastrpc_sensors_direct(FASTRPC_DOMAIN_SDSP, false, &assigned) &&
+		  !fastrpc_sensors_direct(FASTRPC_DOMAIN_ADSP, false,
+					  &assigned),
 	      "no SMMU for sensors but on a DSP of their own");
-	check(!fastrpc_sensors_allowed(FASTRPC_DOMAIN_SDSP, false, NULL,
-				       &unassigned) &&
-		  !fastrpc_sensors_allowed(FASTRPC_DOMAIN_SDSP, false, NULL,
-					   &host_only) &&
-		  !fastrpc_sensors_allowed(FASTRPC_DOMAIN_SDSP, false, NULL,
-					   &no_region) &&
-		  !fastrpc_sensors_allowed(FASTRPC_DOMAIN_SDSP, false, NULL,
-					   NULL),
+	check(!fastrpc_sensors_direct(FASTRPC_DOMAIN_SDSP, false, &unassigned) &&
+		  !fastrpc_sensors_direct(FASTRPC_DOMAIN_SDSP, false,
+					  &host_only) &&
+		  !fastrpc_sensors_direct(FASTRPC_DOMAIN_SDSP, false,
+					  &no_region) &&
+		  !fastrpc_sensors_direct(FASTRPC_DOMAIN_SDSP, false, NULL),
 	      "nor there without memory that is assigned to that DSP");
-	check(!fastrpc_sensors_allowed(FASTRPC_DOMAIN_SDSP, true, NULL,
-				       &assigned),
+	check(!fastrpc_sensors_direct(FASTRPC_DOMAIN_SDSP, true, &assigned),
 	      "no sensors behind an SMMU that leaves the addresses as they are");
-	check(!fastrpc_sensors_allowed(FASTRPC_DOMAIN_SDSP, true,
-				       &fixture->glink, &assigned),
+	check(fastrpc_test_sensor_bank(&fixture->glink, FASTRPC_DOMAIN_SDSP) ==
+		  -ENODEV,
 	      "no sensors with a stream that is not of a context bank");
 	iommu_node = (of_node){
 	    .fdt = &fixture->tree,
 	    .node = of_path_offset(
 		fixture->tree, "/remoteproc/glink-edge/fastrpc/compute-cb@0")};
-	check(!fastrpc_sensors_allowed(FASTRPC_DOMAIN_SDSP, true, &iommu_node,
-				       NULL),
+	check(fastrpc_test_sensor_bank(&iommu_node, FASTRPC_DOMAIN_SDSP) ==
+		  -ENODEV,
 	      "no sensors with a context bank of an unknown session");
 	if (fdt_setprop_u32(fixture->tree, iommu_node.node, "reg", 3)) {
 		r = EINVAL;
 		goto out;
 	}
-	check(!fastrpc_sensors_allowed(FASTRPC_DOMAIN_SDSP, true, &iommu_node,
-				       NULL),
-	      "no sensors with a session the addresses do not carry");
-	if (fdt_setprop_u32(fixture->tree, iommu_node.node, "reg", 0)) {
-		r = EINVAL;
-		goto out;
-	}
-	check(fastrpc_sensors_allowed(FASTRPC_DOMAIN_SDSP, true, &iommu_node,
-				      NULL) &&
-		  !fastrpc_sensors_allowed(FASTRPC_DOMAIN_ADSP, true,
-					   &iommu_node, NULL),
+	check(fastrpc_test_sensor_bank(&iommu_node, FASTRPC_DOMAIN_SDSP) == 3 &&
+		  fastrpc_test_sensor_bank(&iommu_node, FASTRPC_DOMAIN_ADSP) ==
+		      -ENODEV,
 	      "sensors with a context bank of the DSP named around it");
 	if (fdt_setprop_string(fixture->tree, iommu_node.node, "label",
 			       "adsprpc-smd")) {
 		r = EINVAL;
 		goto out;
 	}
-	check(fastrpc_sensors_allowed(FASTRPC_DOMAIN_ADSP, true, &iommu_node,
-				      NULL) &&
-		  !fastrpc_sensors_allowed(FASTRPC_DOMAIN_SDSP, true,
-					   &iommu_node, NULL),
+	check(fastrpc_test_sensor_bank(&iommu_node, FASTRPC_DOMAIN_ADSP) == 3 &&
+		  fastrpc_test_sensor_bank(&iommu_node, FASTRPC_DOMAIN_SDSP) ==
+		      -ENODEV,
 	      "or of the one it names itself, and of no other");
+	for (uint32_t type = 0; type < 10; type++) {
+		if (fdt_setprop_u32(fixture->tree, iommu_node.node, "pd-type",
+				    type)) {
+			r = EINVAL;
+			goto out;
+		}
+		check(fastrpc_test_sensor_bank(&iommu_node,
+					       FASTRPC_DOMAIN_ADSP) ==
+			  (type == 0 || type == 3 ? 3 : -ENODEV),
+		      "sensors with a context bank for them, or for anything");
+	}
+	if (fdt_delprop(fixture->tree, iommu_node.node, "pd-type")) {
+		r = EINVAL;
+		goto out;
+	}
+	fastrpc_bank_desc typed[] = {
+	    {.type = FASTRPC_BANK_USER, .session = 7},
+	    {.type = FASTRPC_BANK_SENSORS, .session = 4, .has_session = true,
+	     .named = true},
+	    {.type = 2, .session = 5},
+	    {.type = FASTRPC_BANK_ROOT, .session = 3},
+	};
+	size_t picked = SIZE_MAX;
+
+	check(!fastrpc_banks_pick(typed, ARRAY_SIZE(typed), 0, FASTRPC_ROOT_PD,
+				  &picked) && picked == 3 &&
+		  !fastrpc_banks_pick(typed, ARRAY_SIZE(typed), 8,
+				      FASTRPC_ROOT_PD, &picked) && picked == 0 &&
+		  fastrpc_banks_pick(typed, ARRAY_SIZE(typed), 9,
+				     FASTRPC_ROOT_PD, &picked) == EBUSY,
+	      "the root domain gets its own bank, then one of the users'");
+	check(!fastrpc_banks_pick(typed, ARRAY_SIZE(typed), 13,
+				  FASTRPC_SENSORS_PD, &picked) && picked == 1 &&
+		  fastrpc_banks_pick(typed, ARRAY_SIZE(typed), 2,
+				     FASTRPC_SENSORS_PD, &picked) == EBUSY &&
+		  fastrpc_banks_pick(typed, 1, 0, FASTRPC_SENSORS_PD,
+				     &picked) == ENODEV,
+	      "the sensors get theirs, and no other in its place");
+	check(fastrpc_session_shift(&iommu_node) == 32,
+	      "the session is above 32 bits of address");
 	if (fdt_delprop(fixture->tree, iommu_node.node, "label") ||
 	    fdt_delprop(fixture->tree, fixture->fastrpc.node, "label")) {
 		r = EINVAL;
@@ -606,8 +647,8 @@ static int qcom_fastrpc_selftest(void)
 	}
 	iommu_node.node = of_path_offset(
 	    fixture->tree, "/remoteproc/glink-edge/fastrpc/compute-cb@0");
-	check(!fastrpc_sensors_allowed(FASTRPC_DOMAIN_SDSP, true, &iommu_node,
-				       NULL),
+	check(fastrpc_test_sensor_bank(&iommu_node, FASTRPC_DOMAIN_SDSP) ==
+		  -ENODEV,
 	      "no sensors with a context bank that nothing names");
 	/* The offsets of the nodes behind it are used again. */
 	if (fdt_delprop(fixture->tree, iommu_node.node, "reg") ||
