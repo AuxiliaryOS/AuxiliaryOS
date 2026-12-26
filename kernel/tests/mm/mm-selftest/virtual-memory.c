@@ -120,13 +120,15 @@ void test_vzalloc(void){
 	size_t i,len=3*PAGE_SIZE,pages=len/PAGE_SIZE;
 	vmalloc_test_watch watch,snap;
 	bool zero=true,watched;
+	int error;
 
 	vmalloc_test_watch_begin(&watch);
 	watch.fault_alloc_fail=true;
 	p=vzalloc(PAGE_SIZE);
+	error=errno;
 	vmalloc_test_watch_read(&watch,&snap);
 	vmalloc_test_watch_end(&watch);
-	check(!p && errno == ENOMEM,
+	check(!p&&error==ENOMEM,
 		"vzalloc propagates a vmalloc population failure");
 	check(snap.areas==1&&snap.releases==1&&
 		snap.reserved_bytes==PAGE_SIZE&&
