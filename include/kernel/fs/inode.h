@@ -12,6 +12,8 @@ struct inode{
 	struct inode*hash_next;
 	struct inode*reap_next;
 	unsigned deferred_puts;
+	/* Failed writeback of this file, shared by every handle of it. */
+	errseq_t i_wb_err;
 	/* a removed folder: it takes no new entries, and ilookup no longer finds it */
 	bool dead;
 };

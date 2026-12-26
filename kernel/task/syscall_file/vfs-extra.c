@@ -483,7 +483,7 @@ static intn_t sys_syncfs(
 	int r;
 	(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!fo)return -EBADF;
-	r=file_sync(fo);
+	r=file_syncfs(fo);
 	file_unref(fo);
 	return r==0?0:-r;
 }

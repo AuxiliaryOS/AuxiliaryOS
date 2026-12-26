@@ -134,5 +134,6 @@ int file_attach_inode(file*fo){
 	attach:;
 	struct inode*expected=NULL;
 	if(!__atomic_compare_exchange_n(&fo->f_inode,&expected,node,false,__ATOMIC_RELEASE,__ATOMIC_ACQUIRE))iput(node);
+	else file_writeback_sample(fo);
 	return 0;
 }

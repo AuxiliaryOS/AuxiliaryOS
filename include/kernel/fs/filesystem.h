@@ -19,6 +19,7 @@
 #include<list.h>
 #include<sys/mount.h>
 #include<sys/statfs.h>
+#include<kernel/core/errseq.h>
 #include<kernel/core/iovec.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/task/task.h>
@@ -525,8 +526,8 @@ struct filesystem{
 	/* One delayed whole-filesystem flush shared by all open files. */
 	writeback_entry f_writeback;
 	mutex f_writeback_lock;
-	/* First asynchronous whole-filesystem writeback error not yet fsynced. */
-	int f_writeback_error;
+	/* Errors of every writeback here, for syncfs; and of flushes of the whole, for every fsync here. */
+	errseq_t f_wb_err,f_flush_err;
 	bool f_writeback_ref;
 	bool f_writeback_blocked;
 	unsigned f_writeback_active;
@@ -572,8 +573,10 @@ struct file{
 	/* One delayed-writeback entry for this open file description. */
 	writeback_entry f_writeback;
 	mutex f_writeback_lock;
-	/* First asynchronous writeback error not yet reported by fsync. */
-	int f_writeback_error;
+	/* Errors of this handle's writes when it has no inode to keep them. */
+	errseq_t f_own_err;
+	/* What this description has been told of, under f_writeback_lock once it is open. */
+	errseq_t f_wb_since,f_flush_since,f_sb_since;
 	bool f_writeback_ref;
 	unsigned f_writeback_reservations;
 	struct file_ra_state f_ra;
@@ -885,6 +888,8 @@ extern int file_remove(file*fo);
 extern int file_remove_kernel(file*fo);
 extern int file_remove_name_kernel(file*parent,const char*name);
 extern int file_sync(file*fo);
+/* Write out the file system fo is on, and report what failed there since fo last heard. */
+extern int file_syncfs(file*fo);
 extern int file_fsync(file*fo,off_t start,off_t end,bool datasync);
 extern int file_writeback(file*fo,off_t start,off_t end,unsigned int flags);
 extern int file_mark_writeback(file*fo,size_t bytes);

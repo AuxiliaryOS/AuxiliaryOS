@@ -123,7 +123,7 @@ int vfs_fiemap_range(file*fo,uint64_t start,uint64_t length,uint32_t flags,
 	if(r)return r;
 	if((f&FIEMAP_FLAG_SYNC)&&drv->fs_sync){
 		r=drv->fs_sync(fo->fs);
-		if(r&&r!=EROFS)return r;
+		if(r&&r!=EROFS){filesystem_writeback_failed(fo->fs,r);return r;}
 	}
 	fiemap_ctx ctx={
 		.start=start,
@@ -168,7 +168,7 @@ int vfs_fiemap_ioctl(file*fo,uint64_t value,struct mm_struct*mm,intn_t*result){
 	}
 	if((flags&FIEMAP_FLAG_SYNC)&&drv->fs_sync){
 		r=drv->fs_sync(fo->fs);
-		if(r&&r!=EROFS)return r;
+		if(r&&r!=EROFS){filesystem_writeback_failed(fo->fs,r);return r;}
 	}
 	/* The driver runs under its own lock, and the caller's buffer may be a mapping
 	 * of the same filesystem: collect here first. A shorter answer without

@@ -98,32 +98,66 @@ bool file_can_direct(file*fo){
 	return drv&&drv->buffered_direct_io;
 }
 
-int file_fsync(file*fo,off_t start,off_t end,bool datasync){
+/* These say nothing about what was written: the caller or a later try deals with them. */
+static bool sync_lost_data(int error){
+	switch(error){
+		case 0:case EINTR:case EAGAIN:case ENOMEM:case EBUSY:case EBADF:case EINVAL:case ENOTSUP:return false;
+		default:return true;
+	}
+}
+
+/* Write out through the driver, all of the file system if whole asks for it and the driver can. */
+static int file_sync_data(file*fo,off_t start,off_t end,bool datasync,bool whole){
 	fs_driver*drv;
-	int first,pending,fs_pending;
+	bool flush=false;
 	int r;
+	if(whole&&fo->fs&&fo->fs->drv&&fo->fs->drv->fs_sync){
+		flush=true;
+		r=fo->fs->drv->fs_sync(fo->fs);
+	}else if(fo->ops){
+		if(unlikely(!fo->ops->sync))RET(ENOTSUP);
+		r=fo->ops->sync(fo);
+		if(sync_lost_data(r))file_writeback_failed(fo,r);
+		return r;
+	}else{
+		if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
+		if(drv->fs_fsync)r=drv->fs_fsync(fo,start,end,datasync);
+		else if(unlikely(!drv->fs_sync))r=0;
+		else flush=true,r=drv->fs_sync(fo->fs);
+	}
+	if(r)filesystem_write_failed(fo->fs,r);
+	if(sync_lost_data(r)){
+		if(flush)filesystem_writeback_failed(fo->fs,r);
+		else file_writeback_failed(fo,r);
+	}
+	return r;
+}
+
+int file_fsync(file*fo,off_t start,off_t end,bool datasync){
+	int first,error,r;
 	if(unlikely(!fo||start<0||end<start))RET(EINVAL);
-	if((pending=file_writeback_error_take(fo)))return pending;
-	if((fs_pending=filesystem_writeback_error_take(fo->fs)))return fs_pending;
 	first=writeback_global_sync_scope(fo->fs);
 	/* What was not yet written is lost with the device. */
 	if(filesystem_gone(fo->fs))RET(EIO);
-	pending=file_writeback_error_take(fo);
-	fs_pending=filesystem_writeback_error_take(fo->fs);
-	if(first)return first;
-	if(pending)return pending;
-	if(fs_pending)return fs_pending;
-	if(fo->ops){
-		if(unlikely(!fo->ops->sync))RET(ENOTSUP);
-		r=fo->ops->sync(fo);
-		return r;
-	}
-	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
-	if(drv->fs_fsync)r=drv->fs_fsync(fo,start,end,datasync);
-	else if(unlikely(!drv->fs_sync))r=0;
-	else r=drv->fs_sync(fo->fs);
-	if(r)filesystem_write_failed(fo->fs,r);
-	return r;
+	r=file_sync_data(fo,start,end,datasync,false);
+	/* Also when r says it already: this description has been told. */
+	error=file_writeback_check(fo);
+	if(r)return r;
+	if(error)return error;
+	/* A failed write of the barrier is in the streams: one of another file, or told before, is not for fo. */
+	return sync_lost_data(first)?0:first;
+}
+
+int file_syncfs(file*fo){
+	int first,error,r;
+	if(unlikely(!fo))RET(EINVAL);
+	first=writeback_global_sync_scope(fo->fs);
+	if(filesystem_gone(fo->fs))RET(EIO);
+	r=file_sync_data(fo,0,INT64_MAX,false,true);
+	error=filesystem_writeback_check(fo);
+	if(r)return r;
+	if(error)return error;
+	return sync_lost_data(first)?0:first;
 }
 
 int file_sync(file*fo){

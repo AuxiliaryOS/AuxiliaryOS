@@ -9,6 +9,7 @@
  */
 
 #include"fs.h"
+#include<kernel/fs/inode.h>
 #include<kernel/fs/perm.h>
 #include<kernel/fs/uio.h>
 
@@ -27,6 +28,59 @@ static int buffer_iter_io(file*fo,void*buffer,size_t length,size_t*used,off_t*po
 	return r;
 }
 
+/*
+ * Writeback errors are kept as Linux errseq streams, and each open description has its own cursor in every stream
+ * it reports from: the inode's for writes of the file alone, the file system's flush stream for writes of the whole
+ * of it, which no file can be told apart in, and the file system's stream of both for syncfs.
+ */
+static errseq_t*file_writeback_stream(file*fo){
+	struct inode*node=__atomic_load_n(&fo->f_inode,__ATOMIC_ACQUIRE);
+	return node?&node->i_wb_err:&fo->f_own_err;
+}
+
+void file_writeback_sample(file*fo){
+	fo->f_wb_since=errseq_sample(file_writeback_stream(fo));
+	if(!fo->fs)return;
+	fo->f_flush_since=errseq_sample(&fo->fs->f_flush_err);
+	fo->f_sb_since=errseq_sample(&fo->fs->f_wb_err);
+}
+
+void file_writeback_failed(file*fo,int error){
+	if(!error)return;
+	errseq_set(file_writeback_stream(fo),-error);
+	if(fo->fs)errseq_set(&fo->fs->f_wb_err,-error);
+}
+
+void filesystem_writeback_failed(filesystem*fs,int error){
+	if(!fs||!error)return;
+	errseq_set(&fs->f_flush_err,-error);
+	errseq_set(&fs->f_wb_err,-error);
+}
+
+static int writeback_advance(file*fo,errseq_t*stream,errseq_t*since){
+	if(__atomic_load_n(stream,__ATOMIC_ACQUIRE)==__atomic_load_n(since,__ATOMIC_RELAXED))return 0;
+	mutex_lock_uninterruptible(&fo->f_writeback_lock);
+	int r=-errseq_check_and_advance(stream,since);
+	mutex_unlock(&fo->f_writeback_lock);
+	return r;
+}
+
+int file_writeback_check(file*fo){
+	filesystem*fs=fo->fs;
+	int flush=0,own;
+	if(fs){
+		/* Every failure is in this one too: while nothing has failed, this load is all. */
+		if(!__atomic_load_n(&fs->f_wb_err,__ATOMIC_ACQUIRE))return 0;
+		flush=writeback_advance(fo,&fs->f_flush_err,&fo->f_flush_since);
+	}
+	own=writeback_advance(fo,file_writeback_stream(fo),&fo->f_wb_since);
+	return own?:flush;
+}
+
+int filesystem_writeback_check(file*fo){
+	return fo->fs?writeback_advance(fo,&fo->fs->f_wb_err,&fo->f_sb_since):0;
+}
+
 static int file_writeback_callback(void*private){
 	file*fo=private;
 	fs_driver*drv;
@@ -37,20 +91,7 @@ static int file_writeback_callback(void*private){
 	else if(drv->fs_writeback)r=drv->fs_writeback(fo,0,INT64_MAX,0);
 	else if(drv->fs_fsync)r=drv->fs_fsync(fo,0,INT64_MAX,true);
 	else r=drv->fs_sync?drv->fs_sync(fo->fs):0;
-	if(r){
-		mutex_lock_uninterruptible(&fo->f_writeback_lock);
-		if(!fo->f_writeback_error)fo->f_writeback_error=r;
-		mutex_unlock(&fo->f_writeback_lock);
-	}
-	return r;
-}
-
-int file_writeback_error_take(file*fo){
-	int r;
-	mutex_lock_uninterruptible(&fo->f_writeback_lock);
-	r=fo->f_writeback_error;
-	fo->f_writeback_error=0;
-	mutex_unlock(&fo->f_writeback_lock);
+	file_writeback_failed(fo,r);
 	return r;
 }
 
@@ -59,21 +100,7 @@ static int filesystem_writeback_callback(void*private){
 	int r;
 	if(filesystem_gone(fs))return 0;
 	r=fs&&fs->drv&&fs->drv->fs_sync?fs->drv->fs_sync(fs):0;
-	if(r&&fs){
-		mutex_lock_uninterruptible(&fs->f_writeback_lock);
-		if(!fs->f_writeback_error)fs->f_writeback_error=r;
-		mutex_unlock(&fs->f_writeback_lock);
-	}
-	return r;
-}
-
-int filesystem_writeback_error_take(filesystem*fs){
-	int r;
-	if(!fs)return 0;
-	mutex_lock_uninterruptible(&fs->f_writeback_lock);
-	r=fs->f_writeback_error;
-	fs->f_writeback_error=0;
-	mutex_unlock(&fs->f_writeback_lock);
+	filesystem_writeback_failed(fs,r);
 	return r;
 }
 

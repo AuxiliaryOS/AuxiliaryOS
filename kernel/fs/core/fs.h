@@ -58,8 +58,14 @@ extern void filesystem_cache_unref(filesystem*fs);
 extern bool filesystem_unused(filesystem*fs,unsigned own);
 /* Consumes one inode reference and one filesystem_cache_ref. */
 extern void iput_deferred(struct inode*node);
-extern int file_writeback_error_take(file*fo);
-extern int filesystem_writeback_error_take(filesystem*fs);
+/* Start a new description at what has already been reported, so that it reports what has not. */
+extern void file_writeback_sample(file*fo);
+/* A failed write of one file, or one of the whole file system. */
+extern void file_writeback_failed(file*fo,int error);
+extern void filesystem_writeback_failed(filesystem*fs,int error);
+/* The positive errno fo has not been told of yet, for fsync or for syncfs; once each. */
+extern int file_writeback_check(file*fo);
+extern int filesystem_writeback_check(file*fo);
 extern int file_write_access_track(file*fo);
 extern void file_write_access_drop(file*fo);
 extern bool filesystem_has_mount_below(file*fo);

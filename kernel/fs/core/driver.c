@@ -1186,6 +1186,12 @@ static bool mount_has_external_refs_locked(
 	return busy;
 }
 
+/* The unmount succeeds whatever failed before it, and no syncfs can ask afterwards. */
+static void filesystem_writeback_report(filesystem*fs){
+	int error=errseq_check(&fs->f_wb_err,errseq_sample(&fs->f_wb_err));
+	if(error)log_warn("%s: unmounted with write errors no syncfs has reported: %s",fs->name,strerror(-error));
+}
+
 static void filesystem_writeback_block(filesystem*fs,bool blocked){
 	if(!fs)return;
 	mutex_lock_uninterruptible(&fs->f_writeback_lock);
@@ -1720,15 +1726,14 @@ static int filesystem_sync_mounted(const gendisk*disk){
 		r=disk?writeback_global_sync_scope(mounted[i]):0;
 		if(r&&!first)first=r;
 #ifdef CONFIG_FULL_SELFTEST
+		/* An injected error is not left on live file systems for others to find. */
 		if(sync_test_hook)r=sync_test_hook(mounted[i]);
-		else if(mounted[i]->drv&&mounted[i]->drv->fs_sync)
-			r=mounted[i]->drv->fs_sync(mounted[i]);
-		else r=0;
-#else
-		if(mounted[i]->drv&&mounted[i]->drv->fs_sync)
-			r=mounted[i]->drv->fs_sync(mounted[i]);
-		else r=0;
+		else
 #endif
+		{
+			r=mounted[i]->drv&&mounted[i]->drv->fs_sync?mounted[i]->drv->fs_sync(mounted[i]):0;
+			filesystem_writeback_failed(mounted[i],r);
+		}
 		if(r){
 			filesystem_write_failed(mounted[i],r);
 			log_warn("filesystem sync failed for %s: %s",
@@ -2627,6 +2632,8 @@ int filesystem_remount(file*at,uint64_t flags){
 		int close_error=fs->drv&&fs->drv->fs_sync?fs->drv->fs_sync(fs):0;
 		if(!close_error)close_error=gate->remount_readonly(fs);
 		if(close_error){
+			log_warn("%s: remounting read-only lost writes: %s",fs->name,strerror(close_error));
+			filesystem_writeback_failed(fs,close_error);
 			filesystem_write_failed(fs,close_error);
 			__atomic_store_n(&fs->fs_readonly,true,__ATOMIC_RELEASE);
 			(void)filesystem_write_fallback_driver(fs);
@@ -3044,7 +3051,9 @@ static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root,bool 
 		filesystem_unref(fs);
 		goto done;
 	}
+	if(r)log_warn("%s: unmounting %s despite failed writeback: %s",fs?fs->name:"?",path,strerror(r));
 	if(!shutdown&&fs&&fs->drv&&fs->drv->fs_sync&&unlikely((r=fs->drv->fs_sync(fs))!=0)){
+		filesystem_writeback_failed(fs,r);
 		filesystem_write_failed(fs,r);
 		if(!force&&!filesystem_umount_sync_optional(fs,shutdown)){
 			filesystem_writeback_block(fs,false);
@@ -3070,6 +3079,7 @@ static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root,bool 
 		filesystem_unref(fs);
 		goto done;
 	}
+	if(r)log_warn("%s: unmounting %s despite failed writeback: %s",fs?fs->name:"?",path,strerror(r));
 	if((r=filesystem_mount_path_begin())!=0){
 		spinlock_lock(&mount_lock);
 		e=mount_lookup_id_locked(ns,id,fs);
@@ -3163,6 +3173,7 @@ static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root,bool 
 			fs->mount=NULL;
 			file_unref(m);
 		}
+		if(release_root)filesystem_writeback_report(fs);
 		// drop the table's own reference
 		filesystem_unref(fs);
 	}
@@ -3361,6 +3372,7 @@ int filesystem_umount2(file*at,unsigned flags){
 		filesystem_writeback_block(item->fs,false);
 		if(item->detached&&item->fs&&item->fs->drv&&item->fs->drv->fs_abort)
 			item->fs->drv->fs_abort(item->fs);
+		if(item->detached&&item->fs)filesystem_writeback_report(item->fs);
 		if(item->detached)file_unref(item->detached);
 		if(item->alias)file_unref(item->alias);
 		if(item->fs)filesystem_unref(item->fs);

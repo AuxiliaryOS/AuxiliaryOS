@@ -247,6 +247,7 @@ file*file_new_alias(file*source,file*parent,const char*name){
 	f->rdev=source->rdev;
 	f->ino=source->ino;
 	f->f_inode=igrab(source->f_inode);
+	file_writeback_sample(f);
 	f->mount_id=source->mount_id;
 	strlcpy(f->name,name,sizeof(f->name));
 	return f;
@@ -273,6 +274,7 @@ file*file_new_mount_view(file*source,struct mount_entry*mount){
 	f->rdev=source->rdev;
 	f->ino=source->ino;
 	f->f_inode=igrab(source->f_inode);
+	file_writeback_sample(f);
 	f->flags=source->flags;
 	f->mount_id=mount?file_mount_id(mount):source->mount_id;
 	strlcpy(f->name,source->name,sizeof(f->name));
