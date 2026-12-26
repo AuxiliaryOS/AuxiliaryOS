@@ -526,7 +526,7 @@ bool mount_manager_size_allowed(const char*size,size_t total_memory){
 	return true;
 }
 
-static bool mount_manager_total_memory(size_t*bytes){
+bool mount_manager_total_memory(size_t*bytes){
 	struct mount_manager_sysinfo info;
 	intn_t result;
 	uint64_t total,unit;

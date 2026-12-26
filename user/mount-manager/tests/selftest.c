@@ -244,10 +244,15 @@ static void test_ramdisk_budget_sum(void){
 	static const char*b="/mnt/mm-budget-b";
 	static const char*c="/mnt/mm-budget-c";
 	int first,second,third,saved=0;
+	size_t total=0;
+	char size[32];
 	(void)mkdir("/mnt",0755);
-	first=mount_manager_ramdisk(a,"96M");
-	second=mount_manager_ramdisk(b,"96M");
-	third=mount_manager_ramdisk(c,"96M");
+	/* Each takes two fifths of the budget, whatever memory there is: two fit, a third does not. */
+	check(mount_manager_total_memory(&total),"the size of the memory is known");
+	snprintf(size,sizeof(size),"%zuM",total/2U/5U*2U/(1024U*1024U));
+	first=mount_manager_ramdisk(a,size);
+	second=mount_manager_ramdisk(b,size);
+	third=mount_manager_ramdisk(c,size);
 	if(third<0)saved=errno;
 	if(first==0)(void)umount2(a,0);
 	if(second==0)(void)umount2(b,0);

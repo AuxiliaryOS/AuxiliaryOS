@@ -78,6 +78,7 @@ extern int mount_manager_ramdisk_local(const char*target,const char*size);
 extern int mount_manager_service(int fd);
 extern int mount_manager_unmount(const char*target);
 extern bool mount_manager_size_valid(const char*size);
+extern bool mount_manager_total_memory(size_t*bytes);
 extern bool mount_manager_size_allowed(const char*size,size_t total_memory);
 extern bool mount_manager_ramdisk_target_allowed(
 	const char*target,const struct toolbox_mount_info*entries,size_t count
