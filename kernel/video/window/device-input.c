@@ -174,9 +174,9 @@ static bool window_device_secure_refuses(const struct window_event*event){
 		!window_device_input_reset(event->type);
 }
 
-/* What a window behind the lock still hears: where the focus is, and that what it held is gone. */
+/* What a window behind the lock still hears: that what it held is gone. */
 static bool window_device_crosses_lock(const struct window_event*event){
-	return event->type==WINDOW_EVENT_KEYBOARD_FOCUS_IN||event->type==WINDOW_EVENT_POINTER_LEAVE||
+	return event->type==WINDOW_EVENT_POINTER_LEAVE||
 		window_event_back_cancel(event)||window_device_input_reset(event->type);
 }
 
@@ -193,6 +193,7 @@ void window_client_set_input_test_hook(window_client_test_hook hook){
  * lock. The lock is set under clients_lock before it takes back what is held,
  * so whatever got in here is ahead of its cancel, in the queue or already on
  * its way to the client. An input method's keys are looked at under it too.
+ * That it got the focus is only noted there: it is told after the unlock.
  * A back gesture or an action that cost the client an older event is there all
  * the same, and not to be sent again: only one that is not is EOVERFLOW.
  */
@@ -204,8 +205,10 @@ int window_client_queue_input_event(window_client*client,const struct window_eve
 	if(window_input_test_hook)window_input_test_hook(client);
 #endif
 	flags=spinlock_lock_irqsave(&client->device->clients_lock);
-	if(window_client_behind_lock_locked(client)&&!window_device_crosses_lock(event))r=EBUSY;
-	else if(event->type==WINDOW_EVENT_GESTURE||event->type==WINDOW_EVENT_ACCESSIBILITY_ACTION)
+	if(window_client_behind_lock_locked(client)&&!window_device_crosses_lock(event)){
+		if(event->type==WINDOW_EVENT_KEYBOARD_FOCUS_IN)window_client_note_focus(client,event);
+		r=EBUSY;
+	}else if(event->type==WINDOW_EVENT_GESTURE||event->type==WINDOW_EVENT_ACCESSIBILITY_ACTION)
 		queued=window_client_queue_event_data_taken(client,event,&overflowed);
 	else queued=window_client_queue_input_event_armed(client,event,window_device_input_reset(event->type),&armed);
 	spinlock_unlock_irqrestore(&client->device->clients_lock,flags);

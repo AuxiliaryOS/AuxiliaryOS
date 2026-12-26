@@ -16,7 +16,8 @@ struct display_present{
 	/* The turn a scene was drawn for. */
 	uint32_t turns;
 	int cancel_error;
-	bool submitted,missed,debt,kernel_scene,exhausted;
+	/* covered: composed since the output was covered, so it holds nothing that may not be seen. */
+	bool submitted,missed,debt,kernel_scene,exhausted,covered;
 };
 
 struct display_present_queue{
@@ -246,6 +247,17 @@ static bool present_recover_locked(display_present_queue*q,display_frame_state*s
 	return true;
 }
 
+/* Whether what a present shows is behind the cover its output got since. */
+static bool present_behind_cover(const display_present_queue*q,const display_present*p){
+	return !(p->kernel_scene&&p->covered)&&display_covered(display_from_device(q->dev));
+}
+
+/* What a covered output showed before is still there then, and nobody else asks for another frame. */
+static void present_scene_lost(const display_present_queue*q,const display_present*p){
+	display_device*display=display_from_device(q->dev);
+	if(p->kernel_scene&&display&&(p->covered||display->cover_black))display_scene_lost(display);
+}
+
 static void present_work(work_struct*work){
 	display_present_queue*q=container_of_work(work,display_present_queue,work);
 	for(;;){
@@ -291,6 +303,7 @@ static void present_work(work_struct*work){
 		if(q->quarantine_next){spinlock_unlock_irqrestore(&q->lock,flags);return;}
 		if(!p){spinlock_unlock_irqrestore(&q->lock,flags);return;}
 		if(q->closing)error=ENODEV;
+		else if(present_behind_cover(q,p))error=ECANCELED;
 		else if(!q->clock.connected)error=ENODEV;
 		else if(p->generation!=q->clock.generation)error=ESTALE;
 		else if(p->exhausted)error=EOVERFLOW;
@@ -315,6 +328,7 @@ static void present_work(work_struct*work){
 		if(!error)q->inflight=p;
 		spinlock_unlock_irqrestore(&q->lock,flags);
 		if(error){
+			present_scene_lost(q,p);
 			present_cancelled(p,error);
 			display_present_put(p);
 			continue;
@@ -381,6 +395,8 @@ static void present_work(work_struct*work){
 				present_next_sequence(state.sequence,&q->head->eligible))q->head->exhausted=true;
 		}
 		spinlock_unlock_irqrestore(&q->lock,flags);
+		if(error)present_scene_lost(q,p);
+		else if(p->kernel_scene)display_scene_shown(display_from_device(q->dev));
 		if(error&&!entered){
 			present_cancelled(p,error);
 			display_present_put(p);
@@ -499,6 +515,7 @@ static int display_present_submit_int(display_present_queue*q,uint64_t generatio
 	p->kernel_scene=kernel_scene;
 	/* The compositor holds the screen as it submits, so the output cannot turn here. */
 	if(kernel_scene)p->turns=display_from_device(q->dev)->turns;
+	p->covered=display_covered(display_from_device(q->dev));
 	p->bo=bo,p->acquire=acquire;
 	gfx_bo_get(bo),display_fence_get(acquire);
 	__atomic_add_fetch(&q->refs,1,__ATOMIC_RELAXED);
@@ -509,6 +526,7 @@ static int display_present_submit_int(display_present_queue*q,uint64_t generatio
 	unsigned limit=kernel_scene?DISPLAY_FENCED_SLOTS:2U;
 	uintn_t flags=spinlock_lock_irqsave(&q->lock);
 	if(q->closing||!q->clock.connected)r=ENODEV;
+	else if(p->covered&&!kernel_scene)r=EBUSY;
 	else if(generation!=q->clock.generation)r=ESTALE;
 	else if(q->quarantine_next)r=EAGAIN;
 	else if(q->error&&!present_error_recovered_locked(q))r=q->error;
@@ -582,6 +600,15 @@ int display_present_cancel(display_present*p){
 
 void display_present_queue_flush(display_present_queue*q){
 	if(q&&!q->closing)flush_work(&q->work);
+}
+
+void display_present_cover(display_device*display){
+	display_present_queue*q=__atomic_load_n(&display->present_queue,__ATOMIC_ACQUIRE);
+	if(!q)return;
+	uintn_t flags=spinlock_lock_irqsave(&q->lock);
+	if(!q->closing)queue_work(q->wq,&q->work);
+	spinlock_unlock_irqrestore(&q->lock,flags);
+	display_present_queue_flush(q);
 }
 
 void display_present_quiesced(device*dev){

@@ -335,6 +335,55 @@ static void rotated_test_races(rotated_fixture*t,uint32_t*picture,gfx2d_engine*e
 	rotated_test_rejected(t,picture);
 }
 
+/* Whether the screen buffer turns black without being asked to. */
+static bool rotated_test_black(rotated_fixture*t){
+	bool black=false;
+	for(unsigned i=0;i<1000&&!black;i++){
+		rotated_test_pulse(t);
+		flush_workqueue(system_wq);
+		black=true;
+		for(unsigned j=0;j<ARRAY_SIZE(t->panel);j++)black&=!(t->panel[j]&0xffffffU);
+		if(!black)task_msleep(1);
+	}
+	return black;
+}
+
+/* A turned output which is covered must not keep its last frame, be it dark or fail to draw another. */
+static void rotated_test_covered(rotated_fixture*t,uint32_t*picture){
+	display_device*display=&t->f.display.display;
+	area full={{0,0},{2,3}};
+	unsigned commits,asked;
+	bool shown=false;
+	int r=rotated_test_settle(t,picture);
+	check(!r&&!display_frame_power_set(&t->f.dev,false),"a turned output goes dark with a frame on it");
+	flush_workqueue(system_wq);
+	memset(t->panel,0x55,sizeof(t->panel));
+	commits=t->f.commits;
+	display_set_cover(display,true);
+	picture[1]=0xff000000U|0x901U;
+	r=screen_refresh_replace(&display->screen,&full);
+	check(!r&&rotated_test_black(t)&&t->f.commits==commits,"covered in the dark it is made black");
+	check(!display_frame_power_set(&t->f.dev,true)&&rotated_test_redrawn(t,picture),
+		"and gets the picture once it is lit");
+
+	memset(t->panel,0x55,sizeof(t->panel));
+	t->refuse=5;
+	asked=t->asked;
+	picture[1]=0xff000000U|0x902U;
+	r=screen_refresh_replace(&display->screen,&full);
+	check(!r&&rotated_test_black(t),"covered it is black while it refuses frames");
+	for(unsigned i=0;i<5000&&!shown;i++){
+		rotated_test_pulse(t);
+		flush_workqueue(system_wq);
+		shown=rotated_test_shows(t,picture);
+		if(!shown)task_msleep(1);
+	}
+	check(shown&&t->asked-asked>5U,"and is asked until it takes one, however often it refused");
+	t->refuse=0;
+	display_set_cover(display,false);
+	check(!rotated_test_settle(t,picture),"uncovered it goes on as before");
+}
+
 void test_display_rotated_present(void){
 	rotated_fixture*t=zalloc(sizeof(*t));
 	device dma_dev={0};
@@ -436,6 +485,7 @@ void test_display_rotated_present(void){
 		check(!r&&!t->torn&&rotated_test_shows(t,picture),"and is shown once a buffer is free");
 	}
 	rotated_test_races(t,picture,&engine,&engine_registered);
+	rotated_test_covered(t,picture);
 	{
 		bool same=true;
 		(void)display_layer_destroy(layer);

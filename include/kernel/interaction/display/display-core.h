@@ -347,6 +347,15 @@ struct display_device{
 	work_struct fenced_redraw_work;
 	/* owed: not drawn yet, the screen being busy; stopped: the display goes away */
 	bool fenced_redraw_owed,fenced_redraw_stopped;
+	/*
+	 * covered: what the screen shows may no longer be seen, the output being
+	 * locked, so a frame that cannot be drawn leaves black. lost: one failed
+	 * after it was handed over; black: that is what is shown for now; waiting:
+	 * the next try is cover_retry_work's, cover_retry_ms after the last.
+	 */
+	bool covered,cover_lost,cover_black,cover_waiting;
+	unsigned cover_retry_ms;
+	delayed_work cover_retry_work;
 	uint64_t client_retry_generation;
 	bool client_work_stopping;
 	bool layers_managed;
@@ -559,6 +568,13 @@ extern void display_compose_event(display_device*display);
 /* For who stops waiting for a busy output: all of it is drawn again once it has room, however long that takes. */
 extern void display_redraw_later(display_device*display);
 /*
+ * While covered, only what the core composes from then on reaches the screen:
+ * presents of others are refused, those still queued are cancelled, and until
+ * a frame can be drawn the screen is black. Set it once the layers are changed.
+ */
+extern void display_set_cover(display_device*display,bool covered);
+extern bool display_covered(display_device*display);
+/*
  * Callers of a refused attempt that began at epoch: the attempt's own flags
  * move the epoch as well, so an unmoved epoch sleeps until something does,
  * and a moved one looks again once at once, then sleeps for at most a frame.
@@ -639,6 +655,8 @@ extern int display_software_compose(
 	screen*output,const display_layer_view*layers,
 	size_t layer_count,const area*dirty
 );
+/* Fills an area inside the output with black. Needs no memory and no engine. */
+extern int display_software_clear(screen*output,const area*dirty);
 extern int display_software_blend(
 	screen*output,const display_layer_view*layer,const area*dirty
 );

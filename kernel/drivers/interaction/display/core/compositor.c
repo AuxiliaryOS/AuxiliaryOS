@@ -197,6 +197,10 @@ static int compositor_clear(screen*output,const area*dirty){
 	RET(0);
 }
 
+int display_software_clear(screen*output,const area*dirty){
+	return compositor_clear(output,dirty);
+}
+
 static uint8_t compositor_blend_channel(uint8_t source,uint8_t dest,uint16_t alpha){
 	return (uint8_t)(((uint32_t)source*alpha+(uint32_t)dest*(255-alpha)+127)/255);
 }

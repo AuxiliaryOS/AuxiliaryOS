@@ -114,6 +114,7 @@ static inline bool window_shown_on(
 
 /* Locks the output behind the window, or unlocks it with NULL. */
 extern int window_compositor_set_lock(window_compositor*compositor,window*lock);
+extern bool window_compositor_locked(window_compositor*compositor);
 
 extern bool window_valid_locked(window*win,window_compositor*compositor);
 extern bool window_desktop_valid_locked(window_desktop*desktop,window_compositor*compositor);

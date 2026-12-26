@@ -45,6 +45,10 @@ typedef struct window_lifecycle_fixture{
 	/* The window a first-frame notice is about, and the frame it could be read with then. */
 	window*first_frame_window;
 	uint64_t first_frame_read;
+	/* The error the next so many flushes fail with; what those after them show at 3,3, and which was first. */
+	int flush_error;
+	unsigned flush_errors,flush_black,flush_white;
+	bool flush_black_first;
 	uint8_t pixels[16*16*4];
 }window_lifecycle_fixture;
 
@@ -314,7 +318,19 @@ static void test_frame_request_interleave(window_lifecycle_fixture*f){
 static int window_lifecycle_flush(device*dev,const area*dirty){
 	window_lifecycle_fixture*f=window_lifecycle_commit_fixture;
 	// the capability fixtures use this driver too, and the boot logo draws on every display
-	if(f&&dev==&f->dev&&dirty)f->flushed=*dirty;
+	const uint8_t*at;
+	if(!f||dev!=&f->dev)return 0;
+	if(dirty)f->flushed=*dirty;
+	if(f->flush_errors){
+		f->flush_errors--;
+		return f->flush_error;
+	}
+	at=&f->pixels[(3*16+3)*4];
+	if(at[0]||at[1]||at[2])__atomic_add_fetch(&f->flush_white,1U,__ATOMIC_RELEASE);
+	else{
+		if(!f->flush_white)f->flush_black_first=true;
+		__atomic_add_fetch(&f->flush_black,1U,__ATOMIC_RELEASE);
+	}
 	return 0;
 }
 
@@ -1256,8 +1272,8 @@ static bool lock_pixel(lock_input_fixture*t,size_t x,size_t y,bool black){
 		(at[0]||at[1]||at[2])!=black;
 }
 
-/* The manager's snapshot of a single window. */
-static int lock_snapshot(lock_input_fixture*t,const window_client*target){
+/* Has the manager read pixels, of the target or of the whole output as the method does. */
+static int lock_read(lock_input_fixture*t,const window_client*target,window_method_fn method){
 	file*memory=NULL;
 	ipcbus_kcall caller={.files=&memory,.nfiles=1,.who={.bus=t->manager->bus,.role=AUX_ROLE_ACCESSIBILITY}};
 	window_request request={.call=&caller,.device=t->manager->device,.client=t->manager};
@@ -1278,12 +1294,158 @@ static int lock_snapshot(lock_input_fixture*t,const window_client*target){
 	ipcbus_write_map_end(&args);
 	if(!(r=shmem_add_seals(memory,SHMEM_SEAL_SHRINK))&&!(r=ipcbus_writer_finish(&args,&data,&length))){
 		request.args=ipcbus_view_root(data,length,NULL);
-		r=window_method_manager_snapshot(&request);
+		r=method(&request);
 	}
 	if(request.replying)ipcbus_writer_fini(&request.reply);
 	ipcbus_writer_fini(&args);
 	file_unref(memory);
 	return r;
+}
+
+/* The manager's snapshot of a single window. */
+static int lock_snapshot(lock_input_fixture*t,const window_client*target){
+	return lock_read(t,target,window_method_manager_snapshot);
+}
+
+static bool lock_drawn_again(window_lifecycle_fixture*f){
+	selftest_wait_loop("the locked output is drawn again"){
+		if(__atomic_load_n(&f->flush_white,__ATOMIC_ACQUIRE))return true;
+		task_yield();
+	}
+}
+
+/* A lock whose frames fail is a lock all the same: black at once, and the lock screen when it can be drawn. */
+static void test_lock_flush_error(window_lifecycle_fixture*f,lock_input_fixture*t){
+	static const int errors[]={ENOMEM,EIO};
+	char what[96];
+	int r=window_set_visible(t->lock->win,true);
+	if(!r)r=call(t->lock,window_method_buffer,0);
+	if(!r)r=lock_paint_white(t->lock);
+	named_check(!r,"the lock screen is there before the lock");
+	for(size_t index=0;!r&&index<ARRAY_SIZE(errors);index++){
+		f->flush_black=f->flush_white=0,f->flush_black_first=false;
+		/* The lock's own frame and the first try to make up for it. */
+		f->flush_error=errors[index],f->flush_errors=2;
+		r=window_client_set_locked(t->lock,true);
+		snprintf(what,sizeof(what),"error %d in drawing it does not undo the lock",errors[index]);
+		named_check(!r&&display_covered(&f->display)&&lock_shows_only(t,t->lock),what);
+		snprintf(what,sizeof(what),"after error %d black is shown, then the lock screen",errors[index]);
+		named_check(!r&&lock_drawn_again(f)&&f->flush_black_first&&!f->flush_errors,what);
+		if(!r)r=window_client_set_locked(t->lock,false);
+	}
+	f->flush_errors=0;
+	named_check(!r&&!display_covered(&f->display)&&layer_composited(t->app),"the unlock ends the cover");
+	(void)window_set_visible(t->lock->win,false);
+}
+
+/* A scene that cannot be locked leaves the output unlocked, with nothing held down in it. */
+static void test_lock_refused(lock_input_fixture*t){
+	window_device*windowdev=t->manager->device;
+	window_compositor*compositor=windowdev->compositor;
+	int r=window_seat_set_keyboard_focus(t->seat,t->app->win),refused;
+	uintn_t flags;
+	if(!r)r=lock_input_all(t,30);
+	lock_input_forget(t);
+	flags=spinlock_lock_irqsave(&compositor->lock);
+	compositor->updating=true;
+	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	refused=window_client_set_locked(t->lock,true);
+	flags=spinlock_lock_irqsave(&compositor->lock);
+	compositor->updating=false;
+	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	named_check(!r&&refused==EBUSY&&!windowdev->lock_birth&&lock_input_events(t->app,WINDOW_EVENT_KEYBOARD_RESET)&&
+		!lock_input_events(t->app,WINDOW_EVENT_KEYBOARD_FOCUS_OUT),
+		"a scene that cannot be locked is not, and the application keeps the focus with no key down");
+	lock_input_forget(t);
+	if(!r)r=lock_input_all(t,31);
+	named_check(!r&&lock_input_got_all(t->app),"it gets its input on");
+	__atomic_store_n(&windowdev->lock_birth,t->lock->birth,__ATOMIC_RELEASE);
+	named_check(lock_read(t,t->app,window_method_manager_capture)==EBUSY,
+		"the output is not read between the lock and its scene");
+	__atomic_store_n(&windowdev->lock_birth,0,__ATOMIC_RELEASE);
+	named_check(!lock_read(t,t->app,window_method_manager_capture),"and is again without a lock");
+}
+
+/* The focus an application is given behind the lock is told to it once, after the unlock. */
+static void test_lock_focus(lock_input_fixture*t){
+	int r=window_seat_set_keyboard_focus(t->seat,t->app->win);
+	if(!r&&!send_events(t->app,0))r=ERANGE;
+	if(!r)r=window_client_set_locked(t->lock,true);
+	if(!r&&!send_events(t->app,0))r=ERANGE;
+	if(!r)r=window_seat_set_keyboard_focus(t->seat,t->app->win);
+	named_check(!r&&!t->app->focus_heard&&!lock_input_events(t->app,WINDOW_EVENT_KEYBOARD_FOCUS_IN),
+		"an application is not told that it got the focus behind the lock");
+	if(!r)r=window_client_set_locked(t->lock,false);
+	named_check(!r&&lock_input_events(t->app,WINDOW_EVENT_KEYBOARD_FOCUS_IN)==1U,"but once the output is unlocked, once");
+}
+
+typedef struct lock_toggle_race{
+	lock_input_fixture*t;
+	/* Odd while the output is locked for certain. */
+	unsigned epoch,reads;
+	int result;
+	bool done;
+}lock_toggle_race;
+
+static int lock_toggle_set(lock_toggle_race*race,bool locked){
+	int r;
+	/* What the other side reads or composes just then may hold the scene. */
+	selftest_wait_loop("the output takes the lock"){
+		if((r=window_client_set_locked(race->t->lock,locked))!=EBUSY)return r;
+		task_yield();
+	}
+}
+
+static bool lock_toggle_read(lock_toggle_race*race,unsigned before){
+	selftest_wait_loop("the locked output is read"){
+		if(__atomic_load_n(&race->reads,__ATOMIC_ACQUIRE)!=before)return true;
+		task_yield();
+	}
+}
+
+static int lock_toggle(void*arg){
+	lock_toggle_race*race=arg;
+	for(unsigned i=0;i<64&&!race->result;i++){
+		unsigned before=__atomic_load_n(&race->reads,__ATOMIC_ACQUIRE);
+		race->result=lock_toggle_set(race,true);
+		__atomic_add_fetch(&race->epoch,1U,__ATOMIC_ACQ_REL);
+		if(!race->result)(void)lock_toggle_read(race,before);
+		__atomic_add_fetch(&race->epoch,1U,__ATOMIC_ACQ_REL);
+		if(!race->result)race->result=lock_toggle_set(race,false);
+		task_yield();
+	}
+	__atomic_store_n(&race->done,true,__ATOMIC_RELEASE);
+	return 0;
+}
+
+/* Reads and input that run into a lock from another CPU, or into its end, never get past one that stands. */
+static void test_lock_concurrent(lock_input_fixture*t){
+	lock_toggle_race race={.t=t};
+	unsigned leaks=0;
+	task*worker;
+	int r=lock_call(t->manager,window_method_accessibility_claim,NULL,NULL,false,NULL,NULL);
+	worker=!r?task_create_kernel_ex("window-lock-toggle",lock_toggle,&race,TASK_PRIORITY_DEFAULT,false):NULL;
+	if(!worker||task_start(worker)){
+		if(worker)task_free(worker);
+		named_check(false,"the lock toggle fixture starts");
+		goto out;
+	}
+	while(!__atomic_load_n(&race.done,__ATOMIC_ACQUIRE)){
+		unsigned epoch=__atomic_load_n(&race.epoch,__ATOMIC_ACQUIRE);
+		bool got=!lock_snapshot(t,t->app);
+		if(!lock_input_inject(t,t->app,"injectInput",0))got=true;
+		if(!lock_call(t->manager,window_method_accessibility_window,NULL,t->app,false,NULL,NULL))got=true;
+		if((epoch&1U)&&epoch==__atomic_load_n(&race.epoch,__ATOMIC_ACQUIRE)){
+			if(got)leaks++;
+			__atomic_add_fetch(&race.reads,1U,__ATOMIC_RELEASE);
+		}
+		task_yield();
+	}
+	(void)task_join(worker,NULL);
+	named_check(!race.result&&race.reads&&!leaks,"no read and no input gets past a lock that comes and goes meanwhile");
+out:
+	window_device_accessibility_release_owner(t->manager);
+	lock_input_forget(t);
 }
 
 /* Nothing behind the lock is seen, whatever becomes of the lock screen and of what is behind it. */
@@ -1426,6 +1588,11 @@ static void test_lock_input(window_lifecycle_fixture*f,window_client*manager,win
 	if(!r)r=lock_call(manager,window_method_manager_action,"setLocked",lock,false,NULL,NULL);
 	named_check(!r,"the output is unlocked again");
 	test_lock_cover(&t);
+	test_lock_flush_error(f,&t);
+	test_lock_refused(&t);
+	test_lock_focus(&t);
+	test_lock_concurrent(&t);
+	(void)window_seat_set_keyboard_focus(t.seat,t.app->win);
 	test_lock_input_race(&t);
 out:
 	if(t.seat){

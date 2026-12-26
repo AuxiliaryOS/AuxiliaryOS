@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"display-core.h"
 #include"frame-private.h"
+#include"present-private.h"
 #include<kernel/time/timer.h>
 #include<kernel/soc/cpu.h>
 #include<errno.h>
@@ -426,6 +427,7 @@ int display_frame_power_set(device*dev,bool on){
 	queue_work(system_wq,&clock->work);
 	/* Turned pictures are held back while it is dark. */
 	if(on&&display->rotation)display_redraw_later(display);
+	if(on)display_cover_retry(display);
 	return 0;
 }
 

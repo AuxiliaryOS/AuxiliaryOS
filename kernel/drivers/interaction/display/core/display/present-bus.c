@@ -274,6 +274,8 @@ int display_present_bus_call(display_present_bus*client,const char*method,ipcbus
 	present_notice_reap(client);
 	if(!strcmp(method,"ImportBuffer")||!strcmp(method,"FenceFromGfx2d")||!strcmp(method,"PresentBuffer")){
 		if(!window_display_manager(client->dev,client->bus)){r=EPERM;goto out;}
+		/* A locked output shows what the kernel composes, and nothing else. */
+		if(strcmp(method,"FenceFromGfx2d")&&display_covered(display_from_device(client->dev))){r=EBUSY;goto out;}
 		if(!strcmp(method,"PresentBuffer"))r=present_submit_bus(client,args,&w);
 		else r=present_import(client,args,&w,!strcmp(method,"FenceFromGfx2d"));
 	}else{

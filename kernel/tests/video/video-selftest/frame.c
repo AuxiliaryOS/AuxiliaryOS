@@ -71,7 +71,7 @@ void test_display_frame_events(void){
 	frame_fixture*f=zalloc(sizeof(*f));
 	display_frame_state before,after;
 #ifdef VGPU_PRESENT_WORKER_TEST
-	virtio_gpu_output provider;
+	static virtio_gpu_output provider;
 	vgpu_present_batch batch_a,batch_b;
 #endif
 	int r;

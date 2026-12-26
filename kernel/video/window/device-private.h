@@ -454,7 +454,7 @@ extern bool window_client_queue_event_data_checked(
 );
 extern struct window_event window_device_translate_input(const window_seat_event*source);
 extern bool window_manager_is_owner_locked(window_client*client);
-/* Whether the output is locked and the client is not the lock screen; under clients_lock. */
+/* Whether the output is locked and the client is not the lock screen. Without clients_lock it may change at once. */
 extern bool window_client_behind_lock_locked(const window_client*client);
 extern int window_client_set_locked(window_client*client,bool locked);
 extern void window_device_ime_revoke_client(window_client*client);
@@ -476,6 +476,7 @@ extern int window_client_ui_probe_read(
 extern int window_client_ui_enable(window_client*client,bool enable);
 extern bool window_client_ui_expired(const window_client*client,uint64_t now_ns);
 extern void window_client_drop_input_events(window_client*client);
+extern void window_client_note_focus(window_client*client,const struct window_event*event);
 extern void window_client_settle_focus(window_client*client);
 extern bool window_client_queue_event_data_checked(
 	window_client*client,const struct window_event*event

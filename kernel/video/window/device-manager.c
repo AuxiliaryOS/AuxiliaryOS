@@ -64,7 +64,7 @@ bool window_manager_is_owner_locked(window_client*client){
 
 /* A client without a window has a birth of another count, which says nothing here. */
 bool window_client_behind_lock_locked(const window_client*client){
-	uint64_t lock=client->device->lock_birth;
+	uint64_t lock=client->device?__atomic_load_n(&client->device->lock_birth,__ATOMIC_ACQUIRE):0;
 	return lock&&!(client->has_window&&client->birth==lock);
 }
 
@@ -75,34 +75,62 @@ static bool window_client_behind_lock(window_client*client){
 	return behind;
 }
 
+static bool window_device_lock_set_locked(window_device*windowdev,uint64_t birth){
+	if(windowdev->lock_birth==birth)return false;
+	__atomic_store_n(&windowdev->lock_birth,birth,__ATOMIC_RELEASE);
+	window_device_accessibility_locked(windowdev);
+	return true;
+}
+
+/*
+ * Tells the windows that are not behind the lock, or no more, of the focus
+ * they got while they were; and with reset, whichever has it, that no key is
+ * held down in it.
+ */
+static void window_device_lock_settle(window_device*windowdev,bool reset){
+	uintn_t flags=spinlock_lock_irqsave(&windowdev->clients_lock);
+	for(window_client*client=windowdev->clients;client;client=client->next){
+		if(!client->has_window||client->focus_event.type!=WINDOW_EVENT_KEYBOARD_FOCUS_IN)continue;
+		if(reset)window_client_queue_event(client,WINDOW_EVENT_KEYBOARD_RESET,
+			WINDOW_EVENT_HAS_TARGET,client->activity_revision,0);
+		window_client_settle_focus(client);
+	}
+	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
+}
+
 /*
  * Locks the output behind the client's window, or unlocks it from there: a
  * window that has taken the place of the one it is locked behind is ESTALE.
  * What is held down does not cross either way; the focus is given back before
- * the unlock, and stays. The scene is locked first and unlocked first, and
- * nothing changes if that fails.
+ * the unlock, and stays. Input and reading end before the scene is locked, and
+ * begin again after it is unlocked. If the scene cannot be locked all is as
+ * before, but for what was held down: its release may have been refused.
  */
 int window_client_set_locked(window_client*client,bool locked){
 	window_device*windowdev=client->device;
-	uint64_t birth=locked?client->birth:0;
+	uint64_t birth=locked?client->birth:0,old;
 	uintn_t flags;
-	bool changed=false;
+	bool changed=false,failed=false;
 	int r=0;
 	window_device_clipboard_lock_begin(windowdev);
 	flags=spinlock_lock_irqsave(&windowdev->clients_lock);
-	if(!locked&&windowdev->lock_birth&&windowdev->lock_birth!=client->birth)r=ESTALE;
+	old=windowdev->lock_birth;
+	if(!locked&&old&&old!=client->birth)r=ESTALE;
 	else if(unlikely(!client->win))r=ENODEV;
+	else if(locked)changed=window_device_lock_set_locked(windowdev,birth);
 	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
-	if(!r)r=window_compositor_set_lock(windowdev->compositor,locked?client->win:NULL);
 	if(r)goto out;
+	r=window_compositor_set_lock(windowdev->compositor,locked?client->win:NULL);
+	failed=r&&changed;
+	if(!r&&!locked)changed=old!=0;
+	if(!changed)goto out;
 	flags=spinlock_lock_irqsave(&windowdev->clients_lock);
-	if(windowdev->lock_birth!=birth){
-		windowdev->lock_birth=birth;
-		window_device_accessibility_locked(windowdev);
-		changed=true;
-	}
+	if(failed)(void)window_device_lock_set_locked(windowdev,old);
+	else if(!locked)(void)window_device_lock_set_locked(windowdev,0);
 	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
-	if(changed&&windowdev->seat)window_seat_revoke_input(windowdev->seat,locked?client->win:NULL,locked);
+	if(windowdev->seat)
+		window_seat_revoke_input(windowdev->seat,locked&&!failed?client->win:NULL,locked&&!failed);
+	window_device_lock_settle(windowdev,failed);
 out:
 	window_device_clipboard_lock_end(windowdev);
 	return r;
@@ -1108,6 +1136,9 @@ int window_method_manager_capture(window_request*request){
 	if(r)return r;
 	/* The mode may change before the copy: the caller asks for the size again. */
 	if(capacity<size)r=ENOSPC;
+	/* On its way into the lock or out of it, the scene may still be the one behind it. */
+	else if(__atomic_load_n(&request->device->lock_birth,__ATOMIC_ACQUIRE)&&
+		!window_compositor_locked(request->device->compositor))r=EBUSY;
 	else r=display_capture(request->device->display,pixels,size,width,height,stride,format);
 	window_arg_shm_release(mapping);
 	if(!r)window_reply_uint(request,"copied",size);

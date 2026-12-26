@@ -294,6 +294,35 @@ int window_desktop_activate(window_desktop*desktop){
 	return r;
 }
 
+/*
+ * Shows the scene the lock just changed. All of the output is drawn, also
+ * where no layer changed: what is there may have come from a present past the
+ * layers. What fails is the display's to make up for, which shows black
+ * meanwhile if the output is locked.
+ */
+static void window_lock_refresh(window_compositor*compositor,bool locked){
+	display_device*display=display_from_device(compositor->display);
+	screen*scr;
+	area full;
+	int r=ENODEV,refresh;
+	display_set_cover(display,locked);
+	if((scr=display_get_screen(compositor->display))){
+		full=(area){{0,0},{scr->width,scr->height}};
+		r=screen_mark_dirty(scr,&full);
+		display_put_screen(scr);
+	}
+	refresh=window_desktop_refresh(compositor);
+	if(r||refresh)display_redraw_later(display);
+}
+
+/* Whether the output is locked, and the layers are what that makes them already. */
+bool window_compositor_locked(window_compositor*compositor){
+	uintn_t flags=spinlock_lock_irqsave(&compositor->lock);
+	bool locked=compositor->locked&&!compositor->updating;
+	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	return locked;
+}
+
 int window_compositor_set_lock(window_compositor*compositor,window*lock){
 	int r=0;
 	size_t count=0,current=0;
@@ -344,10 +373,8 @@ int window_compositor_set_lock(window_compositor*compositor,window*lock){
 	window_end_scene_update(compositor);
 	free(updates);
 	if(r)return r;
-	/* The scene is changed for good: an output too busy to show it now does so later. */
-	r=window_desktop_refresh(compositor);
-	if(r==EBUSY)window_present_pending(compositor);
-	else if(r)log_warn("window-lock: locked=%d refresh r=%d",lock?1:0,r);
+	/* The scene is changed for good: an output that cannot show it now does so later. */
+	window_lock_refresh(compositor,lock!=NULL);
 	return 0;
 }
 

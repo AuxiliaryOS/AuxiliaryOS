@@ -102,11 +102,87 @@ typedef struct display_fenced_redraw{
 /* Taken after whatever lock a compose event is raised under, and takes none. */
 static spinlock display_redraw_lock=spinlock_initiator;
 
-/* Queue the redraw which is owed, unless the display goes away. */
+#define DISPLAY_COVER_RETRY_MIN_MS 16U
+#define DISPLAY_COVER_RETRY_MAX_MS 1000U
+
+static int display_black_out(display_device*display);
+
+/* Queue the redraw which is owed, unless the display goes away or the next try is the timer's. */
 static void display_fenced_redraw_queue(display_device*display){
 	uintn_t flags=spinlock_lock_irqsave(&display_redraw_lock);
-	if(display->fenced_redraw_owed&&!display->fenced_redraw_stopped)
+	if(display->fenced_redraw_owed&&!display->fenced_redraw_stopped&&!display->cover_waiting)
 		(void)queue_work(system_wq,&display->fenced_redraw_work);
+	spinlock_unlock_irqrestore(&display_redraw_lock,flags);
+}
+
+/* The time to try again has come, or something changed that may let it work now. */
+void display_cover_retry(display_device*display){
+	uintn_t flags=spinlock_lock_irqsave(&display_redraw_lock);
+	display->cover_waiting=false;
+	spinlock_unlock_irqrestore(&display_redraw_lock,flags);
+	display_fenced_redraw_queue(display);
+}
+
+static void display_cover_retry_work(work_struct*work){
+	display_cover_retry(container_of(to_delayed_work(work),display_device,cover_retry_work));
+}
+
+bool display_covered(display_device*display){
+	return display&&__atomic_load_n(&display->covered,__ATOMIC_ACQUIRE);
+}
+
+void display_set_cover(display_device*display,bool covered){
+	uintn_t flags;
+	if(!display)return;
+	flags=spinlock_lock_irqsave(&display_redraw_lock);
+	__atomic_store_n(&display->covered,covered,__ATOMIC_RELEASE);
+	display->cover_waiting=false,display->cover_retry_ms=0;
+	spinlock_unlock_irqrestore(&display_redraw_lock,flags);
+	if(covered)display_present_cover(display);
+	/* Not the wait of the last failure, be it for the lock screen or for what is behind it. */
+	display_fenced_redraw_queue(display);
+}
+
+/*
+ * A frame of the covered output could not be drawn, so the one before may
+ * still be shown. Show black, and try again until a frame is: ever less often,
+ * and with the panel off not before that is on again.
+ */
+static void display_cover_failed(display_device*display,int error){
+	int r=display_black_out(display);
+	display_frame_state state={0};
+	bool on=display_frame_get(display->dev,&state)||state.power_on,first;
+	uintn_t flags=spinlock_lock_irqsave(&display_redraw_lock);
+	unsigned ms=display->cover_retry_ms;
+	first=!ms;
+	ms=first?DISPLAY_COVER_RETRY_MIN_MS:MIN(ms*2U,DISPLAY_COVER_RETRY_MAX_MS);
+	display->cover_retry_ms=ms;
+	display->fenced_redraw_owed=true,display->cover_waiting=true;
+	if(!r)display->cover_black=true;
+	/* Dark there is nothing to draw, but it is to be black by the time it is lit. */
+	if((on||r==EBUSY)&&!display->fenced_redraw_stopped)
+		(void)mod_delayed_work(system_wq,&display->cover_retry_work,ms);
+	spinlock_unlock_irqrestore(&display_redraw_lock,flags);
+	if(first)log_warn("the locked output cannot be drawn: %s, black instead: %s",strerror(error),strerror(r));
+	/* The panel may have come on before there was anything for that to wake. */
+	if(!on&&!display_frame_get(display->dev,&state)&&state.power_on)display_cover_retry(display);
+}
+
+void display_scene_lost(display_device*display){
+	uintn_t flags=spinlock_lock_irqsave(&display_redraw_lock);
+	if(display->covered||display->cover_black)display->cover_lost=true;
+	display->fenced_redraw_owed=true;
+	spinlock_unlock_irqrestore(&display_redraw_lock,flags);
+	display_fenced_redraw_queue(display);
+}
+
+void display_scene_shown(display_device*display){
+	uintn_t flags;
+	if(!display||(!__atomic_load_n(&display->cover_retry_ms,__ATOMIC_ACQUIRE)&&
+		!__atomic_load_n(&display->cover_black,__ATOMIC_ACQUIRE)))return;
+	flags=spinlock_lock_irqsave(&display_redraw_lock);
+	/* One that was lost since is still to be made up for. */
+	if(!display->fenced_redraw_owed)display->cover_retry_ms=0,display->cover_black=false;
 	spinlock_unlock_irqrestore(&display_redraw_lock,flags);
 }
 
@@ -118,16 +194,21 @@ static void display_fenced_redraw_owe(display_device*display){
 
 /*
  * A busy screen takes no redraw: it stays owed, and the compose event which ends the other flush or mode change
- * queues it again.
+ * queues it again. One that fails is given up, unless what is shown until then may not be seen.
  */
 static void display_fenced_redraw_work(work_struct*work){
 	display_device*display=container_of(work,display_device,fenced_redraw_work);
 	area full={{0,0},{display->screen.width,display->screen.height}};
 	uintn_t flags=spinlock_lock_irqsave(&display_redraw_lock);
-	bool owed=display->fenced_redraw_owed;
-	display->fenced_redraw_owed=false;
+	bool owed=display->fenced_redraw_owed&&!display->cover_waiting;
+	bool cover=display->covered||display->cover_black,lost=owed&&display->cover_lost;
+	if(owed)display->fenced_redraw_owed=display->cover_lost=false;
 	spinlock_unlock_irqrestore(&display_redraw_lock,flags);
 	if(!owed)return;
+	if(lost&&cover){
+		display_cover_failed(display,EIO);
+		return;
+	}
 	int r=screen_mark_dirty(&display->screen,&full);
 	bool marked=!r;
 	if(marked)r=screen_flush(&display->screen);
@@ -139,7 +220,10 @@ static void display_fenced_redraw_work(work_struct*work){
 		bool busy=display->screen.changing||display->screen.flushing;
 		spinlock_unlock_irqrestore(&display->screen.lock,flags);
 		if(!busy)display_fenced_redraw_queue(display);
-	}else if(r)log_warn("cannot draw a failed frame again: %s",strerror(r));
+	}else if(r&&cover)display_cover_failed(display,r);
+	else if(r)log_warn("cannot draw a failed frame again: %s",strerror(r));
+	/* With a present queue it is only on its way: that one says when it is shown, or lost. */
+	else if(!__atomic_load_n(&display->present_queue,__ATOMIC_ACQUIRE))display_scene_shown(display);
 }
 
 void display_redraw_later(display_device*display){
@@ -163,10 +247,8 @@ static void display_fenced_redraw_signal(display_fence_callback*callback){
 		else if(state.error!=ESTALE)
 			again=__atomic_add_fetch(failures,1U,__ATOMIC_RELAXED)<=DISPLAY_FENCED_RETRIES;
 	}
-	if(again){
-		display_fenced_redraw_owe(redraw->display);
-		display_fenced_redraw_queue(redraw->display);
-	}
+	/* The end of the retries is not the end of those of a covered output: its present queue asks for them. */
+	if(again)display_scene_lost(redraw->display);
 	display_fence_put(redraw->drawn);
 	free(redraw);
 }
@@ -2033,6 +2115,9 @@ static int display_rotated_present(display_device*display,int slot,const area*lo
 	if(slot==DISPLAY_SLOT_DARK){
 		/* The picture is kept, and turned whole once the output is lit. */
 		display_fenced_stale(display);
+		/* Lit it shows its last frame until then, which may be from before it was covered: make that black. */
+		if(display_covered(display)&&!__atomic_load_n(&display->cover_black,__ATOMIC_ACQUIRE))
+			display_scene_lost(display);
 		return 0;
 	}
 	bo=display->fenced_bo[slot];
@@ -2531,6 +2616,43 @@ static void display_overlay_end(display_device*display){
 	spinlock_unlock_irqrestore(&display->screen.lock,flags);
 }
 
+/*
+ * Scans out black instead of what is shown. Nothing here takes memory or an
+ * engine: this is for when a frame could not be had for want of them.
+ */
+static int display_black_out(display_device*display){
+	const display_driver*driver;
+	area full;
+	bool direct=false;
+	uintn_t flags;
+	int r;
+	(void)mutex_lock_uninterruptible(&display->overlay_lock);
+	if((r=display_overlay_begin(display))!=0){
+		mutex_unlock(&display->overlay_lock);
+		return r;
+	}
+	full=(area){{0,0},{display->screen.width,display->screen.height}};
+	flags=spinlock_lock_irqsave(&display->layer_lock);
+	for(display_layer*layer=display->layers;layer;layer=layer->next){
+		/* The only layer there is has its picture there and nowhere else, and is what may be seen. */
+		if(layer->direct)direct=true;
+		/* What was under the cursor is not to come back with its next move. */
+		layer->overlay_under_valid=false;
+	}
+	spinlock_unlock_irqrestore(&display->layer_lock,flags);
+	if(!display->layers_managed)r=ENOTSUP;
+	else if(!direct)r=display_software_clear(&display->screen,&full);
+	if(display->rotated)display->rotated->valid=false;
+	driver=(const display_driver*)display->dev->driver;
+	if(!r&&driver->ops&&driver->ops->flush){
+		display->scanout_frame=true;
+		r=driver->ops->flush(display->dev,&full);
+	}
+	display_overlay_end(display);
+	mutex_unlock(&display->overlay_lock);
+	return r;
+}
+
 static void display_overlay_retry(
 	display_device*display,const area*dirty,bool dirty_valid,int result
 ){
@@ -2937,6 +3059,7 @@ static int display_device_init_common(
 	INIT_WORK(&display->client_work,display_clients_work);
 	INIT_WORK(&display->fenced_redraw_work,display_fenced_redraw_work);
 	display->fenced_redraw_owed=display->fenced_redraw_stopped=false;
+	INIT_DELAYED_WORK(&display->cover_retry_work,display_cover_retry_work);
 	/* Window clients need the published identity before they attach. */
 	display_endpoint_publish(display);
 	if (announce) {
@@ -3016,6 +3139,7 @@ int display_device_unregister(display_device*display){
 		flags=spinlock_lock_irqsave(&display_redraw_lock);
 		display->fenced_redraw_stopped=true;
 		spinlock_unlock_irqrestore(&display_redraw_lock,flags);
+		(void)cancel_delayed_work_sync(&display->cover_retry_work);
 		cancel_work_sync(&display->fenced_redraw_work);
 		/* The display is freed after this, and a late release would still use it: this wait has no end. */
 		(void)display_fenced_destroy(display,-1);

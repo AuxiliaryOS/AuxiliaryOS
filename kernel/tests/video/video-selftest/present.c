@@ -215,6 +215,19 @@ void test_display_present(void){
 	display_present_put(second),second=NULL;
 	display_fence_put(producer);
 	producer=display_fence_create();
+	r=display_present_submit(q,clock.generation,a,&full,producer,0,173,&p);
+	display_set_cover(&f->display.display,true);
+	check(!r&&present_complete(p,false,ECANCELED)&&f->commits==4,
+		"a direct present still queued is canceled when its output is covered");
+	check(display_present_submit(q,clock.generation,b,&full,NULL,0,174,&rejected)==EBUSY&&!rejected,
+		"and a covered output takes no other");
+	display_set_cover(&f->display.display,false);
+	(void)display_fence_signal(producer,&ready);
+	flush_workqueue(system_wq);
+	check(present_complete(p,true,0),"the canceled source is released once its producer is done");
+	display_present_put(p),p=NULL;
+	display_fence_put(producer);
+	producer=display_fence_create();
 	r=display_present_submit(q,clock.generation,c,&full,producer,0,18,&p);
 	check(!r,"hotplug fixture accepts an unfinished producer");
 out:
@@ -732,6 +745,14 @@ void test_display_present_bus(void){
 		ipcbus_write_map_end(&t->writer);
 		check(present_bus_call(t,path,"PresentBuffer")==EINVAL,"PresentBuffer rejects negative damage fields");
 	}
+	display_set_cover(&f->display.display,true);
+	present_bus_begin(t,client);
+	for(unsigned j=0;j<ARRAY_SIZE(keys);j++)present_bus_number(t,keys[j],values[j]);
+	r=present_bus_call(t,path,"PresentBuffer");
+	present_bus_begin(t,client);
+	check(r==EBUSY&&present_bus_call(t,path,"ImportBuffer")==EBUSY,
+		"a covered output takes neither a present nor a buffer for one");
+	display_set_cover(&f->display.display,false);
 	present_bus_begin(t,client);
 	present_bus_number(t,"generation",clock.generation);
 	present_bus_number(t,"buffer",buffer);

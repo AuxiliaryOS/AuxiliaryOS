@@ -303,6 +303,8 @@ static bool window_client_focus_news_locked(window_client*client,struct window_e
 	bool focused=client->focus_event.type==WINDOW_EVENT_KEYBOARD_FOCUS_IN;
 	if(client->closed||!client->focus_event.type||focused==client->focus_heard)return false;
 	if(focused&&client->activity&&!window_activity_accepts_input(client->activity))return false;
+	/* The unlock settles the focus after it, so one that is missed here is not lost. */
+	if(focused&&window_client_behind_lock_locked(client))return false;
 	*event=client->focus_event;
 	event->cookie=client->activity?client->activity_revision:0;
 	event->serial=++client->next_serial;
@@ -860,10 +862,18 @@ void window_client_drop_input_events(window_client*client){
 	spinlock_unlock(&client->event_lock);
 }
 
+/* Keeps what the seat says of the focus for window_client_settle_focus(). */
+void window_client_note_focus(window_client*client,const struct window_event*event){
+	spinlock_lock(&client->event_lock);
+	if(!client->closed)client->focus_event=*event;
+	spinlock_unlock(&client->event_lock);
+}
+
 /*
  * The manager moves the focus before it resumes the window that gets it and
- * pauses the one that had it, so either may miss the event for it. Once the
- * activity changed, tell the client what the seat said last, if that is news.
+ * pauses the one that had it, so either may miss the event for it, and one
+ * behind the lock does not hear that it got it. Once the activity changed, or
+ * the output is unlocked, tell the client what the seat said last, if that is news.
  * An event the full queue lost is news still: only sent ones count as heard.
  */
 void window_client_settle_focus(window_client*client){
