@@ -4,6 +4,7 @@
 #include <calculator-private.h>
 #include <errno.h>
 #include <gui/apphost-native.h>
+#include <gui/lvgl-window.h>
 #include <gui/wm-client.h>
 #include <linux/input-event-codes.h>
 #include <script/script.h>
@@ -47,9 +48,10 @@ struct calculator_app_state {
 static void calculator_show_fullscreen(struct calculator_app_state *state)
 {
 	char path[sizeof(((struct sockaddr_un *)0)->sun_path)];
+	const aux_lv_window *window = aux_lv_window_for_display(lv_display_get_default());
 
-	if (!state->fullscreen || state->window_id == WINDOW_UAPI_ID_AUTO ||
-	    gui_wm_client_path(0, path, sizeof(path)) < 0)
+	if (!state->fullscreen || state->window_id == WINDOW_UAPI_ID_AUTO || !window ||
+	    aux_lv_window_manager_path(window, path, sizeof(path)) < 0)
 		return;
 	state->fullscreen = false;
 	(void)gui_wm_client_show_fullscreen(path, state->window_id);
