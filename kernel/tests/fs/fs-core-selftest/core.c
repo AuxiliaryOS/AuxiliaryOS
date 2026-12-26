@@ -2117,14 +2117,14 @@ static void test_stale_mount_rename(file*d){
 		FILE_PATH|FILE_DIR)==0){
 		check(file_rename(view,base,"x")==0,
 			"rename a mounted parent before reusing its stale child");
-		check(file_rename(child,left,"c")!=0,
-			"a stale mounted child cannot rename without a decoy");
-		check(mount_uses_fs("/usr/lib/stale-mount-parent/x/b/mnt",fs),
-			"a rejected stale mounted child keeps its mount attached");
-		if(file_open(NULL,&mounted,"/usr/lib/stale-mount-parent/x/b/mnt",
+		check(file_rename(child,left,"c")==0,
+			"rename a mounted child by handles opened before its parent moved");
+		check(mount_uses_fs("/usr/lib/stale-mount-parent/x/c/mnt",fs),
+			"the mount below follows the rename by such handles");
+		if(file_open(NULL,&mounted,"/usr/lib/stale-mount-parent/x/c/mnt",
 			FILE_PATH)==0){
 			check(filesystem_umount(mounted)==0,
-				"unmount the stale-parent mount after rejection");
+				"unmount the stale-parent mount after the rename");
 			file_unref(mounted),mounted=NULL;
 		}else check(false,"resolve the stale-parent mount for cleanup");
 	}else check(false,"set up a stale mounted child rename");
@@ -3915,12 +3915,12 @@ static void test_rename_mounts(file*d){
 		file_create(decoy_parent,&decoy_child,"b",FILE_DIR|FILE_READ,0755)==0&&
 		file_create(decoy_child,&decoy_mount,"mnt",FILE_DIR|FILE_READ,0755)==0&&
 		filesystem_mount(decoy_mount,"tmpfs","decoy",NULL,&decoy_fs)==0){
-		check(file_rename(child,parent,"c")!=0,
-			"a stale child handle cannot rename after its parent moved");
-		check(mount_uses_fs("/usr/lib/rename-x/b/mnt",race_fs),
-			"a stale rename leaves the moved mount in place");
-		check(!mount_uses_fs("/usr/lib/rename-x/c/mnt",race_fs),
-			"a stale rename does not detach the mount at its new path");
+		check(file_rename(child,parent,"moved")==0,
+			"handles opened before their parent moved rename where they are now");
+		check(mount_uses_fs("/usr/lib/rename-x/moved/mnt",race_fs),
+			"the mount follows a rename by such handles");
+		check(!mount_uses_fs("/usr/lib/rename-x/b/mnt",race_fs),
+			"the name before that rename no longer owns the mount");
 		check(mount_uses_fs("/usr/lib/rename-a/b/mnt",decoy_fs),
 			"a stale rename does not move an unrelated mount");
 		if(file_open(NULL,&mounted,"/usr/lib/rename-a/b/mnt",FILE_PATH)==0){
@@ -3934,12 +3934,12 @@ static void test_rename_mounts(file*d){
 			file_unref(mounted),mounted=NULL;
 		}else check(false,"resolve the stale-path mount for cleanup");
 	}else check(false,"create the stale-path mount decoy");
-	if(file_open(NULL,&child_view,"/usr/lib/rename-x/b",FILE_PATH|FILE_DIR)==0){
+	if(file_open(NULL,&child_view,"/usr/lib/rename-x/moved",FILE_PATH|FILE_DIR)==0){
 		check(file_rename(child_view,parent_view,"c")==0,
 			"rename the child through a fresh handle");
 		check(mount_uses_fs("/usr/lib/rename-x/c/mnt",race_fs),
 			"the mount follows the child rename");
-		check(!mount_uses_fs("/usr/lib/rename-x/b/mnt",race_fs),
+		check(!mount_uses_fs("/usr/lib/rename-x/moved/mnt",race_fs),
 			"the old child path no longer owns the mount");
 	}else check(false,"open the child after the parent rename");
 	check(file_rename(parent_view,d,"rename-y")==0,
@@ -3960,6 +3960,34 @@ done:
 	if(decoy_child)file_unref(decoy_child);
 	if(decoy_mount)file_unref(decoy_mount);
 	if(mounted)file_unref(mounted);
+}
+
+/* The mount point went to another folder, through another handle than the one it is mounted by. */
+static void test_mount_moved_target(file*d){
+	static const char path[]="/usr/lib/moved-target-to/after";
+	file*from=NULL,*to=NULL,*target=NULL,*view=NULL,*bound=NULL;
+	filesystem*fs=NULL;
+	if(file_create(d,&from,"moved-target-from",FILE_DIR|FILE_READ,0755)==0&&
+		file_create(d,&to,"moved-target-to",FILE_DIR|FILE_READ,0755)==0&&
+		file_create(from,&target,"before",FILE_DIR|FILE_READ,0755)==0&&
+		file_open(from,&view,"before",FILE_READ)==0&&
+		file_rename(view,to,"after")==0){
+		check(filesystem_bind(from,target,false)==0&&mount_uses_fs(path,d->fs),
+			"bind on a folder moved elsewhere since it was opened");
+		if(file_open(NULL,&bound,path,FILE_PATH)==0){
+			check(filesystem_umount(bound)==0&&!mount_uses_fs(path,d->fs),
+				"unmount the bind on the moved folder");
+			file_unref(bound);
+		}else check(false,"resolve the bind on the moved folder");
+		check(filesystem_mount(target,"tmpfs","moved-target",NULL,&fs)==0&&mount_uses_fs(path,fs),
+			"mount on a folder moved elsewhere since it was opened");
+		check(filesystem_umount(target)==0&&!mount_uses_fs(path,fs),
+			"unmount the moved folder by the handle it was mounted by");
+	}else check(false,"set up a moved mount target");
+	if(view)file_unref(view);
+	if(target)file_unref(target);
+	if(from)file_unref(from);
+	if(to)file_unref(to);
 }
 
 void test_mount(void){
@@ -4035,10 +4063,14 @@ void test_mount(void){
 		filesystem*stale_fs=NULL;
 		check(file_rename(stale_rename,d,"stale-renamed")==0,
 			"rename a directory with another open handle");
-		check(filesystem_mount(stale_target,"tmpfs","stale",NULL,&stale_fs)!=0,
-			"a mount opened before rename rejects the stale path");
-		if(stale_fs)filesystem_umount(stale_target);
+		check(filesystem_mount(stale_target,"tmpfs","stale",NULL,&stale_fs)==0&&
+			mount_uses_fs("/usr/lib/stale-renamed",stale_fs),
+			"a mount by a handle opened before the rename is at the new name");
+		check(filesystem_umount(stale_target)==0&&
+			!mount_uses_fs("/usr/lib/stale-renamed",stale_fs),
+			"the same handle unmounts it");
 	}else check(false,"create a stale mount target");
+	test_mount_moved_target(d);
 	if(stale_rename)file_unref(stale_rename),stale_rename=NULL;
 	if(stale_target)file_unref(stale_target),stale_target=NULL;
 	if(file_create(d,&move_parent,"rename-parent",FILE_DIR|FILE_READ,0755)==0){
