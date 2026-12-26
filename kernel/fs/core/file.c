@@ -12,8 +12,43 @@
 #include <kernel/fs/file-lock.h>
 #include <kernel/fs/record-lock.h>
 #include <kernel/task/perm.h>
+#include <kernel/core/cmdline.h>
+#include <kernel/ns/capable.h>
+#include <kernel/task/task.h>
 
 static uint64_t next_file_ino=1;
+
+/*
+ * Every file object there is, a path's parents among them, which file_max=
+ * bounds; by default, as Linux, one for every ten KB of memory.
+ */
+#define FILE_MAX_FLOOR 8192
+static size_t files_live;
+static uint64_t file_max;
+REGISTER_EARLY_CMDLINE(file_max){
+	.key="file_max=",.type=cmd_cb_unsigned,
+	.target.ptr=&file_max,.val_len=sizeof(file_max),
+	.min.uint64=64,.max.uint64=UINT32_MAX,
+};
+
+uint64_t file_limit_max(void){
+	static size_t fit;
+	if(file_max)return file_max;
+	size_t max=__atomic_load_n(&fit,__ATOMIC_RELAXED);
+	if(!max){
+		const uint64_t pages=mm_page_total_count();
+		max=(size_t)MAX(pages*(PAGE_SIZE/1024)/10,(uint64_t)FILE_MAX_FLOOR);
+		__atomic_store_n(&fit,max,__ATOMIC_RELAXED);
+	}
+	return max;
+}
+
+bool file_limit_reached(void){
+	if(__atomic_load_n(&files_live,__ATOMIC_RELAXED)<file_limit_max())return false;
+	// the kernel and the administrator are not held to it
+	const task*t=task_current();
+	return t&&t->mm&&!task_capable_noaudit(t,NS_CAP_SYS_ADMIN);
+}
 
 /* Implemented by the epoll core; removing a watch can drop file references. */
 extern void epoll_release_file(file*f);
@@ -133,6 +168,7 @@ static int file_unref_internal(file*f,bool log_deferred){
 		free(f->open_cred),f->open_cred=NULL;
 		f->userdata=NULL,f->private=NULL,f->ops=NULL;
 		mm_mem_free(f);
+		__atomic_sub_fetch(&files_live,1,__ATOMIC_RELAXED);
 		file_mount_put(mount);
 		/* Push parent first so an alias is handled before it, as before. */
 		if(parent&&(r=file_drop_ref(parent,&work))&&!first_error)first_error=r;
@@ -158,6 +194,7 @@ void file_unref(file*f){
 
 static file*file_new_with_cred(const perm_cred*cred){
 	file*f;
+	if(unlikely(file_limit_reached()))EPRET(ENFILE);
 	if(unlikely(!(f=mm_mem_alloc(sizeof(file)))))EPRET(ENOMEM);
 	memset(f,0,sizeof(file));
 	int error=security_blob_alloc(SECURITY_BLOB_FILE,&f->security);
@@ -170,6 +207,7 @@ static file*file_new_with_cred(const perm_cred*cred){
 		mm_mem_free(f);
 		EPRET(error);
 	}
+	__atomic_add_fetch(&files_live,1,__ATOMIC_RELAXED);
 	/* The credential is initialized before this file can be published. */
 	if(cred)*f->open_cred=*cred;
 	else perm_cred_current(f->open_cred);

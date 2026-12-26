@@ -709,6 +709,9 @@ extern void file_fd_ref(file*f);
 extern void file_fd_unref(file*f);
 extern bool file_fd_last(file*f);
 extern file*file_new(void);
+/* How many file objects there may be, and whether the caller may make no more: ENFILE. */
+extern uint64_t file_limit_max(void);
+extern bool file_limit_reached(void);
 extern void file_set_mount(file *fo, struct mount_entry *mount);
 extern void file_get_open_cred(const file*fo,perm_cred*cred);
 /* A directory alias for a bind mount, rooted at parent/name. */

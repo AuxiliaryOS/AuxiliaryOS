@@ -462,6 +462,8 @@ int file_open_mode(
 	 * folder. Callers treat a successful open as "the named thing exists".
 	 */
 	if(unlikely(!name[0]))RET(ENOENT);
+	// before the walk, as the filesystems it goes through tell their own error
+	if(unlikely(file_limit_reached()))RET(ENFILE);
 	if(parent&&parent->url_view&&
 		(has_bit(flag,FILE_WRITE)||has_bit(flag,FILE_CREATE)))RET(EROFS);
 	/* An absolute path and a missing parent start at the task's root. */
