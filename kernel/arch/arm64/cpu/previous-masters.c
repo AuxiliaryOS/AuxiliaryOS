@@ -233,6 +233,12 @@ static bool remote_compatible(const char*compatible,int length){
  * it, whether or not that got to work, by what the bindings call one, by the
  * channel to it, or by the generic name of the node. A node is named as its
  * author likes, so the name alone does not do.
+ *
+ * What the list says does not rest on this: the system before puts on it
+ * every node whose device had a remote processor registered, whatever it is
+ * called, with the state of that at the jump; without a list, or with one of
+ * another version, nothing is taken. This finds what the list cannot have,
+ * one that no such driver ran there.
  */
 static bool remote_described(fdt tree,int node,const char*name){
 	static const char*const channels[]={"glink-edge","smd-edge"};
