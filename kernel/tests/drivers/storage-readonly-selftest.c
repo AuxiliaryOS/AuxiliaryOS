@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include<kernel/storage/scsi-readonly.h>
 #include<kernel/storage/crypto-readonly.h>
+#include<kernel/storage/block-registry.h>
 #include<kernel/crypt/crypto.h>
 #include<kernel/storage/ufs-key-handoff.h>
 #include<kernel/tests/selftest.h>
@@ -265,6 +266,8 @@ static int revoke_in_use_test(void){
 	f->now=old;
 	if(!r)r=blk_crypto_readonly_start(old);
 	if(!r)r=blk_crypto_readonly_publish(old,"ro-revoke");
+	/* A new disk is probed by itself: those reads would count against the ones made here. */
+	if(!r)blk_disk_probe_stop(&old->published);
 	if(!r)r=file_open(NULL,&node,"/dev/ro-revoke",FILE_READ);
 	/* What is left of a half-made view stays: the test has failed anyway. */
 	if(r){log_error("FAIL: revoke fixture: %s",strerror(r));return r;}
