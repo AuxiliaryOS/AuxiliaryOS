@@ -1651,9 +1651,8 @@ static uint32_t wm_ime_height_for(const wm_state *state, bool terminal)
 
 /* Whether the shell is not told the form factor of a panel, see wm_fold_publish, and goes by its shape. */
 static bool wm_shell_untold(const wm_state*state){
-	return state->fold_property<0&&!state->hinge_path[0]&&(!state->display_info.touch||
-		(state->output_features&WINDOW_FEATURE_EXTERNAL_OUTPUT)||(!state->display_info.physical_size&&
-		state->display_info.firmware_form_factor==WINDOW_FORM_FACTOR_UNKNOWN));
+	return state->fold_property<0&&!state->hinge_path[0]&&
+		(!state->display_info.touch||state->display_info.external);
 }
 
 /* The desktop layout comes back: the windows there are get frames now, but are not new. */
@@ -1694,6 +1693,7 @@ static void wm_recompute_layout(wm_state*state){
 	info=state->display_info;
 	info.width=state->output_width;
 	info.height=state->output_height;
+	gui_form_factor_panel_size(state->rotation,&info.width,&info.height);
 	info.dpi=state->output_dpi;
 	info.posture=state->hinge_selection;
 	state->display_info=info;
@@ -1707,7 +1707,7 @@ static void wm_recompute_layout(wm_state*state){
 	state->tablet_layout=state->form_factor==GUI_FORM_FACTOR_TABLET;
 	/* Under a shell that shows its desktop there, a window without a frame could not be closed. */
 	if(state->tablet_layout&&mode==SHELL_PREFS_MODE_AUTO&&wm_shell_untold(state)&&
-		!shell_prefs_mode_is_mobile(mode,state->output_width,state->output_height))
+		!gui_form_factor_is_mobile(mode,&state->display_info))
 		state->mobile_layout=false;
 	if(unframed&&!state->mobile_layout)wm_note_unframed(state);
 	if(!state->tablet_layout)
@@ -5690,7 +5690,7 @@ static void wm_fold_publish(wm_state*state){
 	int rc;
 	/*
 	 * The shell follows this for a touch panel of the device's own, hinge or not: docking changes it.
-	 * A panel neither measured nor described is left to the shell. Once published, keep it current.
+	 * Once published, keep it current.
 	 * Applications cannot read the chosen mode: tell them which layout a television runs.
 	 */
 	if(!tv&&wm_shell_untold(state))return;

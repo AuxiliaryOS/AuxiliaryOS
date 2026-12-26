@@ -109,6 +109,55 @@ static void test_size_classes(void){
 		"a narrow pane on a large panel remains compact");
 }
 
+/* Whether it is laid out as a phone however it is turned: 1, 0 for a desktop, or -1 if that depends. */
+static int turned_layout(gui_window_caps caps,shell_prefs_mode mode){
+	const uint32_t width=caps.width,height=caps.height,width_mm=caps.width_mm,height_mm=caps.height_mm;
+	int layout=-1;
+	for(caps.rotation=0;caps.rotation<360U;caps.rotation+=90U){
+		const bool turned=caps.rotation%180U!=0;
+		int mobile;
+		caps.width=turned?height:width,caps.height=turned?width:height;
+		caps.width_mm=turned?height_mm:width_mm,caps.height_mm=turned?width_mm:height_mm;
+		mobile=gui_form_factor_caps_mobile(mode,&caps);
+		if(caps.rotation&&mobile!=layout)return -1;
+		layout=mobile;
+	}
+	return layout;
+}
+
+static void test_turned(void){
+	const uint32_t touch=WINDOW_FEATURE_TOUCH_INPUT,
+		both=WINDOW_FEATURE_KEYBOARD_INPUT|WINDOW_FEATURE_POINTER_INPUT;
+	const gui_window_caps phone={.width=1080,.height=2400,.features=touch};
+	const gui_window_caps tablet={.width=1904,.height=3040,.width_mm=119,.height_mm=190,
+		.features=touch|WINDOW_FEATURE_PHYSICAL_SIZE};
+	gui_window_caps caps=phone;
+	uint32_t width=2400,height=1080;
+	gui_form_factor_panel_size(90,&width,&height);
+	check(width==1080&&height==2400,"a panel has one size however it is turned");
+	gui_form_factor_panel_size(180,&width,&height);
+	check(width==1080&&height==2400,"and upside down as well");
+	check(turned_layout(phone,SHELL_PREFS_MODE_AUTO)==1,
+		"a phone of which nothing is known is no desktop on its side");
+	check(turned_layout(tablet,SHELL_PREFS_MODE_AUTO)==1,"nor is a tablet");
+	caps.features|=both;
+	check(turned_layout(caps,SHELL_PREFS_MODE_AUTO)==0,
+		"what may be a tablet is a desktop with a keyboard and a mouse");
+	caps.features|=WINDOW_FEATURE_PHYSICAL_SIZE,caps.width_mm=68,caps.height_mm=151;
+	check(turned_layout(caps,SHELL_PREFS_MODE_AUTO)==1,"what is known for a phone stays one");
+	caps=tablet,caps.features|=both;
+	check(turned_layout(caps,SHELL_PREFS_MODE_AUTO)==0,"a tablet is a desktop with them, held either way");
+	caps=tablet,caps.form_factor=WINDOW_FORM_FACTOR_TABLET;
+	check(turned_layout(caps,SHELL_PREFS_MODE_AUTO)==1&&turned_layout(caps,SHELL_PREFS_MODE_DESKTOP)==0&&
+		turned_layout(caps,SHELL_PREFS_MODE_TABLET)==1,"what the user chose holds either way");
+	caps=(gui_window_caps){.width=1920,.height=1080,.width_mm=530,.height_mm=300,
+		.features=both|WINDOW_FEATURE_PHYSICAL_SIZE};
+	check(turned_layout(caps,SHELL_PREFS_MODE_AUTO)==0,"a monitor on its side is no phone");
+	caps=(gui_window_caps){.width=1280,.height=720,.width_mm=160,.height_mm=90,
+		.features=WINDOW_FEATURE_PHYSICAL_SIZE};
+	check(turned_layout(caps,SHELL_PREFS_MODE_AUTO)==1,"a small wide panel is a handheld's either way");
+}
+
 static void test_caps(void){
 	gui_window_caps caps={
 		.features=WINDOW_FEATURE_PHYSICAL_SIZE|WINDOW_FEATURE_TOUCH_INPUT|
@@ -246,6 +295,7 @@ int main(void){
 	test_selection();
 	test_size_classes();
 	test_caps();
+	test_turned();
 	test_keyboard_dock();
 	test_keyboard_and_mouse();
 	if(failures){

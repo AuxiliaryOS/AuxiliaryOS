@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include<gui/lvgl-app-host.h>
+#include<gui/form-factor.h>
 #include<gui/i18n.h>
 #include<gui/lvgl-fonts.h>
 #include<gui/lvgl-material.h>
@@ -162,7 +163,8 @@ static bool aux_lv_app_lost(aux_lv_window*window){
 static enum aux_lv_app_back_result aux_lv_app_back(
 	const struct aux_lv_app_host*host,aux_lv_window*window,const shell_prefs*prefs
 ){
-	const gui_window_caps*caps=&aux_lv_window_client(window)->caps;
+	const gui_window_caps*opened=&aux_lv_window_client(window)->caps;
+	gui_window_caps caps;
 	lv_display_t *display = aux_lv_window_display(window);
 	char path[GUI_WINDOW_PATH_MAX];
 	if (aux_m3_handle_back(display))
@@ -174,7 +176,9 @@ static enum aux_lv_app_back_result aux_lv_app_back(
 	case AUX_LV_APP_BACK_QUIT:return AUX_LV_APP_BACK_QUIT;
 	default:break;
 	}
-	if(!shell_prefs_mode_is_mobile(prefs->mode,caps->width,caps->height))
+	/* A dock may have come or gone since the window was opened. */
+	if(host->window_ops||gui_window_output_caps(opened->output_index,&caps)<0)caps=*opened;
+	if(!gui_form_factor_caps_mobile(prefs->mode,&caps))
 		return AUX_LV_APP_BACK_UNHANDLED;
 	if(aux_lv_app_manager(host,window,path,sizeof(path))==0)
 		(void)gui_wm_client_minimize(path,aux_lv_window_id(window),0);
@@ -480,10 +484,7 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 	decorated=!host->fullscreen;
 	/* Pre-size mobile windows to the WM workarea to avoid an immediate post-show resize. */
 	if(!host->window_ops&&!host->fullscreen&&have_caps&&caps.width&&caps.height&&
-		shell_prefs_output_is_mobile(
-			(shell_prefs_form_factor)caps.form_factor,
-			caps.width,caps.height,caps.width_mm,caps.height_mm,prefs.mode
-		)){
+		gui_form_factor_caps_mobile(prefs.mode,&caps)){
 		char wm_path[GUI_WINDOW_PATH_MAX];
 		uint32_t left=0,right=caps.width,top=0,bottom=0;
 		gui_safe_insets safe={0};

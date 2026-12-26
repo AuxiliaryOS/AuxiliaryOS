@@ -329,6 +329,7 @@ ff-eink: $(O)/user/ff-eink.elf
 target-user-gui-form-factor-selftest += \
 	$(O)/user/gui/tests/form-factor-selftest.c.o
 target-user-gui-form-factor-selftest += $(O)/user/gui/form-factor.c.o
+target-user-gui-form-factor-selftest += $(O)/user/libgui.so
 $(O)/user/gui-form-factor-selftest.elf: $(target-user-gui-form-factor-selftest)
 
 gui-form-factor-selftest: $(O)/user/gui-form-factor-selftest.elf

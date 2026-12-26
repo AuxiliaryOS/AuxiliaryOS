@@ -43,6 +43,7 @@
 #include<gui/lvgl-material.h>
 #include<gui/rotation-lock.h>
 #include<gui/shell-prefs.h>
+#include<gui/form-factor.h>
 #include<gui/wallpaper-client.h>
 #include<gui/eink.h>
 #include<gui/i18n.h>
@@ -304,6 +305,8 @@ typedef struct shell_state{
 	bool eink_mode;
 	/* The output's caps features, and the TV mode's visible rectangle. */
 	uint32_t output_features;
+	/* What the output is, which turning it does not change. */
+	gui_display_info panel;
 	bool tv;
 	gui_rect tv_rect;
 	/* prefs.dpi was resolved from the output; save writes it back as automatic. */
@@ -3720,8 +3723,7 @@ static int shell_resolve_mode(shell_state*state){
 	mode=gui_tv_resolve_mode(mode,state->output_features,state->form_factor);
 	state->tv=mode==SHELL_PREFS_MODE_TV;
 	if(mode==SHELL_PREFS_MODE_AUTO)mode=state->fold_mode;
-	state->ui_mode=shell_prefs_mode_is_mobile(mode,state->width,state->height)?
-		SHELL_MODE_MOBILE:SHELL_MODE_DESKTOP;
+	state->ui_mode=gui_form_factor_is_mobile(mode,&state->panel)?SHELL_MODE_MOBILE:SHELL_MODE_DESKTOP;
 	if(state->ui_mode==SHELL_MODE_MOBILE){
 		state->mobile_view=SHELL_MOBILE_HOME;
 		state->mobile_app_bars_due_ms=0;
@@ -4065,12 +4067,14 @@ static void shell_update_safe_area(shell_state*state){
 /* The kernel's form factor, or one derived from the output size when it reports none. */
 static uint32_t shell_output_form_factor(const gui_window_caps*caps){
 	shell_prefs_form_factor detected;
+	uint32_t width=caps->width,height=caps->height;
 	if(caps->form_factor!=WINDOW_FORM_FACTOR_UNKNOWN)return caps->form_factor;
-	detected=shell_prefs_form_factor_from_output(
-		caps->width,caps->height,caps->width_mm,caps->height_mm
-	);
+	gui_form_factor_panel_size(caps->rotation,&width,&height);
+	detected=shell_prefs_form_factor_from_output(width,height,caps->width_mm,caps->height_mm);
 	if(detected==SHELL_FORM_FACTOR_DESKTOP)return WINDOW_FORM_FACTOR_DESKTOP;
-	if(detected==SHELL_FORM_FACTOR_HANDHELD)return WINDOW_FORM_FACTOR_HANDHELD;
+	/* The shell of a handheld is wide only: one that is held upright has that of a tablet. */
+	if(detected==SHELL_FORM_FACTOR_HANDHELD)return caps->width>caps->height?
+		WINDOW_FORM_FACTOR_HANDHELD:WINDOW_FORM_FACTOR_TABLET;
 	if(detected==SHELL_FORM_FACTOR_TABLET)return WINDOW_FORM_FACTOR_TABLET;
 	return caps->form_factor;
 }
@@ -4084,6 +4088,7 @@ static int shell_apply_output_caps(shell_state*state,const gui_window_caps*caps)
 	desktop_shell_mobile_history old_mobile_history;
 	gui_rect old_tv_rect;
 	gui_safe_insets old_safe_insets;
+	gui_display_info old_panel;
 	bool old_dpi_auto,old_eink_mode,old_car_mode,old_tv,old_safe_area_published;
 	uint64_t old_mobile_app_bars_due_ms;
 	int saved;
@@ -4094,6 +4099,7 @@ static int shell_apply_output_caps(shell_state*state,const gui_window_caps*caps)
 	old_width=state->width;
 	old_height=state->height;
 	old_output_features=state->output_features;
+	old_panel=state->panel;
 	old_ui_mode=state->ui_mode;
 	old_prefs=state->prefs;
 	old_dpi_auto=state->dpi_auto;
@@ -4112,6 +4118,7 @@ static int shell_apply_output_caps(shell_state*state,const gui_window_caps*caps)
 	state->width=caps->width;
 	state->height=caps->height;
 	state->output_features=caps->features;
+	(void)gui_form_factor_display_info(&state->panel,caps);
 	state->form_factor=shell_output_form_factor(caps);
 	if(gui_window_caps_dpi(caps,&state->output_dpi)<0)state->output_dpi=0;
 	/* An automatic dpi follows the new output, not the density resolved for the old one. */
@@ -4139,6 +4146,7 @@ static int shell_apply_output_caps(shell_state*state,const gui_window_caps*caps)
 		state->width=old_width;
 		state->height=old_height;
 		state->output_features=old_output_features;
+		state->panel=old_panel;
 		shell_prefs_set_ui_dpi(state->prefs.dpi);
 		(void)shell_apply_eink_policy(state->window,old_eink_mode);
 		(void)shell_apply_eink_policy(state->launcher_window,old_eink_mode);
@@ -16146,6 +16154,7 @@ static int shell_open(shell_state*state){
 	state->accessibility_ready=true;
 	if(gui_window_output_caps(state->output,&caps)<0)goto fail_accessibility;
 	state->output_features=caps.features;
+	(void)gui_form_factor_display_info(&state->panel,&caps);
 	state->form_factor=shell_output_form_factor(&caps);
 	/* The kernel shows the wordmark while the desktop gets ready; nothing once the boot menu took it. */
 	(void)gui_window_output_boot_logo(state->output,WINDOW_BOOT_LOGO_REVEAL,0,0,0);
@@ -17231,8 +17240,7 @@ static void shell_check_fold(shell_state*state){
 	if(mode==state->fold_mode)return;
 	state->fold_mode=mode;
 	if(state->prefs.mode!=SHELL_PREFS_MODE_AUTO||
-		shell_prefs_mode_is_mobile(mode,state->width,state->height)==
-		(state->ui_mode==SHELL_MODE_MOBILE))return;
+		gui_form_factor_is_mobile(mode,&state->panel)==(state->ui_mode==SHELL_MODE_MOBILE))return;
 	if(shell_build_ui(state)==0)(void)shell_present_blit(state->window);
 }
 
@@ -18101,6 +18109,24 @@ unsigned desktop_shell_dark_display_selftest(void){
 }
 
 /* How many of the things the shade shows can change without it noticing. */
+/* Which layout an output gets before its manager says so, turned each way: 1 for a phone's, 0 for a desktop, or -1. */
+int desktop_shell_turned_layout_selftest(uint32_t width,uint32_t height,uint32_t features){
+	int layout=-1;
+	for(uint32_t rotation=0;rotation<360U;rotation+=90U){
+		const bool turned=rotation%180U!=0;
+		const gui_window_caps caps={
+			.width=turned?height:width,.height=turned?width:height,.rotation=rotation,.features=features,
+		};
+		gui_display_info panel;
+		int mobile;
+		if(gui_form_factor_display_info(&panel,&caps)<0||shell_output_form_factor(&caps)!=WINDOW_FORM_FACTOR_UNKNOWN)return -1;
+		mobile=gui_form_factor_is_mobile(SHELL_PREFS_MODE_AUTO,&panel);
+		if(rotation&&mobile!=layout)return -1;
+		layout=mobile;
+	}
+	return layout;
+}
+
 unsigned desktop_shell_shade_signature_selftest(void){
 	shell_state*state=calloc(1,sizeof(*state));
 	desktop_shell_notification*item;

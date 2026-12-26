@@ -2,6 +2,7 @@
 
 #include"ui.h"
 #include<gui/bus.h>
+#include<gui/form-factor.h>
 #include<gui/i18n.h>
 #include<gui/lvgl-fonts.h>
 #include<gui/lvgl-material.h>
@@ -1572,13 +1573,9 @@ static void terminal_ui_rescale(terminal_ui*ui){
 
 /* The window is there again, on another output. */
 static int terminal_ui_moved(terminal_ui*ui,const shell_prefs*prefs){
-	const gui_window_caps*caps=&ui->app.client->caps;
 	ui->app.output=ui->rehome.place.output;
 	if(aux_lv_window_manager_path(ui->window,ui->wm_socket,sizeof(ui->wm_socket))<0)ui->wm_socket[0]=0;
-	ui->phone=shell_prefs_output_is_mobile(
-		(shell_prefs_form_factor)caps->form_factor,
-		caps->width,caps->height,caps->width_mm,caps->height_mm,prefs->mode
-	);
+	ui->phone=gui_form_factor_caps_mobile(prefs->mode,&ui->app.client->caps);
 	if(ui->rehome.rescaled)terminal_ui_rescale(ui);
 	ui->presented=ui->drawn_valid=ui->pointer_captured=false;
 	ui->rendered_generation=0;

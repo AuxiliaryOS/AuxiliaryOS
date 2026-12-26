@@ -3,6 +3,7 @@
 #include"../terminal/ui.h"
 #include<gui/i18n.h>
 #include<gui/lvgl-app-host.h>
+#include<gui/form-factor.h>
 #include<gui/shell-prefs.h>
 #include<errno.h>
 #include<signal.h>
@@ -82,7 +83,7 @@ int uefi_shell_main(int argc,char**argv){
 	if(terminal_app_init_model(&shell_ui.app,&config)<0)return 1;
 	dpi=aux_lv_app_output_dpi(config.output,prefs.dpi,&caps);
 	shell_prefs_set_ui_dpi(dpi);
-	shell_ui.phone=shell_prefs_mode_is_mobile(prefs.mode,caps.width,caps.height);
+	shell_ui.phone=gui_form_factor_caps_mobile(prefs.mode,&caps);
 	snprintf(shell_ui.theme_pack,sizeof(shell_ui.theme_pack),"%s",prefs.theme_pack);
 	if(terminal_ui_open(&shell_ui,dpi,&caps,prefs.theme)<0||
 	   terminal_ui_start(&shell_ui)<0)saved=errno?:EIO;

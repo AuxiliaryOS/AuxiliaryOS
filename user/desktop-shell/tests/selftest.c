@@ -74,6 +74,7 @@ extern bool desktop_shell_mobile_navigation_app_gone(
 extern unsigned desktop_shell_mobile_production_selftest(void)
 	__attribute__((weak));
 #endif
+extern int desktop_shell_turned_layout_selftest(uint32_t width,uint32_t height,uint32_t features);
 extern unsigned desktop_shell_radio_policy_selftest(void);
 extern int desktop_shell_shade_flick_selftest(unsigned late_ms);
 extern unsigned desktop_shell_closed_shade_selftest(void);
@@ -103,6 +104,23 @@ static void test_shade_flick(void){
 		"a short fast pull opens the shade when its events carry no time");
 	check_named(desktop_shell_shade_flick_selftest(300)==0,
 		"the same pull held still before the lift is no flick");
+}
+
+static void test_turned_layout(void){
+	const uint32_t touch=WINDOW_FEATURE_TOUCH_INPUT,
+		both=WINDOW_FEATURE_KEYBOARD_INPUT|WINDOW_FEATURE_POINTER_INPUT;
+	check_named(desktop_shell_turned_layout_selftest(1080,2400,touch)==1,
+		"a phone of which nothing is known has a phone's layout however it is held");
+	check_named(desktop_shell_turned_layout_selftest(1904,3040,touch)==1&&
+		desktop_shell_turned_layout_selftest(2000,1200,touch)==1,"and so has a tablet");
+	check_named(desktop_shell_turned_layout_selftest(1080,2400,touch|both)==0&&
+		desktop_shell_turned_layout_selftest(2000,1200,touch|WINDOW_FEATURE_KEYBOARD_DOCK)==0,
+		"with a keyboard and a mouse, or docked, it is a desktop however it is held");
+	check_named(desktop_shell_turned_layout_selftest(1080,2400,touch|WINDOW_FEATURE_KEYBOARD_INPUT)==1,
+		"a keyboard alone does not make it one");
+	check_named(desktop_shell_turned_layout_selftest(1920,1080,both)==0&&
+		desktop_shell_turned_layout_selftest(1920,1080,touch|WINDOW_FEATURE_EXTERNAL_OUTPUT)==0,
+		"a monitor that stands on its side is a desktop still");
 }
 
 static void test_dark_display(void){
@@ -1321,6 +1339,7 @@ int main(void){
 	test_touchpad();
 	test_shade_flick();
 	test_closed_shade();
+	test_turned_layout();
 	test_dark_display();
 	test_desktop_list();
 	test_desktop_tabs();

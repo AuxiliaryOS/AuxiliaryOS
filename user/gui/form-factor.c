@@ -121,12 +121,42 @@ gui_form_factor gui_form_factor_select(
 	gui_form_factor factor=gui_form_factor_undocked(mode,display);
 	/*
 	 * A tablet that is docked, or has both a keyboard and a mouse, is used like
-	 * a laptop, unless a mode was chosen; a phone keeps its own layout.
+	 * a laptop, unless a mode was chosen; a phone keeps its own layout, if it is
+	 * known to be one.
 	 */
-	if(mode==SHELL_PREFS_MODE_AUTO&&factor==GUI_FORM_FACTOR_TABLET&&display&&
+	if(mode==SHELL_PREFS_MODE_AUTO&&display&&
+		(factor==GUI_FORM_FACTOR_TABLET||(factor==GUI_FORM_FACTOR_PHONE&&display->touch&&
+			!display->physical_size&&display->posture==GUI_FOLD_UNKNOWN&&
+			display->firmware_form_factor==WINDOW_FORM_FACTOR_UNKNOWN))&&
 		(display->keyboard_dock||(display->keyboard&&display->pointer)))
 		return GUI_FORM_FACTOR_DESKTOP;
 	return factor;
+}
+
+void gui_form_factor_panel_size(uint32_t rotation,uint32_t*width,uint32_t*height){
+	uint32_t shown=*width;
+	if(rotation%180U==0)return;
+	*width=*height,*height=shown;
+}
+
+bool gui_form_factor_is_mobile(shell_prefs_mode mode,const gui_display_info*display){
+	if(mode!=SHELL_PREFS_MODE_AUTO||!display->touch||display->external)
+		return shell_prefs_mode_is_mobile(mode,display->width,display->height);
+	return gui_form_factor_select(mode,display)!=GUI_FORM_FACTOR_DESKTOP;
+}
+
+bool gui_form_factor_caps_mobile(shell_prefs_mode mode,const gui_window_caps*caps){
+	gui_display_info display;
+	shell_prefs_form_factor factor;
+	if(gui_form_factor_display_info(&display,caps)<0)return false;
+	factor=(shell_prefs_form_factor)caps->form_factor;
+	if(factor==SHELL_FORM_FACTOR_UNKNOWN)factor=shell_prefs_form_factor_from_output(
+		display.width,display.height,display.width_mm,display.height_mm
+	);
+	if(factor==SHELL_FORM_FACTOR_HANDHELD)return true;
+	/* The mode of a handheld is none for what is known to be something else. */
+	if(mode==SHELL_PREFS_MODE_HANDHELD&&factor!=SHELL_FORM_FACTOR_UNKNOWN)mode=SHELL_PREFS_MODE_AUTO;
+	return gui_form_factor_is_mobile(mode,&display);
 }
 
 void gui_form_factor_policy_init(
@@ -165,7 +195,9 @@ int gui_form_factor_display_info(
 		.keyboard=(caps->features&WINDOW_FEATURE_KEYBOARD_INPUT)!=0,
 		.pointer=(caps->features&WINDOW_FEATURE_POINTER_INPUT)!=0,
 		.keyboard_dock=(caps->features&WINDOW_FEATURE_KEYBOARD_DOCK)!=0,
+		.external=(caps->features&WINDOW_FEATURE_EXTERNAL_OUTPUT)!=0,
 	};
+	gui_form_factor_panel_size(caps->rotation,&display->width,&display->height);
 	return 0;
 }
 

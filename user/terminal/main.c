@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"ui.h"
+#include<gui/form-factor.h>
 #include<gui/i18n.h>
 #include<gui/lvgl-app-host.h>
 #include<errno.h>
@@ -143,11 +144,7 @@ int main(int argc,char**argv){
 	}
 	dpi=aux_lv_app_output_dpi(config.output,prefs.dpi,&caps);
 	shell_prefs_set_ui_dpi(dpi);
-	ui->phone = shell_prefs_output_is_mobile(
-		(shell_prefs_form_factor)caps.form_factor,
-		caps.width, caps.height, caps.width_mm, caps.height_mm,
-		prefs.mode
-	);
+	ui->phone = gui_form_factor_caps_mobile(prefs.mode, &caps);
 	snprintf(ui->theme_pack,sizeof(ui->theme_pack),"%s",prefs.theme_pack);
 	if(terminal_ui_open(ui,dpi,&caps,prefs.theme)<0||terminal_ui_start(ui)<0)saved=errno?:EIO;
 	else if(terminal_ui_run(ui)<0)saved=errno;

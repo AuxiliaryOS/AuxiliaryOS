@@ -35,7 +35,9 @@ typedef enum gui_size_class{
 	GUI_SIZE_CLASS_EXPANDED,
 }gui_size_class;
 
+/* What tells one kind of device from another. Turning it changes nothing here. */
 typedef struct gui_display_info{
+	/* Of the panel as it is built. */
 	uint32_t width;
 	uint32_t height;
 	uint32_t width_mm;
@@ -50,6 +52,8 @@ typedef struct gui_display_info{
 	bool pointer;
 	/* A keyboard docks this output's chassis. */
 	bool keyboard_dock;
+	/* Not the device's own. */
+	bool external;
 	gui_fold_posture posture;
 }gui_display_info;
 typedef struct gui_layout_metrics{
@@ -80,6 +84,16 @@ extern void gui_form_factor_policy_init(
 extern int gui_form_factor_display_info(
 	gui_display_info*display,const gui_window_caps*caps
 );
+/* The size of the panel of an output turned by rotation degrees, from its size as it is shown. */
+extern void gui_form_factor_panel_size(uint32_t rotation,uint32_t*width,uint32_t*height);
+/*
+ * Whether windows are laid out as a phone's, one filling the screen, and not
+ * with frames on a desktop. The device's own touch panel is a desktop only with
+ * a dock, or a keyboard and a mouse; other outputs go by the shape of the panel.
+ */
+extern bool gui_form_factor_is_mobile(shell_prefs_mode mode,const gui_display_info*display);
+/* The same for a program, by what its output says of itself. */
+extern bool gui_form_factor_caps_mobile(shell_prefs_mode mode,const gui_window_caps*caps);
 extern int gui_layout_measure(
 	uint32_t width,uint32_t height,uint32_t dpi,
 	gui_layout_metrics*metrics

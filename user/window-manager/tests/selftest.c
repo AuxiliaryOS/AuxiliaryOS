@@ -5749,12 +5749,36 @@ static void test_tablet_frameless(void){
 	mock.output->caps.features&=~both;
 	check(tablet_refresh(&state)&&state.form_factor==GUI_FORM_FACTOR_DESKTOP&&!state.mobile_layout,
 		"the desktop mode a user chose holds without them");
-	/* The shell is not told of such a panel, and shows its desktop. */
+	/* Nothing is known of this panel but that it is touched, and is the device's own. */
 	state.prefs.mode=SHELL_PREFS_MODE_AUTO;
 	mock.output->caps.features&=~WINDOW_FEATURE_PHYSICAL_SIZE;
 	mock.output->caps.width_mm=mock.output->caps.height_mm=0;
-	check(tablet_refresh(&state)&&state.form_factor==GUI_FORM_FACTOR_TABLET&&!state.mobile_layout,
-		"a wide touch panel of unknown size keeps the frames");
+	for(unsigned phone=0;phone<2U;phone++){
+		const uint32_t width=phone?1080U:2000U,height=phone?2400U:1200U;
+		for(uint32_t rotation=0;rotation<360U;rotation+=90U){
+			const bool turned=rotation%180U!=0;
+			mock.output->caps.rotation=rotation;
+			mock.output->caps.width=turned?height:width;
+			mock.output->caps.height=turned?width:height;
+			check(tablet_refresh(&state)&&state.mobile_layout&&state.tablet_layout==!phone,
+				phone?"a phone of unknown size is one however it is turned":
+				"a tablet of unknown size has no frames however it is turned");
+			mock.output->caps.features|=both;
+			check(tablet_refresh(&state)&&!state.mobile_layout,
+				"with a keyboard and a mouse it is a desktop, turned or not");
+			mock.output->caps.features&=~both;
+		}
+	}
+	mock.output->caps.rotation=0;
+	mock.output->caps.width=2000,mock.output->caps.height=1200;
+	/* The shell is told nothing of a touch monitor, and shows its desktop. */
+	mock.output->caps.features|=WINDOW_FEATURE_EXTERNAL_OUTPUT;
+	if(state.fold_property>=0)(void)ipcbus_close(state.fold_property);
+	state.fold_property=-1;
+	check(tablet_refresh(&state)&&!state.mobile_layout,"a wide touch monitor keeps the frames");
+	mock.output->caps.rotation=90;
+	mock.output->caps.width=1200,mock.output->caps.height=2000;
+	check(tablet_refresh(&state)&&!state.mobile_layout,"also when it stands on its side");
 	state.prefs.mode=SHELL_PREFS_MODE_TABLET;
 	wm_state_apply_layout(&state);
 	check(state.mobile_layout,"unless the user chose the tablet mode, which the shell knows");

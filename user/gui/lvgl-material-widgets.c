@@ -2,6 +2,7 @@
 
 #include"lvgl-material-private.h"
 #include<gui/bus.h>
+#include<gui/form-factor.h>
 #include<gui/i18n.h>
 #include<gui/lvgl-fonts.h>
 #include<gui/lvgl-window.h>
@@ -79,6 +80,7 @@ void aux_m3_app_bar_refresh_theme(void)
 	}
 }
 
+/* Whether the bar is one of a phone's, by the output the window opened on. */
 static bool aux_m3_app_bar_handheld(lv_obj_t*parent){
 	lv_display_t*display=parent?lv_obj_get_display(parent):NULL;
 	aux_lv_window*window=display?aux_lv_window_for_display(display):NULL;
@@ -87,11 +89,7 @@ static bool aux_m3_app_bar_handheld(lv_obj_t*parent){
 	if(!client)return false;
 	shell_prefs_init(&prefs);
 	(void)shell_prefs_load(&prefs,NULL);
-	return shell_prefs_output_is_mobile(
-		(shell_prefs_form_factor)client->caps.form_factor,
-		client->caps.width,client->caps.height,
-		client->caps.width_mm,client->caps.height_mm,prefs.mode
-	);
+	return gui_form_factor_caps_mobile(prefs.mode,&client->caps);
 }
 
 static void aux_m3_overflow_focus(aux_m3_app_bar_state*state,bool enabled){
