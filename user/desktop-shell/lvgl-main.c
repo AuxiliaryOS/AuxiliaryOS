@@ -7036,17 +7036,29 @@ static bool shell_task_menu_open(shell_state*state,lv_obj_t*card){
 	return true;
 }
 
+/* The same for a window that was named before: its card can be another's by now. */
+static int shell_task_menu_open_window(shell_state*state,uint32_t id,uint64_t birth){
+	lv_obj_t*card=shell_task_card_at(state,shell_task_card_find(state,id));
+	const shell_task_ref*ref=shell_task_card_ref(card);
+	if(ref&&ref->birth==birth&&shell_task_menu_open(state,card))return 0;
+	errno=ENOENT;
+	return -1;
+}
+
 /* What a card is tapped for: a side of the split, the manager's own choice, or its application. */
 static int shell_pick_task(shell_state*state,uint32_t id,uint64_t birth){
 	lv_obj_t*card=shell_task_card_at(state,shell_task_card_find(state,id));
+	const shell_task_ref*ref=shell_task_card_ref(card);
 	uint32_t source=state->split_source_id;
 	uint64_t source_birth=state->split_source_birth;
 	int saved;
+	/* The manager is asked by id alone, which another window can have by now. */
+	if((source||state->layout_chooser_mode)&&(!ref||ref->birth!=birth)){errno=ENOENT;return -1;}
 	if(!source&&state->layout_chooser_mode)return gui_wm_client_choose_layout(
 		state->wm_path,state->layout_chooser_mode,state->layout_chooser_source,id
 	);
 	if(!source)return shell_activate_task_id(id,birth,card?shell_task_card_title(card):NULL);
-	if(card&&!(shell_task_card_ref(card)->flags&WM_WINDOW_FLAG_SPLITS)){errno=ENOTSUP;return -1;}
+	if(!(ref->flags&WM_WINDOW_FLAG_SPLITS)){errno=ENOTSUP;return -1;}
 	if(gui_wm_client_split(
 		state->wm_path,state->split_right?id:source,state->split_right?source:id,0
 	)==0){
@@ -8077,6 +8089,11 @@ static bool shell_mobile_test_task_menu(lv_obj_t*workspace){
 	if(state->task_menu||state->split_source_id!=2||shell_task_card_count(state)!=2U||
 		shell_task_card_find(state,2)!=2U||shell_task_menu_open(state,shell_task_card_at(state,0)))goto out;
 	if(shell_pick_task(state,3,3)==0||errno!=ENOTSUP||state->split_source_id!=2)goto out;
+	/* Nor is a window that has the id of one that was named, but is not that one. */
+	if(shell_pick_task(state,1,9)==0||errno!=ENOENT||state->split_source_id!=2)goto out;
+	shell_nav_back(NULL);
+	if(shell_task_menu_open_window(state,1,9)==0||errno!=ENOENT||state->task_menu||
+		shell_task_menu_open_window(state,1,1)<0||state->task_menu_id!=1)goto out;
 	shell_nav_back(NULL);
 	if(state->split_source_id||shell_task_card_count(state)!=3U||state->active_window_id!=2||
 		state->mobile_view!=SHELL_MOBILE_TASKS)goto out;
@@ -15293,11 +15310,7 @@ static int shell_execute_accessibility_command(
 			return shell_pick_task(state,(uint32_t)command->value,command->birth);
 		return shell_activate_task_id((uint32_t)command->value,command->birth,NULL);
 	case DESKTOP_SHELL_PRODUCTION_COMMAND_TASK_MENU:
-		if(shell_task_menu_open(
-			state,shell_task_card_at(state,shell_task_card_find(state,(uint32_t)command->value))
-		))return 0;
-		errno=ENOENT;
-		return -1;
+		return shell_task_menu_open_window(state,(uint32_t)command->value,command->birth);
 	case DESKTOP_SHELL_PRODUCTION_COMMAND_TASK_MENU_ITEM:
 		return shell_task_menu_run(state,state->task_menu_id,command->birth,index);
 	case DESKTOP_SHELL_PRODUCTION_COMMAND_TASKBAR_APP:
