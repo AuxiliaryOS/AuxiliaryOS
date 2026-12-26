@@ -2225,7 +2225,8 @@ static int bind_mount(file*source,file*target,bool recursive){
 	}
 	if((l=list_first(ns->mounts)))do{
 		mount_entry*item=container_of(l,mount_entry,list);
-		if(mount_path_contains(target_path,item->path)){
+		/* Nor of a file system which is writing its last. */
+		if(mount_path_contains(target_path,item->path)||(item->shutting_down&&item->fs==source->fs)){
 			spinlock_unlock(&mount_lock);
 			filesystem_unref(e->fs);
 			file_unref(e->alias);
@@ -2353,7 +2354,7 @@ int filesystem_move(file*source,file*target){
 			r=EBUSY;
 			goto unlock;
 		}
-		if(unlikely(mount_overlaps_unmount_locked(ns,rebase_path))){
+		if(unlikely(item->unmounting||mount_overlaps_unmount_locked(ns,rebase_path))){
 			r=EBUSY;
 			goto unlock;
 		}
@@ -2928,7 +2929,7 @@ static int mount_pin_file(file*at,char*path,bool wait_inside,mount_remove_guard*
 static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root,bool force){
 	char path[FILE_PATH_MAX],pinned_path[FILE_PATH_MAX];
 	mount_remove_guard guard;
-	bool pinned=false;
+	bool pinned=false,locked=true;
 	mount_entry*e;
 	filesystem*fs;
 	file*alias=NULL;
@@ -2982,6 +2983,14 @@ static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root,bool 
 	shutdown=fs&&fs->drv&&fs->drv->fs_shutdown&&
 		!mount_fs_has_other_entry_locked(namespaces,namespace_count,fs,e);
 	spinlock_unlock(&mount_lock);
+	/*
+	 * Writing out runs with no mount lock: it may take as long as the file system
+	 * likes. The entry stays, marked unmounting, which refuses a second unmount
+	 * and mounts at or below it. Walks and opens still pass, so that an unmount
+	 * which fails harms nobody; the check after the writes turns them into EBUSY.
+	 */
+	filesystem_mount_path_end();
+	locked=false;
 	/* Stop new writeback reservations before checking handles and flushing. */
 	filesystem_writeback_block(fs,true);
 	/* Existing reservations are drained by the two scoped barriers below. */
@@ -3036,6 +3045,16 @@ static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root,bool 
 		filesystem_unref(fs);
 		goto done;
 	}
+	if((r=filesystem_mount_path_begin())!=0){
+		spinlock_lock(&mount_lock);
+		e=mount_lookup_id_locked(ns,id,fs);
+		if(e)e->unmounting=false;
+		spinlock_unlock(&mount_lock);
+		filesystem_writeback_block(fs,false);
+		filesystem_unref(fs);
+		goto done;
+	}
+	locked=true;
 	spinlock_lock(&mount_lock);
 	e=mount_lookup_id_locked(ns,id,fs);
 	if(unlikely(!e||e->mounting||!e->unmounting)){
@@ -3063,10 +3082,18 @@ static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root,bool 
 	}
 	if(shutdown){
 		bool finished=false;
-		/* Close admission before dropping the lock for the last device writes. */
+		/*
+		 * Close admission before dropping both locks for the last device writes.
+		 * One which does not finish leaves the file system as it was.
+		 */
 		e->shutting_down=true;
 		spinlock_unlock(&mount_lock);
+		filesystem_mount_path_end();
+		locked=false;
 		shutdown_error=fs->drv->fs_shutdown(fs,&finished);
+		/* The state is settled either way, so the lock has to be had. */
+		(void)filesystem_mount_path_begin();
+		locked=true;
 		spinlock_lock(&mount_lock);
 		if(!finished){
 			e->shutting_down=false;
@@ -3113,7 +3140,7 @@ done:
 			ns_put(&namespaces[index]->ns);
 		free(namespaces);
 	}
-	filesystem_mount_path_end();
+	if(locked)filesystem_mount_path_end();
 	if(pinned)filesystem_mount_path_remove_end(&guard);
 	return r;
 }

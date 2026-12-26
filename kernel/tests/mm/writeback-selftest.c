@@ -875,6 +875,83 @@ static void post_drain_release(void*private){
 	filesystem_unref(fs);
 }
 
+typedef struct hung_sync_fixture{
+	volatile bool entered,release,done;
+	int result;
+}hung_sync_fixture;
+
+static void hung_sync_hook(void*private){
+	hung_sync_fixture*fixture=private;
+	/* Only the unmount which is meant to hang. */
+	if(__atomic_exchange_n(&fixture->entered,true,__ATOMIC_ACQ_REL))return;
+	while(!__atomic_load_n(&fixture->release,__ATOMIC_ACQUIRE))task_msleep(1);
+}
+
+/* A mount, a rename in it and its unmount, on a file system apart. */
+static int hung_sync_others(void*private){
+	hung_sync_fixture*fixture=private;
+	file*at=NULL,*inside=NULL;
+	int r=file_open(NULL,&at,"/usr/lib/b",FILE_READ);
+	if(!r)r=filesystem_mount(at,"tmpfs","writeback-hung-b",NULL,NULL);
+	if(!r){
+		if(!(r=file_create(at,&inside,"one",FILE_RW,0600)))r=file_rename(inside,at,"two");
+		if(!r)r=file_remove_name_kernel(at,"two");
+		file_unref(inside);
+		int gone=filesystem_umount(at);
+		if(!r)r=gone;
+	}
+	file_unref(at);
+	fixture->result=r;
+	__atomic_store_n(&fixture->done,true,__ATOMIC_RELEASE);
+	return 0;
+}
+
+static void hung_sync_test(void){
+	hung_sync_fixture fixture={0};
+	umount_worker_fixture stuck={0};
+	task*unmounter=NULL,*others=NULL;
+	file*base=NULL,*a=NULL,*b=NULL;
+	uint64_t deadline;
+	bool ready=!file_open(NULL,&base,"/usr/lib",FILE_READ)&&
+		!filesystem_mount(base,"tmpfs","writeback-hung-base",NULL,NULL);
+	check(ready,"a place of its own for the mounts");
+	if(!ready)goto out;
+	ready=!file_mkdir(base,&a,"a",0700)&&!file_mkdir(base,&b,"b",0700)&&
+		!filesystem_mount(a,"tmpfs","writeback-hung-a",NULL,NULL);
+	check(ready,"mount one whose sync is to hang");
+	if(!ready)goto down;
+	filesystem_set_umount_sync_test_hook(hung_sync_hook,&fixture);
+	stuck.mount=a;
+	unmounter=task_create_kernel_ex("writeback-hung-umount",umount_worker,&stuck,TASK_PRIORITY_DEFAULT,false);
+	if(!unmounter||task_start(unmounter)){check(false,"start the hanging unmount");goto stop;}
+	deadline=timer_read_milliseconds()+5000;
+	while(!__atomic_load_n(&fixture.entered,__ATOMIC_ACQUIRE)&&timer_read_milliseconds()<deadline)task_msleep(1);
+	check(fixture.entered,"the unmount is in its sync");
+	others=task_create_kernel_ex("writeback-hung-others",hung_sync_others,&fixture,TASK_PRIORITY_DEFAULT,false);
+	if(!others||task_start(others)){check(false,"start the other mounts");goto stop;}
+	deadline=timer_read_milliseconds()+5000;
+	while(!__atomic_load_n(&fixture.done,__ATOMIC_ACQUIRE)&&timer_read_milliseconds()<deadline)task_msleep(1);
+	check(__atomic_load_n(&fixture.done,__ATOMIC_ACQUIRE),"mounts, renames and unmounts elsewhere do not wait for it");
+	/* Not tried when the others are stuck: it would wait with them. */
+	if(__atomic_load_n(&fixture.done,__ATOMIC_ACQUIRE))
+		check(filesystem_umount(a)==EBUSY,"a second unmount of it is busy");
+	__atomic_store_n(&fixture.release,true,__ATOMIC_RELEASE);
+	selftest_task_join(unmounter,NULL);unmounter=NULL;
+	selftest_task_join(others,NULL);others=NULL;
+	check(!fixture.result&&!stuck.result,"both end well");
+stop:
+	__atomic_store_n(&fixture.release,true,__ATOMIC_RELEASE);
+	filesystem_set_umount_sync_test_hook(NULL,NULL);
+	if(unmounter)selftest_task_join(unmounter,NULL);
+	if(others)selftest_task_join(others,NULL);
+down:
+	file_unref(a);file_unref(b);
+	a=b=NULL;
+	check(!filesystem_umount(base),"and the place for them goes");
+out:
+	file_unref(base);
+}
+
 static int post_drain_entry(void*private){
 	post_drain_fixture*fixture=private;
 	fixture->writes++;
@@ -1032,6 +1109,32 @@ static void lazy_detach_admission_test(void){
 		"clean up the lazy-detach admission fixture");
 	if(fixture.writer)file_unref(fixture.writer);
 	if(mount)file_unref(mount);
+}
+
+static void failed_unmount_usable_test(void){
+	file*mount=NULL,*inside=NULL;
+	post_drain_fixture fixture={0};
+	size_t written=0;
+	int result=0;
+	check(file_open(NULL,&mount,"/usr/lib",FILE_READ)==0,"open a mount point for the failed unmount fixture");
+	if(!mount)return;
+	if(filesystem_mount(mount,"tmpfs","writeback-failed-unmount",NULL,NULL)!=0){
+		check(false,"mount the failed unmount fixture");
+		file_unref(mount);
+		return;
+	}
+	fixture.fs=mount->fs;
+	fixture.io.writeback_error=EIO;
+	check(!writeback_global_mark_dirty_scope(&fixture.entry,1,detach_failure_entry,&fixture,fixture.fs),
+		"queue an entry which fails to be written");
+	check(run_umount_bounded(mount,false,&result)&&result==EIO,"the unmount reports the failed write");
+	check(!file_create(mount,&inside,"after",FILE_RW,0600)&&!file_write(inside,"ok",2,&written)&&written==2,
+		"and leaves the mount there to be written to");
+	file_unref(inside);
+	fixture.io.writeback_error=0;
+	check(!writeback_global_sync_scope(fixture.fs),"drain the failed entry");
+	check(run_umount_bounded(mount,false,&result)&&!result,"then it can be unmounted");
+	file_unref(mount);
 }
 
 static void lazy_detach_rollback_test(void){
@@ -1586,6 +1689,8 @@ static int writeback_selftest(void){
 	ops_write_path_test();
 	filesystem_sync_path_test();
 	filesystem_entry_lifetime_test();
+	hung_sync_test();
+	failed_unmount_usable_test();
 	file_error_path_test();
 	file_async_error_path_test();
 	admission_fallback_test();
