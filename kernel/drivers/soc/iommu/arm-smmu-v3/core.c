@@ -179,17 +179,23 @@ static uint64_t smmuv3_sync_command(void){
 
 bool smmuv3_cmdq_recover_locked(smmuv3_hw*hw,uint32_t raw_cons){
 	smmuv3_queue*queue=&hw->cmdq;
-	uint32_t error=(raw_cons&SMMUV3_CMDQ_CONS_ERR)>>24;
-	uint32_t active,gerror,gerrorn;
+	uint32_t active,error,gerror,gerrorn;
 	uint64_t*entry;
-	if(!error)return false;
+	if(raw_cons==UINT32_MAX)return false;
 	/* ERR keeps no meaning once CMDQ_ERR is inactive: it may still read as the last one. */
 	gerror=smmuv3_read(hw,SMMUV3_GERROR);
 	gerrorn=smmuv3_read(hw,SMMUV3_GERRORN);
 	if(!((gerror^gerrorn)&SMMUV3_GERROR_CMDQ_ERR))return false;
 	/* The SMMU has stopped, so CONS now names the command at fault. */
 	raw_cons=smmuv3_read(hw,SMMUV3_CMDQ_CONS);
+	/* The SMMU may have gone since the first read. */
+	if(raw_cons==UINT32_MAX)return false;
 	error=(raw_cons&SMMUV3_CMDQ_CONS_ERR)>>24;
+	/* No command is at fault, but the error stays until acknowledged. */
+	if(!error){
+		smmuv3_write(hw,SMMUV3_GERRORN,gerrorn^SMMUV3_GERROR_CMDQ_ERR);
+		return true;
+	}
 	entry=queue->base+(raw_cons&(smmuv3_queue_entries(queue)-1U))*queue->entry_dwords;
 	if(error==SMMUV3_CMDQ_ERR_ABORT)dev_warn(hw->dev,"command queue fetch aborted; retrying");
 	else if(error==SMMUV3_CMDQ_ERR_ATC_TIMEOUT)dev_warn(hw->dev,"command queue ATC invalidation timed out; retrying");
@@ -224,7 +230,9 @@ bool smmuv3_cmdq_recover_locked(smmuv3_hw*hw,uint32_t raw_cons){
 static bool smmuv3_cmdq_update_locked(smmuv3_hw*hw){
 	smmuv3_queue*queue=&hw->cmdq;
 	uint32_t raw_cons=smmuv3_read(hw,SMMUV3_CMDQ_CONS);
-	if(raw_cons!=UINT32_MAX&&smmuv3_cmdq_recover_locked(hw,raw_cons))
+	/* Only a CONS that names an error is worth a look at GERROR on every poll. */
+	if(raw_cons!=UINT32_MAX&&(raw_cons&SMMUV3_CMDQ_CONS_ERR)&&
+		smmuv3_cmdq_recover_locked(hw,raw_cons))
 		raw_cons=smmuv3_read(hw,SMMUV3_CMDQ_CONS);
 	/* Bit 31 is reserved: no CONS of a working SMMU is all ones. */
 	if(raw_cons==UINT32_MAX)return false;

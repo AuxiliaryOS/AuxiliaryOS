@@ -32,6 +32,9 @@ typedef struct smmuv3_test_fixture{
 	/* CONS reads bad_cons, from the start or from the next sync on. */
 	bool cons_bad,bad_after_sync;
 	uint32_t bad_cons;
+	/* CONS shows an error once, and reads turned_cons after that. */
+	bool cons_turns,cons_turned;
+	uint32_t turned_cons;
 }smmuv3_test_fixture;
 
 static smmuv3_test_fixture smmuv3_test;
@@ -46,6 +49,11 @@ static uint32_t smmuv3_test_read32(void*context,uint32_t reg){
 		registers=test->regs+reg/sizeof(uint32_t);
 	else return 0;
 	if(reg==SMMUV3_CMDQ_CONS&&test->cons_bad)return test->bad_cons;
+	if(reg==SMMUV3_CMDQ_CONS&&test->cons_turns){
+		if(test->cons_turned)return test->turned_cons;
+		test->cons_turned=true;
+		return *registers|(SMMUV3_CMDQ_ERR_ILLEGAL<<24);
+	}
 	/* The field stays after the error is acknowledged, as it may in hardware. */
 	if(reg==SMMUV3_CMDQ_CONS&&test->inject_illegal)
 		return *registers|(SMMUV3_CMDQ_ERR_ILLEGAL<<24);
@@ -583,6 +591,38 @@ out:
 	return r;
 }
 
+/* The error or the SMMU is gone by the second read of CONS: the queue is left as
+ * it is. CMDQ_ERR with no command at fault is acknowledged, a gone SMMU is not.
+ * Without turns, the first read already names none. */
+static int smmuv3_test_cons_turns(uint32_t turned,bool turns){
+	device dev={0};
+	smmuv3_hw hw;
+	uint64_t*entry;
+	int r=EIO;
+	smmuv3_test_init(&smmuv3_test,&hw,&dev);
+	if(smmuv3_queue_alloc(&hw,&hw.cmdq,2U,SMMUV3_CMDQ_ENT_DWORDS))goto out;
+	entry=hw.cmdq.base;
+	for(unsigned i=0;i<4U;i++){
+		entry[i*SMMUV3_CMDQ_ENT_DWORDS]=SMMUV3_CMDQ_OP_TLBI_NH_ASID;
+		entry[i*SMMUV3_CMDQ_ENT_DWORDS+1U]=i;
+	}
+	smmuv3_test.regs[SMMUV3_GERROR/sizeof(uint32_t)]=SMMUV3_GERROR_CMDQ_ERR;
+	smmuv3_test.cons_turns=turns;
+	smmuv3_test.turned_cons=turned;
+	if(!turns)smmuv3_test.regs[SMMUV3_CMDQ_CONS/sizeof(uint32_t)]=turned;
+	if(!smmuv3_irq(0,&hw)||smmuv3_test.cons_turned!=turns||
+		smmuv3_test.regs[SMMUV3_GERRORN/sizeof(uint32_t)]!=
+			(turned==UINT32_MAX?0U:SMMUV3_GERROR_CMDQ_ERR))goto out;
+	for(unsigned i=0;i<4U;i++)
+		if(entry[i*SMMUV3_CMDQ_ENT_DWORDS]!=SMMUV3_CMDQ_OP_TLBI_NH_ASID||
+			entry[i*SMMUV3_CMDQ_ENT_DWORDS+1U]!=i)goto out;
+	r=0;
+out:
+	smmuv3_queue_free(&hw,&hw.cmdq);
+	if(smmuv3_test.active_allocations)r=EIO;
+	return r;
+}
+
 static int smmuv3_test_pending_unmap(void){
 	device dev={0};
 	smmuv3_hw hw;
@@ -702,6 +742,9 @@ static int arm_smmu_v3_selftest(void){
 	CHECK(smmuv3_test_cmdq_recovery(),"illegal command replacement advances the queue");
 	CHECK(smmuv3_test_error_interrupt(),"a command error's interrupt takes and returns the queue");
 	CHECK(smmuv3_test_stale_cons_error(),"a stale CONS.ERR leaves queued commands alone");
+	CHECK(smmuv3_test_cons_turns(0U,true),"an error gone by the second CONS read is only acknowledged");
+	CHECK(smmuv3_test_cons_turns(0U,false),"CMDQ_ERR with no command at fault is acknowledged");
+	CHECK(smmuv3_test_cons_turns(UINT32_MAX,true),"an SMMU gone by the second CONS read changes nothing");
 	if(smmuv3_test_has_two_cpus()){
 		CHECK(smmuv3_test_two_syncs(0U),"two syncs in flight each complete at their own position");
 		CHECK(smmuv3_test_two_syncs(14U),"two syncs in flight across the ring's wrap");
