@@ -6268,10 +6268,11 @@ int32_t wm_on_migrate_window(int bus,ipcbus_call*call,const ipcbus_message*messa
 		)<0){
 		result=errno;goto out_destroy;
 	}
-	if(gui_wm_client_close(source,target.id,birth)<0){
-		/* The destination is valid even when the source has already gone. */
-		if(errno!=ENOENT)result=errno;
-	}
+	/*
+	 * Gone already is as good as closed. After any other failure the source may
+	 * still be up, and there must not be two of it: the one made here goes.
+	 */
+	if(gui_wm_client_close(source,target.id,birth)<0&&errno!=ENOENT){result=errno;goto out_destroy;}
 	ipcbus_writer_init(&reply,NULL,0);ipcbus_write_map_begin(&reply);
 	ipcbus_write_key(&reply,"id");ipcbus_write_int(&reply,replacement);
 	ipcbus_write_key(&reply,"birth");ipcbus_write_int(&reply,(int64_t)made.birth);
