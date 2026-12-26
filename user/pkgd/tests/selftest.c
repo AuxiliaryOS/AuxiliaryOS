@@ -39,6 +39,7 @@ static void damaged_store_tests(void);
 static void index_readback_tests(void);
 static void session_application_store_tests(void);
 static bool service_reopens(void);
+static bool service_recovers(void);
 #define BASE_MANIFEST \
 	"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"name\":\"1\",\"code\":1}," \
 	"\"minimumFramework\":1,\"desktopEntry\":\"/hello-world.desktop\"," \
@@ -1618,15 +1619,20 @@ static pid_t unit_main_pid(const char*name){
 	if(bus>=0){ipcbus_result_release(bus,&reply);ipcbus_destroy(bus);}return pid;
 }
 
-static bool service_restart(const char*name){
-	pid_t before=unit_main_pid(name),after;
-	if(before<=0||unit_action_status("Restart",name)<0)return false;
+/* Waits for another process to run the service than before did. */
+static bool service_replaced(const char*name,pid_t before){
 	for(unsigned i=0;i<100;i++){
 		usleep(50000);
-		after=unit_main_pid(name);
+		pid_t after=unit_main_pid(name);
 		if(after>0&&after!=before)return true;
 	}
 	return false;
+}
+
+/* What requires the service stops and starts with it. */
+static bool service_restart(const char*name){
+	pid_t before=unit_main_pid(name);
+	return before>0&&unit_action_status("Restart",name)>=0&&service_replaced(name,before);
 }
 
 static int apps_status(const char*name,const char*id,const char*descriptor){
@@ -2959,10 +2965,12 @@ static void move_tests(void){
 		}
 	}
 	if((pid=move_launch())>0){
-		/* The service itself starts again, with both records and nobody to settle them. */
+		/* The service itself crashes, with both records and nobody to settle them. The desktop
+		   goes on without it; asked to restart, it would take the desktop's groups down too. */
 		check(!pkgd_test_move(MOVE_FROM,MOVE_TO,true)&&move_into(MOVE_TO,pid)&&
 			move_recorded(MOVE_FROM)&&move_recorded(MOVE_TO),"the end of a move is lost");
-		check(service_reopens()&&!move_recorded(MOVE_FROM)&&move_recorded(MOVE_TO),
+		check(service_recovers(),"pkgd starts again after a crash");
+		check(!move_recorded(MOVE_FROM)&&move_recorded(MOVE_TO),
 			"the restarted service keeps one record, of where the application is");
 		check(!package_status("Stop","hello-world")&&!move_recorded(MOVE_TO),"and stops it there");
 		check(!pkgd_test_running("hello-world"),"nothing of the application is left after that");
@@ -3239,12 +3247,22 @@ static bool package_process_killed(pid_t child){
 	return waited==child&&WIFSIGNALED(status)&&WTERMSIG(status)==SIGKILL;
 }
 
-/* Starts the system's own service again, whose methods come some time after its process. */
-static bool service_reopens(void){
+/* The methods of the service come some time after its process. */
+static bool service_answers(void){
 	int listed=-ENOENT;
-	if(!service_restart("pkgd"))return false;
 	for(unsigned tries=0;tries<500&&(listed=package_list_status(PKGD_APPS_PATH,"Enumerate"));tries++)usleep(10000);
 	return !listed;
+}
+
+/* Starts the system's own service again. */
+static bool service_reopens(void){
+	return service_restart("pkgd")&&service_answers();
+}
+
+/* Kills it, for esysmgr to start it again by itself. */
+static bool service_recovers(void){
+	pid_t before=unit_main_pid("pkgd");
+	return before>0&&!kill(before,SIGKILL)&&service_replaced("pkgd",before)&&service_answers();
 }
 
 /* What the service answers while it has no store, before runs a process that was there first. */
