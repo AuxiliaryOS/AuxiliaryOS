@@ -952,6 +952,7 @@ static void shell_mobile_home_animate_page(
 );
 static void shell_filter_apps(shell_state*state);
 static void shell_gesture_event(lv_event_t*event);
+static void shell_owned_object_deleted(lv_event_t*event);
 static void shell_watch_notification_toggle(lv_event_t*event);
 static void shell_build_status_chrome(shell_state*state);
 static lv_obj_t*shell_create_mobile_layer(lv_obj_t*parent);
@@ -2420,6 +2421,33 @@ static void shell_start_animation(
 	lv_anim_set_duration(&animation,duration);
 	lv_anim_set_path_cb(&animation,lv_anim_path_ease_out);
 	lv_anim_start(&animation);
+}
+
+/*
+ * Ends a drag of the home screen that does not turn its page: the page goes back
+ * to where it was. A finger still down does nothing more until it lifts.
+ */
+static void shell_cancel_home_drag(shell_state*state,bool animate){
+	lv_obj_t*strip=state->mobile_app_strip;
+	bool locked=state->home_drag_locked;
+	int32_t from,base;
+	if(!locked&&!state->dragging_gesture)return;
+	state->dragging_gesture=state->home_drag_locked=false;
+	state->home_drag_suppress_click=false;
+	state->home_drag_dx=0;
+	if(locked)for(lv_indev_t*indev=lv_indev_get_next(NULL);indev;indev=lv_indev_get_next(indev))
+		if(lv_indev_get_type(indev)==LV_INDEV_TYPE_POINTER&&
+			lv_indev_get_state(indev)==LV_INDEV_STATE_PRESSED)lv_indev_wait_release(indev);
+	if(!strip)return;
+	/* A press also stops a page on its way. */
+	from=lv_obj_get_style_translate_x(strip,0);
+	base=-(int32_t)(state->launcher_layout.page.page*state->home_page_width);
+	if(from==base)return;
+	if(animate)shell_start_animation(state,strip,shell_anim_translate_x,from,base,150U);
+	else{
+		lv_anim_delete(strip,shell_anim_translate_x);
+		shell_anim_translate_x(strip,base);
+	}
 }
 
 static void shell_cancel_animation(lv_obj_t*object){
@@ -4101,6 +4129,7 @@ static int shell_ensure_lock(shell_state*state){
 /* A locked shell publishes nothing: the shade and its nodes must be gone before that. */
 static void shell_lock_shade(shell_state*state){
 	bool stale=state->shade_open||state->shade_closing||state->accessibility_dirty;
+	shell_cancel_home_drag(state,false);
 	shell_close_shade_immediate(state);
 	if(!stale||shell_publish_accessibility(state)==0)return;
 	fprintf(stderr,"desktop-shell: warning: accessibility at the lock: %s\n",strerror(errno));
@@ -4993,6 +5022,7 @@ static int shell_push_view(shell_state*state,shell_mobile_view view){
 		&state->mobile_history,(uint32_t)state->mobile_view
 	)<0)return -1;
 	state->mobile_view=view;
+	shell_cancel_home_drag(state,false);
 	return 0;
 }
 
@@ -5227,6 +5257,7 @@ static int shell_go_app(shell_state*state,uint32_t window_id,uint64_t birth,cons
 	if(desktop_shell_mobile_history_push(&state->mobile_history,(uint32_t)SHELL_MOBILE_HOME)<0)
 		return -1;
 	state->mobile_view=SHELL_MOBILE_APP;
+	shell_cancel_home_drag(state,false);
 	shell_layout_choice_end(state);
 	/* Until its window is seen to be gone, also on the way back home: the bars change once. */
 	state->mobile_foreground_app=true;
@@ -8206,39 +8237,112 @@ out:
 }
 #endif
 
-/* A drag across the home screen that is taken away leaves the page where it was, over it or an application. */
-static bool shell_mobile_test_lost_home_drag(lv_obj_t*screen){
-	static const shell_mobile_view views[]={SHELL_MOBILE_HOME,SHELL_MOBILE_APP};
-	shell_mode_kind mode=shell_main.ui_mode;
-	shell_mobile_view view=shell_main.mobile_view;
-	lv_obj_t*area=lv_obj_create(screen),*strip=lv_obj_create(area);
-	bool good=true;
-	lv_obj_add_event_cb(area,shell_gesture_event,LV_EVENT_ALL,NULL);
-	shell_main.ui_mode=SHELL_MODE_MOBILE;
-	shell_main.mobile_app_strip=strip;
-	for(size_t index=0;index<ARRAY_SIZE(views);index++){
-		lv_anim_t*back;
-		shell_main.mobile_view=views[index];
-		shell_main.dragging_gesture=shell_main.home_drag_locked=true;
-		shell_main.home_drag_dx=25;
-		lv_obj_set_style_translate_x(strip,25,0);
-		lv_obj_send_event(area,LV_EVENT_PRESS_LOST,NULL);
-		back=lv_anim_get(strip,shell_anim_translate_x);
-		if(shell_main.dragging_gesture||shell_main.home_drag_locked||
-			(back?back->end_value:lv_obj_get_style_translate_x(strip,0)))good=false;
-		lv_anim_delete(strip,shell_anim_translate_x);
-	}
-	shell_main.home_drag_suppress_click=false;
-	shell_main.mobile_app_strip=NULL;
-	shell_main.mobile_view=view;
-	shell_main.ui_mode=mode;
-	lv_obj_delete(area);
-	return good;
-}
-
 static void shell_test_read_finger(lv_indev_t*indev,lv_indev_data_t*data){
 	data->state=*(const bool*)lv_indev_get_user_data(indev)?
 		LV_INDEV_STATE_PRESSED:LV_INDEV_STATE_RELEASED;
+}
+
+static struct shell_test_drag{
+	int32_t x;
+	bool down;
+}shell_test_drag;
+
+static void shell_test_read_drag(lv_indev_t*indev,lv_indev_data_t*data){
+	(void)indev;
+	data->point=(lv_point_t){.x=shell_test_drag.x,.y=50};
+	data->state=shell_test_drag.down?LV_INDEV_STATE_PRESSED:LV_INDEV_STATE_RELEASED;
+}
+
+/* Nothing is left of a drag, neither at once nor once the page is back. */
+static bool shell_test_home_drag_over(lv_obj_t*strip){
+	if(shell_main.dragging_gesture||shell_main.home_drag_locked||shell_main.home_drag_dx||
+		shell_main.home_drag_suppress_click||shell_main.launcher_layout.page.page)return false;
+	for(unsigned round=0;round<2;round++){
+		aux_lv_tick(200);
+		lv_anim_refr_now();
+	}
+	return !shell_motion_busy(&shell_main)&&(!strip||!lv_obj_get_style_translate_x(strip,0));
+}
+
+/* However a drag across the home screen ends without a turn, the page is where it was and the shell at rest. */
+static bool shell_mobile_test_home_drag(lv_obj_t*screen){
+	enum{LIFT,TAKEN,LOST,LOST_UNREAD,APP_PRESS,APP_DRAG,LOCKED,DELETED,ENDS};
+	desktop_shell_launcher_page page=shell_main.launcher_layout.page;
+	uint32_t width=shell_main.home_page_width,dpi=shell_main.prefs.dpi;
+	shell_mobile_view view=shell_main.mobile_view;
+	shell_prefs_nav nav=shell_main.prefs.nav;
+	shell_mode_kind mode=shell_main.ui_mode;
+	lv_indev_t*indev=lv_indev_create();
+	lv_obj_t*area,*layer,*strip;
+	bool good=true;
+	if(!indev)return false;
+	lv_anim_delete_all();
+	shell_test_drag=(struct shell_test_drag){0};
+	lv_indev_set_type(indev,LV_INDEV_TYPE_POINTER);
+	lv_indev_set_display(indev,lv_obj_get_display(screen));
+	lv_indev_set_read_cb(indev,shell_test_read_drag);
+	area=lv_obj_create(screen);
+	lv_obj_set_size(area,320,240);
+	lv_obj_remove_flag(area,LV_OBJ_FLAG_SCROLLABLE);
+	lv_obj_add_event_cb(area,shell_gesture_event,LV_EVENT_ALL,NULL);
+	shell_main.ui_mode=SHELL_MODE_MOBILE;
+	shell_main.prefs.nav=SHELL_PREFS_NAV_BUTTONS;
+	shell_main.prefs.dpi=160;
+	shell_main.home_page_width=300;
+	shell_main.launcher_layout.page=(desktop_shell_launcher_page){.page_count=2};
+	for(unsigned end=0;good&&end<ENDS;end++){
+		layer=lv_obj_create(area);
+		strip=lv_obj_create(layer);
+		lv_obj_remove_flag(layer,LV_OBJ_FLAG_CLICKABLE);
+		lv_obj_remove_flag(strip,LV_OBJ_FLAG_CLICKABLE);
+		lv_obj_add_event_cb(layer,shell_owned_object_deleted,LV_EVENT_DELETE,&shell_main);
+		shell_main.mobile_home_layer=layer;
+		shell_main.mobile_app_strip=strip;
+		shell_main.mobile_view=SHELL_MOBILE_HOME;
+		lv_obj_update_layout(screen);
+		shell_test_drag=(struct shell_test_drag){.x=250,.down=true};
+		lv_indev_read(indev);
+		good=shell_main.dragging_gesture;
+		/* Far enough to turn the page, but for the lift: that is to the right, where there is none. */
+		if(end!=APP_PRESS){
+			shell_test_drag.x=end==LIFT?310:50;
+			lv_indev_read(indev);
+			good=good&&shell_main.home_drag_locked&&lv_obj_get_style_translate_x(strip,0);
+		}
+		switch(end){
+		case TAKEN:shell_cancel_home_drag(&shell_main,true);break;
+		/* As the window ends what it was told is taken away. */
+		case LOST:shell_cancel_home_drag(&shell_main,true);lv_indev_wait_release(indev);break;
+		case LOST_UNREAD:lv_obj_send_event(area,LV_EVENT_PRESS_LOST,NULL);break;
+		case APP_PRESS:shell_main.mobile_view=SHELL_MOBILE_APP;break;
+		case APP_DRAG:
+			shell_main.mobile_view=SHELL_MOBILE_APP;
+			lv_indev_wait_release(indev);
+			break;
+		case LOCKED:shell_cancel_home_drag(&shell_main,false);good=good&&!lv_obj_get_style_translate_x(strip,0);break;
+		case DELETED:lv_obj_delete(layer);good=good&&!shell_main.mobile_app_strip;layer=strip=NULL;break;
+		default:break;
+		}
+		/* The finger goes on for a while where the drag is over. */
+		if(end==TAKEN||end==LOST||end==LOCKED||end==DELETED){
+			shell_test_drag.x=20;
+			lv_indev_read(indev);
+			good=good&&shell_test_home_drag_over(strip);
+		}
+		shell_test_drag.down=false;
+		lv_indev_read(indev);
+		good=good&&shell_test_home_drag_over(strip);
+		if(layer)lv_obj_delete(layer);
+	}
+	lv_indev_delete(indev);
+	lv_obj_delete(area);
+	shell_main.launcher_layout.page=page;
+	shell_main.home_page_width=width;
+	shell_main.prefs.dpi=dpi;
+	shell_main.prefs.nav=nav;
+	shell_main.mobile_view=view;
+	shell_main.ui_mode=mode;
+	return good;
 }
 
 /* A notification that comes while the open shade is held waits, and is there after the lift. */
@@ -8412,7 +8516,7 @@ unsigned desktop_shell_mobile_production_selftest(void){
 	if(!shell_mobile_test_awaits_frame())failures|=32768U;
 	if(!shell_mobile_test_turned_card(workspace))failures|=65536U;
 	if(!shell_mobile_test_held_shade(screen))failures|=1048576U;
-	if(!shell_mobile_test_lost_home_drag(screen))failures|=2097152U;
+	if(!shell_mobile_test_home_drag(screen))failures|=2097152U;
 	{
 		static const struct wm_window_info untitled={
 			.id=2,.birth=4,.flags=WINDOW_STATE_VISIBLE|WINDOW_STATE_FOCUSED,
@@ -9662,6 +9766,7 @@ static void shell_owned_object_deleted(lv_event_t*event){
 		state->mobile_home_snapshot_valid=false;
 		state->mobile_home_snapshot_restore_pending=false;
 		state->mobile_app_strip = NULL;
+		shell_cancel_home_drag(state,false);
 		state->mobile_app_grid=NULL;
 		state->mobile_dock=NULL;
 		state->mobile_app_previous=NULL;
@@ -11417,6 +11522,14 @@ static void shell_shade_press_event(lv_event_t*event,bool grab){
 	}
 }
 
+/* The finger was taken away: the shade is as open as before the drag. */
+static void shell_cancel_shade_drag(shell_state*state){
+	if(!state->shade_dragging)return;
+	state->shade_drag_moved=true;
+	shell_set_shade_open(state,state->shade_open);
+	state->shade_dragging=false;
+}
+
 static void shell_status_event(lv_event_t*event){
 	shell_shade_press_event(event,false);
 }
@@ -11426,13 +11539,15 @@ static void shell_gesture_event(lv_event_t*event){
 	lv_indev_t*indev;
 	lv_point_t point;
 	int32_t dx,dy,page;
+	/* The icon under a drag has heard its click by now. */
+	if(code==LV_EVENT_CLICKED)shell_main.home_drag_suppress_click=false;
 	if(shell_main.ui_mode!=SHELL_MODE_MOBILE)return;
 	if(shell_is_handheld(&shell_main)&&
 		!desktop_shell_handheld_shell_gestures_allowed(
 			&shell_main.handheld,
 			shell_main.mobile_view==SHELL_MOBILE_APP&&shell_main.active_window_id
 		)){
-		shell_main.dragging_gesture=false;
+		shell_cancel_home_drag(&shell_main,false);
 		shell_main.shade_dragging=false;
 		return;
 	}
@@ -11442,7 +11557,10 @@ static void shell_gesture_event(lv_event_t*event){
 		(void)shell_present_blit(shell_main.window);
 		return;
 	}
-	if(shell_main.shade_open||shell_main.shade_dragging)return;
+	if(shell_main.shade_open||shell_main.shade_dragging){
+		shell_cancel_home_drag(&shell_main,true);
+		return;
+	}
 	if(code==LV_EVENT_CLICKED&&desktop_shell_mobile_navigation_empty_tap(
 		shell_main.mobile_view==SHELL_MOBILE_TASKS,
 		shell_mobile_tap_target(lv_event_get_target_obj(event))
@@ -11450,8 +11568,8 @@ static void shell_gesture_event(lv_event_t*event){
 		shell_nav_back(NULL);
 		return;
 	}
-	/* A drag that began on the home screen ends here, even with an application in front by then. */
-	if(shell_main.mobile_view!=SHELL_MOBILE_HOME&&!shell_main.home_drag_locked&&
+	/* A press that began on the home screen ends here, even with an application in front by then. */
+	if(shell_main.mobile_view!=SHELL_MOBILE_HOME&&!shell_main.dragging_gesture&&
 		shell_main.prefs.nav!=SHELL_PREFS_NAV_GESTURES)return;
 	indev=lv_indev_active();
 	if(code==LV_EVENT_PRESSED){
@@ -11499,40 +11617,40 @@ static void shell_gesture_event(lv_event_t*event){
 	if(code!=LV_EVENT_RELEASED&&code!=LV_EVENT_PRESS_LOST)return;
 	if(!shell_main.dragging_gesture)return;
 	{
+		const desktop_shell_launcher_page *lp = &shell_main.launcher_layout.page;
 		bool was_locked=shell_main.home_drag_locked;
-		int32_t drag_dx=shell_main.home_drag_dx;
-		shell_main.dragging_gesture=false;
-		shell_main.home_drag_locked=false;
-		shell_main.home_drag_dx=0;
-		if(was_locked)shell_main.home_drag_suppress_click=true;
-		/* One that is taken away is not at any point: the page goes back to its place. */
+		size_t target=lp->page;
 		dx=dy=0;
-		if(indev){
+		/*
+		 * The window tells the lift of a drag as a lost press too, from within a
+		 * read of the pointer. One it took away was ended before it came here.
+		 */
+		if(indev&&shell_main.mobile_view==SHELL_MOBILE_HOME){
 			lv_indev_get_point(indev,&point);
 			dx=point.x-shell_main.press_x;
 			dy=point.y-shell_main.press_y;
 		}
 		/* A sideways swipe across the home screen turns its page live. */
 		page=(int32_t)shell_prefs_scale(SHELL_GESTURE_PAGE,shell_main.prefs.dpi);
-		if (shell_main.mobile_app_strip) {
-			const desktop_shell_launcher_page *lp = &shell_main.launcher_layout.page;
-			int32_t base_x = -(int32_t)(lp->page * shell_main.home_page_width);
-			bool turn = shell_main.mobile_view == SHELL_MOBILE_HOME &&
-				    (dx > page || dx < -page) &&
-				    (was_locked || (dx > 0 ? dx : -dx) > (dy > 0 ? dy : -dy) * 2);
-
-			if (turn && dx < 0 && lp->page + 1U < lp->page_count) {
-				shell_mobile_home_animate_page(&shell_main, lp->page + 1U,
-							       base_x + drag_dx);
-			} else if (turn && dx > 0 && lp->page > 0) {
-				shell_mobile_home_animate_page(&shell_main, lp->page - 1U,
-							       base_x + drag_dx);
-			} else if (was_locked) {
-				shell_start_animation(&shell_main, shell_main.mobile_app_strip,
-						      shell_anim_translate_x,
-						      base_x + drag_dx, base_x, 150U);
-			}
+		if (shell_main.mobile_app_strip && (dx > page || dx < -page) &&
+		    (was_locked || (dx > 0 ? dx : -dx) > (dy > 0 ? dy : -dy) * 2)) {
+			if (dx < 0 && lp->page + 1U < lp->page_count)
+				target = lp->page + 1U;
+			else if (dx > 0 && lp->page > 0)
+				target = lp->page - 1U;
 		}
+		if (target != lp->page) {
+			int32_t from = -(int32_t)(lp->page * shell_main.home_page_width) +
+				       shell_main.home_drag_dx;
+
+			shell_main.dragging_gesture=shell_main.home_drag_locked=false;
+			shell_main.home_drag_dx=0;
+			shell_mobile_home_animate_page(&shell_main, target, from);
+		} else {
+			shell_cancel_home_drag(&shell_main,true);
+		}
+		/* Only a lift told as such is followed by a click. */
+		shell_main.home_drag_suppress_click=was_locked&&code==LV_EVENT_RELEASED;
 	}
 }
 
@@ -12090,6 +12208,7 @@ static void shell_build_mobile_home(shell_state*state){
 		return;
 	}
 	shell_invalidate_mobile_home_snapshot(state);
+	shell_cancel_home_drag(state,false);
 	if(state->mobile_home_layer){
 		lv_obj_delete(state->mobile_home_layer);
 		state->mobile_home_layer=NULL;
@@ -13402,6 +13521,7 @@ static void shell_refresh_mobile_workspace(shell_state*state){
 	}
 	if(state->mobile_view==SHELL_MOBILE_TASKS&&state->mobile_tasks_exiting)return;
 	if(state->mobile_workspace)shell_cancel_animation(state->mobile_workspace);
+	if(state->mobile_view!=SHELL_MOBILE_HOME)shell_cancel_home_drag(state,false);
 	if(state->mobile_view!=SHELL_MOBILE_TASKS){
 		lv_anim_delete(state,shell_anim_recents_scrim);
 		state->mobile_tasks_exiting=false;
@@ -13446,7 +13566,7 @@ static void shell_refresh_mobile_workspace(shell_state*state){
 
 static void shell_handheld_reset_gestures(shell_state*state){
 	if(!state)return;
-	state->dragging_gesture=false;
+	shell_cancel_home_drag(state,false);
 	state->shade_dragging=false;
 	state->press_x=0;
 	state->press_y=0;
@@ -14414,6 +14534,7 @@ static int shell_build_ui(shell_state*state){
 	if(shell_resolve_mode(state)<0)return -1;
 	shell_apply_theme(state);
 	shell_update_safe_area(state);
+	shell_cancel_home_drag(state,false);
 	state->mobile_status=NULL;
 	state->watch_notification_panel=NULL;
 	state->watch_notification_open=false;
@@ -14470,7 +14591,6 @@ static int shell_build_ui(shell_state*state){
 	shell_destroy_shade_window(state);
 	state->shade_open=retain_handheld?previous_shade_open:false;
 	state->shade_dragging=false;
-	state->dragging_gesture=false;
 	lv_obj_clean(screen);
 	shell_apply_display_theme(state,screen);
 	lv_obj_set_style_bg_color(screen,state->theme.background,0);
@@ -15741,10 +15861,8 @@ static void shell_observe_window_event(
 	shell_note_window_activity(state,event);
 	if(event->type==WINDOW_EVENT_TOUCH_CANCEL||event->type==WINDOW_EVENT_POINTER_CANCEL||
 		(event->flags&WINDOW_EVENT_OVERFLOW)){
-		if(state->shade_dragging){
-			state->shade_drag_moved=true;
-			shell_set_shade_open(state,state->shade_open);
-		}
+		shell_cancel_shade_drag(state);
+		if(window==state->window)shell_cancel_home_drag(state,true);
 	}
 	/* Another window took the keys: only a newer scene can tell the shell they are free again. */
 	if(event->type==WINDOW_EVENT_KEYBOARD_FOCUS_OUT&&window==state->window){
@@ -15969,6 +16087,13 @@ static void shell_handheld_neutralize_inputs(shell_state*state){
 	}
 }
 
+/* A device went away with its finger or button down, and will never tell the lift. */
+static void shell_cancel_lost_press(shell_state*state,aux_lv_window*window){
+	shell_cancel_shade_drag(state);
+	shell_cancel_home_drag(state,true);
+	if(window)(void)aux_lv_window_cancel_input(window);
+}
+
 static int shell_poll_inputs_to(shell_state*state,aux_lv_window*window){
 	int total=0;
 	for(size_t index=0;index<state->input_count;index++){
@@ -15989,7 +16114,7 @@ static int shell_poll_inputs_to(shell_state*state,aux_lv_window*window){
 			)<0)continue;
 			if(shell_is_handheld(state)&&input->is_gamepad){
 				(void)desktop_shell_handheld_set_controller(&state->handheld,true);
-				state->dragging_gesture=false;
+				shell_cancel_home_drag(state,false);
 				state->shade_dragging=false;
 			}
 		}
@@ -16004,14 +16129,15 @@ static int shell_poll_inputs_to(shell_state*state,aux_lv_window*window){
 					aux_lv_window_inject_pointer(
 						window,input->pending_x,input->pending_y,false
 					);
-			}
+			}else if(input->touch_active||input->pending_pressed)
+				shell_cancel_lost_press(state,window);
 			aux_lv_evdev_disconnect(input);
 			input->retry_after_ms=shell_now_ms()+500U;
 			if(shell_is_handheld(state)){
 				if(input->is_gamepad)(void)desktop_shell_handheld_set_controller(
 					&state->handheld,shell_has_open_gamepad(state)
 				);
-				state->dragging_gesture=false;
+				shell_cancel_home_drag(state,false);
 				state->shade_dragging=false;
 			}
 			continue;

@@ -283,7 +283,7 @@ static void test_mobile_production_path(void){
 	check_named(!(failures&1048576U),
 		"production shade keeps what a finger holds when a notification comes, and shows it after the lift");
 	check_named(!(failures&2097152U),
-		"production home screen goes back to its page when a drag across it is taken away");
+		"production home screen goes back to its page and to rest however a drag across it ends");
 }
 
 static void test_axis_navigation(void){
