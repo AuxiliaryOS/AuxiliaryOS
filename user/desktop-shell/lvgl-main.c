@@ -553,6 +553,8 @@ typedef struct shell_state{
 	bool output_caps_due;
 	/* Changed output facts still to be shown, after a rebuild that failed. */
 	bool output_rebuild_due;
+	/* The shade was open when the output changed, and opens again when that is laid out. */
+	bool output_shade_due;
 	desktop_shell_backoff output_backoff;
 	uint64_t output_caps_watch_retry_ms;
 	/* pkgd's word that a running app took a launch, and that app until its window is raised. */
@@ -3590,16 +3592,21 @@ static int shell_apply_eink_policy(aux_lv_window*window,bool enabled){
 	return 0;
 }
 
+/* One of the windows over the shell's own; gone, it is made again when it is needed. */
+static int shell_apply_overlay_eink_policy(aux_lv_window*window,bool enabled){
+	return window&&!aux_lv_window_alive(window)?0:shell_apply_eink_policy(window,enabled);
+}
+
 static int shell_resolve_mode(shell_state*state){
 	shell_prefs_mode mode=state->mode_set?state->output_mode:state->prefs.mode;
 	state->car_mode=shell_prefs_mode_is_car(mode);
 	state->eink_mode=mode==SHELL_PREFS_MODE_EINK;
 	if(shell_apply_eink_policy(state->window,state->eink_mode)<0||
-		shell_apply_eink_policy(state->launcher_window,state->eink_mode)<0||
-		shell_apply_eink_policy(state->shade_window,state->eink_mode)<0||
+		shell_apply_overlay_eink_policy(state->launcher_window,state->eink_mode)<0||
+		shell_apply_overlay_eink_policy(state->shade_window,state->eink_mode)<0||
 		shell_apply_eink_policy(state->lock.window,state->eink_mode)<0||
-		shell_apply_eink_policy(state->session_menu.window,state->eink_mode)<0||
-		shell_apply_eink_policy(state->ime.window,state->eink_mode)<0)
+		shell_apply_overlay_eink_policy(state->session_menu.window,state->eink_mode)<0||
+		shell_apply_overlay_eink_policy(state->ime.window,state->eink_mode)<0)
 		return -1;
 	state->tv=false;
 	if(shell_is_handheld(state)){
@@ -4122,7 +4129,7 @@ static int shell_refresh_output_caps(shell_state*state){
 	view=state->mobile_view;
 	depth=state->mobile_history.count;
 	bars_due_ms=state->mobile_app_bars_due_ms;
-	shade_open=state->shade_open;
+	shade_open=state->shade_open||state->output_shade_due;
 	old_mobile=state->ui_mode==SHELL_MODE_MOBILE;
 	{
 		int changed=shell_apply_output_caps(state,&caps);
@@ -4134,6 +4141,9 @@ static int shell_refresh_output_caps(shell_state*state){
 	}
 	state->output_rebuild_due=state->window!=NULL;
 	if(!state->window)return 0;
+	/* Its windows cover the screen, and would be blended over all that follows. */
+	if(state->shade_overlay)shell_close_shade_immediate(state);
+	state->output_shade_due=shade_open;
 	/* First what has little to draw: the desktop shows where the keyboard was meant to be. */
 	shell_place_ime(state);
 	shell_ime_draw(&state->ime);
@@ -4161,7 +4171,7 @@ static int shell_refresh_output_caps(shell_state*state){
 	shell_apply_pointer_scale(state);
 	shell_publish_workarea(state,true);
 	if(shell_present_blit(state->window)<0)return -1;
-	state->output_rebuild_due=false;
+	state->output_rebuild_due=state->output_shade_due=false;
 	fprintf(stderr,"desktop-shell: output %ux%u at %u degrees laid out in %llu ms: "
 		"keyboard %llu, desktop %llu, rest %llu%s\n",state->width,state->height,state->rotation,
 		(unsigned long long)(shell_now_ms()-started),(unsigned long long)(placed-started),
@@ -4177,8 +4187,10 @@ static void shell_try_output_caps(shell_state*state,uint64_t now){
 		/* Said once: every further try takes its time from the picture. */
 		if(!state->output_backoff.delay_ms&&!state->output_backoff.stopped)
 			fprintf(stderr,"desktop-shell: output not laid out yet: %s\n",strerror(error));
-		if(desktop_shell_backoff_turn_failed(&state->output_backoff,now))
+		if(desktop_shell_backoff_turn_failed(&state->output_backoff,now)){
+			state->output_shade_due=false;
 			fprintf(stderr,"desktop-shell: output capabilities: %s\n",strerror(error));
+		}
 		return;
 	}
 	desktop_shell_backoff_reset(&state->output_backoff);
@@ -10103,6 +10115,9 @@ static void shell_set_shade_overlay_show(shell_state*state,bool overlay,bool sho
 			lv_obj_clear_flag(state->shade_scrim,LV_OBJ_FLAG_HIDDEN);
 		return;
 	}
+	if((state->shade_window&&!aux_lv_window_alive(state->shade_window))||
+		(state->shade_scrim_window&&!aux_lv_window_alive(state->shade_scrim_window)))
+		shell_free_shade_window(state);
 	if(!state->shade_window&&shell_create_shade_window(state)<0){
 		fprintf(stderr,"desktop-shell: notification shade window: %s\n",strerror(errno));
 		return;

@@ -244,8 +244,9 @@ static void check_output_view(const shell_state*state,shell_mobile_view view,boo
 
 /* A new density rebuilds the shell in its view, also when the window cannot be presented at first. */
 static void test_output_rebuild_view(shell_mobile_view view,bool shade){
-	static window_fake fake;
+	static window_fake fake,closed={.buffer_fd=-1};
 	static shell_state state;
+	const struct window_event destroyed={.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_DESTROYED};
 	struct aux_lv_window_create options={
 		.width=1080,.height=2400,.title="shell-prefs-output",
 		.ops=&window_fake_ops,.ops_opaque=&fake,
@@ -290,6 +291,29 @@ static void test_output_rebuild_view(shell_mobile_view view,bool shade){
 	check(!shade||(!lv_obj_get_y(state.mobile_shade)&&
 		!lv_anim_get(state.mobile_shade,shell_anim_shade_y)),"an open shade is there at once");
 	check(lv_display_is_invalidation_enabled(aux_lv_window_display(state.window)),"the shell goes on drawing");
+	fake.caps.width=1080,fake.caps.height=2400,fake.caps.rotation=0;
+	fake.fail_method="Info",fake.fail_errno=EBUSY,fake.fail_count=1;
+	errno=0;
+	check(shell_refresh_output_caps(&state)<0&&errno==EBUSY&&state.output_rebuild_due&&
+		aux_lv_window_alive(state.window),"an output that is busy leaves the shell for another try");
+	lv_refr_now(aux_lv_window_display(state.window));
+	check(aux_lv_window_poll(state.window,0)==0&&shell_refresh_output_caps(&state)==0&&
+		!state.output_rebuild_due&&!state.output_shade_due&&fake.info.width==1080,"which lays it out");
+	check_output_view(&state,view,shade,"after a busy output");
+	if(!state.shade_window){
+		window_fake_fini(&closed);
+		window_fake_init(&closed,1080,2400);
+		options.ops_opaque=&closed;
+		state.shade_window=aux_lv_window_create(&options);
+		window_fake_events(&closed,&destroyed,1);
+		(void)aux_lv_window_poll(state.shade_window,0);
+		check(state.shade_window&&!aux_lv_window_alive(state.shade_window),"the shade's window is closed");
+		fake.caps.dpi_x=fake.caps.dpi_y=240;
+		check(shell_refresh_output_caps(&state)==0&&!state.output_rebuild_due,
+			"a window of the shade that is gone does not keep the shell from it");
+		check_output_view(&state,view,shade,"after the shade's window went");
+	}
+	shell_free_shade_window(&state);
 	aux_lv_window_destroy(state.window);
 out:
 	(void)gui_window_output_set_transport(NULL,NULL);
