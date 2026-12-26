@@ -272,7 +272,7 @@ VALID_GROUPS="$VALID_GROUPS recycler file-manager log-viewer app-dialog"
 VALID_GROUPS="$VALID_GROUPS usb-accessory"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4 uas"
-VALID_GROUPS="$VALID_GROUPS storage usb"
+VALID_GROUPS="$VALID_GROUPS storage usb usb-kbd-idle"
 VALID_GROUPS="$VALID_GROUPS all-smp4 arm64-register"
 VALID_GROUPS="$VALID_GROUPS irq-route"
 VALID_GROUPS="$VALID_GROUPS cgroup-smp4 cgroup-writes"
@@ -1851,6 +1851,9 @@ run_case(){
 		extra="$extra -drive if=none,file=$usb_disk,$scratch,id=usbdisk"
 		extra="$extra -device qemu-xhci,id=usb-xhci"
 		extra="$extra -device usb-storage,bus=usb-xhci.0,drive=usbdisk,removable=on"
+	elif [ "$storage" = usb-kbd ];then
+		extra="$extra -device qemu-xhci,id=usb-kbd-xhci"
+		extra="$extra -device usb-kbd,bus=usb-kbd-xhci.0"
 	fi
 	if [ "$storage" = gpu ];then
 		extra="$extra -device virtio-gpu-pci,xres=1024,yres=768"
@@ -6086,6 +6089,19 @@ run_case "usb" 1 yes "loglevel=6 rdinit=/bin/storaged-usb-test poweroff_after_te
 expect_in "usb" "$LOGDIR/usb.log" \
 	'storaged usb test: all checks passed' \
 	"a removable USB disk is formatted, mounted without suid or device files, and read and written"
+run_case "usb-kbd-idle" 1 yes "loglevel=6 driver_selftest=usb-kbd-idle kernel_only_test" usb-kbd
+expect_in "usb-kbd-idle" "$LOGDIR/usb-kbd-idle.log" \
+	'USB HID boot keyboard ready' \
+	"QEMU USB boot keyboard enumerates on xHCI"
+expect_in "usb-kbd-idle" "$LOGDIR/usb-kbd-idle.log" \
+	'USB keyboard idle self test done: [1-9][0-9]* passed, 0 failed' \
+	"idle USB keyboard stays event-driven with zero wakeups and clean handoff"
+expect_count "usb-kbd-idle" "$LOGDIR/usb-kbd-idle.log" 0 \
+	'xHCI transfer failed at wait: Connection timed out' \
+	"idle USB keyboard emits no xHCI wait timeout warnings"
+expect_count "usb-kbd-idle" "$LOGDIR/usb-kbd-idle.log" 0 \
+	'xHCI transfer failed' \
+	"idle USB keyboard boot emits no xHCI transfer failure warnings"
 run_case "httpd" 2 yes "loglevel=6 rdinit=/bin/httpd-selftest poweroff_after_test"
 expect_in "httpd" "$LOGDIR/httpd.log" \
 	'httpd selftest: [1-9][0-9]* passed, 0 failed' \

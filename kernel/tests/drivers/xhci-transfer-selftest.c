@@ -4,6 +4,9 @@
 #include "../../drivers/usb/host/xhci-transfer/xhci-transfer.h"
 #include <kernel/tests/selftest.h>
 #include <kernel/core/log.h>
+#include <kernel/task/task.h>
+#include <kernel/task/sync.h>
+#include <kernel/time/timer.h>
 
 static unsigned int passed, failed;
 
@@ -14,6 +17,260 @@ static bool check(bool success, const char *description)
 	else
 		failed++, log_error("FAIL: %s", description);
 	return success;
+}
+
+struct warn_scan {
+	const char *needle;
+	unsigned int matches;
+};
+
+static int warn_scan_record(const log_record_info *record, void *priv)
+{
+	struct warn_scan *scan = priv;
+
+	if (record->level == LOG_WARNING && record->message &&
+	    strstr(record->message, scan->needle))
+		scan->matches++;
+	return 0;
+}
+
+static unsigned int count_warnings_since(const log_state *before, const char *needle)
+{
+	struct warn_scan scan = { .needle = needle, .matches = 0 };
+	size_t count = 0, lost = 0;
+	uint64_t after = before->next_sequence ? before->next_sequence - 1U : 0;
+	bool have_after = before->next_sequence != 0;
+	int r = log_records_after(after, have_after, 256, warn_scan_record,
+				  &scan, &count, &lost, NULL);
+
+	if (r || lost)
+		return UINT_MAX;
+	return scan.matches;
+}
+
+struct event_wait_fixture {
+	xhci_controller *xhci;
+	xhci_device *xdev;
+	xhci_ring *ring;
+	usb_urb urb;
+	xhci_trb event;
+	completion done;
+	int result;
+};
+
+static int event_wait_worker(void *arg)
+{
+	struct event_wait_fixture *fixture = arg;
+
+	fixture->result = xhci_wait_transfer(
+		fixture->xhci, fixture->xdev->slot_id, 3, 0,
+		fixture->ring, fixture->ring->dma, fixture->ring->dma,
+		&fixture->event, &fixture->urb, USB_NO_TIMEOUT);
+	complete(&fixture->done);
+	return 0;
+}
+
+static bool wait_worker_parked(task *worker, task_info_snapshot *info)
+{
+	bool parked = false;
+
+	selftest_wait_while(!parked) {
+		sched_lock_acquire();
+		parked = worker->state == TASK_UNINTERRUPT &&
+			 worker->handoff_waitable && !worker->oncpu;
+		sched_lock_release();
+		if (parked)
+			break;
+		task_msleep(1);
+	}
+	return parked && task_info_get_task(worker, info) == 0;
+}
+
+static void warn_policy_tests(xhci_controller *xhci, xhci_device *xdev)
+{
+	xhci_ring *ring = &xdev->endpoints[1].ring;
+	device *dev = zalloc(sizeof(*dev));
+	uint32_t regs[8] = { 0 };
+	usb_urb urb;
+	log_state before_log;
+	size_t actual = 1;
+	bool completed = true;
+	int error;
+
+	if (!check(dev != NULL, "allocate dummy xHCI device for WARN checks"))
+		return;
+	strlcpy(dev->id, "xhci-transfer-test", sizeof(dev->id));
+	xhci->dev = dev;
+	xhci->op = (uint8_t *)regs;
+	xhci->hcd.event_wait = (wait_queue)wait_queue_initiator("xhci-transfer-wait");
+	xhci->running = true;
+	xhci->dead = false;
+	xhci->irq.registered = false;
+	xhci->irq_enabled = false;
+	xhci->pending_events = NULL;
+	xhci->pending_event_count = 0;
+	xhci->pending_event_capacity = 0;
+
+	log_state_get(&before_log);
+	error = xhci_wait_td(xhci, xdev, ring, 1, ring->dma + 0x40,
+			     ring->dma + 0x50, ring->dma + 0x50, 8,
+			     &actual, &completed, NULL, 1);
+	check(error == ETIMEDOUT && !completed && !actual,
+	      "a timed transfer without completion returns ETIMEDOUT");
+	check(count_warnings_since(&before_log,
+				   "xHCI transfer failed at wait: Connection timed out") == 1U,
+	      "genuine wait timeouts still log an xHCI transfer WARN");
+
+	usb_init_urb(&urb);
+	__atomic_store_n(&urb.cancel_requested, true, __ATOMIC_RELEASE);
+	actual = 1;
+	completed = true;
+	log_state_get(&before_log);
+	error = xhci_wait_td(xhci, xdev, ring, 1, ring->dma + 0x40,
+			     ring->dma + 0x50, ring->dma + 0x50, 8,
+			     &actual, &completed, &urb, USB_NO_TIMEOUT);
+	check(error == ECANCELED && !completed && !actual,
+	      "a software-cancelled URB exits wait with ECANCELED");
+	check(count_warnings_since(&before_log, "xHCI transfer failed") == 0U,
+	      "intentional software URB cancellation does not log an xHCI WARN");
+
+	xhci->dev = NULL;
+	xhci->op = NULL;
+	free(dev);
+}
+
+static void event_driven_wait_test(xhci_controller *xhci, xhci_device *xdev)
+{
+	xhci_ring *ring = &xdev->endpoints[1].ring;
+	struct event_wait_fixture *fixture = zalloc(sizeof(*fixture));
+	task_info_snapshot *info = zalloc(sizeof(*info));
+	uint32_t regs[8] = { 0 };
+	xhci_trb pending_slot = { 0 };
+	task *worker = NULL;
+	uint64_t before_switches;
+
+	if (!check(fixture && info, "allocate event-driven wait selftest state"))
+		goto out;
+	xhci->op = (uint8_t *)regs;
+	xhci->running = true;
+	xhci->dead = false;
+	xhci->irq.registered = true;
+	xhci->irq_enabled = true;
+	xhci->hcd.event_wait = (wait_queue)wait_queue_initiator("xhci-transfer-wait");
+	spinlock_init(&xhci->hcd.notifier_lock);
+	xhci->hcd.event_admission = true;
+	__atomic_store_n(&xhci->hcd.event_notifiers, 0, __ATOMIC_RELEASE);
+	xhci->pending_events = &pending_slot;
+	xhci->pending_event_count = 0;
+	xhci->pending_event_capacity = 1;
+
+	fixture->xhci = xhci;
+	fixture->xdev = xdev;
+	fixture->ring = ring;
+	usb_init_urb(&fixture->urb);
+	completion_init(&fixture->done, "xhci-event-wait-done");
+
+	worker = task_create_kernel_ex("xhci-event-wait", event_wait_worker,
+				       fixture, TASK_PRIORITY_DEFAULT, false);
+	if (!check(worker != NULL, "create event-driven xHCI wait worker"))
+		goto out;
+	if (!check(!task_start(worker), "start event-driven xHCI wait worker")) {
+		task_free(worker);
+		worker = NULL;
+		goto out;
+	}
+	check(wait_worker_parked(worker, info),
+	      "event-driven USB_NO_TIMEOUT waiter parks uninterruptibly");
+	before_switches = info->switches;
+	task_msleep(50);
+	check(task_info_get_task(worker, info) == 0 &&
+	      info->switches == before_switches && !fixture->done.done,
+	      "idle USB_NO_TIMEOUT xHCI waiter causes zero CPU wakeups");
+
+	if (!mutex_lock_uninterruptible(&xhci->event_lock)) {
+		xhci->pending_events[0] = (xhci_trb){
+			.parameter_lo = (uint32_t)ring->dma,
+			.parameter_hi = (uint32_t)(ring->dma >> 32),
+			.status = (uint32_t)XHCI_COMP_SUCCESS << 24,
+			.control = XHCI_TRB_TYPE(XHCI_TRB_TRANSFER_EVENT) |
+				   ((uint32_t)xdev->slot_id << 24) |
+				   (3U << 16) | XHCI_TRB_CYCLE,
+		};
+		xhci->pending_event_count = 1;
+		mutex_unlock(&xhci->event_lock);
+	}
+	usb_hcd_notify_event(&xhci->hcd, false);
+	check(!selftest_wait_completion(&fixture->done),
+	      "event notification wakes a parked USB_NO_TIMEOUT waiter");
+	check(!task_join(worker, NULL), "join event-woken xHCI waiter");
+	worker = NULL;
+	check(fixture->result == 0 &&
+	      XHCI_TRB_GET_TYPE(fixture->event.control) == XHCI_TRB_TRANSFER_EVENT &&
+	      XHCI_TRB_CC(fixture->event.status) == XHCI_COMP_SUCCESS,
+	      "event-woken xHCI waiter receives the matching transfer event");
+
+	memzero(&fixture->event, sizeof(fixture->event));
+	usb_init_urb(&fixture->urb);
+	completion_init(&fixture->done, "xhci-event-cancel-done");
+	xhci->pending_event_count = 0;
+	worker = task_create_kernel_ex("xhci-event-cancel", event_wait_worker,
+				       fixture, TASK_PRIORITY_DEFAULT, false);
+	if (!check(worker != NULL, "create cancellable xHCI wait worker"))
+		goto out;
+	if (!check(!task_start(worker), "start cancellable xHCI wait worker")) {
+		task_free(worker);
+		worker = NULL;
+		goto out;
+	}
+	check(wait_worker_parked(worker, info),
+	      "cancellable USB_NO_TIMEOUT waiter parks before cancellation");
+	__atomic_store_n(&fixture->urb.cancel_requested, true, __ATOMIC_RELEASE);
+	usb_hcd_notify_event(&xhci->hcd, false);
+	check(!selftest_wait_completion(&fixture->done),
+	      "URB cancellation wakes a parked USB_NO_TIMEOUT waiter");
+	check(!task_join(worker, NULL), "join cancelled xHCI waiter");
+	worker = NULL;
+	check(fixture->result == ECANCELED,
+	      "cancelled USB_NO_TIMEOUT waiter returns ECANCELED");
+
+	memzero(&fixture->event, sizeof(fixture->event));
+	usb_init_urb(&fixture->urb);
+	completion_init(&fixture->done, "xhci-event-stop-done");
+	xhci->hcd.bus.registered = true;
+	xhci->pending_event_count = 0;
+	worker = task_create_kernel_ex("xhci-event-stop", event_wait_worker,
+				       fixture, TASK_PRIORITY_DEFAULT, false);
+	if (!check(worker != NULL, "create stoppable xHCI wait worker"))
+		goto out;
+	if (!check(!task_start(worker), "start stoppable xHCI wait worker")) {
+		task_free(worker);
+		worker = NULL;
+		goto out;
+	}
+	check(wait_worker_parked(worker, info),
+	      "stoppable USB_NO_TIMEOUT waiter parks before controller stop");
+	xhci_mark_stopped(xhci);
+	check(!selftest_wait_completion(&fixture->done),
+	      "xhci_mark_stopped wakes a parked USB_NO_TIMEOUT waiter");
+	check(!task_join(worker, NULL), "join stopped xHCI waiter");
+	worker = NULL;
+	check(fixture->result == ENODEV,
+	      "stopped controller waiter returns ENODEV");
+out:
+	if (worker) {
+		__atomic_store_n(&fixture->urb.cancel_requested, true, __ATOMIC_RELEASE);
+		usb_hcd_notify_event(&xhci->hcd, false);
+		(void)task_join(worker, NULL);
+	}
+	xhci->hcd.bus.registered = false;
+	xhci->pending_events = NULL;
+	xhci->pending_event_count = 0;
+	xhci->pending_event_capacity = 0;
+	xhci->irq.registered = false;
+	xhci->irq_enabled = false;
+	xhci->op = NULL;
+	free(info);
+	free(fixture);
 }
 
 struct transfer_case {
@@ -105,6 +362,8 @@ static int selftest(void)
 	mutex_init(&xhci->event_lock, "xhci-transfer-events");
 	for (unsigned int i = 0; i < ARRAY_SIZE(cases); i++)
 		transfer_case(xhci, xdev, &cases[i]);
+	warn_policy_tests(xhci, xdev);
+	event_driven_wait_test(xhci, xdev);
 done:
 	if (ring)
 		free(ring->trbs);
