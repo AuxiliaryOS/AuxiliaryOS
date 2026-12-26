@@ -16,9 +16,12 @@
  * The count then says why, for the log: the record, from 1, in the upper
  * half and a shared_why in the lower one.
  *
- * No structure of a driver is assumed. A record is searched for words that
- * are addresses in RAM, and each counts as shared: one too many keeps a few
- * free pages out, and nothing depends on where a build puts a field.
+ * Each record is read by the fields the drivers have had it in since they
+ * were published, and those must look like what they are: a layout changed by
+ * a build gives no list, not a wrong one. A bridge counts for as long as it is
+ * there. A buffer only a driver's variable names does not once its page is
+ * free: tz_log keeps the address of one the secure world refused. Should the
+ * old system have given that page to another use since, it is listed for nothing.
  */
 #include <linux/crc32.h>
 #include <linux/kallsyms.h>
@@ -30,9 +33,24 @@
 
 enum shared_kind {
 	SHARED_WORD,	/* a variable that holds an address, or 0 */
-	SHARED_OBJECT,	/* a structure with addresses in it */
-	SHARED_LIST,	/* a list head; its entries are such structures */
+	SHARED_BUFFER,	/* a struct buffer_record */
+	SHARED_BRIDGES,	/* the head of a list of struct bridge_record */
 	SHARED_EMPTY,	/* a list head that must have no entry */
+};
+
+/* qcom_scm's bridge_list_entry */
+struct bridge_record {
+	struct list_head list;
+	u64 paddr;
+	u64 handle;
+	int refs;
+};
+
+/* tz_log's encrypted_log_info, up to what is needed */
+struct buffer_record {
+	u64 paddr;
+	u64 vaddr;
+	u64 size;
 };
 
 static const struct {
@@ -41,12 +59,11 @@ static const struct {
 	bool needed;	/* no list without this driver */
 } shared_from[] = {
 	/* every buffer registered with the secure world */
-	{ "qcom_scm", "bridge_list_head", SHARED_LIST, true },
-	/* its log */
+	{ "qcom_scm", "bridge_list_head", SHARED_BRIDGES, true },
+	/* its log; what tz_log shows it from (disp_buf_paddr) is the driver's own */
 	{ "tz_log_dlkm", "coh_pmem", SHARED_WORD },
-	{ "tz_log_dlkm", "disp_buf_paddr", SHARED_WORD },
-	{ "tz_log_dlkm", "enc_qseelog_info", SHARED_OBJECT },
-	{ "tz_log_dlkm", "enc_tzlog_info", SHARED_OBJECT },
+	{ "tz_log_dlkm", "enc_qseelog_info", SHARED_BUFFER },
+	{ "tz_log_dlkm", "enc_tzlog_info", SHARED_BUFFER },
 	/* memory given to or taken from another VM */
 	{ "mem_buf", "mem_buf_list", SHARED_EMPTY },
 	{ "mem_buf", "mem_buf_xfer_mem_list", SHARED_EMPTY },
@@ -54,21 +71,17 @@ static const struct {
 
 #define SHARED_ENTRIES ((KEXEC_INTO_AUXOS_SHARED_BYTES - KEXEC_INTO_AUXOS_SHARED_HEADER) / 16)
 #define SHARED_LIST_MAX 4096
-/* what of a list entry is searched, around its list head */
-#define SHARED_BEFORE 128
-#define SHARED_AFTER 256
-/* what describes one buffer is smaller than this */
-#define SHARED_OBJECT_MAX 256
+#define SHARED_REFS_MAX 65536
+#define SHARED_BUFFER_MAX (64ULL << 20)
 
 bool shared_wanted;
 s64 shared_offset;
 static unsigned long shared_at[ARRAY_SIZE(shared_from)];
-static size_t shared_size[ARRAY_SIZE(shared_from)];
 static enum shared_why {
 	SHARED_FINE,
 	SHARED_NOT_LOADED,
 	SHARED_NO_SYMBOL,
-	SHARED_NO_SIZE,
+	SHARED_ODD,	/* a field does not hold what it should */
 	SHARED_UNREADABLE,
 	SHARED_BROKEN_LIST,
 	SHARED_NOT_EMPTY,
@@ -100,7 +113,6 @@ void shared_find(void)
 	shared_regions = 0;
 	for (unsigned int i = 0; i < ARRAY_SIZE(shared_from); i++) {
 		enum shared_why why = SHARED_FINE;
-		unsigned long offset;
 		bool loaded;
 
 		rcu_read_lock_sched();
@@ -112,8 +124,6 @@ void shared_find(void)
 			shared_at[i] = kallsyms_lookup_name(name);
 			if (!shared_at[i])
 				why = SHARED_NO_SYMBOL;
-			else if (!kallsyms_lookup_size_offset(shared_at[i], &shared_size[i], &offset) || offset)
-				why = SHARED_NO_SIZE;
 		} else if (shared_from[i].needed) {
 			why = SHARED_NOT_LOADED;
 		}
@@ -140,70 +150,98 @@ static bool shared_no(enum shared_why why)
 	return false;
 }
 
-static bool shared_add(u64 pa)
+/* A buffer from pa on, size bytes long or 0 where no record tells. */
+static bool shared_add(u64 pa, u64 size)
 {
 	__be64 *entry = shared_data + SHARED_FIRST;
 
-	pa &= PAGE_MASK;
+	if (pa & ~PAGE_MASK || pa >> 48 || size > SHARED_BUFFER_MAX)
+		return shared_no(SHARED_ODD);
+	/* memory this kernel has no page of is no free page of it either */
+	if (!pfn_valid(PHYS_PFN(pa)))
+		return true;
 	/* no entry may lie in another */
 	for (unsigned int i = 0; i < shared_regions; i++)
 		if (pa >= shared_region[i].start && pa < shared_region[i].end)
 			return true;
+	/* a buffer tz_log has the length of is behind a bridge too, which has none */
 	for (unsigned int i = 0; i < shared_count; i++)
-		if (entry[i * 2] == cpu_to_be64(pa))
+		if (entry[i * 2] == cpu_to_be64(pa)) {
+			if (be64_to_cpu(entry[i * 2 + 1]) < size)
+				entry[i * 2 + 1] = cpu_to_be64(PAGE_ALIGN(size));
 			return true;
+		}
 	if (shared_count == SHARED_ENTRIES)
 		return shared_no(SHARED_NO_ROOM);
 	entry[shared_count * 2] = cpu_to_be64(pa);
-	entry[shared_count * 2 + 1] = 0;
+	entry[shared_count * 2 + 1] = cpu_to_be64(PAGE_ALIGN(size));
 	shared_count++;
 	return true;
 }
 
 /*
- * Every word of [at, at + size) that is an address in RAM. Linux 6.6 counts
- * a module's symbol up to the end of its text, which for data is no size at
- * all, so an object's may go past what is mapped (upto). The object itself
- * is mapped whole: it ends at the latest where nothing can be read.
+ * What a driver remembers though it gave the buffer back: a page inside a free
+ * block. A page without a reference may be the tail of a larger allocation, and
+ * one on a CPU's own free list says nothing: both count as in use.
  */
-static bool shared_search(unsigned long at, size_t size, bool upto)
+static bool shared_freed(u64 pa)
 {
-	for (size_t off = 0; off + sizeof(u64) <= size; off += sizeof(u64)) {
-		u64 word;
+	unsigned long pfn = PHYS_PFN(pa);
 
-		if (copy_from_kernel_nofault(&word, (const void *)(at + off), sizeof(word)))
-			return (upto && off) || shared_no(SHARED_UNREADABLE);
-		if (word >= PAGE_SIZE && !(word >> 48) && pfn_valid(PHYS_PFN(word)) && !shared_add(word))
+	for (unsigned int order = 0; order <= MAX_ORDER; order++) {
+		unsigned long head = pfn & ~((1UL << order) - 1);
+
+		if (!pfn_valid(head))
 			return false;
+		if (PageBuddy(pfn_to_page(head)))
+			return buddy_head_order(pfn_to_page(head)) >= (int)order;
 	}
-	return true;
+	return false;
 }
 
-/* Only the page the entry lies in: what is before or after it may not be mapped. */
+static bool shared_word(unsigned long at)
+{
+	u64 pa;
+
+	if (copy_from_kernel_nofault(&pa, (const void *)at, sizeof(pa)))
+		return shared_no(SHARED_UNREADABLE);
+	return !pa || shared_freed(pa) || shared_add(pa, 0);
+}
+
+static bool shared_buffer(unsigned long at)
+{
+	struct buffer_record buffer;
+
+	if (copy_from_kernel_nofault(&buffer, (const void *)at, sizeof(buffer)))
+		return shared_no(SHARED_UNREADABLE);
+	if (!buffer.paddr || shared_freed(buffer.paddr))
+		return true;
+	return buffer.size ? shared_add(buffer.paddr, buffer.size) : shared_no(SHARED_ODD);
+}
+
 static bool shared_list(unsigned long head, bool empty)
 {
-	struct list_head at;
-	unsigned long node, prev = head;
+	struct bridge_record at;
+	unsigned long node, last, prev = head;
 	unsigned int count = 0;
 
-	if (copy_from_kernel_nofault(&at, (const void *)head, sizeof(at)))
+	if (copy_from_kernel_nofault(&at.list, (const void *)head, sizeof(at.list)))
 		return shared_no(SHARED_UNREADABLE);
-	for (node = (unsigned long)at.next; node != head; node = (unsigned long)at.next) {
-		unsigned long page = node & PAGE_MASK;
-		unsigned long start = max(node - SHARED_BEFORE, page);
-		unsigned long end = min(node + SHARED_AFTER, page + PAGE_SIZE);
-
+	last = (unsigned long)at.list.prev;
+	for (node = (unsigned long)at.list.next; node != head; node = (unsigned long)at.list.next) {
 		if (empty)
 			return shared_no(SHARED_NOT_EMPTY);
 		if (copy_from_kernel_nofault(&at, (const void *)node, sizeof(at)))
 			return shared_no(SHARED_UNREADABLE);
-		if (++count > SHARED_LIST_MAX || (unsigned long)at.prev != prev)
+		if (++count > SHARED_LIST_MAX || (unsigned long)at.list.prev != prev)
 			return shared_no(SHARED_BROKEN_LIST);
-		if (!shared_search(start, end - start, false))
+		if (!at.paddr || at.refs < 1 || at.refs > SHARED_REFS_MAX)
+			return shared_no(SHARED_ODD);
+		if (!shared_add(at.paddr, 0))
 			return false;
 		prev = node;
 	}
-	return true;
+	return last == prev || shared_no(SHARED_BROKEN_LIST);
 }
 
 /*
@@ -230,12 +268,12 @@ bool shared_write(void)
 			continue;
 		switch (shared_from[i].kind) {
 		case SHARED_WORD:
-			good = shared_search(shared_at[i], sizeof(u64), false);
+			good = shared_word(shared_at[i]);
 			break;
-		case SHARED_OBJECT:
-			good = shared_search(shared_at[i], min(shared_size[i], (size_t)SHARED_OBJECT_MAX), true);
+		case SHARED_BUFFER:
+			good = shared_buffer(shared_at[i]);
 			break;
-		case SHARED_LIST:
+		case SHARED_BRIDGES:
 			good = shared_list(shared_at[i], false);
 			break;
 		case SHARED_EMPTY:

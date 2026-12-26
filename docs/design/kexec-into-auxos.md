@@ -377,11 +377,14 @@ found at the jump:
   (0: unknown) per entry, big-endian. The module reads it at the
   jump from the drivers' own records: the buffers registered with the
   secure world, its log, and the memory shared with other VMs, which must
-  be none. It assumes no driver's structure: each word of a record that is
-  an address in RAM counts. When a record is missing or unreadable, or the
-  room is too small, the version stays 0, the count says which record and
-  why (`shared_why` in kexec-into-auxos-shared.c), and AuxOS takes no
-  marked page back. The bitmap marks these pages either way.
+  be none. It reads the fields these records have in the drivers' published
+  sources, and checks that they look right. A buffer of the log that is free
+  again is left out: tz_log keeps the address of one the secure world
+  refused. When a record is missing, unreadable or odd, or the room is too
+  small, the version stays 0, the count says which record and why
+  (`shared_why` in kexec-into-auxos-shared.c), and AuxOS takes no marked
+  page back. The bitmap is made without this list, from what the old kernel
+  uses; AuxOS warns of an entry it leaves free.
 - `/chosen auxiliaryos,remotes` lists the enabled remote processors: version
   2, count, the same checksum, then phandle, state (0 off, 1 started by the
   firmware, 2 running) and flags per entry, big-endian, zeroes to the end.
