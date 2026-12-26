@@ -7870,6 +7870,27 @@ if group_selected f2fs-recovery;then
 			tail -30 "$LOGDIR/f2fs-namespace-mkfs.log"
 			FAILURES=$((FAILURES+1))
 		fi
+		if ! command -v dump.f2fs >/dev/null 2>&1;then
+			say "  skip f2fs-checkpoint: missing dump.f2fs"
+		elif [ -f "$BUILD_DIR/.kifs-options" ]&&! grep -qx 'TEST_FIXTURES=1' "$BUILD_DIR/.kifs-options";then
+			say "  skip f2fs-checkpoint: build lacks TEST_FIXTURES=1 (no esysmgr ktest-run unit)"
+		else
+			TESTS=$((TESTS+1))
+			if env -u QEMU_CPU QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" \
+				python3 "$TOPDIR/utils/tests/f2fs-checkpoint.py" \
+				"$BUILD_DIR" "$LOGDIR/f2fs-checkpoint" \
+				>"$LOGDIR/f2fs-checkpoint.log" 2>&1;then
+				if grep -q '^SKIP:' "$LOGDIR/f2fs-checkpoint.log";then
+					say "  skip f2fs-checkpoint: $(sed -n 's/^SKIP: //p' "$LOGDIR/f2fs-checkpoint.log" | head -n 1)"
+				else
+					say "  ok   f2fs-recovery: checkpoint writes survive fsync, remount and fsck"
+				fi
+			else
+				echo "FAIL f2fs-checkpoint"
+				tail -30 "$LOGDIR/f2fs-checkpoint.log"
+				FAILURES=$((FAILURES+1))
+			fi
+		fi
 	fi
 fi
 

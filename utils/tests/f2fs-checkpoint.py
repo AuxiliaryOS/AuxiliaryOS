@@ -18,7 +18,19 @@ def run(args, log, accepted=(0,), timeout=180):
     return log.read_text(errors="replace")
 
 
+def has_test_fixtures(build):
+    for name in (".kifs-options", ".initramfs-options"):
+        path = build / name
+        if path.is_file():
+            text = path.read_text(errors="replace")
+            return bool(re.search(r"(?:^|\s)TEST_FIXTURES=1(?:\s|$)", text))
+    return None
+
+
 def verify(build, work):
+    if has_test_fixtures(build) is False:
+        print("SKIP: build lacks TEST_FIXTURES=1 (no esysmgr ktest-run unit)")
+        return
     seed = work / "tree"
     seed.mkdir()
     (seed / "plain").write_bytes(bytes(8192))
@@ -45,6 +57,9 @@ def verify(build, work):
                   "-drive", f"if=none,id=dummy,file={dummy},format=raw",
                   "-device", "virtio-blk-pci,drive=dummy", "-append", cmdline],
                  work / "guest.log", timeout=300)
+    if "esysmgr: no ktest-run unit to run" in output:
+        print("SKIP: build lacks TEST_FIXTURES=1 (esysmgr has no ktest-run unit)")
+        return
     totals = re.search(r"ktest: (\d+) passed, 0 failed", output)
     if ("ktest: finished f2fs-write in " not in output or
             not totals or int(totals[1]) < 10):
