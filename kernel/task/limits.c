@@ -30,6 +30,8 @@ struct user_account{
 	uid_t uid;
 	// who holds it, the last of whom frees it, and how many tasks are its user's
 	size_t refs,tasks;
+	// the pages of the pipes its tasks made
+	size_t pipe_pages;
 };
 
 // the table and every step of refs from or to zero
@@ -139,8 +141,16 @@ void task_account_release(task*t){
 	__atomic_sub_fetch(&threads_live,1,__ATOMIC_RELAXED);
 }
 
+/* As Linux's pipe-user-pages-soft, but refusing: a pipe here has nothing smaller to fall back to. */
+static uint64_t pipe_user_pages=16384;
+REGISTER_EARLY_CMDLINE(pipe_user_pages){
+	.key="pipe_user_pages=",.type=cmd_cb_unsigned,
+	.target.ptr=&pipe_user_pages,.val_len=sizeof(pipe_user_pages),
+	.min.uint64=16,.max.uint64=UINT32_MAX,
+};
+
 // capabilities of the initial user namespace only, so no one gets them by unsharing
-static bool fork_privileged(const task*t){
+static bool account_privileged(const task*t){
 	return !t->uid||task_capable_noaudit(t,NS_CAP_SYS_RESOURCE)||
 		task_capable_noaudit(t,NS_CAP_SYS_ADMIN);
 }
@@ -148,15 +158,39 @@ static bool fork_privileged(const task*t){
 int task_account_fork(task*child,task*parent){
 	const uint64_t live=__atomic_load_n(&threads_live,__ATOMIC_RELAXED);
 	const uint64_t max=task_threads_max();
-	if(!task_threads_admit(live,max,false)&&!task_threads_admit(live,max,fork_privileged(parent)))return EAGAIN;
+	if(!task_threads_admit(live,max,false)&&!task_threads_admit(live,max,account_privileged(parent)))return EAGAIN;
 	// the parent holds it while this runs, so neither step can reach zero
 	if((child->account=parent->account)){
 		__atomic_add_fetch(&child->account->refs,1,__ATOMIC_RELAXED);
 		__atomic_add_fetch(&child->account->tasks,1,__ATOMIC_ACQ_REL);
-		if(account_over(child,parent->rlimits[TASK_RLIMIT_NPROC].cur)&&!fork_privileged(parent))return EAGAIN;
+		if(account_over(child,parent->rlimits[TASK_RLIMIT_NPROC].cur)&&!account_privileged(parent))return EAGAIN;
 	}
 	parent->nproc_exceeded=false;
 	return 0;
+}
+
+int user_pipe_charge(const task*t,size_t pages,struct user_account**out){
+	*out=NULL;
+	struct user_account*account=t?t->account:NULL;
+	if(!account)return 0;
+	if(__atomic_add_fetch(&account->pipe_pages,pages,__ATOMIC_ACQ_REL)>pipe_user_pages&&!account_privileged(t)){
+		__atomic_sub_fetch(&account->pipe_pages,pages,__ATOMIC_ACQ_REL);
+		return ENFILE;
+	}
+	// the task holds it, so it cannot reach zero meanwhile
+	__atomic_add_fetch(&account->refs,1,__ATOMIC_RELAXED);
+	*out=account;
+	return 0;
+}
+
+void user_pipe_uncharge(struct user_account*account,size_t pages){
+	if(!account)return;
+	__atomic_sub_fetch(&account->pipe_pages,pages,__ATOMIC_ACQ_REL);
+	user_account_put(account);
+}
+
+uint64_t user_pipe_pages(const struct user_account*account){
+	return account?__atomic_load_n(&account->pipe_pages,__ATOMIC_ACQUIRE):0;
 }
 
 int task_account_exec(task*t){

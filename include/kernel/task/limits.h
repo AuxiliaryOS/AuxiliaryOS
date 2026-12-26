@@ -6,6 +6,7 @@
 #define _KERNEL_TASK_LIMITS_H
 #include<stdint.h>
 #include<stdbool.h>
+#include<stddef.h>
 #include<sys/types.h>
 #ifdef __cplusplus
 extern "C"{
@@ -36,6 +37,13 @@ extern int task_account_prepare(uid_t uid,struct user_account**out);
  */
 extern void task_account_move(struct task*t,struct user_account**account);
 extern void user_account_put(struct user_account*account);
+/*
+ * Count a pipe's pages against the user of t, whose task it is: ENFILE past
+ * pipe_user_pages=. *out, NULL for root, goes back to user_pipe_uncharge().
+ */
+extern int user_pipe_charge(const struct task*t,size_t pages,struct user_account**out);
+extern void user_pipe_uncharge(struct user_account*account,size_t pages);
+extern uint64_t user_pipe_pages(const struct user_account*account);
 /* EAGAIN for execve of a task which took a user beyond its RLIMIT_NPROC. */
 extern int task_account_exec(struct task*t);
 /* How many tasks are counted for uid, which is never any for root. */

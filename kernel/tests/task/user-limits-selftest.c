@@ -58,6 +58,16 @@ static int user_limits_selftest(void){
 	CHECK(!task_account_fork(child,t));
 	task_account_release(child);
 
+	/* A user's pipes: far more pages than any limit are ENFILE, and nothing is left counted. */
+	struct user_account*pipes=NULL;
+	t->cap_effective=0;
+	CHECK(!user_pipe_charge(t,1,&pipes)&&pipes&&user_pipe_pages(pipes)==1);
+	struct user_account*more=NULL;
+	CHECK(user_pipe_charge(t,SIZE_MAX/2,&more)==ENFILE&&!more&&user_pipe_pages(pipes)==1);
+	user_pipe_uncharge(pipes,1);
+	CHECK(!user_pipe_pages(t->account));
+	t->cap_effective=NS_CAP_FULL;
+
 	/* The same capabilities in a child user namespace exempt nobody. */
 	fake_child.ns.type=ns_type_by_index(NS_USER);
 	fake_child.ns.state=NS_LIVE;

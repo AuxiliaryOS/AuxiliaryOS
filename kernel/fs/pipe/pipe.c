@@ -39,6 +39,7 @@
 #include<kernel/task/task.h>
 #include<kernel/task/signal.h>
 #include<kernel/task/fd.h>
+#include<kernel/task/limits.h>
 #include<kernel/fs/pipe.h>
 #include<kernel/task/poll.h>
 
@@ -60,18 +61,35 @@ struct pipe{
 	bool taking;
 	bool putting;
 	char*buf;
+	// the user whose pipe pages it counts in, NULL for root
+	struct user_account*account;
 	wait_queue rwait;
 	wait_queue wwait;
 };
 
 static filesystem*pipe_fs=NULL;
 
+static size_t pipe_pages(size_t capacity){
+	return round_up(capacity,PAGE_SIZE)/PAGE_SIZE;
+}
+
+static void pipe_free(struct pipe*p){
+	user_pipe_uncharge(p->account,pipe_pages(p->capacity));
+	mm_mem_free(p->buf);
+	free(p);
+}
+
 static struct pipe*pipe_new(size_t capacity){
 	struct pipe*p;
 	if(unlikely(!(p=zalloc(sizeof(struct pipe)))))EPRET(ENOMEM);
-	if(unlikely(!(p->buf=mm_mem_alloc(capacity)))){
+	int error=user_pipe_charge(task_current(),pipe_pages(capacity),&p->account);
+	if(!error&&unlikely(!(p->buf=mm_mem_alloc(capacity)))){
+		user_pipe_uncharge(p->account,pipe_pages(capacity));
+		error=ENOMEM;
+	}
+	if(error){
 		free(p);
-		EPRET(ENOMEM);
+		EPRET(error);
 	}
 	p->lock=(spinlock)spinlock_initiator;
 	p->capacity=capacity;
@@ -89,8 +107,7 @@ static void pipe_put_locked(struct pipe*p){
 	int left=--p->refcnt;
 	spinlock_unlock(&p->lock);
 	if(left>0)return;
-	mm_mem_free(p->buf);
-	free(p);
+	pipe_free(p);
 }
 
 static int pipe_close(file*fo){
@@ -392,16 +409,17 @@ int pipe_create_sized(file**read_end,file**write_end,file_flag extra,size_t capa
 	if(unlikely(capacity<PIPE_SIZE))RET(EINVAL);
 	if(unlikely(!pipe_fs))RET(ENODEV);
 	if(unlikely(capacity<PIPE_BUF_SIZE))RET(EINVAL);
-	if(unlikely(!(p=pipe_new(capacity))))RET(ENOMEM);
+	if(unlikely(!(p=pipe_new(capacity))))RET(errno?:ENOMEM);
 	if(unlikely(!(rd=pipe_end(p,FILE_READ|extra)))){
-		mm_mem_free(p->buf);
-		free(p);
-		RET(ENOMEM);
+		const int error=errno?:ENOMEM;
+		pipe_free(p);
+		RET(error);
 	}
 	if(unlikely(!(wr=pipe_end(p,FILE_WRITE|extra)))){
 		// releasing the read end takes the pipe with it
+		const int error=errno?:ENOMEM;
 		file_unref(rd);
-		RET(ENOMEM);
+		RET(error);
 	}
 	*read_end=rd,*write_end=wr;
 	return 0;
