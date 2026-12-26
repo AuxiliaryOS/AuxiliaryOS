@@ -371,6 +371,54 @@ static int window_input_touch_selftest(void){
 				!seat_state.active_touches,
 			"the reused contact releases cleanly"
 		);
+		/* The manager takes a finger from a window, and follows it from there. */
+		window_input_touch_reset(&state);
+		frame.num_touches=1;
+		frame.touches[0].active=true;
+		r=window_input_touch_report(seat,input,&frame,events);
+		window_input_touch_reset(&state);
+		window_input_touch_check(
+			r==0&&window_seat_cancel_touches(seat,win)==0&&
+				window_input_touch_touches(&state)==1&&
+				state.events[0].type==WINDOW_SEAT_EVENT_TOUCH_CANCEL&&
+				state.events[0].target_only&&!state.events[0].manager_only&&
+				window_seat_cancel_touches(seat,win)==0&&
+				window_input_touch_touches(&state)==1,
+			"a window loses its touch to the manager once"
+		);
+		window_input_touch_reset(&state);
+		frame.touches[0].x=2048;
+		frame.touches[0].y=1024;
+		r=window_input_touch_report(seat,input,&frame,events);
+		window_input_touch_check(
+			r==0&&window_input_touch_touches(&state)==1&&state.events[0].manager_only&&
+				window_input_touch_has(
+					&state,WINDOW_SEAT_EVENT_TOUCH_MOTION,0,399,149
+				),
+			"the manager sees where the finger goes"
+		);
+		window_input_touch_reset(&state);
+		frame.num_touches=0;
+		frame.touches[0].active=false;
+		r=window_input_touch_report(seat,input,&frame,events);
+		window_input_touch_check(
+			r==0&&window_input_touch_touches(&state)==1&&state.events[0].manager_only&&
+				state.events[0].type==WINDOW_SEAT_EVENT_TOUCH_UP&&
+				window_seat_get_state(seat,&seat_state)==0&&!seat_state.active_touches,
+			"and where it lifts"
+		);
+		window_input_touch_reset(&state);
+		frame.num_touches=1;
+		frame.touches[0].active=true;
+		r=window_input_touch_report(seat,input,&frame,events);
+		window_input_touch_check(
+			r==0&&window_input_touch_touches(&state)==1&&
+				state.events[0].type==WINDOW_SEAT_EVENT_TOUCH_DOWN&&!state.events[0].manager_only,
+			"the next finger is the window's again"
+		);
+		frame.num_touches=0;
+		frame.touches[0].active=false;
+		(void)window_input_touch_report(seat,input,&frame,events);
 		/* A device that goes away with a finger down, as an injector's does. */
 		window_input_touch_reset(&state);
 		frame.num_touches=1;

@@ -301,6 +301,10 @@ void window_device_seat_event(
 			manager=NULL;
 		}
 	}
+	if(target&&source->manager_only){
+		window_client_put(target);
+		target=NULL;
+	}
 	if(target){
 		if(source->type==WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_OUT||
 			source->type==WINDOW_SEAT_EVENT_POINTER_LEAVE||

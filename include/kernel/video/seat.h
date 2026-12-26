@@ -111,6 +111,8 @@ struct window_seat_event{
 	bool has_source;
 	bool has_target;
 	bool target_only;
+	/* The rest of a touch the manager took from the target. */
+	bool manager_only;
 };
 
 struct window_seat_state{

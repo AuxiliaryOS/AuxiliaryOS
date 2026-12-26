@@ -110,6 +110,7 @@ struct window_seat_touch{
 	bool up_pending;
 	bool cancel_pending;
 	bool terminal_pending;
+	bool manager_only;
 	uint64_t delivered_gesture;
 	input_dev*delivered_gesture_source;
 };

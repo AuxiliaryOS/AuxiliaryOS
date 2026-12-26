@@ -857,6 +857,7 @@ static void window_seat_touch_flush_locked(
 				touch->target_id=hit.window.config.id;
 				touch->region=hit.region;
 				touch->target_valid=true;
+				touch->manager_only=false;
 				window_seat_focus_locked(seat,&hit.window,source->device,&touch->change,batch);
 				event=window_seat_event_create(
 					seat,WINDOW_SEAT_EVENT_TOUCH_DOWN,source->device,&touch->change
@@ -899,6 +900,7 @@ static void window_seat_touch_flush_locked(
 				);
 				event.slot=slot;
 				event.contact_generation=touch->contact_generation;
+				event.manager_only=touch->manager_only;
 				window_seat_fill_target(
 					&event,&touch->target_info,touch->global_x,touch->global_y,touch->region
 				);
@@ -928,6 +930,7 @@ static void window_seat_touch_flush_locked(
 			);
 			event.slot=slot;
 			event.contact_generation=touch->contact_generation;
+			event.manager_only=touch->manager_only;
 			window_seat_fill_target(
 				&event,&touch->target_info,
 				touch->x_valid?touch->global_x:seat->pointer_x,

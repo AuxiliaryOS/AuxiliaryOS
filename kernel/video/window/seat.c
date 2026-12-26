@@ -316,7 +316,9 @@ void window_seat_cancel_touch_locked(
 		touch->x_valid?touch->global_x:seat->pointer_x,
 		touch->y_valid?touch->global_y:seat->pointer_y,touch->region
 	);
+	event.manager_only=touch->manager_only;
 	(void)window_seat_batch_add(batch,&event);
+	touch->manager_only=false;
 	touch->delivered=false;
 	touch->terminal_pending=false;
 	touch->active=false;
@@ -725,9 +727,10 @@ int window_seat_set_keyboard_focusable(window_seat*seat,window*win,bool focusabl
 }
 
 /*
- * Takes the touches now on win away from it: each gets TOUCH_CANCEL, and the
- * rest of it goes nowhere until the finger lifts. The manager does this to a
- * swipe it recognises as its own, such as a Back swipe in from an edge.
+ * Takes the touches now on win away from it: each gets TOUCH_CANCEL, and only
+ * the manager sees the rest of it until the finger lifts. The manager does this
+ * to what it recognises as its own, such as a finger on a split's divider. A
+ * gesture has its own way to the manager, and the rest of one goes nowhere.
  */
 int window_seat_cancel_touches(window_seat*seat,window*win){
 	window_compositor*compositor=seat?seat->compositor:NULL;
@@ -743,8 +746,23 @@ int window_seat_cancel_touches(window_seat*seat,window*win){
 		if(!current->used)continue;
 		for(unsigned slot=0;slot<ARRAY_SIZE(current->touches);slot++){
 			window_seat_touch*touch=&current->touches[slot];
-			if(touch->delivered&&touch->target_id==win->id)
+			window_seat_event event;
+			if(!touch->delivered||touch->manager_only||touch->target_id!=win->id)continue;
+			if(touch->delivered_gesture){
 				window_seat_cancel_touch_locked(seat,current,slot,NULL,&batch);
+				continue;
+			}
+			event=window_seat_event_create(
+				seat,WINDOW_SEAT_EVENT_TOUCH_CANCEL,current->device,&touch->change
+			);
+			event.slot=slot;
+			event.contact_generation=touch->contact_generation;
+			event.target_only=true;
+			window_seat_fill_target(
+				&event,&touch->target_info,touch->global_x,touch->global_y,touch->region
+			);
+			(void)window_seat_batch_add(&batch,&event);
+			touch->manager_only=true;
 		}
 	}
 	window_seat_batch_arm_locked(seat,&batch);
