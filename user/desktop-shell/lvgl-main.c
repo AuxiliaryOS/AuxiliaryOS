@@ -168,8 +168,8 @@
 /* Subscribed, the manager says when to look again; this only covers a notice that went astray. */
 #define SHELL_WM_FALLBACK_MS 2000U
 #define SHELL_WM_SUBSCRIBE_RETRY_MS 1000U
-/* How long after a turn, and after the last input, a keyboard that is not shown gets its new size. */
-#define SHELL_IME_SETTLE_MS 600U
+/* How long after a turn, and after the last input, what nobody sees is done: old windows go, the keyboard gets its size. */
+#define SHELL_TURN_SETTLE_MS 600U
 /* Until a keyboard that is wanted and could not be opened is tried again: twice as long each time, up to this. */
 #define SHELL_IME_OPEN_RETRY_MS 1000U
 #define SHELL_IME_OPEN_RETRY_MAX_MS 30000U
@@ -585,6 +585,9 @@ typedef struct shell_state{
 	/* It opens where it stays, with no way there. */
 	bool shade_at_once;
 	aux_lv_window*shade_scrim_window;
+	/* Those of before a turn, hidden and empty, and when they are closed. */
+	aux_lv_window*retired_windows[2];
+	uint64_t retired_due_ms;
 	aux_lv_window*shade_window;
 	lv_obj_t*shade_panel;
 	lv_obj_t*shade_home;
@@ -1660,7 +1663,7 @@ static bool shell_set_display_on(shell_state*state,bool on){
 	if(lit||!on)state->ime_open_delay_ms=0,state->ime_poll_after_ms=0;
 	if(lit)state->wm_watch_pending|=SHELL_WM_WATCH_IME;
 	/* The light comes on without waiting for that. */
-	if(lit&&state->ime_settle_due_ms)state->ime_settle_due_ms=shell_now_ms()+SHELL_IME_SETTLE_MS;
+	if(lit&&state->ime_settle_due_ms)state->ime_settle_due_ms=shell_now_ms()+SHELL_TURN_SETTLE_MS;
 	return lit;
 }
 
@@ -4354,13 +4357,13 @@ static void shell_place_ime(shell_state*state){
  */
 static void shell_turn_ime(shell_state*state){
 	if(state->ime.window&&!state->ime.visible)
-		state->ime_settle_due_ms=shell_now_ms()+SHELL_IME_SETTLE_MS;
+		state->ime_settle_due_ms=shell_now_ms()+SHELL_TURN_SETTLE_MS;
 	else shell_place_ime(state);
 }
 
 /* The time for that has come, unless somebody is using the screen, or nobody can see it. */
 static void shell_settle_ime(shell_state*state,uint64_t now){
-	uint64_t quiet=state->last_input_ms+SHELL_IME_SETTLE_MS;
+	uint64_t quiet=state->last_input_ms+SHELL_TURN_SETTLE_MS;
 	if(!state->ime_settle_due_ms||now<state->ime_settle_due_ms||!state->display_on)return;
 	if(now<quiet){
 		state->ime_settle_due_ms=quiet;
@@ -10318,6 +10321,53 @@ static void shell_destroy_shade_window(shell_state*state){
 	state->shade_prewarmed=false;
 }
 
+static void shell_drop_retired(shell_state*state){
+	for(size_t i=0;i<ARRAY_SIZE(state->retired_windows);i++){
+		if(state->retired_windows[i])aux_lv_window_destroy(state->retired_windows[i]);
+		state->retired_windows[i]=NULL;
+	}
+	state->retired_due_ms=0;
+}
+
+/*
+ * As shell_destroy_shade_window(), but what takes time in it is left for after
+ * the turn: the windows are hidden and empty until then. With little memory, or
+ * locked, when nobody looks after them, they go at once.
+ */
+static void shell_retire_shade_window(shell_state*state){
+	aux_lv_window*windows[]={state->shade_window,state->shade_scrim_window};
+	_Static_assert(ARRAY_SIZE(windows)==ARRAY_SIZE(state->retired_windows),"all of them are taken");
+	shell_drop_retired(state);
+	if(state->locked||!shell_wallpaper_room()){
+		shell_destroy_shade_window(state);
+		return;
+	}
+	shell_close_shade_immediate(state);
+	for(size_t i=0;i<ARRAY_SIZE(windows);i++){
+		if(!windows[i])continue;
+		aux_lv_window_set_refresh(windows[i],false);
+		/* Nothing is left in it of the theme and the state it was made for. */
+		lv_obj_clean((lv_obj_t*)aux_lv_window_screen(windows[i]));
+		state->retired_windows[i]=windows[i];
+		state->retired_due_ms=shell_now_ms()+SHELL_TURN_SETTLE_MS;
+	}
+	state->shade_window=state->shade_scrim_window=NULL;
+	shell_free_shade_window(state);
+	state->shade_prewarmed=false;
+}
+
+/* Their time has come, unless somebody is using the screen; in the dark nobody is. True if they went. */
+static bool shell_settle_retired(shell_state*state,uint64_t now){
+	uint64_t quiet=state->last_input_ms+SHELL_TURN_SETTLE_MS;
+	if(!state->retired_due_ms||now<state->retired_due_ms)return false;
+	if(now<quiet&&state->display_on){
+		state->retired_due_ms=quiet;
+		return false;
+	}
+	shell_drop_retired(state);
+	return true;
+}
+
 static void shell_free_shade_window(shell_state*state){
 	if(state->shade_window)aux_lv_window_destroy(state->shade_window);
 	if(state->shade_scrim_window)aux_lv_window_destroy(state->shade_scrim_window);
@@ -14713,7 +14763,7 @@ static int shell_build_ui(shell_state*state){
 	state->shade_panel_signature_valid = false;
 	shell_turn_mark(SHELL_TURN_FREE_HOME);
 	/* The shade's window was drawn for the old theme and size; the next opening makes a new one. */
-	shell_destroy_shade_window(state);
+	shell_retire_shade_window(state);
 	shell_turn_mark(SHELL_TURN_FREE_SHADE);
 	state->shade_open=retain_handheld?previous_shade_open:false;
 	state->shade_dragging=false;
@@ -16940,6 +16990,7 @@ static int shell_wait(shell_state*state,uint64_t clock_due){
 			shell_limit_wait(&timeout, now, state->launch_overlay_cleanup_due_ms);
 		shell_limit_wait(&timeout,now,state->ime_poll_after_ms);
 		if(state->display_on)shell_limit_wait(&timeout,now,state->ime_settle_due_ms);
+		shell_limit_wait(&timeout,now,state->retired_due_ms);
 		shell_limit_wait(&timeout,now,state->keyboard_focus_retry_ms);
 		if(state->display_on&&state->prefs.show_fps&&state->fps_poll_after_ms)
 			shell_limit_wait(&timeout,now,state->fps_poll_after_ms);
@@ -17714,7 +17765,8 @@ int desktop_shell_main(int argc,char**argv){
 		if(shell_main.relaunch_pid)shell_raise_relaunched(&shell_main);
 		shell_poll_wallpaper_power(&shell_main,ms);
 		if(shell_main.fold_dirty)shell_check_fold(&shell_main);
-		shell_settle_ime(&shell_main,ms);
+		/* One at a time, as each takes a while. */
+		if(!shell_settle_retired(&shell_main,ms))shell_settle_ime(&shell_main,ms);
 		if(!shell_main.session_menu_prewarmed&&!shell_main.session_menu.window&&
 			shell_main.session_menu_prewarm_at&&ms>=shell_main.session_menu_prewarm_at){
 			shell_main.session_menu_prewarmed=true;
@@ -17895,6 +17947,7 @@ close_shell:
 	shell_lock_close(&shell_main.lock);
 	shell_session_menu_close(&shell_main.session_menu);
 	shell_destroy_desktop_launcher(&shell_main);
+	shell_drop_retired(&shell_main);
 	shell_destroy_shade_window(&shell_main);
 	gui_motion_adapter_destroy(shell_main.motion);
 	shell_destroy_fps_overlay(&shell_main);
@@ -17976,6 +18029,20 @@ static bool shell_ime_retry_selftest(shell_state*state){
 	return good&&asked==expected+1U&&state->ime_poll_after_ms==now+1000U;
 }
 
+/* The windows of before a turn go later: not under a finger, but in the dark, and never twice. */
+static bool shell_retired_selftest(shell_state*state){
+	bool good;
+	(void)shell_set_display_on(state,true);
+	state->retired_due_ms=10000,state->last_input_ms=9800;
+	good=!shell_settle_retired(state,9999)&&state->retired_due_ms==10000;
+	good&=!shell_settle_retired(state,10000)&&state->retired_due_ms==9800+SHELL_TURN_SETTLE_MS;
+	good&=shell_settle_retired(state,9800+SHELL_TURN_SETTLE_MS)&&!state->retired_due_ms;
+	good&=!shell_settle_retired(state,20000);
+	(void)shell_set_display_on(state,false);
+	state->retired_due_ms=30000,state->last_input_ms=29900;
+	return good&&shell_settle_retired(state,30000)&&!state->retired_due_ms;
+}
+
 /* A keyboard that is not shown gets the size of a turned output later: not under a finger, nor in the dark. */
 static bool shell_ime_settle_selftest(shell_state*state){
 	uint64_t due,now=shell_now_ms();
@@ -17986,16 +18053,16 @@ static bool shell_ime_settle_selftest(shell_state*state){
 	state->last_input_ms=0;
 	shell_turn_ime(state);
 	due=state->ime_settle_due_ms;
-	good=due>=now+SHELL_IME_SETTLE_MS;
+	good=due>=now+SHELL_TURN_SETTLE_MS;
 	shell_settle_ime(state,due-1U);
 	good&=state->ime_settle_due_ms==due;
 	state->last_input_ms=due-100U;
 	shell_settle_ime(state,due);
-	good&=state->ime_settle_due_ms==due+SHELL_IME_SETTLE_MS-100U;
+	good&=state->ime_settle_due_ms==due+SHELL_TURN_SETTLE_MS-100U;
 	(void)shell_set_display_on(state,false);
 	shell_settle_ime(state,due+60000U);
-	good&=state->ime_settle_due_ms==due+SHELL_IME_SETTLE_MS-100U;
-	good&=shell_set_display_on(state,true)&&state->ime_settle_due_ms>=now+SHELL_IME_SETTLE_MS;
+	good&=state->ime_settle_due_ms==due+SHELL_TURN_SETTLE_MS-100U;
+	good&=shell_set_display_on(state,true)&&state->ime_settle_due_ms>=now+SHELL_TURN_SETTLE_MS;
 	/* Without a window there is nothing left to do. */
 	state->ime.window=NULL;
 	shell_settle_ime(state,due+60000U);
@@ -18025,6 +18092,7 @@ unsigned desktop_shell_dark_display_selftest(void){
 	if(state->wallpaper_power_poll_ms!=1200U+SHELL_WALLPAPER_POWER_POLL_MS)failed|=8U;
 	if(!shell_ime_retry_selftest(state))failed|=16U;
 	if(!shell_ime_settle_selftest(state))failed|=32U;
+	if(!shell_retired_selftest(state))failed|=64U;
 	free(state);
 	return failed;
 }
