@@ -481,6 +481,13 @@ static void gfx2d_bus_profile(gfx2d_engine*engine,ipcbus_writer*writer){
 	ipcbus_write_int(writer,engine->registered&&engine->callbacks?777:0);
 }
 
+static bool gfx2d_bus_engine_idle(const gfx2d_engine*engine){
+	selftest_wait_loop("every reference to the engine is put"){
+		if(!__atomic_load_n(&engine->callbacks,__ATOMIC_ACQUIRE))return true;
+		task_yield();
+	}
+}
+
 void test_gfx2d_bus(void){
 	static const gfx2d_ops profile_ops={.profile=gfx2d_bus_profile};
 	unsigned profile_calls=0;
@@ -552,7 +559,8 @@ void test_gfx2d_bus(void){
 	bool found=false;
 	for(size_t i=0;i<ipcbus_view_count(profiles);i++)
 		if(ipcbus_view_int(ipcbus_view_get(ipcbus_view_at(profiles,i),"probe"),&probe)&&probe==777)found=true;
-	check(!r&&found&&profile_calls==1&&!engine.callbacks,
+	/* What a registration schedules holds every engine for a while too: each lets it go. */
+	check(!r&&found&&profile_calls==1&&gfx2d_bus_engine_idle(&engine),
 		"on-demand engine diagnostics run once under a live callback reference");
 	r=ipcbus_kproperty_get(t->dev.path,"Engines",t->reply,sizeof(t->reply),&t->length,NULL);
 	check(!r&&ipcbus_view_count(ipcbus_view_root(t->reply,t->length,NULL))>=3,
