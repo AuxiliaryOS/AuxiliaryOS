@@ -142,7 +142,7 @@ typedef struct mount_entry{
 	char path[FILE_PATH_MAX];
 	/* The folder of fs which shows at path, "" for its top. */
 	char root[FILE_PATH_MAX];
-	/* The namespace whose list it is on. */
+	/* The namespace whose list it is on, NULL once it is on none. */
 	mnt_namespace*ns;
 	/* For a copy of the namespace, under mount_lock: the entry's own copy. */
 	struct mount_entry*copy;
@@ -402,6 +402,7 @@ static void mount_list_add_locked(mnt_namespace*ns,mount_entry*entry){
 /* The caller puts its anchor once it has let go of mount_lock. */
 static void mount_list_del_locked(mnt_namespace*ns,mount_entry*entry){
 	list_obj_strip(&ns->mounts,&entry->list);
+	entry->ns=NULL;
 	ns->mount_count--;
 	mount_point_unlink_locked(entry);
 }
@@ -592,6 +593,28 @@ static bool mount_entry_matches_file_locked(mount_entry*entry,file*fo){
 	return entry_root&&file_root&&entry_root->fs==file_root->fs&&
 		file_inode_number(entry_root)==file_inode_number(file_root)&&
 		entry_root->type==file_root->type;
+}
+
+/* The mount fo is the root of, while that is in a namespace; fo has to be the root of one. */
+static mount_entry*mount_of_root_locked(const file*fo){
+	mount_entry*e=fo->mount;
+	return e&&e->ns&&e->fs==fo->fs?e:NULL;
+}
+
+/*
+ * What to unmount in ns by a handle: the mount it is the root of, wherever that
+ * is by now, or the one on it, for the handle a mount point was opened by. path
+ * is where it is, for one which belongs to another namespace.
+ */
+static mount_entry*mount_lookup_file_locked(mnt_namespace*ns,file*at,const char*path){
+	mount_entry*on=at->mount;
+	if(on&&on->fs==at->fs&&file_is_mount_root(at)){
+		if(on->ns==ns)return on;
+		// unmounted: what is at the path now is another one
+		if(!on->ns)return NULL;
+	}else if(at->dentry)for(mount_entry*e=at->dentry->sb->mount_points;e;e=e->point_next)
+		if(e->ns==ns&&e->anchor.point==at->dentry&&e->anchor.parent==on)return e;
+	return mount_lookup_locked(ns,path);
 }
 
 /* Move a handle onto the copied edge with the same path in a new namespace. */
@@ -1083,6 +1106,54 @@ static int mount_path_locked(const mount_entry*entry,const mount_rename*move,cha
 	}
 	memmove(out,out+at,FILE_PATH_MAX-at);
 	return 0;
+}
+
+struct fs_dentry*file_mount_point(file*fo){
+	struct fs_dentry*point=NULL;
+	if(!fo->mount||!fo->parent)return NULL;
+	spinlock_lock(&mount_lock);
+	const mount_entry*entry=mount_of_root_locked(fo);
+	if(entry&&(!fo->parent->mount||fo->parent->mount==entry->anchor.parent))
+		point=dentry_ref(entry->anchor.point);
+	spinlock_unlock(&mount_lock);
+	return point;
+}
+
+int mount_prepend_path(file*fo,file*root,char*out,size_t*at,size_t low,bool*done){
+	const size_t begin=*at;
+	struct fs_dentry*stop=NULL;
+	int r=0;
+	*done=false;
+	if(!fo->mount)return 0;
+	if(root&&unlikely(!(stop=dentry_of(root))))return ENOMEM;
+	spinlock_lock(&mount_lock);
+	const mount_entry*entry=mount_of_root_locked(fo),*within=root?root->mount:NULL;
+	// a root in another namespace is known by its dentry alone
+	if(entry&&within&&within->ns!=entry->ns)within=NULL;
+	while(entry){
+		const mount_entry*parent=entry->anchor.parent;
+		const struct fs_dentry*top=entry->anchor.top;
+		bool found;
+		// root is what this mount shows
+		if(stop&&(!within||within==entry)&&(top?stop==top:!stop->parent&&stop->sb==entry->fs)){
+			*done=true;
+			break;
+		}
+		if(!entry->anchor.point){
+			*done=!root;
+			break;
+		}
+		if((r=dentry_prepend(entry->anchor.point,parent?parent->anchor.top:NULL,
+			!within||within==parent?stop:NULL,out,at,low,&found)))break;
+		if(found||!parent){
+			*done=found||!root;
+			break;
+		}
+		entry=parent;
+	}
+	spinlock_unlock(&mount_lock);
+	if(!*done)*at=begin;
+	return r;
 }
 
 /* The same for the name, in its file system, of the folder a bind shows. */
@@ -2355,6 +2426,7 @@ void filesystem_mount_namespace_release(mnt_namespace*ns){
 	for(node=mounts?list_first(mounts):NULL;node;node=list_next(node)){
 		entry=container_of(node,mount_entry,list);
 		mount_point_unlink_locked(entry);
+		entry->ns=NULL;
 		if(entry->fs&&entry->fs->mount&&
 			snapshot_ok&&mount_fs_entry_refs_locked(
 				live,live_count,entry->fs)==0){
@@ -2934,7 +3006,7 @@ int filesystem_move(file*source,file*target){
 		goto done;
 	}
 	spinlock_lock(&mount_lock);
-	if(unlikely(!(e=mount_lookup_locked(ns,source_path)))||e->mounting||e->unmounting||
+	if(unlikely(!(e=mount_lookup_file_locked(ns,source,source_path)))||e->mounting||e->unmounting||
 		mount_lookup_locked(ns,target_path)){
 		spinlock_unlock(&mount_lock);
 		r=EINVAL;
@@ -3204,7 +3276,7 @@ int filesystem_remount(file*at,uint64_t flags){
 		return ENAMETOOLONG;
 	}
 	spinlock_lock(&mount_lock);
-	if(unlikely(!(e=mount_lookup_locked(ns,path)))||e->mounting||e->unmounting)r=EINVAL;
+	if(unlikely(!(e=mount_lookup_file_locked(ns,at,path)))||e->mounting||e->unmounting)r=EINVAL;
 	// the path may lead to another mount by now, and at is what was checked
 	else if(unlikely(!mount_entry_matches_file_locked(e,at)))r=EBUSY;
 	else if((fixed=e->fs?e->fs->fixed_flags:0)&
@@ -3372,7 +3444,7 @@ int filesystem_set_propagation(file*at,uint64_t flags,bool recursive){
 		return r;
 	}
 	spinlock_lock(&mount_lock);
-	if(unlikely(!(e=mount_lookup_locked(ns,path)))||e->mounting||e->unmounting){
+	if(unlikely(!(e=mount_lookup_file_locked(ns,at,path)))||e->mounting||e->unmounting){
 		r=EINVAL;
 		goto unlock;
 	}
@@ -3382,8 +3454,7 @@ int filesystem_set_propagation(file*at,uint64_t flags,bool recursive){
 	}
 	if((l=list_first(ns->mounts)))do{
 		mount_entry*item=container_of(l,mount_entry,list);
-		if(!strcmp(item->path,path)||
-			(recursive&&mount_path_contains(path,item->path))){
+		if(item==e||(recursive&&mount_path_contains(e->path,item->path))){
 			item->propagation=kind;
 		}
 	}while((l=list_next(l)));
@@ -3697,7 +3768,7 @@ static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root,bool 
 	if((r=mnt_ns_snapshot(&namespaces,&namespace_count))!=0)goto done;
 	spinlock_lock(&mount_lock);
 	/* Asked again under the lock: a recursive bind may have begun to copy it since the pin. */
-	if(unlikely(!(e=mount_lookup_locked(ns,path)))||e->mounting||e->unmounting||
+	if(unlikely(!(e=mount_lookup_file_locked(ns,at,path)))||e->mounting||e->unmounting||
 		(pinned&&mount_bind_source_locked(&guard))){
 		spinlock_unlock(&mount_lock);
 		r=e?EBUSY:EINVAL;
@@ -3938,7 +4009,7 @@ int filesystem_umount2(file*at,unsigned flags){
 			RET(ENAMETOOLONG);
 		}
 		spinlock_lock(&mount_lock);
-		e=mount_lookup_locked(ns,base);
+		e=mount_lookup_file_locked(ns,at,base);
 		/* Not of one still being mounted: it is busy, as for any unmount. */
 		r=e&&mount_entry_matches_file_locked(e,at)?(e->mounting?EBUSY:0):EINVAL;
 		spinlock_unlock(&mount_lock);
@@ -3987,7 +4058,7 @@ int filesystem_umount2(file*at,unsigned flags){
 	}
 	if(flags&MNT_EXPIRE){
 		spinlock_lock(&mount_lock);
-		e=mount_lookup_locked(ns,base);
+		e=mount_lookup_file_locked(ns,at,base);
 		if(!e){spinlock_unlock(&mount_lock);r=EINVAL;}
 		else if(!e->expired){e->expired=true;spinlock_unlock(&mount_lock);r=EAGAIN;}
 		else{e->expired=false;spinlock_unlock(&mount_lock);r=0;}
@@ -3998,7 +4069,7 @@ int filesystem_umount2(file*at,unsigned flags){
 		goto done;
 	}
 	spinlock_lock(&mount_lock);
-	if(unlikely(!(e=mount_lookup_locked(ns,base))||e->mounting||e->unmounting||
+	if(unlikely(!(e=mount_lookup_file_locked(ns,at,base))||e->mounting||e->unmounting||
 		!mount_entry_matches_file_locked(e,at)||mount_bind_source_locked(&guard))){
 		spinlock_unlock(&mount_lock);
 		r=e?EBUSY:EINVAL;
@@ -4006,7 +4077,7 @@ int filesystem_umount2(file*at,unsigned flags){
 	}
 	if((l=list_first(ns->mounts)))do{
 		mount_entry*item=container_of(l,mount_entry,list);
-		if(!mount_path_contains(base,item->path))continue;
+		if(!mount_path_contains(e->path,item->path))continue;
 		if(item->mounting||item->unmounting||removed_count>=removed_capacity){
 			skipped=true;
 			break;

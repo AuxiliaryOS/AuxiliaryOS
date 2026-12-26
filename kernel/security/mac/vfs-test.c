@@ -390,7 +390,10 @@ out:
 	return valid;
 }
 
-/* A handle on a mount that moved away does not change the one now at its old path, which nobody checked. */
+/*
+ * A handle on a mount that moved away changes that mount, which is the one that
+ * was checked, and never the one now at its old path.
+ */
 static bool stale_mount_test(void)
 {
 	static const char from[]="/tmp/mac-mount-from",to[]="/tmp/mac-mount-to";
@@ -407,7 +410,7 @@ static bool stale_mount_test(void)
 		file_open(NULL,&now,from,FILE_PATH|FILE_DIR))goto unmount;
 	int remount=filesystem_remount(moved,MS_REMOUNT|MS_BIND|MS_NOSUID);
 	int private=filesystem_set_propagation(moved,MS_PRIVATE,false);
-	valid=remount==EBUSY&&private==EBUSY&&!(file_mount_flags(now)&MS_NOSUID);
+	valid=!remount&&!private&&(file_mount_flags(moved)&MS_NOSUID)&&!(file_mount_flags(now)&MS_NOSUID);
 	valid&=!filesystem_remount(now,MS_REMOUNT|MS_BIND|MS_NOSUID)&&
 		!filesystem_set_propagation(now,MS_PRIVATE,false)&&(file_mount_flags(now)&MS_NOSUID);
 	log_info("MAC test: stale mount handle %s (remount %d, propagation %d)",valid?"PASS":"FAIL",remount,private);

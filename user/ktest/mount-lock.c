@@ -789,7 +789,56 @@ static void own_move_case(void){
 	close(held.entered);close(held.never);
 }
 
+/* The working folder is what a mount shows, in a namespace which does not see the rename. */
+static bool held_setup(void){
+	return !mount("tmpfs",LOCAL "/hold/in","tmpfs",0,"size=64k")&&!chdir(LOCAL "/hold/in");
+}
+
+static int held_at(const char*at,const char*above){
+	char path[256];
+	struct stat up,folder;
+	if(!getcwd(path,sizeof(path))||strcmp(path,at))return 1;
+	if(stat("..",&up)||stat(above,&folder)||up.st_ino!=folder.st_ino||up.st_dev!=folder.st_dev)return 2;
+	if(!listed(at))return 3;
+	// not by the name it had when it was mounted
+	if(umount2(".",MNT_DETACH))return 4;
+	if(listed(at))return 5;
+	if(mount("tmpfs",at,"tmpfs",0,"size=64k"))return 6;
+	if(!umount2(".",MNT_DETACH)||errno!=EINVAL||!listed(at))return 7;
+	return umount(at)?8:0;
+}
+
+static int held_point(void){
+	return held_at(LOCAL "/held",LOCAL);
+}
+
+static int held_folder(void){
+	return held_at(LOCAL "/held/in",LOCAL "/held");
+}
+
+/* A handle of what is mounted finds the mount where another namespace has renamed that to. */
+static void held_case(bool folder){
+	side other;
+	int status=0;
+	if(mkdir(LOCAL "/hold",0755)||mkdir(LOCAL "/hold/in",0755)){check(false,"folders to rename");return;}
+	if(!side_start(&other,held_setup,folder?held_folder:held_point)){
+		check(false,"a namespace with a mount there");
+		return;
+	}
+	check(!(folder?rename(LOCAL "/hold",LOCAL "/held"):rename(LOCAL "/hold/in",LOCAL "/held")),folder?
+		"rename the folder above a mount of another namespace":"rename what another namespace has a mount on");
+	check(write(other.go,"g",1)==1,"let it look");
+	const bool found=ends(other.pid,&status);
+	if(!found)printf("  side status %d\n",status);
+	check(found,"it has the new path and is unmounted by its handle, but not another one there");
+	close(other.go);
+	if(folder)check(!rmdir(LOCAL "/held/in"),"remove the folder it was on");
+	check(!rmdir(LOCAL "/held")&&(folder||!rmdir(LOCAL "/hold")),"remove what is left");
+}
+
 static void paths_cases(void){
+	held_case(false);
+	held_case(true);
 	mkdir(A,0755);mkdir(B,0755);mkdir(S,0755);
 	alias_case(B,A);
 	alias_case(A,B);

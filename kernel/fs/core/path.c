@@ -30,12 +30,22 @@ file*file_mount_top(file*fo){
 
 /*
  * Writes the names from root, or from the top, down to fo before *at. Within a
- * mount they are those of the dentries, which follow renames; the handle a
- * mount is reached by names its mount point.
+ * mount they are those of the dentries, which follow renames, and so are those
+ * a mount is on. Only for a mount which is in no namespace the handle it is
+ * reached by names its mount point. reached tells whether they begin at root.
  */
-static int prepend_path(file*root,file*fo,char*out,size_t*at,size_t low){
+static int prepend_path(file*root,file*fo,char*out,size_t*at,size_t low,bool*reached){
 	int r;
-	for(file*item=fo;item&&item!=root;){
+	*reached=true;
+	for(file*item=fo;item!=root;){
+		if(!item){
+			*reached=false;
+			break;
+		}
+		if(file_is_mount_root(item)){
+			bool done;
+			if((r=mount_prepend_path(item,root,out,at,low,&done))||done)return r;
+		}
 		if(item->dentry&&item->parent&&!file_is_mount_root(item)){
 			file*top=file_mount_top(item->parent);
 			if(unlikely(!top))return ELOOP;
@@ -60,11 +70,16 @@ static int prepend_path(file*root,file*fo,char*out,size_t*at,size_t low){
 
 static char*build_path(file*root,file*fo,char*out,size_t len,size_t low){
 	size_t at=len-1;
+	bool reached;
 	int r;
 	out[at]=0;
-	if((r=prepend_path(root,fo,out,&at,low)))EPRET(r);
-	// no name at all, which leaves no path
-	if(unlikely(root&&at==len-1))EPRET(EINVAL);
+	if((r=prepend_path(root,fo,out,&at,low,&reached)))EPRET(r);
+	// no name at all: another handle of root, or of the top, unless it is outside
+	if(at==len-1){
+		if(unlikely(!reached))EPRET(EINVAL);
+		if(unlikely(!at))EPRET(ENAMETOOLONG);
+		out[--at]='/';
+	}
 	memmove(out,out+at,len-at);
 	return out;
 }
@@ -96,6 +111,19 @@ char*file_get_path_from_root(file*root,file*fo,char*out,size_t len){
 	return build_path(root,fo,out,len,1);
 }
 
+/*
+ * A reference of the folder fo is in now, or of the one its mount is on; NULL
+ * where only the handle tells.
+ */
+static struct fs_dentry*file_folder_dentry(file*fo){
+	if(!file_is_mount_root(fo))return fo->dentry?dentry_ref_parent(fo->dentry):NULL;
+	struct fs_dentry*point=file_mount_point(fo);
+	if(!point)return NULL;
+	struct fs_dentry*folder=dentry_ref_parent(point);
+	dentry_put(point);
+	return folder;
+}
+
 #define PARENT_TRIES 16
 
 static int parent_once(file*fo,file**out){
@@ -104,8 +132,7 @@ static int parent_once(file*fo,file**out){
 		*out=file_ref(fo);
 		return 0;
 	}
-	struct fs_dentry*want=fo->dentry&&!file_is_mount_root(fo)?
-		dentry_ref_parent(fo->dentry):NULL;
+	struct fs_dentry*want=file_folder_dentry(fo);
 	if(!want){
 		*out=file_ref(fo->parent);
 		return 0;
@@ -167,9 +194,12 @@ int file_get_parent(file*fo,file**out){
  */
 int file_get_place(file*fo,file**parent,char name[FILE_NAME_MAX]){
 	int r;
+	struct fs_dentry*point=NULL;
 	*parent=NULL;
 	if(fo->parent&&(r=file_get_parent(fo,parent)))return r;
-	if(fo->parent&&fo->dentry&&!file_is_mount_root(fo))dentry_name(fo->dentry,name);
+	if(fo->parent&&(file_is_mount_root(fo)?(point=file_mount_point(fo)):fo->dentry))
+		dentry_name(point?:fo->dentry,name);
 	else strlcpy(name,fo->name,FILE_NAME_MAX);
+	dentry_put(point);
 	return 0;
 }

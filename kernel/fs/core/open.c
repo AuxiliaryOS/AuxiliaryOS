@@ -149,17 +149,20 @@ static bool file_beneath_root(file*root,file*fo){
 	if(file_same_identity(root,filesystem_get_root()))return true;
 	for(file*at=fo;at;){
 		if(file_same_identity(at,root))return true;
-		if(!at->dentry||!at->parent||file_is_mount_root(at)){
+		struct fs_dentry*point=NULL;
+		if(!at->parent||!(file_is_mount_root(at)?(point=file_mount_point(at)):at->dentry)){
 			at=at->parent;
 			continue;
 		}
+		// the folders above a mount are those of what it is on
+		struct fs_dentry*from=point?:at->dentry;
 		file*top=file_mount_top(at->parent);
 		struct fs_dentry*anchor=top?dentry_of(top):NULL;
-		const bool same=root->fs==at->fs;
+		const bool same=root->fs==from->sb;
 		struct fs_dentry*stop=same?dentry_of(root):NULL;
-		if(same&&!stop)return false;
-		int found=anchor?dentry_within(at->dentry,anchor,
+		int found=anchor&&(stop||!same)?dentry_within(from,anchor,
 			stop,same?root->f_inode:NULL):-1;
+		dentry_put(point);
 		// moved to where this mount does not show it, so below no root
 		if(found)return found>0;
 		at=top;

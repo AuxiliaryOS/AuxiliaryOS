@@ -2575,15 +2575,18 @@ move_done:
 			"move review: install a different mount at the stale path");
 		file_unref(old_target),old_target=NULL;
 	}else check(false,"move review: resolve the stale source path");
-	check(filesystem_move(stale,dest)==EBUSY,
-		"MS_MOVE rejects a stale source mount identity");
+	check(filesystem_move(stale,dest)==0&&
+		mount_uses_fs("/usr/lib/flash-move-review-dest",first_fs)&&
+		mount_uses_fs("/usr/lib/flash-move-review-free",NULL)&&
+		mount_uses_fs("/usr/lib/flash-move-review-stale",other_fs),
+		"MS_MOVE by an old handle moves the mount it is of, not the one at the stale path");
 	if(file_open(NULL,&fresh,"/usr/lib/flash-move-review-stale",
 		FILE_PATH|FILE_DIR)==0){
 		check(filesystem_umount(fresh)==0,
 			"move review: unmount the replacement source mount");
 		file_unref(fresh),fresh=NULL;
 	}
-	if(file_open(NULL,&fresh,"/usr/lib/flash-move-review-free",
+	if(file_open(NULL,&fresh,"/usr/lib/flash-move-review-dest",
 		FILE_PATH|FILE_DIR)==0){
 		check(filesystem_umount(fresh)==0,
 			"move review: unmount the first moved mount");
@@ -2617,14 +2620,17 @@ stale_done:
 			"move review: rebind the same root at the stale path");
 		file_unref(old_target),old_target=NULL;
 	}else check(false,"move review: resolve same-root stale path");
-	check(filesystem_move(stale,dest)==EBUSY,
-		"MS_MOVE rejects a replacement edge with the same root");
+	check(filesystem_move(stale,dest)==0&&
+		mount_uses_fs("/usr/lib/flash-move-review-same-dest",first_fs)&&
+		mount_uses_fs("/usr/lib/flash-move-review-same-free",NULL)&&
+		mount_uses_fs("/usr/lib/flash-move-review-same-root",first_fs),
+		"MS_MOVE by an old handle leaves a replacement edge with the same root");
 	if(file_open(NULL,&fresh,"/usr/lib/flash-move-review-same-root",
 		FILE_PATH|FILE_DIR)==0){
 		check(filesystem_umount(fresh)==0,"move review: unmount same-root replacement");
 		file_unref(fresh),fresh=NULL;
 	}
-	if(file_open(NULL,&fresh,"/usr/lib/flash-move-review-same-free",
+	if(file_open(NULL,&fresh,"/usr/lib/flash-move-review-same-dest",
 		FILE_PATH|FILE_DIR)==0){
 		check(filesystem_umount(fresh)==0,"move review: unmount same-root source");
 		file_unref(fresh),fresh=NULL;
@@ -2680,8 +2686,8 @@ void test_mount_detach_review(file*d){
 	if(left_below)filesystem_unref(left_below);
 	if(file_open(NULL,&new_parent,parent_path,FILE_PATH|FILE_DIR)==0&&
 		filesystem_bind(parent,new_parent,false)==0){
-		check(filesystem_umount2(parent,MNT_DETACH)==EBUSY,
-			"MNT_DETACH rejects a replacement edge with the same root");
+		check(filesystem_umount2(parent,MNT_DETACH)==EINVAL,
+			"MNT_DETACH by the handle of an unmounted one does not take a replacement edge");
 		if(file_open(NULL,&view,parent_path,FILE_PATH|FILE_DIR)==0){
 			check(view->fs==parent_fs,
 				"a stale detach leaves the replacement mount attached");

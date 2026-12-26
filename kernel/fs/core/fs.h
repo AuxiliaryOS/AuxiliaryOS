@@ -228,6 +228,17 @@ extern bool file_is_mount_root(file*fo);
 /* The first such of fo and the folders above its handle, NULL for a circle. */
 extern file*file_mount_top(file*fo);
 extern int file_get_place(file*fo,file**parent,char name[FILE_NAME_MAX]);
+/*
+ * A reference of what the mount fo is the root of is on, if that is in the
+ * mount of the folder fo was opened in, or else NULL.
+ */
+extern struct fs_dentry*file_mount_point(file*fo);
+/*
+ * Puts the names the mount fo is the root of is reached by before *at, up to
+ * root if that is not NULL, as dentry_prepend does. Without done, nothing was
+ * put there: the mount is in no namespace, or not below root.
+ */
+extern int mount_prepend_path(file*fo,file*root,char*out,size_t*at,size_t low,bool*done);
 extern int namespace_add_begin(file*dir);
 typedef void(*file_create_failed_test_hook)(void*,file*);
 extern void file_create_set_failed_test_hook(
