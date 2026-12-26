@@ -7,6 +7,7 @@
 #include<kernel/core/log.h>
 #include<kernel/firmware/acpi-dt.h>
 #include<kernel/tests/selftest.h>
+#include"../../drivers/soc/qcom/pmic-glink-mca-acpi.h"
 
 /*
  * PMGK on an MCA board: a supported charge pump (SC8541) goes into _CRS as
@@ -56,16 +57,14 @@ static int build(void*tree,size_t size,const char*glink,const char*pump){
 	return 0;
 }
 
-static bool generate(const char*glink,const char*pump,aml_bytes*scope){
-	static uint64_t storage[256];
+static bool publish(const void*tree,aml_bytes*scope){
 	acpi_dt_context*ctx=zalloc(sizeof(*ctx));
 	int glink_node;
-	aml_bytes_init(scope);
-	if(!ctx||build(storage,sizeof(storage),glink,pump)){free(ctx);return false;}
-	ctx->fdt=storage;
+	if(!ctx)return false;
+	ctx->fdt=tree;
 	acpi_namespace_init(&ctx->namespace);
-	(void)acpi_namespace_record(&ctx->namespace,fdt_path_offset(storage,"/i2c0"),DSDT_SYSTEM_BUS,"I2C0");
-	glink_node=fdt_path_offset(storage,"/pmic-glink");
+	(void)acpi_namespace_record(&ctx->namespace,fdt_path_offset(tree,"/i2c0"),DSDT_SYSTEM_BUS,"I2C0");
+	glink_node=fdt_path_offset(tree,"/pmic-glink");
 	qcom_pmic_glink_acpi.dt_begin(scope,ctx);
 	qcom_pmic_glink_acpi.dt_describe(scope,ctx,glink_node,0);
 	qcom_pmic_glink_acpi.dt_end(scope,ctx,1);
@@ -74,9 +73,169 @@ static bool generate(const char*glink,const char*pump,aml_bytes*scope){
 	return scope->size>0;
 }
 
+static bool generate(const char*glink,const char*pump,aml_bytes*scope){
+	static uint64_t storage[256];
+	aml_bytes_init(scope);
+	return !build(storage,sizeof(storage),glink,pump)&&publish(storage,scope);
+}
+
+/*
+ * The charge pump's policy. The tree's own tables hold the limits; a battery
+ * description only says which cell they are for, and only when they are the
+ * same byte for byte.
+ */
+#define JEITA_ENDS(low,high) \
+	"-65535\0" low "\0" "0\0" "0\0" "0\0" "4500\0" "452\0" "null\0" \
+	low "\0" "45\0" "1\0" "2\0" "5000\0" "4480\0" "452\0" "null\0" \
+	high "\0" "65535\0" "2\0" "2\0" "0\0" "4060\0" "452\0" "null"
+#define QUICK_ROWS(ma) \
+	"-65535\0" "0\0" "0\0" "1\0" "0\0" "4500\0" "4500\0" "null\0" "null\0" "null\0" "null\0" \
+	"0\0" "45\0" "0\0" "2\0" ma "\0" "4480\0" "4550\0" "normal\0" "fast\0" "null\0" "null"
+static const char jeita_good[]=JEITA_ENDS("0","45"),jeita_gap[]=JEITA_ENDS("0","46");
+static const char jeita_hot[]=
+	"-65535\0" "0\0" "0\0" "0\0" "0\0" "4500\0" "452\0" "null\0"
+	"0\0" "45\0" "1\0" "2\0" "5000\0" "4480\0" "452\0" "null\0"
+	"45\0" "50\0" "2\0" "2\0" "2000\0" "4060\0" "452\0" "null\0"
+	"50\0" "55\0" "2\0" "2\0" "3000\0" "4060\0" "452\0" "null\0"
+	"55\0" "65535\0" "2\0" "2\0" "0\0" "4060\0" "452\0" "null";
+static const char quick_rows[]=QUICK_ROWS("9000"),quick_cells[]="0\0" "abc\0" "rows";
+static const char steps_good[]="4150\0" "4800\0" "4000\0" "4470\0" "4000\0" "452";
+static const char steps_rising[]="4150\0" "4000\0" "4000\0" "4470\0" "4800\0" "452";
+static const char cell_models[]="Cell-1#\0" "Cell-2#";
+
+typedef struct charge_case{
+	const char*jeita,*tree_jeita;
+	size_t jeita_size;
+	const char*steps;
+	const char*code,*pump;
+	bool second_channel;
+}charge_case;
+
+static bool add_tables(void*tree,const char*jeita,const char*quick,const char*bands,const charge_case*c){
+	return !fdt_setprop(tree,fdt_path_offset(tree,quick),"batt_para",quick_cells,sizeof(quick_cells))&&
+		!fdt_setprop(tree,fdt_path_offset(tree,quick),"rows",quick_rows,sizeof(quick_rows))&&
+		!fdt_setprop(tree,fdt_path_offset(tree,quick),"normal",c->steps,sizeof(steps_good))&&
+		!fdt_setprop(tree,fdt_path_offset(tree,jeita),"jeita_para",bands,(int)c->jeita_size);
+}
+
+static bool describe(void*blob,size_t size,const charge_case*c){
+	return !fdt_create_empty_tree(blob,(int)size)&&
+		!fdt_setprop_string(blob,0,"compatible","auxiliaryos,battery-description")&&
+		!fdt_setprop_string(blob,0,"auxiliaryos,cell-code",c->code)&&
+		!fdt_setprop(blob,0,"auxiliaryos,cell-model",cell_models,sizeof(cell_models))&&
+		!fdt_setprop_string(blob,0,"auxiliaryos,cell-maker","Maker")&&
+		fdt_add_subnode(blob,0,"match-buckchg-jeita")>0&&
+		fdt_add_subnode(blob,0,"match-quick-charger")>0&&
+		add_tables(blob,"/match-buckchg-jeita","/match-quick-charger",c->jeita,c);
+}
+
+static bool add_zone(void*tree,int zones,const char*name,uint32_t channel){
+	fdt32_t cells[2]={cpu_to_fdt32(1),cpu_to_fdt32(channel)};
+	int zone=fdt_add_subnode(tree,zones,name);
+	return zone>0&&!fdt_setprop(tree,zone,"thermal-sensors",cells,sizeof(cells));
+}
+
+static bool add_channel(void*tree,const char*name,uint32_t channel,const char*label){
+	int node=fdt_add_subnode(tree,fdt_path_offset(tree,"/adc"),name);
+	return node>0&&!fdt_setprop_u32(tree,node,"reg",channel)&&!fdt_setprop_string(tree,node,"label",label);
+}
+
+static bool add_charging(void*tree,const charge_case*c){
+	int node;
+	if((node=fdt_add_subnode(tree,0,"jeita"))<0||fdt_setprop_string(tree,node,"compatible","mca,buckchg_jeita"))return false;
+	if((node=fdt_add_subnode(tree,0,"quick"))<0||fdt_setprop_string(tree,node,"compatible","mca,quick_charger")||
+		!add_tables(tree,"/jeita","/quick",c->tree_jeita,c))return false;
+	if((node=fdt_add_subnode(tree,0,"antiburn"))<0||fdt_setprop_string(tree,node,"compatible","xiaomi,connector_antiburn")||
+		fdt_setprop_string(tree,node,"thermal-zone-name","conn")||fdt_setprop_string(tree,node,"thermal-zone-name2","conn2"))return false;
+	if((node=fdt_add_subnode(tree,0,"thermal-zones"))<0||!add_zone(tree,node,"conn",0x747)||
+		!add_zone(tree,fdt_path_offset(tree,"/thermal-zones"),"conn2",0x14b))return false;
+	if((node=fdt_add_subnode(tree,0,"adc"))<0||fdt_setprop_u32(tree,node,"phandle",1)||
+		!add_channel(tree,"first",0x747,"first_therm"))return false;
+	return !c->second_channel||add_channel(tree,"second",0x14b,"second_therm");
+}
+
+static bool generate_charging(const charge_case*c,aml_bytes*scope){
+	static uint64_t tree[768],description[384];
+	static battery_description_pack pack;
+	aml_bytes_init(scope);
+	if(build(tree,sizeof(tree),"xiaomi,mca-pmic-glink",c->pump)||!add_charging(tree,c)||
+		!describe(description,sizeof(description),c))return false;
+	pack=(battery_description_pack){description,sizeof(description)};
+	battery_description_set_pack(&pack);
+	bool built=publish(tree,scope);
+	battery_description_set_pack(NULL);
+	return built;
+}
+
+static bool has_bands(const aml_bytes*scope){
+	static const int32_t bands[]={
+		-100,0,0,0,4500,0,0,0,0,0,
+		0,45,1,2,4470,4800,4150,4000,0,0,
+		45,200,2,2,4060,0,0,0,0,0,
+	};
+	aml_bytes values;
+	aml_bytes_init(&values);
+	for(size_t i=0;i<ARRAY_SIZE(bands);i++)aml_gen_integer(&values,(uint32_t)bands[i]);
+	bool found=contains(scope,values.data,values.size);
+	aml_bytes_free(&values);
+	return found;
+}
+
+static bool no_cell(const aml_bytes*scope){
+	return !has(scope,"qcom,mca-charge-bands")&&!has(scope,"qcom,mca-cell-model")&&!has(scope,"qcom,mca-cell-maker");
+}
+
+static void check_charging(void){
+	static const charge_case good={jeita_good,jeita_good,sizeof(jeita_good),steps_good,"abc","southchip,sc8541",true};
+	aml_bytes scope;
+	charge_case c=good;
+	bool built=generate_charging(&c,&scope);
+	check(built&&has(&scope,"qcom,mca-charge-bands")&&has_bands(&scope)&&has(&scope,"Cell-1#")&&has(&scope,"Cell-2#")&&
+		has(&scope,"Maker"),"a known table gives its cell and the lowest of the vendor's limits");
+	check(built&&has(&scope,"qcom,mca-conn-sensors")&&has(&scope,"first_therm")&&has(&scope,"second_therm"),
+		"both connector sensors go out under their ADC channel names");
+	aml_bytes_free(&scope);
+	c.tree_jeita=jeita_gap;
+	built=generate_charging(&c,&scope);
+	check(built&&no_cell(&scope)&&has(&scope,"qcom,mca-conn-sensors"),"a table of no known cell gives no cell at all");
+	aml_bytes_free(&scope);
+	c.jeita=jeita_gap;
+	built=generate_charging(&c,&scope);
+	check(built&&no_cell(&scope),"a known table with a gap between its bands is dropped as a whole");
+	aml_bytes_free(&scope);
+	c=good;
+	c.jeita=c.tree_jeita=jeita_hot;
+	c.jeita_size=sizeof(jeita_hot);
+	built=generate_charging(&c,&scope);
+	check(built&&no_cell(&scope),"a known table which charges harder again when hotter is dropped as a whole");
+	aml_bytes_free(&scope);
+	c=good;
+	c.steps=steps_rising;
+	built=generate_charging(&c,&scope);
+	check(built&&no_cell(&scope),"a known table whose current rises with the voltage is dropped as a whole");
+	aml_bytes_free(&scope);
+	c=good;
+	c.code="other";
+	built=generate_charging(&c,&scope);
+	check(built&&no_cell(&scope),"a cell code the charger does not list gives no cell");
+	aml_bytes_free(&scope);
+	c=good;
+	c.second_channel=false;
+	built=generate_charging(&c,&scope);
+	check(built&&has_bands(&scope)&&!has(&scope,"qcom,mca-conn-sensors"),"one connector sensor out of two is as good as none");
+	aml_bytes_free(&scope);
+	c=good;
+	c.pump="sc8585_master";
+	built=generate_charging(&c,&scope);
+	check(built&&no_cell(&scope)&&!has(&scope,"qcom,mca-conn-sensors")&&has(&scope,"buck-only"),
+		"a board without a supported pump gets no pump policy");
+	aml_bytes_free(&scope);
+}
+
 static int pmic_glink_acpi_selftest(void){
 	aml_bytes scope;
 	passed=failed=0;
+	check_charging();
 	bool built=generate("xiaomi,mca-pmic-glink","southchip,sc8541",&scope);
 	check(built&&has(&scope,"PMGK")&&pump_i2c(&scope)&&!has(&scope,"qcom,mca-mode"),
 		"an MCA board with an SC8541 hands the pump I2C to PMGK and no marker");
