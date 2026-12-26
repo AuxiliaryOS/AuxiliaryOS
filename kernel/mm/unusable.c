@@ -214,8 +214,20 @@ static bool bit_set(uint64_t bit){
 	return (__atomic_load_n(&bits[bit/8U],__ATOMIC_RELAXED)>>(bit%8U))&1U;
 }
 
+int mm_unusable_prepare(void){
+	uint8_t*copy;
+	if(unusable_refused||!unusable_bits)RET(ENOTSUP);
+	if(unusable_copy)return 0;
+	if(!(copy=vmalloc(unusable_size)))RET(ENOMEM);
+	memcpy(copy,unusable_bits,unusable_size);
+	unusable_copy=copy;
+	__atomic_store_n(&unusable_bits,copy,__ATOMIC_RELEASE);
+	return 0;
+}
+
 int mm_unusable_release(uintn_t base,size_t len){
 	uintn_t first=base>>PAGE_SIZE_BITS,end=first+(len>>PAGE_SIZE_BITS);
+	int error;
 	if(!len||base%PAGE_SIZE||len%PAGE_SIZE||len>UINTN_MAX-base)RET(EINVAL);
 	if(unusable_refused)RET(ENOTSUP);
 	for(uintn_t pfn=first;pfn<end;pfn++){
@@ -223,13 +235,7 @@ int mm_unusable_release(uintn_t base,size_t len){
 		if(!r)RET(ENOENT);
 		if(!bit_set(r->first_bit+(pfn-r->start_pfn)))RET(EALREADY);
 	}
-	if(!unusable_copy){
-		uint8_t*copy=vmalloc(unusable_size);
-		if(!copy)RET(ENOMEM);
-		memcpy(copy,unusable_bits,unusable_size);
-		unusable_copy=copy;
-		__atomic_store_n(&unusable_bits,copy,__ATOMIC_RELEASE);
-	}
+	if((error=mm_unusable_prepare()))return error;
 	for(uintn_t pfn=first;pfn<end;pfn++){
 		const unusable_range*r=range_of(pfn);
 		uint64_t bit=r->first_bit+(pfn-r->start_pfn);

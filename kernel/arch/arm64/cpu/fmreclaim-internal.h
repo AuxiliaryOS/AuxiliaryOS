@@ -108,8 +108,8 @@ extern size_t fmr_take_now(void);
 #ifdef CONFIG_FULL_SELFTEST
 /* test: a hole's pages do not get their mapping */
 extern bool fmr_test_unmapped;
-/* test: called when a hole is mapped, before it is given to the allocator */
-extern void(*fmr_test_before_give)(void);
+/* test: called with interrupts off as a hole is taken, before it is given to the allocator or not */
+extern void(*fmr_test_in_take)(void);
 #endif
 /* The first enabled IOMMU of the tree that does not serve here, or NULL. */
 extern const char*fmr_unclaimed_iommu(fdt tree);

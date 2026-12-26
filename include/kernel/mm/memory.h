@@ -173,11 +173,15 @@ extern int mm_phy_release_reserved(uintn_t base,size_t len,const char*name);
 // a MEM_KERNEL reservation nothing came to use, back to the RAM it was cut from
 extern int mm_phy_unreserve_kernel(uintn_t base,size_t len,const char*name);
 /*
- * Gives [base,base+len) to the page allocator, if one entry of the map has all
- * of it as RAM that may be read and written; EBUSY else. Asked and given in one
- * hold of the map's lock: a reservation made meanwhile is seen, not run over.
+ * To make RAM of [base,base+len), which the map calls RAM and nobody may use
+ * yet. The first gives the entry that has all of it, cut to the range; EBUSY
+ * if it is not all RAM that may be read and written, EAGAIN while somebody
+ * maps what they just entered. Until the second, which gives the range to the
+ * page allocator or not, whoever enters something over it waits, spinning: so
+ * not to be preempted in between, nor to sleep.
  */
-extern int mm_phy_give_ram(uintn_t base,size_t len);
+extern int mm_phy_take_begin(memory_map*part,uintn_t base,size_t len);
+extern void mm_phy_take_end(bool give);
 /* Change one complete named reservation to RAM in one physical-map update. */
 extern int mm_phy_promote_reserved(
 	uintn_t base,size_t len,const char*name,mem_type type,uint32_t flags

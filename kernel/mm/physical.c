@@ -38,6 +38,7 @@
 #include<string.h>
 #include<libfdt.h>
 #include<list.h>
+#include<platform.h>
 #include<kernel/core/kernel.h>
 #include<kernel/core/fdt.h>
 #include<kernel/core/sections.h>
@@ -77,6 +78,26 @@ static void(*publish_hook)(void);
 REGISTER_MM_INVENTORY_LOCK(physical_map,&map_lock);
 static mutex ram_registration_lock=mutex_initiator("mm-ram-registration");
 static uint64_t phy_reservation_generation=1;
+/* What mm_phy_take_begin() gave out, and how many entered a range but did not map it yet. Under map_lock. */
+static uint64_t phy_taken_base;
+static size_t phy_taken_len;
+static unsigned phy_map_unmapped;
+
+/* Takes map_lock once nobody is about to make RAM of a part of the range. That never takes long, and never sleeps. */
+static void lock_map_for(uint64_t base,uint64_t size){
+	for(;;){
+		spinlock_lock(&map_lock);
+		if(!phy_taken_len||base>=phy_taken_base+phy_taken_len||phy_taken_base>=base+size)return;
+		spinlock_unlock(&map_lock);
+		cpu_relax();
+	}
+}
+
+static void map_entered_done(void){
+	spinlock_lock(&map_lock);
+	phy_map_unmapped--;
+	spinlock_unlock(&map_lock);
+}
 
 static bool is_phy_reservation_type(mem_type type){
 	return type==MEM_RESERVED||type==MEM_FIRMWARE;
@@ -722,7 +743,8 @@ static int phy_mem_capacity_failure(const memory_map*item){
 }
 
 static int register_phy_mem(memory_map*item,bool update_mmu){
-	spinlock_lock(&map_lock);
+	lock_map_for(item->base,item->size);
+	update_mmu&=mem_map_initialized;
 	/*
 	 * Appending a raw entry can need room a sweep would have made. Fold
 	 * before refusing, so a batch of overlapping ranges still fits.
@@ -770,6 +792,7 @@ static int register_phy_mem(memory_map*item,bool update_mmu){
 		__atomic_add_fetch(&phy_map_generation,1,__ATOMIC_RELEASE);
 		if(is_phy_reservation_type(item->type))
 			__atomic_add_fetch(&phy_reservation_generation,1,__ATOMIC_SEQ_CST);
+		phy_map_unmapped+=update_mmu;
 	}
 	mm_inventory_write_end();
 	spinlock_unlock(&map_lock);
@@ -777,7 +800,7 @@ static int register_phy_mem(memory_map*item,bool update_mmu){
 		PANIC_IF(true,
 			"PCI DMA not stopped: physical memory map normalization failed (%d)",result);
 	if(result)return phy_mem_capacity_failure(item);
-	if(mem_map_initialized&&update_mmu){
+	if(update_mmu){
 		memory_map mapped;
 		uint64_t end=item->base+item->size;
 		for(size_t i=0;mm_get_phy_map_item(&mapped,MEM_UNKNOWN,i);i++){
@@ -788,6 +811,7 @@ static int register_phy_mem(memory_map*item,bool update_mmu){
 			mapped.base=start,mapped.size=limit-start;
 			mm_mmu_update(&mapped);
 		}
+		map_entered_done();
 	}
 	return 0;
 }
@@ -927,23 +951,33 @@ int mm_phy_unreserve_kernel(uintn_t base,size_t len,const char*name){
 	RET(r);
 }
 
-int mm_phy_give_ram(uintn_t base,size_t len){
+int mm_phy_take_begin(memory_map*part,uintn_t base,size_t len){
 	int r=EBUSY;
-	if(unlikely(!len||base%PAGE_SIZE||len%PAGE_SIZE))RET(EINVAL);
+	if(unlikely(!part||!len||base%PAGE_SIZE||len%PAGE_SIZE))RET(EINVAL);
 	spinlock_lock(&map_lock);
 	normalize_if_dirty_locked();
-	for(size_t i=0;i<phy_map_count;i++){
+	if(phy_taken_len||phy_map_unmapped)r=EAGAIN;
+	else for(size_t i=0;i<phy_map_count;i++){
 		const memory_map*item=&phy_map[i];
 		if(base<item->base||base-item->base>=item->size)continue;
 		if((item->type==MEM_AVAILABLE||item->type==MEM_HEAP)&&!item->flags.bits.nomap&&
 			item->flags.bits.readable&&item->flags.bits.writable&&len<=item->size-(base-item->base)){
-			mm_page_add_range(base,len);
+			*part=*item;
+			part->base=phy_taken_base=base;
+			part->size=phy_taken_len=len;
 			r=0;
 		}
 		break;
 	}
 	spinlock_unlock(&map_lock);
 	RET(r);
+}
+
+void mm_phy_take_end(bool give){
+	spinlock_lock(&map_lock);
+	if(give)mm_page_add_range((uintn_t)phy_taken_base,phy_taken_len);
+	phy_taken_len=0;
+	spinlock_unlock(&map_lock);
 }
 
 /* Promote a complete named reservation without exposing a hole in the map. */
@@ -968,13 +1002,15 @@ int mm_phy_promote_reserved(
 		mutex_unlock(&ram_registration_lock);
 		if(r)RET(r);
 	}
-	spinlock_lock(&map_lock);
+	lock_map_for(base,len);
+	bool update_mmu=mem_map_initialized;
 	mm_inventory_write_begin();
 	normalize_if_dirty_locked();
 	r=retype_locked(base,end,name,MEM_RESERVED,&incoming);
+	phy_map_unmapped+=!r&&update_mmu;
 	mm_inventory_write_end();
 	spinlock_unlock(&map_lock);
-	if(!r&&mem_map_initialized){
+	if(!r&&update_mmu){
 		memory_map mapped;
 		for(size_t i=0;mm_get_phy_map_item(&mapped,MEM_UNKNOWN,i);i++){
 			uint64_t start=MAX(mapped.base,(uint64_t)base);
@@ -985,6 +1021,7 @@ int mm_phy_promote_reserved(
 				mm_mmu_update(&mapped);
 			}
 		}
+		map_entered_done();
 	}
 	RET(r);
 }

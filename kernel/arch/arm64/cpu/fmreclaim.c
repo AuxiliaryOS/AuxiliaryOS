@@ -48,6 +48,7 @@
 #include<kernel/core/cmdline.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/initdata.h>
+#include<kernel/core/irq.h>
 #include<kernel/core/sections.h>
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/mm/memory.h>
@@ -77,6 +78,8 @@
 #define ESR_FNV (UINT64_C(1)<<10)
 #define ESR_DFSC(_esr) ((_esr)&0x3fU)
 #define ESR_DFSC_EXTERNAL_ABORT 0x10U
+/* for a driver that enters its memory in the physical map just then */
+#define TAKE_WAIT_MS 1000U
 
 static const char*const state_name[FMR_STATES]={
 	"held","shared","device","lent","read_only","no_execute","written","untried","taken",
@@ -198,31 +201,46 @@ static bool linear_mapped(uintn_t phys){
 }
 
 #ifdef CONFIG_FULL_SELFTEST
-void(*fmr_test_before_give)(void);
+void(*fmr_test_in_take)(void);
 #endif
 
 /* EBUSY when the hole is no longer whole within RAM: a device or a reservation came after it was tried. */
 static int hardware_take(uint64_t phys,size_t len){
+	uint64_t until=timer_read_milliseconds()+TAKE_WAIT_MS;
 	memory_map part;
+	uintn_t irqs;
 	int r;
-	/* the bank's entry covers its holes: only the mapping and the allocator lack them */
-	if(!mm_lookup_phy_map_item(&part,phys)||(part.type!=MEM_HEAP&&part.type!=MEM_AVAILABLE)||
-		part.flags.bits.nomap||len>part.size-(phys-part.base))return EBUSY;
-	/* nothing marked is ever mapped, so the mark goes first and comes back if this fails */
-	if((r=mm_unusable_release((uintn_t)phys,len)))return r;
-	part.base=phys;
-	part.size=len;
-	mm_mmu_update(&part);
-	for(size_t off=0;!r&&off<len;off+=PAGE_SIZE)if(!linear_mapped((uintn_t)phys+off))r=EFAULT;
+	if((r=mm_unusable_prepare()))return r;
+	/*
+	 * No other entry comes to the map over the hole, nor is mapped there,
+	 * until this is through: who has one waits, so nothing may stop this CPU.
+	 */
+	for(;;){
+		irqs=irq_save();
+		if((r=mm_phy_take_begin(&part,(uintn_t)phys,len))!=EAGAIN)break;
+		irq_restore(irqs);
+		if(timer_read_milliseconds()>=until)return r;
+		cpu_relax();
+	}
+	if(r){
+		irq_restore(irqs);
+		return r;
+	}
+	/* the bank's entry covers its holes: only the mapping and the allocator lack them, and nothing marked is mapped */
+	if(!(r=mm_unusable_release((uintn_t)phys,len))){
+		mm_mmu_update(&part);
+		for(size_t off=0;!r&&off<len;off+=PAGE_SIZE)if(!linear_mapped((uintn_t)phys+off))r=EFAULT;
 #ifdef CONFIG_FULL_SELFTEST
-	if(fmr_test_before_give)fmr_test_before_give();
+		if(fmr_test_in_take)fmr_test_in_take();
 #endif
-	/* the map may have changed since it was read: this asks it again as it gives */
-	if(!r&&!(r=mm_phy_give_ram((uintn_t)phys,len)))return 0;
-	/* The marks first: whatever came meanwhile gets no new mapping there, as it never does over marked pages. */
-	mm_unusable_restore((uintn_t)phys,len);
-	part.flags.bits.nomap=true;
-	mm_mmu_update(&part);
+		if(r){
+			part.flags.bits.nomap=true;
+			mm_mmu_update(&part);
+			mm_unusable_restore((uintn_t)phys,len);
+		}
+	}
+	mm_phy_take_end(!r);
+	irq_restore(irqs);
 	return r;
 }
 

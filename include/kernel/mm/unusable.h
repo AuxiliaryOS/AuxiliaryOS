@@ -69,6 +69,8 @@ extern bool mm_page_unusable(uintn_t pfn);
  * unmapped and not in the page allocator. One caller at a time.
  */
 extern int mm_unusable_release(uintn_t base,size_t len);
+/* Allocates what the first release needs, for one that is made where nothing may sleep. */
+extern int mm_unusable_prepare(void);
 /* Marks again exactly what the last mm_unusable_release() gave, before anyone used it. */
 extern void mm_unusable_restore(uintn_t base,size_t len);
 

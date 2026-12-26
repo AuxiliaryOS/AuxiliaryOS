@@ -15,7 +15,12 @@
 #include<kernel/core/driver.h>
 #include<kernel/core/fdt.h>
 #include<kernel/core/log.h>
+#include<kernel/soc/cpu.h>
 #include<kernel/soc/iommu.h>
+#include<kernel/task/handoff.h>
+#include<kernel/task/sync.h>
+#include<kernel/task/task-api.h>
+#include<kernel/time/timer.h>
 #include<kernel/core/sections.h>
 #include<kernel/mm/memory.h>
 #include<kernel/mm/page.h>
@@ -433,11 +438,52 @@ static void list_changes(fmr_run*run){
 
 #ifdef CONFIG_FULL_SELFTEST
 static uint64_t late_base;
+static unsigned late_claims;
+static bool late_go,late_entered,late_reserved,late_overtook;
+static int late_error;
+static completion late_done;
 
-/* A device's memory, entered in the physical map after the hole was found to be RAM. */
-static void late_reservation(void){
-	fmr_test_before_give=NULL;
-	check(!mm_add_phy_mem_simple("fmreclaim-test",MEM_RESERVED,late_base,PAGE_SIZE,MEM_FLAG_RW),"reserve a page of a hole");
+/* A device's memory, to be entered in the physical map as the hole that has it is taken. */
+static int late_reservation(void*arg){
+	(void)arg;
+	while(!__atomic_load_n(&late_go,__ATOMIC_ACQUIRE))cpu_relax();
+	if(__atomic_fetch_add(&late_claims,1U,__ATOMIC_ACQ_REL))return 0;
+	__atomic_store_n(&late_entered,true,__ATOMIC_RELEASE);
+	late_error=mm_add_phy_mem_simple("fmreclaim-test",MEM_RESERVED,late_base,PAGE_SIZE,MEM_FLAG_RW);
+	__atomic_store_n(&late_reserved,true,__ATOMIC_RELEASE);
+	complete(&late_done);
+	return 0;
+}
+
+/* In the middle of the take: whether another CPU gets its entry in, and that mapped, before it is over. */
+static void late_wait(void){
+	uint64_t until=timer_read_milliseconds()+2000U;
+	fmr_test_in_take=NULL;
+	__atomic_store_n(&late_go,true,__ATOMIC_RELEASE);
+	while(!__atomic_load_n(&late_entered,__ATOMIC_ACQUIRE)&&timer_read_milliseconds()<until)cpu_relax();
+	until=timer_read_milliseconds()+20U;
+	while(timer_read_milliseconds()<until)cpu_relax();
+	late_overtook=__atomic_load_n(&late_reserved,__ATOMIC_ACQUIRE);
+}
+
+/* One on each CPU, as this one is held by the take: whoever sees the word first makes the reservation. */
+static bool late_start(void){
+	unsigned cpus=0;
+	completion_init(&late_done,"fmreclaim-late");
+	late_claims=0;
+	late_go=late_entered=late_reserved=late_overtook=false;
+	for(size_t i=0;i<ARRAYLEN(cpus_virt_map);i++){
+		task*one;
+		if(!cpus_virt_map[i]||cpus_virt_map[i]->status!=CPU_RUNNING)continue;
+		one=task_create_kernel("fmreclaim-late",late_reservation,NULL);
+		if(!one)continue;
+		if(task_bind_cpu(one,(int)i)||task_start(one)){
+			task_free(one);
+			continue;
+		}
+		cpus++;
+	}
+	return cpus>1U;
 }
 
 /* Whether every page of it is marked, and mapped nowhere. */
@@ -466,10 +512,18 @@ static void handover_take(fmr_run*run,size_t pages){
 		mm_page_total_count()==before&&fmr_find(fdt_address,NULL,0)==run->count,
 		"a hole that does not get its mapping is marked again, unmapped, and nothing is given out");
 	late_base=first->base;
-	fmr_test_before_give=late_reservation;
+	bool parallel=late_start();
+	fmr_test_unmapped=true;
+	if(parallel)fmr_test_in_take=late_wait;
 	taken=fmr_take_now();
-	check(!fmr_test_before_give&&!taken&&!run->stopped&&run->failed&&first->state==FMR_DEVICE&&left_alone(first)&&
-		mm_page_total_count()==before,"nor is one of which a page was reserved meanwhile");
+	fmr_test_unmapped=false;
+	fmr_test_in_take=NULL;
+	check(!taken&&(!parallel||(late_entered&&!late_overtook)),"who reserves a page as it is taken waits until that is over");
+	__atomic_store_n(&late_go,true,__ATOMIC_RELEASE);
+	check(!selftest_wait_completion(&late_done)&&!late_error&&left_alone(first),"and has it then, but no mapping of what is marked");
+	taken=fmr_take_now();
+	check(!taken&&!run->stopped&&run->failed&&first->state==FMR_DEVICE&&left_alone(first)&&
+		mm_page_total_count()==before,"a hole of which a page was reserved is not given out");
 	/* it is no small hole in RAM any more, and the others go on without it */
 	pages-=first->pages;
 #endif

@@ -52,6 +52,7 @@ typedef uintptr_t uintn_t;
 #define _KERNEL_DRIVER_H
 #define _KERNEL_SECTIONS_H
 #define _KERNEL_PAGE_H
+#define _AARCH64_PLATFORM_H
 #define KERNEL_MM_INVENTORY_H
 #define KERNEL_MM_INVENTORY_CAPTURE_H
 #define _KERNEL_INITDATA_H
@@ -139,6 +140,7 @@ extern void*fdt_phy_address,*fdt_virt_address,*image_phy_start;
 #define fdt_address fdt_virt_address
 extern uint8_t kernel_start[],kernel_end[],setupheap_start[],setupheap_end[];
 static inline void mm_page_add_range(uintn_t phys,size_t len){(void)phys;(void)len;}
+static inline void cpu_relax(void){}
 extern void mm_early_reset(void);
 extern uintn_t mm_early_try_reserve_phys(const char*name,size_t size,size_t align);
 #endif
