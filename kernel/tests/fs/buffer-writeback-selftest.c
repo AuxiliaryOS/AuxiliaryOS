@@ -186,8 +186,14 @@ static int writeback_test(void){
 	}
 	mutex_lock(&sb->lock);
 	sb->read_only=true;
+	errseq_set(&sb->buffers.error,-EIO);
+	int earlier=sync_mapping_buffers(&sb->buffers),refused=sync_mapping_buffers(&sb->buffers);
 	mutex_unlock(&sb->lock);
 	int readonly_error=file_sync(fo);
+	if(earlier!=EIO||refused!=EROFS){
+		log_error("FAIL: a read-only refusal covers up an earlier failed write: %d %d",earlier,refused);
+		readonly_error=0;
+	}
 	mutex_lock(&sb->lock);
 	sb->read_only=false;
 	mutex_unlock(&sb->lock);

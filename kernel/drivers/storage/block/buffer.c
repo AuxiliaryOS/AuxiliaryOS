@@ -297,6 +297,18 @@ int sb_getblk(gendisk*d,uint64_t generation,sector_t sector,struct mbuf*b){
 
 static int write_mapping_buffers(struct buffer_writeback*wb);
 
+/* Keep a failed write for the next sync. */
+static void buffer_write_failed(struct buffer_writeback*wb,int r){
+	/* The stream keeps its last error only: one which lost nothing must not take the place of one which did. */
+	if(r==EINTR||r==EAGAIN||r==ENOMEM)return;
+	if(r==EROFS){
+		/* A volume its owner made read-only refuses; otherwise the medium took away what was to be written. */
+		if(wb->read_only&&*wb->read_only)return;
+		r=EIO;
+	}
+	errseq_set(&wb->error,-r);
+}
+
 /* Bytes from sector on, in whole folios and at most len, of which the cache holds no folio. */
 static size_t uncached_bytes(gendisk*d,sector_t sector,size_t len){
 	sector_t at=d->start_sector+sector;
@@ -371,7 +383,7 @@ static int buffer_io(gendisk*d,uint64_t generation,uint64_t pos,void*data,size_t
 		/* Drain under the mount mutex, before allocating or locking a folio. */
 		if(wb&&wb->dirtied>=wb->dirty_limit){
 			r=write_mapping_buffers(wb);
-			if(r){errseq_set(&wb->error,-r);break;}
+			if(r){buffer_write_failed(wb,r);break;}
 		}
 		r=write&&chunk==block?sb_getblk(d,generation,sector,&b):sb_bread(d,generation,sector,&b);
 		if(r)break;
@@ -570,7 +582,11 @@ static int write_mapping_buffers(struct buffer_writeback*wb){
 
 int sync_mapping_buffers(struct buffer_writeback*wb){
 	int r=write_mapping_buffers(wb);
+	/* These say nothing of the writes: an earlier failed one stays to be told. */
+	if(r==EINTR||r==EAGAIN||r==ENOMEM)return r;
 	int previous=-errseq_check_and_advance(&wb->error,&wb->since);
+	/* A read-only volume refusing to write does not cover up what failed before. */
+	if(r==EROFS&&previous)return previous;
 	return r?:previous;
 }
 
@@ -611,8 +627,7 @@ static void writeback_work(work_struct*work){
 	mutex_lock_uninterruptible(wb->lock);
 	int r=write_mapping_buffers(wb);
 	if(r){
-		bool read_only=wb->read_only&&*wb->read_only;
-		if(!(r==EROFS&&read_only))errseq_set(&wb->error,-r);
+		buffer_write_failed(wb,r);
 		/* Keep dirty buffers for the next explicit sync or dirtying event.
 		 * Failed writeback must not create an idle periodic wakeup. */
 		wb->retry_ms=0;
