@@ -173,7 +173,7 @@ check_source_tree_clean(){
 		return 1
 	fi
 }
-VALID_GROUPS="all arm64 arm64-mitigation dvfs gunyah panic early-panic panic-busy reboot-no-action runner-groups"
+VALID_GROUPS="all arm64 arm64-mitigation dvfs gunyah panic early-panic panic-busy panic-marked reboot-no-action runner-groups"
 VALID_GROUPS="$VALID_GROUPS virtio ramfb video bootlogo fork product fileio private busctl ff-lifetime-close"
 VALID_GROUPS="$VALID_GROUPS window-safe-area"
 VALID_GROUPS="$VALID_GROUPS ff-service-idle-race"
@@ -2532,6 +2532,34 @@ run_panic_busy_case(){
 		return 1
 	fi
 	say "  ok   panic-busy (held notifier registry reaches firmware reset)"
+}
+
+# The registry is free but kept for a CPU which the panic stopped: the reboot takes its usual way.
+run_panic_marked_case(){
+	local log="$LOGDIR/panic-marked.log" dtb="$LOGDIR/dtb-panic-marked.dtb" boot_args
+	register_case "panic-marked"
+	group_runs_case "panic-marked"||return 0
+	TESTS=$((TESTS+1))
+	record_case_log "panic-marked" "$log"
+	record_group_case "panic-marked"
+	if ! make_dtb 1 "$dtb" "${MACHINE[@]}" -m 512||
+	   ! boot_args=$(gadget_cmdline "loglevel=6 panic=-1 reboot_marked_test bootserial=serial0");then
+		echo "FAIL panic-marked: cannot prepare the boot"
+		FAILURES=$((FAILURES+1))
+		return 1
+	fi
+	timeout 60 "$QEMU" "${MACHINE[@]}" -smp 1 -m 512 -no-reboot \
+		-dtb "$dtb" -kernel "$BUILD_DIR/kernel.kern" \
+		-append "$boot_args" -serial "file:$log" >/dev/null 2>&1
+	if
+	! grep -aq 'PANIC: deliberate notifier marked panic test' "$log"||
+	! grep -aq 'request PSCI SYSTEM_RESET via hvc' "$log"||
+	grep -aqE 'notifier registry busy|not to be had|kernel boot completed' "$log";then
+		echo "FAIL panic-marked: a marked registry kept the panic from its usual reboot"
+		FAILURES=$((FAILURES+1))
+		return 1
+	fi
+	say "  ok   panic-marked (a registry kept for a stopped CPU does not stop the reboot)"
 }
 
 run_charger_mode_case(){
@@ -5143,6 +5171,9 @@ if group_selected "early-panic";then
 fi
 if group_selected "panic-busy";then
 	run_panic_busy_case
+fi
+if group_selected "panic-marked";then
+	run_panic_marked_case
 fi
 if group_selected "reboot-no-action";then
 	run_reboot_no_action_case

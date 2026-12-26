@@ -137,7 +137,24 @@ static noreturn void reboot_freeze_without_action(void){
 	reboot_firmware_reset("no reboot handler ran");
 }
 
+#if defined(__aarch64__)&&defined(CONFIG_SCHED_SELFTEST)
+/* The registry is free, but kept for a CPU that waited for it and is stopped by the panic. */
+static bool reboot_marked_test;
+REGISTER_EARLY_CMDLINE(reboot_marked_test){
+	.key="reboot_marked_test",
+	.type=cmd_cb_bool,
+	.target.boolean=&reboot_marked_test,
+	.val_len=sizeof(reboot_marked_test),
+};
+#endif
+
 static void reboot_busy_test_panic(void){
+#if defined(__aarch64__)&&defined(CONFIG_SCHED_SELFTEST)
+	if(reboot_marked_test){
+		spinlock_test_mark(&reboot_lock,1U);
+		panic("deliberate notifier marked panic test");
+	}
+#endif
 	if(!reboot_busy_test)return;
 	spinlock_lock(&reboot_lock);
 	log_info("reboot: holding notifier registry for the panic test");

@@ -135,17 +135,23 @@ DECL_ASM_FUNC(arch_spin_trylock)
 END_ASM_FUNC(arch_spin_trylock)
 
 /*
- * Until a taken lock may be free: its release clears the monitor, which wakes
- * this CPU. It also returns for other events, a panic's and those of the timer.
+ * Until a taken lock may be free, or is kept free for who has the mark x1. A
+ * store of another CPU to any byte of the reservation granule, so also that of
+ * the release, clears the monitor of this one, and that is an event for WFE
+ * (Arm ARM, exclusive monitors, and the mechanism of Wait For Event). It also
+ * returns for other events, a panic's and those of the timer.
  */
 DECL_ASM_FUNC(arch_spin_wait)
-	ldaxr x1, [x0]
-	cbz x1, 1f
+	ldaxr x2, [x0]
+	cbz x2, 1f
+	cmp x2, x1
+	b.eq 1f
 	wfe
 1:	ret
 END_ASM_FUNC(arch_spin_wait)
 
+/* Only the byte that says it is taken: the mark next to it is for the next one. */
 DECL_ASM_FUNC(arch_spin_unlock)
-	stlr xzr, [x0]
+	stlrb wzr, [x0]
 	ret
 END_ASM_FUNC(arch_spin_unlock)

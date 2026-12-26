@@ -8,6 +8,8 @@
 #include<stdint.h>
 #include<limits.h>
 #include<stdbool.h>
+#include<stdio.h>
+#include<string.h>
 #include<kernel/core/cmdline.h>
 #include<kernel/core/debugging.h>
 #include<kernel/core/initdata.h>
@@ -20,6 +22,7 @@
 #include<kernel/core/lockcheck.h>
 #include<kernel/soc/cpu.h>
 #include<platform.h>
+#include"panic-private.h"
 
 static bool lock_enabled=false;
 
@@ -47,8 +50,53 @@ void spinlock_init_at(spinlock*s,const char*site){
 int spinlock_locked(spinlock*s){
 	if(!lock_enabled)return 0;
 	mem_barrier();
-	return s->val;
+	return s->val&SPINLOCK_HELD;
 }
+
+#if defined(__aarch64__)
+static_assert(CPU_MAX_COUNT<255U,"a mark for each CPU");
+
+static uintn_t lock_mark(void){
+	cpu*c=cpu_get_current();
+	return c&&c->index<CPU_MAX_COUNT?(c->index+1U)<<8:0;
+}
+
+#ifdef CONFIG_SCHED_SELFTEST
+static bool lock_test_panicked;
+
+void spinlock_test_set_panicked(bool panicked){
+	__atomic_store_n(&lock_test_panicked,panicked,__ATOMIC_RELEASE);
+}
+
+void spinlock_test_mark(spinlock*s,unsigned cpu){
+	__atomic_fetch_or(&s->val,((uintn_t)cpu+1U)<<8,__ATOMIC_ACQ_REL);
+}
+#endif
+
+/*
+ * Whether this is the CPU that panicked. The marks of others are nothing to
+ * it, from the start: it stops them wherever they are, and no lock may wait
+ * for one that never comes. One that still runs just has to wait once more.
+ */
+static bool lock_panicked(void){
+	uintn_t owner=__atomic_load_n(&panic_cpu,__ATOMIC_ACQUIRE);
+#ifdef CONFIG_SCHED_SELFTEST
+	if(unlikely(__atomic_load_n(&lock_test_panicked,__ATOMIC_ACQUIRE)))return true;
+#endif
+	return unlikely(owner!=UINTN_MAX)&&owner==cpu_get_number();
+}
+
+/*
+ * A lock that is free and marked is the marked CPU's. That is this one if an
+ * interrupt came while it waited.
+ */
+static __attribute__((noinline)) int lock_try_marked(spinlock*s){
+	uintn_t seen=__atomic_load_n(&s->val,__ATOMIC_RELAXED);
+	if(!seen||seen&SPINLOCK_HELD)return 1;
+	if(seen!=lock_mark()&&!lock_panicked())return 1;
+	return !__atomic_compare_exchange_n(&s->val,&seen,1U,false,__ATOMIC_ACQUIRE,__ATOMIC_RELAXED);
+}
+#endif
 
 int spinlock_trylock(spinlock*s){
 	/*
@@ -61,6 +109,9 @@ int spinlock_trylock(spinlock*s){
 	cpu_atomic_enter();
 	mem_barrier();
 	int r=arch_spin_trylock(s);
+#if defined(__aarch64__)
+	if(unlikely(r))r=lock_try_marked(s);
+#endif
 	mem_barrier();
 	if(!r){
 #ifdef CONFIG_DEBUG_LOCKCHECK
@@ -111,9 +162,13 @@ void spinlock_test_set_stall(unsigned ms,void(*report)(const spinlock_stall*stal
 #endif
 
 static const char*lock_holder(const spinlock*s,char*buffer,size_t size){
-	uintn_t held=s->cpu;
-	if(held==UINTN_MAX)return "nobody";
-	address_stringify(held,buffer,size);
+	uintn_t held=s->cpu,mark=s->val&SPINLOCK_MARK;
+	size_t used;
+	if(held==UINTN_MAX)strlcpy(buffer,"nobody",size);
+	else address_stringify(held,buffer,size);
+	/* Free or not, no other one gets it before this one does. */
+	used=strlen(buffer);
+	if(mark&&used<size)snprintf(buffer+used,size-used,", kept for CPU %u",(unsigned)(mark>>8)-1U);
 	return buffer;
 }
 
@@ -161,10 +216,44 @@ static uint64_t lock_stall_limit(uint64_t frequency){
 	return frequency*lock_stall_seconds;
 }
 
-/* Someone has it: wait, and count how long. */
+/* It is this CPU's turn next, if it is not another one's. Returns the mark it has then. */
+static uintn_t lock_mark_set(spinlock*s,uintn_t mark){
+	uintn_t seen=__atomic_load_n(&s->val,__ATOMIC_RELAXED);
+	do{
+		if(seen&SPINLOCK_MARK)return (seen&SPINLOCK_MARK)==mark?mark:0;
+	}while(!__atomic_compare_exchange_n(&s->val,&seen,seen|mark,true,__ATOMIC_RELAXED,__ATOMIC_RELAXED));
+	return mark;
+}
+
+/* It will not come for the lock after all. */
+static void lock_mark_clear(spinlock*s,uintn_t mark){
+	uintn_t seen=__atomic_load_n(&s->val,__ATOMIC_RELAXED);
+	while(mark&&(seen&SPINLOCK_MARK)==mark&&!__atomic_compare_exchange_n(
+		&s->val,&seen,seen&~(uintn_t)SPINLOCK_MARK,true,__ATOMIC_RELEASE,__ATOMIC_RELAXED));
+}
+
+/* 0 with the lock. The mark ends with that, or if an interrupt on this CPU used it. */
+static int lock_take(spinlock*s,uintn_t*mark){
+	uintn_t seen=*mark;
+	if(!seen)return arch_spin_trylock(s);
+	if(__atomic_compare_exchange_n(&s->val,&seen,1U,true,__ATOMIC_ACQUIRE,__ATOMIC_RELAXED))return 0;
+	if((seen&SPINLOCK_MARK)!=*mark)*mark=0;
+	return 1;
+}
+
+/*
+ * Someone has it: wait, and count how long. After LOCK_MARK_US nobody else may
+ * take it before this CPU, which nothing but an interrupt can keep from it: the
+ * scheduler does not run here. A handler that wants another lock whose holder
+ * wants this one would wait for ever, but so it would if it came a moment later
+ * and this CPU had the lock already.
+ */
+#define LOCK_MARK_US 100U
 static __attribute__((noinline)) void lock_wait(spinlock*s,uintn_t wanted){
 	uint64_t frequency=arm_read_cntfrq(),last=arm_read_cntvct(),now,limit=lock_stall_limit(frequency);
 	uint64_t step,waited=0,total=0;	/* since the last progress, and in all */
+	uint64_t patience=frequency*LOCK_MARK_US/1000000U;
+	uintn_t own=lock_mark(),mark=own&&(s->val&SPINLOCK_MARK)==own?own:0;
 	unsigned progress=__atomic_load_n(&lock_progress_count,__ATOMIC_RELAXED),depth=0,seen;
 	uintn_t events=arm_read_cntkctl();
 	cpu*c=cpu_get_current();
@@ -180,20 +269,25 @@ static __attribute__((noinline)) void lock_wait(spinlock*s,uintn_t wanted){
 	/* The timer's events end a wfe that nothing else does. Only here: a parked CPU is to stay asleep. */
 	arm_write_cntkctl(events|CNTKCTL_EVENTS);
 	do{
-		arch_spin_wait(s);
+		if(unlikely(lock_panicked()))mark=__atomic_load_n(&s->val,__ATOMIC_RELAXED)&SPINLOCK_MARK;
+		arch_spin_wait(s,mark);
 		/* after the wait, or a CPU could take a lock when another has panicked */
-		if(__atomic_load_n(&panic_stop,__ATOMIC_ACQUIRE))cpu_freeze();
-		if(!limit)continue;
+		if(__atomic_load_n(&panic_stop,__ATOMIC_ACQUIRE)){
+			lock_mark_clear(s,mark);
+			cpu_freeze();
+		}
 		now=arm_read_cntvct();
 		/* a virtual machine that was stopped meanwhile has not waited */
 		step=MIN(now-last,frequency/10U);
 		waited+=step,total+=step;
 		last=now;
+		if(!mark&&own&&total>=patience)mark=lock_mark_set(s,own);
+		if(!limit)continue;
 		if((seen=__atomic_load_n(&lock_progress_count,__ATOMIC_RELAXED))!=progress)progress=seen,waited=0;
 		if(waited<limit&&total<limit*LOCK_STALL_MOST)continue;
 		lock_stalled(s,wanted,waited<limit);
 		limit=0;
-	}while(arch_spin_trylock(s));
+	}while(lock_take(s,&mark));
 	arm_write_cntkctl(events);
 	if(self<CPU_MAX_COUNT)__atomic_store_n(&lock_waits[self].depth,depth,__ATOMIC_RELEASE);
 }

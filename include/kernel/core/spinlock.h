@@ -5,6 +5,13 @@ extern "C"{
 #endif
 typedef struct spinlock spinlock;
 #if defined(HAVE_uintn_t)
+/*
+ * val: 1 in the low byte while someone has it. The byte above is 0, or one more
+ * than the index of a CPU that has waited for long: only that one takes the lock
+ * next (arm64). A CPU that takes it again and again could keep it from all others.
+ */
+#define SPINLOCK_HELD 0xffU
+#define SPINLOCK_MARK 0xff00U
 struct spinlock{
 	volatile uintn_t val;
 	volatile uintn_t cpu;
@@ -49,6 +56,9 @@ typedef struct spinlock_stall{
 }spinlock_stall;
 /* test: give stalls after ms to report instead of a panic; 0 and NULL end that */
 extern void spinlock_test_set_stall(unsigned ms,void(*report)(const spinlock_stall*stall));
+/* test (arm64): every CPU takes locks as one that panicked; keep s for cpu, which need not want it */
+extern void spinlock_test_set_panicked(_Bool panicked);
+extern void spinlock_test_mark(spinlock*s,unsigned cpu);
 #endif
 #endif
 /*
@@ -57,7 +67,9 @@ extern void spinlock_test_set_stall(unsigned ms,void(*report)(const spinlock_sta
  */
 extern unsigned lock_progress_count;
 header_func void lock_progress(void){__atomic_add_fetch(&lock_progress_count,1U,__ATOMIC_RELAXED);}
-extern void arch_spin_wait(spinlock*s);
+#if defined(HAVE_uintn_t)
+extern void arch_spin_wait(spinlock*s,uintn_t mark);
+#endif
 extern void arch_spin_lock(spinlock*s);
 extern int arch_spin_trylock(spinlock*s);
 extern void arch_spin_unlock(spinlock*s);
