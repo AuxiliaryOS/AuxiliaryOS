@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include<kernel/net/ethernet.h>
+#include<kernel/net/event.h>
 #include"core.h"
 #include<stdio.h>
 
@@ -91,6 +92,8 @@ int wiphy_register(struct wiphy*p){
 	cfg80211_phy_event(p,"NewWiphy");
 out:
 	mutex_unlock(&cfg80211_mutex);
+	/* The interface was announced before its wireless objects existed. */
+	if(!r)netdev_event_raise(p->wdev->netdev,NETDEV_EVENT_CHANGE,"wireless");
 	return r;
 }
 

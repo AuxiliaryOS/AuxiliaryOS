@@ -25,7 +25,9 @@ unsigned efi_wifi_test_claims(void){
 #endif
 
 static void wifi_netdev_event(const netdev_event*event){
-	if(event->type==NETDEV_EVENT_ADD||event->type==NETDEV_EVENT_REMOVE){
+	/* The wireless object is published after the interface is added: rounds before that find nothing. */
+	bool published=event->type==NETDEV_EVENT_CHANGE&&event->kind&&!strcmp(event->kind,"wireless");
+	if(event->type==NETDEV_EVENT_ADD||event->type==NETDEV_EVENT_REMOVE||published){
 		__atomic_add_fetch(&wifi_netdev_generation,1,__ATOMIC_RELEASE);
 		efi_provider_discovery_changed();
 	}
