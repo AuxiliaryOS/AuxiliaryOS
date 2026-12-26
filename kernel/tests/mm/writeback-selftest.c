@@ -34,6 +34,20 @@ static int write_entry(void*private){
 	return 0;
 }
 
+/* A domain on the stack is gone before the frame is: one which will not go gives its entries up first. */
+static void destroy_fixture(writeback_domain*wb,writeback_entry*const*entries,unsigned count,const char*what){
+	bool gone=!writeback_destroy(wb);
+	check(gone,what);
+	if(gone)return;
+	for(unsigned i=0;i<count;i++)
+		selftest_wait_while(writeback_clean(wb,entries[i])==EBUSY)task_msleep(1);
+	selftest_wait_while(writeback_destroy(wb)==EBUSY)task_msleep(1);
+}
+#define DESTROY_FIXTURE(wb,what,...) do{\
+	writeback_entry*const _entries[]={__VA_ARGS__};\
+	destroy_fixture((wb),_entries,ARRAY_SIZE(_entries),(what));\
+}while(0)
+
 static int failing_entry(void*private){
 	unsigned*value=private;
 	(*value)++;
@@ -336,11 +350,13 @@ static void settings_test(void){
 	(void)set_property("DirtyExpireMillis",1);
 	(void)set_property("DirtyWritebackMillis",1);
 	deadline=timer_read_milliseconds()+1000;
-	while(!writes&&timer_read_milliseconds()<deadline)task_msleep(1);
+	/* The page is given back after the callback which wrote it returns. */
+	while((!writes||writeback_global_dirty_pages()!=baseline)&&timer_read_milliseconds()<deadline)task_msleep(1);
 	check(writes==1&&writeback_global_dirty_pages()==baseline,
 		"policy changes rearm an already queued entry");
 	(void)set_property("DirtyExpireMillis",WRITEBACK_DEFAULT_EXPIRE_MSECS);
 	(void)set_property("DirtyWritebackMillis",WRITEBACK_DEFAULT_INTERVAL_MSECS);
+	selftest_wait_while(writeback_global_clean(&entry)==EBUSY)task_msleep(1);
 }
 
 static void domain_policy_rearm_test(void){
@@ -364,8 +380,7 @@ static void domain_policy_rearm_test(void){
 	check(value==1,
 		"policy changes rearm an already queued non-global domain");
 	if(entry.queued)(void)writeback_sync(&wb);
-	check(!writeback_destroy(&wb),
-		"destroy the per-domain policy rearm fixture");
+	DESTROY_FIXTURE(&wb,"destroy the per-domain policy rearm fixture",&entry);
 restore:
 	(void)set_property("DirtyExpireMillis",WRITEBACK_DEFAULT_EXPIRE_MSECS);
 	(void)set_property("DirtyWritebackMillis",WRITEBACK_DEFAULT_INTERVAL_MSECS);
@@ -393,11 +408,12 @@ static void delayed_test(void){
 	while(value==0&&timer_read_milliseconds()<halfway)task_msleep(1);
 	check(value==0,"dirty data is not written before its expiry");
 	deadline=dirtied+expiry+1000;
-	while(value==0&&timer_read_milliseconds()<deadline)task_msleep(1);
+	/* The pages are given back after the callback which wrote them returns. */
+	while((value==0||writeback_dirty_pages(&wb))&&timer_read_milliseconds()<deadline)task_msleep(1);
 	elapsed=timer_read_milliseconds()-dirtied;
 	check(value==1&&writeback_dirty_pages(&wb)==0&&elapsed>=expiry&&
 		elapsed<=expiry+1000,"expired dirty data is written within its bound");
-	check(!writeback_destroy(&wb),"a drained domain can be destroyed");
+	DESTROY_FIXTURE(&wb,"a drained domain can be destroyed",&entry);
 	(void)set_property("DirtyExpireMillis",WRITEBACK_DEFAULT_EXPIRE_MSECS);
 	(void)set_property("DirtyWritebackMillis",WRITEBACK_DEFAULT_INTERVAL_MSECS);
 }
@@ -416,7 +432,7 @@ static void redirty_accounting_test(void){
 		fixture.over_limit_result==EAGAIN&&fixture.pages_after_mark==2&&fixture.writes==2&&
 		!writeback_has_dirty(&wb),
 		"in-flight redirtying is charged and rejects pages beyond the limit");
-	check(!writeback_destroy(&wb),"the redirty accounting fixture can be destroyed");
+	DESTROY_FIXTURE(&wb,"the redirty accounting fixture can be destroyed",&entry);
 	(void)set_property("DirtyLimitPages",WRITEBACK_DEFAULT_LIMIT_PAGES);
 }
 
@@ -432,7 +448,7 @@ static void limit_test(void){
 		"a dirty page over the limit is rejected");
 	check(!writeback_sync(&wb)&&one==1&&!writeback_has_dirty(&wb),
 		"synchronous writeback drains the admitted page");
-	check(!writeback_destroy(&wb),"the bounded domain can be destroyed");
+	DESTROY_FIXTURE(&wb,"the bounded domain can be destroyed",&first,&second);
 	(void)set_property("DirtyLimitPages",WRITEBACK_DEFAULT_LIMIT_PAGES);
 }
 
@@ -446,7 +462,7 @@ static void redirty_test(void){
 		"admit an entry that redirties during its callback");
 	check(!writeback_sync(&wb)&&fixture.writes==2&&!writeback_has_dirty(&wb),
 		"redirtying during writeback schedules one final write");
-	check(!writeback_destroy(&wb),"the redirty fixture can be destroyed");
+	DESTROY_FIXTURE(&wb,"the redirty fixture can be destroyed",&entry);
 }
 
 static void barrier_test(void){
@@ -460,7 +476,7 @@ static void barrier_test(void){
 	check(!writeback_sync(&wb)&&fixture.first_writes==1&&
 		fixture.second_writes==1&&!writeback_has_dirty(&wb),
 		"sync drains entries marked during its barrier");
-	check(!writeback_destroy(&wb),"the sync barrier fixture can be destroyed");
+	DESTROY_FIXTURE(&wb,"the sync barrier fixture can be destroyed",&first,&second);
 }
 
 typedef struct inflight_fixture{
@@ -535,7 +551,7 @@ static void inflight_rearm_test(void){
 	check(!writeback_clean_bounded(&wb,&slow)&&
 		!writeback_clean_bounded(&wb,&fast),
 		"the in-flight entries clean within their deadline");
-	check(!writeback_destroy(&wb),"the in-flight rearm fixture can be destroyed");
+	DESTROY_FIXTURE(&wb,"the in-flight rearm fixture can be destroyed",&slow,&fast);
 restore:
 	(void)set_property("DirtyExpireMillis",WRITEBACK_DEFAULT_EXPIRE_MSECS);
 	(void)set_property("DirtyWritebackMillis",WRITEBACK_DEFAULT_INTERVAL_MSECS);
@@ -618,7 +634,9 @@ static void retry_timer_test(void){
 	check(clean_result==0,"the retry fixture cleans its entry within its deadline");
 	(void)writeback_clean(&wb,&trigger);
 	cleanup:
-	check(!writeback_destroy(&wb),"the earliest-expiry timer fixture can be destroyed");
+	/* Its callback has run when its count moves, its entry is off the queue only later. */
+	if(fixture.short_writes)selftest_wait_while(writeback_clean(&wb,&short_entry)==EBUSY)task_msleep(1);
+	DESTROY_FIXTURE(&wb,"the earliest-expiry timer fixture can be destroyed",&trigger,&short_entry,&retry);
 restore:
 	(void)set_property("DirtyExpireMillis",WRITEBACK_DEFAULT_EXPIRE_MSECS);
 	(void)set_property("DirtyWritebackMillis",WRITEBACK_DEFAULT_INTERVAL_MSECS);
@@ -636,7 +654,7 @@ static void error_test(void){
 		writeback_error_sequence(&wb)==WRITEBACK_MAX_RETRIES&&
 		writeback_last_error(&wb)==EIO&&!writeback_has_dirty(&wb),
 		"terminal writeback errors report after bounded retries and release dirty data");
-	check(!writeback_destroy(&wb),"the recovered domain can be destroyed");
+	DESTROY_FIXTURE(&wb,"the recovered domain can be destroyed",&entry);
 	(void)set_property("DirtyLimitPages",WRITEBACK_DEFAULT_LIMIT_PAGES);
 	(void)set_property("DirtyExpireMillis",WRITEBACK_DEFAULT_EXPIRE_MSECS);
 	(void)set_property("DirtyWritebackMillis",WRITEBACK_DEFAULT_INTERVAL_MSECS);
