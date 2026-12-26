@@ -1999,6 +1999,7 @@ static int filesystem_sync_one(filesystem*fs){
 
 #define SYNC_STALL_CHECK_MS 5000U
 #define REBOOT_SYNC_STALL_MS 30000U
+#define REBOOT_SYNC_DISKLESS_STALL_MS 300000U
 
 static void mount_sync_put(writeback_sync_request*item){
 	filesystem*fs=item->owner;
@@ -2085,6 +2086,16 @@ static bool mount_sync_wait(writeback_sync_request*item,uint32_t stall_ms){
 	return true;
 }
 
+/*
+ * Without a disk nothing counts what the transport moves before a call returns: such a file system is allowed
+ * much longer, so that a slow one is not taken for a stuck one and its data dropped.
+ */
+static uint32_t mount_sync_limit(const writeback_sync_request*item,uint32_t stall_ms){
+	const filesystem*fs=item->owner;
+	const bool diskless=fs?!(fs->drv&&fs->drv->requires_device):!item->domain->dev&&(item->domain->key>>63);
+	return stall_ms&&diskless?REBOOT_SYNC_DISKLESS_STALL_MS:stall_ms;
+}
+
 static void mount_sync_report_skip(const writeback_sync_request*item,uint32_t stall_ms){
 	gendisk*disk=item->domain->dev?blk_disk_get_by_dev(item->domain->dev):NULL;
 	const filesystem*fs=item->owner;
@@ -2122,8 +2133,9 @@ static int filesystem_sync_devices(filesystem**mounted,size_t used,uint32_t stal
 	}
 	for(writeback_sync_request*item=head;item;item=next){
 		next=item->next;
-		if(!item->skipped&&!mount_sync_wait(item,stall_ms)){
-			mount_sync_report_skip(item,stall_ms);
+		const uint32_t limit=mount_sync_limit(item,stall_ms);
+		if(!item->skipped&&!mount_sync_wait(item,limit)){
+			mount_sync_report_skip(item,limit);
 			/* The rest of its device waits behind it: it is not to start after the reboot went on. */
 			for(writeback_sync_request*same=item;same;same=same->next){
 				if(same->domain!=item->domain)continue;
