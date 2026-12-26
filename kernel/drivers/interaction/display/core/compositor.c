@@ -810,6 +810,56 @@ out:
 	return r;
 }
 
+/*
+ * The buffer of a layer is often uncached: it is read in chunks and not a
+ * byte for each pixel's alpha.
+ */
+static void compositor_blend_row_staged(
+	uint8_t*dest,const uint8_t*source,size_t count,unsigned alpha_byte,uint8_t opacity
+){
+	uint32_t staged[COMPOSITOR_BLEND_CHUNK*2U];
+	for(size_t index=0;index<count;index+=ARRAY_SIZE(staged)){
+		size_t run=MIN(count-index,ARRAY_SIZE(staged));
+		pixel_copy(staged,source+index*4U,run*4U);
+		compositor_blend_row_direct(
+			dest+index*4U,(const uint8_t*)staged,run,alpha_byte,true,opacity
+		);
+	}
+}
+
+/* A layer of one colour is drawn as it says, and its buffer is not read. */
+static int compositor_blend_solid(screen*output,const display_layer_view*layer,const area*dirty){
+	uint32_t solid[COMPOSITOR_BLEND_CHUNK],line[COMPOSITOR_BLEND_CHUNK];
+	uint32_t argb=layer->info.state.solid_argb,pixel;
+	int alpha_byte=compositor_alpha_byte(output->format);
+	unsigned alpha;
+	area dest;
+	if(alpha_byte<0)RET(ENOTSUP);
+	/* The alpha of an opaque layer is ignored when its buffer is read, too. */
+	if(layer->info.state.opaque)argb|=0xff000000U;
+	alpha=((argb>>24)*layer->info.state.opacity+127U)/255U;
+	if(!alpha||!compositor_layer_dest(output,layer,dirty,&dest))RET(0);
+	CHKRET(color_gen_pixel(output->format,color_gen_argb(
+		255,(uint8_t)(argb>>16),(uint8_t)(argb>>8),(uint8_t)argb),(uint8_t*)&pixel));
+	CHKRET(screen_prepare_cpu_locked(output));
+	for(size_t i=0;i<ARRAY_SIZE(solid);i++)solid[i]=pixel;
+	for(uint64_t y=dest.s.y;y<dest.d.y;y++){
+		uint8_t*row=(uint8_t*)output->buffer+y*output->stride+dest.s.x*4U;
+		size_t width=(size_t)(dest.d.x-dest.s.x);
+		if(alpha==255U){
+			pixel_fill32(row,pixel,width);
+			continue;
+		}
+		for(size_t x=0;x<width;x+=ARRAY_SIZE(line)){
+			size_t run=MIN(width-x,ARRAY_SIZE(line));
+			memcpy(line,row+x*4U,run*4U);
+			pixel_blend32(line,solid,run,(unsigned)alpha_byte,false,(uint8_t)alpha);
+			memcpy(row+x*4U,line,run*4U);
+		}
+	}
+	RET(0);
+}
+
 static int compositor_blend_layer(
 	screen*output,const display_layer_view*layer,const area*dirty
 ){
@@ -822,6 +872,8 @@ static int compositor_blend_layer(
 	int alpha_byte,r;
 	CHKRET(compositor_geometry_normalized(layer,&geometry));
 	if(!layer->info.state.visible||!layer->info.state.opacity)RET(0);
+	if(layer->info.state.solid&&!layer->info.state.corner_radius&&
+		(r=compositor_blend_solid(output,layer,dirty))!=ENOTSUP)return r;
 	if(unlikely(!layer->buffer))RET(EINVAL);
 	r=screen_required_size(layer->info.width,layer->info.height,layer->info.stride,layer->info.format,&required);
 	if(unlikely(r||required>layer->info.buffer_size))RET(EINVAL);
@@ -883,9 +935,12 @@ static int compositor_blend_layer(
 		uint8_t*dest_row=(uint8_t*)output->buffer+
 			(dest_y+row)*output->stride+dest_x*output_bytes;
 		if(alpha_byte>=0){
-			compositor_blend_row_direct(
+			if(has_alpha)compositor_blend_row_staged(
+				dest_row,source_row,(size_t)width,(unsigned)alpha_byte,layer->info.state.opacity
+			);
+			else compositor_blend_row_direct(
 				dest_row,source_row,(size_t)width,(unsigned)alpha_byte,
-				has_alpha,layer->info.state.opacity
+				false,layer->info.state.opacity
 			);
 			continue;
 		}

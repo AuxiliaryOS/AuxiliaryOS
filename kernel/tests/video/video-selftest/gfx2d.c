@@ -679,6 +679,11 @@ static void gfx2d_test_compositor(void){
 		/* a copy leaves the ignored alpha in the output, which shows none */
 		if(solid[variant].opaque)for(size_t i=3;i<sizeof(buffers->actual);i+=4)actual[i]=expected[i]=255;
 		same=!r&&!memcmp(actual,expected,sizeof(buffers->actual));
+		/* and so does the CPU */
+		memset(actual,0xa5,sizeof(buffers->actual));
+		if(same)r=display_software_compose(&output,layers,ARRAY_SIZE(buffers->layers),&dirty);
+		if(solid[variant].opaque)for(size_t i=3;i<sizeof(buffers->actual);i+=4)actual[i]=255;
+		same=same&&!r&&!memcmp(actual,expected,sizeof(buffers->actual));
 	}
 	layers[2].info.state.solid=layers[2].info.state.opaque=false;
 	check(same&&state.batches==4+ARRAY_SIZE(solid),
