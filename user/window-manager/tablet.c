@@ -526,6 +526,19 @@ uint32_t wm_tablet_layouts(wm_state*state){
 	return layouts;
 }
 
+uint32_t wm_tablet_window_layouts(
+	wm_state*state,const gui_window_manager_window*window,uint32_t layouts
+){
+	if(!(window->capabilities&WINDOW_WINDOW_CAPABILITY_RESIZE)||
+		wm_window_is_fullscreen(state,window->id,window->birth))return 0;
+	/* One with a frame has the size it was given with it. */
+	if(!wm_tablet_find(state,window->id)&&(window->width<160U||window->height<160U||
+		!wm_frame_size_allows_decoration(window->width,window->height)))return 0;
+	if(!(window->capabilities&WINDOW_WINDOW_CAPABILITY_SPLIT))layouts&=~WM_SCENE_LAYOUT_SPLIT;
+	if(!(window->capabilities&WINDOW_WINDOW_CAPABILITY_FLOAT))layouts&=~WM_SCENE_LAYOUT_FLOAT;
+	return layouts;
+}
+
 /* The split that another was to replace, back as it was, on the screen or put away. */
 static void wm_tablet_split_again(wm_state*state,const wm_tablet_split*before,uint32_t focused_id){
 	const int saved=errno;
@@ -533,8 +546,8 @@ static void wm_tablet_split_again(wm_state*state,const wm_tablet_split*before,ui
 	wm_frame*frame;
 	if(!before->active||state->tablet_split.active)return;
 	/* Only sides that are seen are placed. */
-	if(wm_reveal_window(state,before->left_id,WINDOW_WINDOW_CAPABILITY_SPLIT,&left)==0&&
-		wm_reveal_window(state,before->right_id,WINDOW_WINDOW_CAPABILITY_SPLIT,&right)==0&&
+	if(wm_reveal_window(state,before->left_id,WM_SCENE_LAYOUT_SPLIT,&left)==0&&
+		wm_reveal_window(state,before->right_id,WM_SCENE_LAYOUT_SPLIT,&right)==0&&
 		wm_tablet_split_begin(state,before->left_id,before->right_id,before->ratio)==0){
 		state->tablet_split.by_hinge=before->by_hinge;
 		/* What floated over the sides does so again. */
@@ -568,8 +581,8 @@ int wm_tablet_split_open(
 		state,ratio?:WM_TABLET_SPLIT_RATIO_DEFAULT,WM_BORDER_WIDTH,WM_BORDER_WIDTH,&layout
 	)<0||gui_window_client_manager_status(&state->manager,&status)<0)return -1;
 	before=state->tablet_split;
-	if(wm_reveal_window(state,left_id,WINDOW_WINDOW_CAPABILITY_SPLIT,&left)==0&&
-		wm_reveal_window(state,right_id,WINDOW_WINDOW_CAPABILITY_SPLIT,&right)==0&&
+	if(wm_reveal_window(state,left_id,WM_SCENE_LAYOUT_SPLIT,&left)==0&&
+		wm_reveal_window(state,right_id,WM_SCENE_LAYOUT_SPLIT,&right)==0&&
 		wm_tablet_split_seen(state,left_id,right_id)){
 		/* Another pair takes the place of the one that is there. */
 		wm_tablet_split_teardown(state);
@@ -591,7 +604,7 @@ int wm_tablet_float_open(wm_state*state,uint32_t client_id){
 	if(!client_id){errno=EINVAL;return -1;}
 	if(!state->form_policy.floating){errno=ENOTSUP;return -1;}
 	if(gui_window_client_manager_status(&state->manager,&status)<0)return -1;
-	if(wm_reveal_window(state,client_id,WINDOW_WINDOW_CAPABILITY_FLOAT,&before)==0&&
+	if(wm_reveal_window(state,client_id,WM_SCENE_LAYOUT_FLOAT,&before)==0&&
 		wm_tablet_float_begin(state,client_id)==0)return 0;
 	wm_reveal_undo(state,&before);
 	wm_tablet_refocus(state,status.focused_id);

@@ -654,8 +654,10 @@ static bool wm_gesture_split_target(
 	wm_state*state,const gui_window_manager_window*window,uint32_t desktop
 ){
 	gui_window_manager_window shown=*window;
-	if(wm_tablet_unframed(state)&&window->frame&&wm_list_window(state,window,false,NULL))
-		shown.flags|=WINDOW_STATE_VISIBLE;
+	if(wm_tablet_unframed(state)){
+		if(!wm_tablet_window_layouts(state,window,WM_SCENE_LAYOUT_SPLIT))return false;
+		if(window->frame&&wm_list_window(state,window,false,NULL))shown.flags|=WINDOW_STATE_VISIBLE;
+	}
 	return wm_gesture_window_eligible(state,&shown,desktop)&&
 		window->width>=160U&&window->height>=160U&&
 		(window->capabilities&WINDOW_WINDOW_CAPABILITY_RESIZE)&&
@@ -688,7 +690,8 @@ static int wm_gesture_split(wm_state*state,uint32_t edge,bool framed){
 	if(!wm_gesture_window_eligible(state,&focused,focused.desktop_id)||
 		focused.width<160U||focused.height<160U||
 		!(focused.capabilities&WINDOW_WINDOW_CAPABILITY_RESIZE)||
-		!(focused.capabilities&WINDOW_WINDOW_CAPABILITY_SPLIT))return 0;
+		!(focused.capabilities&WINDOW_WINDOW_CAPABILITY_SPLIT)||(wm_tablet_unframed(state)&&
+			!wm_tablet_window_layouts(state,&focused,WM_SCENE_LAYOUT_SPLIT)))return 0;
 	/* Each request asks anew: the shell chooses, and may never have answered the last one. */
 	if(!extra->layout_selected_id)wm_gesture_clear_chooser(extra);
 	if(extra->layout_pending==WM_LAYOUT_MODE_SPLIT){

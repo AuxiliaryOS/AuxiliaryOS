@@ -135,7 +135,7 @@ static int scene_collect(wm_state*state,wm_scene*scene){
 		if(gui_window_client_manager_window(&state->manager,0,i,0,status.generation,&window)<0)return -1;
 		if(window.desktop_id!=desktop.id||!wm_scene_task_window(state,&window))continue;
 		memset(&task,0,sizeof(task));
-		task.layouts=layouts;
+		if(layouts)task.layouts=wm_tablet_window_layouts(state,&window,layouts);
 		task.birth=window.birth;
 		task.id=window.id;
 		task.frame=window.frame;
@@ -149,8 +149,6 @@ static int scene_collect(wm_state*state,wm_scene*scene){
 		task.stopped=window.activity&&!window_activity_draws(window.activity);
 		task.active=task.visible&&window.id==status.focused_id;
 		task.resizable=true;
-		if(!(window.capabilities&WINDOW_WINDOW_CAPABILITY_SPLIT))task.layouts&=~WM_SCENE_LAYOUT_SPLIT;
-		if(!(window.capabilities&WINDOW_WINDOW_CAPABILITY_FLOAT))task.layouts&=~WM_SCENE_LAYOUT_FLOAT;
 		for(size_t j=0;j<state->fullscreen_count;j++)
 			if(state->fullscreen_refs[j].id==window.id&&
 				state->fullscreen_refs[j].birth==window.birth)task.resizable=false;

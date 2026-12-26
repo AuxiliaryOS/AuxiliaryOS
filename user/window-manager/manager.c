@@ -837,7 +837,7 @@ static int wm_minimize_window(wm_state*state,uint32_t id){
 	return 0;
 }
 
-int wm_reveal_window(wm_state*state,uint32_t id,uint32_t capability,wm_reveal*before){
+int wm_reveal_window(wm_state*state,uint32_t id,uint32_t layout,wm_reveal*before){
 	gui_window_manager_window window;
 	uint32_t flags;
 	wm_frame*frame;
@@ -847,7 +847,7 @@ int wm_reveal_window(wm_state*state,uint32_t id,uint32_t capability,wm_reveal*be
 	if(gui_window_client_manager_window(&state->manager,WINDOW_QUERY_BY_ID,0,id,0,&window)<0)return -1;
 	if(!wm_list_window(state,&window,false,&flags)||id==state->shell_window_id||
 		id==state->apps_launcher_id||id==state->ime_window_id){errno=ENOENT;return -1;}
-	if((window.capabilities&capability)!=capability){errno=ENOTSUP;return -1;}
+	if(!wm_tablet_window_layouts(state,&window,layout)){errno=ENOTSUP;return -1;}
 	*before=(wm_reveal){
 		.window={id,window.birth},
 		.hidden=!(flags&WINDOW_STATE_VISIBLE),

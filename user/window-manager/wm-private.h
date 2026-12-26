@@ -936,14 +936,21 @@ typedef struct wm_reveal{
 	wm_window_ref window;
 	bool hidden,minimized;
 }wm_reveal;
-/* Shows an application's window that was put away, with neither the focus nor an entry of its own. */
-extern int wm_reveal_window(wm_state*state,uint32_t id,uint32_t capability,wm_reveal*before);
+/*
+ * Shows an application's window that was put away, with neither the focus nor
+ * an entry of its own; ENOTSUP for one that cannot have this WM_SCENE_LAYOUT_*.
+ */
+extern int wm_reveal_window(wm_state*state,uint32_t id,uint32_t layout,wm_reveal*before);
 /* Puts it away again; errno stays as it is. */
 extern void wm_reveal_undo(wm_state*state,const wm_reveal*before);
 /* Whether windows fill the screen unframed, unless they are given a side of it or float. */
 extern bool wm_tablet_unframed(const wm_state*state);
 /* The WM_SCENE_LAYOUT_* bits of what wm_tablet_split_open() and wm_tablet_float_open() have the policy and room for. */
 extern uint32_t wm_tablet_layouts(wm_state*state);
+/* Those of layouts that this window can have: none when its size is fixed, or it is too small. */
+extern uint32_t wm_tablet_window_layouts(
+	wm_state*state,const gui_window_manager_window*window,uint32_t layouts
+);
 /* These two show the windows first where a tablet has them put away; the split gives source_id the focus. */
 extern int wm_tablet_split_open(
 	wm_state*state,uint32_t left_id,uint32_t right_id,uint32_t source_id,uint32_t ratio

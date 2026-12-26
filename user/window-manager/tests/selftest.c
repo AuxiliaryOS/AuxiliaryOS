@@ -5932,6 +5932,35 @@ static void test_tablet_open_hidden(void){
 		!wm_test_windows[0].flags&&!wm_test_windows[1].flags,
 		"nor is an application that cannot be split");
 	wm_test_capabilities[1]=0;
+	state.fullscreen_refs[0]=(wm_window_ref){12,1};
+	state.fullscreen_count=1;
+	check(wm_tablet_split_open(&state,11,12,11,0)<0&&errno==ENOTSUP&&
+		!wm_test_windows[0].flags&&!wm_test_windows[1].flags,"or that holds the whole screen");
+	state.fullscreen_count=0;
+	{
+		enum{BOTH=WM_SCENE_LAYOUT_SPLIT|WM_SCENE_LAYOUT_FLOAT};
+		const gui_window_manager_window sized={
+			.id=15,.birth=1,.width=900,.height=600,.capabilities=WINDOW_WINDOW_CAPABILITY_RESIZE|
+				WINDOW_WINDOW_CAPABILITY_SPLIT|WINDOW_WINDOW_CAPABILITY_FLOAT,
+		};
+		gui_window_manager_window window=sized;
+		check(wm_tablet_window_layouts(&state,&window,BOTH)==BOTH&&
+			wm_tablet_window_layouts(&state,&window,WM_SCENE_LAYOUT_FLOAT)==WM_SCENE_LAYOUT_FLOAT,
+			"the Scene says of a window what the tablet has room for");
+		window.capabilities&=~WINDOW_WINDOW_CAPABILITY_SPLIT;
+		check(wm_tablet_window_layouts(&state,&window,BOTH)==WM_SCENE_LAYOUT_FLOAT,
+			"without what the window cannot do");
+		window.capabilities=sized.capabilities&~WINDOW_WINDOW_CAPABILITY_RESIZE;
+		check(!wm_tablet_window_layouts(&state,&window,BOTH),"and nothing when its size is fixed");
+		window=sized;
+		window.width=159;
+		check(!wm_tablet_window_layouts(&state,&window,BOTH),"or it is too narrow");
+		window.id=11;
+		check(wm_tablet_window_layouts(&state,&window,BOTH)==BOTH,"unless a side made it that");
+		window=sized;
+		window.height=159;
+		check(!wm_tablet_window_layouts(&state,&window,BOTH),"or too low");
+	}
 	mock.transient_action=WM_TEST_ACTIVATE;
 	mock.transient_id=12;
 	mock.transient_error=ENOENT;
