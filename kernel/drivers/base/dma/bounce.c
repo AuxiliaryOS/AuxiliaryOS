@@ -95,6 +95,10 @@ void dma_bounce_strand(dma_bounce*b,dma_direction direction){
 	dma_strand_report(&note);
 }
 
+void dma_bounce_forget(dma_strand*s){
+	dma_bounce_free(container_of(s,dma_bounce,strand));
+}
+
 void dma_bounce_sync(device*dev,dma_addr_t address,size_t size,dma_direction direction,bool for_cpu){
 	if(likely(!__atomic_load_n(&bounces,__ATOMIC_ACQUIRE))||
 		direction==(for_cpu?DMA_TO_DEVICE:DMA_FROM_DEVICE))return;

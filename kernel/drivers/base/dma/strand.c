@@ -212,8 +212,16 @@ bool dma_strand_refuses(device*dev){
 	return true;
 }
 
-bool dma_strand_any(void){
-	return __atomic_load_n(&strand_count,__ATOMIC_ACQUIRE)!=0;
+/* Only its own can be under a retry that a caller for dev would run into. */
+bool dma_strand_pending(device*dev){
+	bool pending=false;
+	uintn_t flags;
+	if(likely(!__atomic_load_n(&strand_count,__ATOMIC_ACQUIRE)))return false;
+	flags=spinlock_lock_irqsave(&strand_lock);
+	for(dma_strand*s=strands;s&&!pending;s=s->next)
+		pending=s->dev==dev&&strand_retryable(s);
+	spinlock_unlock_irqrestore(&strand_lock,flags);
+	return pending;
 }
 
 int dma_strand_try_hold(void){
@@ -233,13 +241,16 @@ void dma_strand_retry_held(device*dev){
 }
 
 void dma_strand_retry_device(device*dev){
-	if(likely(!dma_strand_any()))return;
+	if(likely(!dma_strand_pending(dev)))return;
 	mutex_lock_uninterruptible(&strand_retry_lock);
 	dma_strand_retry_held(dev);
 	mutex_unlock(&strand_retry_lock);
 }
 
-/* A detached device reaches nothing: its pages without a record fault no one. */
+/*
+ * A detached device reaches nothing: its pages without a record fault no one,
+ * and go back. One caller at a time for a device.
+ */
 void dma_strand_forget(device*dev){
 	for(;;){
 		dma_strand_note note={0};
@@ -250,6 +261,7 @@ void dma_strand_forget(device*dev){
 		if(!s)return;
 		dma_strand_remove(s,&note);
 		dma_strand_report(&note);
+		dma_bounce_forget(s);
 	}
 }
 

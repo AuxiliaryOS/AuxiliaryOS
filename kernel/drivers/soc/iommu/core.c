@@ -1517,8 +1517,8 @@ int iommu_detach_device(device*consumer){
 	r=release_attachment_list(detached,&failed);
 	for(attachment=failed;attachment;attachment=attachment->next)attachment->detaching=false;
 	publish_attachments(failed);
-	mutex_unlock(&iommu_lifecycle_lock);
 	if(!r)dma_strand_forget(consumer);
+	mutex_unlock(&iommu_lifecycle_lock);
 	return r;
 }
 

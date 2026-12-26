@@ -2080,7 +2080,8 @@ static int streaming_stranded_case(struct coherent_test *test)
 	void *view = vmap_pages(pages, ARRAY_SIZE(pages), flags);
 	dma_addr_t addresses[IN_FLIGHT], address, dma, other;
 	unsigned int freed, maps, unmaps, each;
-	void *cpu = NULL;
+	dma_addr_t healthy_dma;
+	void *cpu = NULL, *healthy = NULL;
 	uint8_t *buffer;
 	size_t bytes;
 	int r = EIO;
@@ -2164,6 +2165,8 @@ static int streaming_stranded_case(struct coherent_test *test)
 		"a later try of the worker unmaps it");
 	dma_strand_test_hold(true);
 	/* A failed checked free leaves the retry to the owner it tells. */
+	healthy = dma_alloc_noncontiguous(dev, PAGE_SIZE, &healthy_dma);
+	require(test, healthy, "allocate a scattered buffer that stays sound");
 	cpu = dma_alloc_coherent(dev, PAGE_SIZE, &dma);
 	require(test, cpu, "allocate a coherent buffer");
 	test->deny_unmap = true;
@@ -2174,12 +2177,21 @@ static int streaming_stranded_case(struct coherent_test *test)
 		!dma_alloc_noncontiguous(dev, PAGE_SIZE, &other) &&
 		dma_map_single(dev, test->stream, PAGE_SIZE, DMA_TO_DEVICE) == UINT64_MAX,
 		"the domain takes no new coherent or streaming mapping");
+	errno = 0;
+	require(test, dma_map_single(dev, healthy, PAGE_SIZE, DMA_TO_DEVICE) == UINT64_MAX &&
+		errno == EIO, "nor a new alias of a sound scattered buffer");
 	test->deny_unmap = false;
 	dma_strand_retry_device(dev);
 	require(test, dma_strand_test_stats(&bytes) == 1,
 		"an allocation its owner still has is not freed under it");
 	require(test, !dma_free_coherent_checked(dev, PAGE_SIZE, cpu, dma) &&
 		!dma_strand_test_stats(&bytes), "the owner's retry ends the fault");
+	address = dma_map_single(dev, healthy, PAGE_SIZE, DMA_TO_DEVICE);
+	require(test, address != UINT64_MAX, "the sound buffer takes an alias again");
+	dma_unmap_single(dev, address, PAGE_SIZE, DMA_TO_DEVICE);
+	require(test, !dma_free_coherent_checked(dev, PAGE_SIZE, healthy, healthy_dma),
+		"free the sound buffer");
+	healthy = NULL;
 	/* A failed free that returns nothing is retried for the caller. */
 	cpu = dma_alloc_coherent(dev, PAGE_SIZE, &dma);
 	require(test, cpu, "allocate another coherent buffer");
@@ -2224,6 +2236,8 @@ out:
 	__atomic_store_n(&dev->dma_stopped, false, __ATOMIC_RELEASE);
 	if (cpu && dma_is_coherent_allocation(dev, dma, PAGE_SIZE))
 		(void)dma_free_coherent_checked(dev, PAGE_SIZE, cpu, dma);
+	if (healthy)
+		(void)dma_free_coherent_checked(dev, PAGE_SIZE, healthy, healthy_dma);
 	if (dma_device_has_mappings(dev)) {
 		__atomic_store_n(&dev->dma_stopped, true, __ATOMIC_RELEASE);
 		if (dma_shutdown_unmap(dev))

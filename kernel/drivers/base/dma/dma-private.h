@@ -95,7 +95,8 @@ extern bool dma_strand_refuses(device*dev);
 /* A due one that claim accepts, or NULL. The caller holds what claim reads. */
 extern dma_strand*dma_strand_take(dma_strand_kind kind,bool(*claim)(dma_strand*));
 extern void dma_strand_failed(device*dev,const iommu_domain*domain);
-extern bool dma_strand_any(void);
+/* Whether the worker may be retrying something of dev's. */
+extern bool dma_strand_pending(device*dev);
 /* Keeps the retries out, for a caller that retires every mapping itself.
  * EBUSY while a round runs: its task may be frozen, so there is no waiting. */
 extern int dma_strand_try_hold(void);
@@ -106,6 +107,8 @@ extern void dma_stream_retry_stranded(void);
 extern void dma_coherent_retry_stranded(void);
 /* Copies back and counts a bounce page that is never given back. */
 extern void dma_bounce_strand(dma_bounce*bounce,dma_direction direction);
+/* Frees the one s belongs to, once nothing can reach its page. */
+extern void dma_bounce_forget(dma_strand*s);
 #ifdef CONFIG_SELFTEST
 /* Held, the worker retries nothing. */
 extern void dma_strand_test_hold(bool held);

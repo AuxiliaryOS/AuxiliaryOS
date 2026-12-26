@@ -903,7 +903,7 @@ int dma_shutdown_unmap(device*dev){
 	int r;
 	if(!dev||!__atomic_load_n(&dev->dma_stopped,__ATOMIC_ACQUIRE))return EPERM;
 	/* On the way to a kexec the worker's task may be frozen with the lock. */
-	bool held=dma_strand_any();
+	bool held=dma_strand_pending(dev);
 	if(held){
 		if((r=dma_strand_try_hold()))return r;
 		/* A given up allocation first: the pages below go from under it. */
@@ -2562,6 +2562,12 @@ static dma_addr_t dma_map_single_internal(device *dev, void *cpu, size_t size, d
 	if (r) {
 		return dma_map_rejected(dev,cpu,size,dir,"CPU coherent alias",r);
 	}
+	/* Ahead of every way to a new mapping, an alias of a healthy buffer too. */
+	translated = iommu_device_is_attached(dev) && !iommu_device_dma_direct(dev);
+	if (translated && unlikely(dma_strand_refuses(dev))) {
+		dma_coherent_map_end(cpu_pin);
+		return dma_map_rejected(dev,cpu,size,dir,"domain with stranded DMA",EIO);
+	}
 	if (cpu_pin && cpu_pin->pages) {
 		dma_addr_t address = dma_noncontiguous_alias(cpu_pin, cpu, size, dir);
 
@@ -2571,11 +2577,6 @@ static dma_addr_t dma_map_single_internal(device *dev, void *cpu, size_t size, d
 			return dma_map_rejected(dev,cpu,size,dir,"noncontiguous alias",error);
 		}
 		return address;
-	}
-	translated = iommu_device_is_attached(dev) && !iommu_device_dma_direct(dev);
-	if (translated && unlikely(dma_strand_refuses(dev))) {
-		dma_coherent_map_end(cpu_pin);
-		return dma_map_rejected(dev,cpu,size,dir,"domain with stranded DMA",EIO);
 	}
 	if (!cpu_pin && unlikely(dma_bounce_needed(cpu, size))) {
 		dma_bounce *bounce = dma_bounce_new(dev, cpu, size, translated ? UINT64_MAX : mask);
