@@ -477,6 +477,35 @@ static void fake_test_handoff(fake_test*t,bool mcq){
 	fake_free(f);
 }
 
+/* One block to the device with the given opcode. */
+static int fake_send(fake_ufs*f,uint8_t opcode){
+	int r;
+	f->cmd=(scsi_command){
+		.device=&f->device,.cdb={opcode},.cdb_len=10,
+		.data=f->data,.data_len=sizeof(f->data),.direction=SCSI_DATA_TO_DEVICE,
+	};
+	if((r=mutex_lock(&f->host.lock))!=0)return r;
+	r=f->host.template->queuecommand(&f->cmd);
+	mutex_unlock(&f->host.lock);
+	return r;
+}
+
+/* Only a command that may run twice is issued again after a recovery. */
+static void fake_test_resend_policy(fake_test*t,bool mcq){
+	fake_ufs*f=fake_new(mcq);
+	if(!f){
+		fake_check(t,false,"set up the fake controller",mcq);
+		return;
+	}
+	f->hang=1;
+	fake_check(t,!fake_send(f,SCSI_OP_UNMAP)&&f->issued==2U&&f->q.unflushed_luns==BIT(0),
+		"an aborted UNMAP is issued again and still awaits a flush",mcq);
+	f->hang=1,f->issued=0;
+	fake_check(t,fake_send(f,0x3b)==EIO&&f->issued==1U&&!f->q.dead,
+		"an aborted WRITE BUFFER is not issued again",mcq);
+	fake_free(f);
+}
+
 static int ufs_recovery_selftest(void){
 	fake_test t={0};
 	for(unsigned mode=0;mode<2;mode++){
@@ -486,6 +515,7 @@ static int ufs_recovery_selftest(void){
 		fake_test_keyslot(&t,!!mode);
 		fake_test_readonly(&t,!!mode);
 		fake_test_handoff(&t,!!mode);
+		fake_test_resend_policy(&t,!!mode);
 	}
 	log_info("=== Qualcomm UFS recovery self test: %u passed, %u failed ===",t.passed,t.failed);
 	return t.failed?EIO:0;
