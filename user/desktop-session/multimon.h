@@ -65,7 +65,8 @@ typedef enum desktop_multimon_operation_status{
 }desktop_multimon_operation_status;
 
 /* The session supplies the real window/seat bridge.  A NULL hook is a
- * deliberate no-op for model-only users; the same state machine is used. */
+ * deliberate no-op for model-only users; the same state machine is used.
+ * Each returns 0, or -1 and errno. */
 struct desktop_multimon_migration_ops{
 	int(*freeze_input)(void*opaque,const desktop_multimon_window*window);
 	int(*cancel_input)(void*opaque,const desktop_multimon_window*window);

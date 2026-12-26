@@ -457,14 +457,16 @@ static int multimon_migrate_window(
 		model->migration->move_window(model->migration_opaque,&snapshot,
 			fallback->id,fallback->active_workspace,&target_rect)<0){
 		result=errno;
-		if((result==ENOTSUP||result==ENOENT)&&model->migration->create_destination){
+		/* The target's manager has no such window, or another of its number: it is still at the source. */
+		if((result==ENOTSUP||result==ENOENT||result==ESTALE)&&
+			model->migration->create_destination){
 			uint32_t replacement=0;
 			uint64_t birth=0;
-			result=model->migration->create_destination(
+			if(model->migration->create_destination(
 				model->migration_opaque,&snapshot,fallback->id,
 				fallback->active_workspace,&target_rect,&replacement,&birth
-			);
-			if(!result&&replacement)window->handle=replacement,window->birth=birth;
+			)<0)result=errno;
+			else result=0,window->handle=replacement,window->birth=birth;
 		}
 	}
 	if(result){
@@ -908,10 +910,15 @@ static int desktop_multimon_commit_move_internal(
 		errno=ESTALE;
 		return -1;
 	}
-	if(model->migration&&model->migration->move_window){
-		result=model->migration->move_window(model->migration_opaque,window,
-			stored->target_display,stored->target_workspace,&stored->target_rect);
-		if(result){stored->active=false;stored->operation=DESKTOP_MULTIMON_OPERATION_FAILED;stored->error=result;errno=result;return -1;}
+	if(model->migration&&model->migration->move_window&&
+		model->migration->move_window(model->migration_opaque,window,
+			stored->target_display,stored->target_workspace,&stored->target_rect)<0){
+		result=errno;
+		stored->active=false;
+		stored->operation=DESKTOP_MULTIMON_OPERATION_FAILED;
+		stored->error=result;
+		errno=result;
+		return -1;
 	}
 	window->display=stored->target_display;
 	window->workspace=stored->target_workspace;

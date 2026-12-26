@@ -31,6 +31,13 @@
  *   RestoreOrMinimize {id}     {minimized}
  *   Split {left,right,ratio}   place two tasks side by side
  *   SetSplitRatio {ratio}      resize the active split divider
+ *   MoveWindow {id, birth, x, y, width, height, desktop}
+ *   MigrateWindow {id, birth, sourcePath, x, y, width, height, desktop}
+ *                              {id, birth} of the window made here
+ *   FocusWindow, FreezeInput {id, birth}, RouteInput {id, birth, generation},
+ *   Placeholder {id, birth, visible}
+ *                              the session's, moving a window between outputs:
+ *                              ESTALE if id is not the window of this birth
  *   ShowDesktop, ImeHide {id?}
  *   ShowModal, HideModal {id}   root-owned system dialog, above the lock
  *   ImeShow {id}

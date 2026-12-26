@@ -95,7 +95,7 @@ static int session_migration_freeze(void*opaque,const desktop_multimon_window*wi
 	char path[DESKTOP_SESSION_WM_PATH_MAX];
 	if(!window||window->display==DESKTOP_MULTIMON_DISPLAY_NONE)return 0;
 	if(session_migration_path(session,window->display,path,sizeof(path))<0)return -1;
-	return gui_wm_client_freeze_input(path,window->handle);
+	return gui_wm_client_freeze_input(path,window->handle,window->birth);
 }
 
 static int session_migration_cancel(void*opaque,const desktop_multimon_window*window){
@@ -106,11 +106,10 @@ static int session_migration_move(void*opaque,const desktop_multimon_window*wind
 	uint32_t display,uint32_t workspace,const desktop_multimon_rect*rect){
 	desktop_session*session=opaque;
 	char path[DESKTOP_SESSION_WM_PATH_MAX];
-	if(!window||!rect)return EINVAL;
-	if(session_migration_path(session,display,path,sizeof(path))<0)return errno;
-	if(gui_wm_client_move(path,window->handle,rect->x,rect->y,
-		rect->width,rect->height,workspace)<0)return errno;
-	return 0;
+	if(!window||!rect){errno=EINVAL;return -1;}
+	if(session_migration_path(session,display,path,sizeof(path))<0)return -1;
+	return gui_wm_client_move(path,window->handle,window->birth,rect->x,rect->y,
+		rect->width,rect->height,workspace);
 }
 
 static int session_migration_create(void*opaque,const desktop_multimon_window*window,
@@ -120,53 +119,51 @@ static int session_migration_create(void*opaque,const desktop_multimon_window*wi
 	char target_path[DESKTOP_SESSION_WM_PATH_MAX];
 	char source_path[DESKTOP_SESSION_WM_PATH_MAX];
 	const desktop_session_display*source;
-	if(!session||!window||!rect||!replacement||!birth)return EINVAL;
-	source=session_display_by_id(session,window->display);
-	if(!source||gui_wm_client_path(source->transport_index,source_path,sizeof(source_path))<0||
-		session_migration_path(session,display,target_path,sizeof(target_path))<0)return errno;
-	if(gui_wm_client_migrate(target_path,source_path,window->handle,rect->x,rect->y,
-		rect->width,rect->height,workspace,replacement)<0)return errno;
-	/* It is there already; without its birth the registration goes at the next check. */
-	if(session_migration_window_birth(target_path,*replacement,birth)<0)*birth=0;
-	return 0;
+	if(!session||!window||!rect||!replacement||!birth){errno=EINVAL;return -1;}
+	if(!(source=session_display_by_id(session,window->display))){errno=ENODEV;return -1;}
+	if(gui_wm_client_path(source->transport_index,source_path,sizeof(source_path))<0||
+		session_migration_path(session,display,target_path,sizeof(target_path))<0)return -1;
+	return gui_wm_client_migrate(target_path,source_path,window->handle,window->birth,
+		rect->x,rect->y,rect->width,rect->height,workspace,replacement,birth);
 }
 
 static int session_migration_retire(void*opaque,const desktop_multimon_window*window){
 	desktop_session*session=opaque;
 	char path[DESKTOP_SESSION_WM_PATH_MAX];
-	uint64_t birth;
 	if(!window||window->display==DESKTOP_MULTIMON_DISPLAY_NONE)return 0;
-	if(session_migration_path(session,window->display,path,sizeof(path))<0)return errno;
-	if(session_migration_window_birth(path,window->handle,&birth)<0)
-		return errno==ENOENT?0:errno;
-	if(gui_wm_client_close(path,window->handle,birth)<0&&errno!=ENOENT)return errno;
+	if(!window->birth){errno=ESTALE;return -1;}
+	if(session_migration_path(session,window->display,path,sizeof(path))<0)return -1;
+	/* Gone already, or its number another window's by now, is as good. */
+	if(gui_wm_client_close(path,window->handle,window->birth)<0&&
+		errno!=ENOENT&&errno!=ESTALE)return -1;
 	return 0;
 }
 
-static int session_migration_focus(void*opaque,uint32_t seat,uint32_t window){
-	desktop_session*session=opaque;
-	char path[DESKTOP_SESSION_WM_PATH_MAX];
-	(void)seat;
-	for(size_t index=0;index<session->multimon.window_count;index++)
-		if(session->multimon.windows[index].id==window){
-			if(session_migration_path(session,session->multimon.windows[index].display,path,sizeof(path))<0)return -1;
-			return gui_wm_client_focus(path,window);
-		}
+/* The registered window of this id and where its manager serves; its handle may be another number. */
+static const desktop_multimon_window*session_migration_window(
+	const desktop_session*session,uint32_t id,char*path,size_t length
+){
+	for(size_t index=0;index<session->multimon.window_count;index++){
+		const desktop_multimon_window*window=&session->multimon.windows[index];
+		if(window->id!=id)continue;
+		return session_migration_path(session,window->display,path,length)<0?NULL:window;
+	}
 	errno=ENOENT;
-	return -1;
+	return NULL;
 }
 
-static int session_migration_route(void*opaque,uint32_t seat,uint32_t window,uint64_t generation){
-	desktop_session*session=opaque;
+static int session_migration_focus(void*opaque,uint32_t seat,uint32_t id){
 	char path[DESKTOP_SESSION_WM_PATH_MAX];
+	const desktop_multimon_window*window=session_migration_window(opaque,id,path,sizeof(path));
 	(void)seat;
-	for(size_t index=0;index<session->multimon.window_count;index++)
-		if(session->multimon.windows[index].id==window){
-			if(session_migration_path(session,session->multimon.windows[index].display,path,sizeof(path))<0)return -1;
-			return gui_wm_client_route_input(path,window,generation);
-		}
-	errno=ENOENT;
-	return -1;
+	return window?gui_wm_client_focus(path,window->handle,window->birth):-1;
+}
+
+static int session_migration_route(void*opaque,uint32_t seat,uint32_t id,uint64_t generation){
+	char path[DESKTOP_SESSION_WM_PATH_MAX];
+	const desktop_multimon_window*window=session_migration_window(opaque,id,path,sizeof(path));
+	(void)seat;
+	return window?gui_wm_client_route_input(path,window->handle,window->birth,generation):-1;
 }
 
 static int session_migration_placeholder(void*opaque,const desktop_multimon_window*window,bool visible){
@@ -178,7 +175,7 @@ static int session_migration_placeholder(void*opaque,const desktop_multimon_wind
 		session_migration_window_birth(path,window->handle,&birth)<0)return -1;
 	/* While its display was away the window may have gone and left its number to another. */
 	if(!desktop_multimon_window_is(window,window->handle,birth)){errno=ESTALE;return -1;}
-	return gui_wm_client_placeholder(path,window->handle,visible);
+	return gui_wm_client_placeholder(path,window->handle,birth,visible);
 }
 
 static const desktop_multimon_migration_ops session_migration_ops={

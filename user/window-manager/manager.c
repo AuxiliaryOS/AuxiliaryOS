@@ -5869,6 +5869,24 @@ static int wm_bus_window(const ipcbus_message*message,uint32_t*id){
 	return 0;
 }
 
+/* The window of an id and the birth the caller has to name with it. */
+static int wm_bus_known_window(const ipcbus_message*message,wm_window_ref*target){
+	int64_t birth;
+	if(wm_bus_window(message,&target->id)<0)return -1;
+	if(!ipcbus_view_int(ipcbus_view_get(message->value,"birth"),&birth)||birth<=0){
+		errno=EINVAL;
+		return -1;
+	}
+	target->birth=(uint64_t)birth;
+	return 0;
+}
+
+/* From here every query and action on target's id is refused unless it is still that window. */
+static void wm_pin_ref(wm_state*state,wm_window_ref target){
+	state->manager.manager_target_id=target.id;
+	state->manager.manager_target_birth=target.birth;
+}
+
 /* Pixels a memfd holds, answered as a read-only SHM value with how to read them. */
 static int32_t wm_bus_reply_pixels(
 	ipcbus_call*call,int fd,uint32_t width,uint32_t height,uint32_t stride,uint64_t frame
@@ -6142,21 +6160,23 @@ static int32_t wm_on_request_close(int bus,ipcbus_call*call,const ipcbus_message
 
 int32_t wm_on_move_window(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	wm_state*state=userdata;
-	uint32_t id,width,height,desktop;
+	wm_window_ref target;
+	uint32_t width,height,desktop;
 	int64_t x,y;
 	int refused;
 	(void)bus;
 	if((refused=wm_desktop_refusal(state)))return wm_bus_error(call,refused);
-	if(wm_bus_window(message,&id)<0||
+	if(wm_bus_known_window(message,&target)<0||
 		!ipcbus_view_int(ipcbus_view_get(message->value,"x"),&x)||
 		!ipcbus_view_int(ipcbus_view_get(message->value,"y"),&y)||
 		wm_bus_number(message,"width",UINT32_MAX,&width)<0||
 		wm_bus_number(message,"height",UINT32_MAX,&height)<0||
 		wm_bus_number(message,"desktop",UINT32_MAX,&desktop)<0||
 		!width||!height)return wm_bus_error(call,EINVAL);
-	if(gui_window_client_manager_set_desktop(&state->manager,id,desktop,0)<0||
-		gui_window_client_manager_move(&state->manager,id,x,y,0)<0||
-		gui_window_client_manager_resize(&state->manager,id,width,height,0)<0)
+	wm_pin_ref(state,target);
+	if(gui_window_client_manager_set_desktop(&state->manager,target.id,desktop,0)<0||
+		gui_window_client_manager_move(&state->manager,target.id,x,y,0)<0||
+		gui_window_client_manager_resize(&state->manager,target.id,width,height,0)<0)
 		return wm_bus_error(call,errno);
 	return 0;
 }
@@ -6184,11 +6204,13 @@ int32_t wm_on_migrate_window(int bus,ipcbus_call*call,const ipcbus_message*messa
 	wm_state*state=userdata;
 	gui_window_create_options options={0};
 	gui_window_info info;
+	gui_window_manager_window made;
+	wm_window_ref target;
 	const char*source_path;
 	char source[WM_BUS_PATH_MAX];
 	size_t source_length,bytes;
 	void*pixels=NULL,*mapped;
-	uint32_t id,width,height,desktop,replacement=0;
+	uint32_t width,height,desktop,replacement=0;
 	size_t slot;
 	gui_window_client*destination;
 	int64_t x,y;
@@ -6206,7 +6228,7 @@ int32_t wm_on_migrate_window(int bus,ipcbus_call*call,const ipcbus_message*messa
 		!source_path[strlen(WM_BUS_PREFIX)]||
 		strspn(source_path+strlen(WM_BUS_PREFIX),"0123456789")!=
 			source_length-strlen(WM_BUS_PREFIX)||
-		wm_bus_window(message,&id)<0||
+		wm_bus_known_window(message,&target)<0||
 		!ipcbus_view_int(ipcbus_view_get(message->value,"x"),&x)||
 		!ipcbus_view_int(ipcbus_view_get(message->value,"y"),&y)||
 		wm_bus_number(message,"width",WINDOW_MANAGER_SNAPSHOT_MAX_WIDTH,&width)<0||
@@ -6217,8 +6239,9 @@ int32_t wm_on_migrate_window(int bus,ipcbus_call*call,const ipcbus_message*messa
 	bytes=(size_t)width*height*4U;
 	if(!(pixels=malloc(bytes)))return wm_bus_error(call,ENOMEM);
 	memcpy(source,source_path,source_length);source[source_length]=0;
-	if(wm_find_scene_window_birth(source,id,&birth)<0){result=errno;goto out;}
-	if(gui_wm_client_snapshot(source,id,birth,width,height,pixels,bytes,NULL)<0){result=errno;goto out;}
+	if(wm_find_scene_window_birth(source,target.id,&birth)<0){result=errno;goto out;}
+	if(birth!=target.birth){result=ESTALE;goto out;}
+	if(gui_wm_client_snapshot(source,target.id,birth,width,height,pixels,bytes,NULL)<0){result=errno;goto out;}
 	for(slot=0;slot<WM_MIGRATION_CLIENT_MAX;slot++)
 		if(!state->migration_client_used[slot])break;
 	if(slot==WM_MIGRATION_CLIENT_MAX){result=ENOSPC;goto out;}
@@ -6239,15 +6262,19 @@ int32_t wm_on_migrate_window(int bus,ipcbus_call*call,const ipcbus_message*messa
 	memcpy(mapped,pixels,bytes);
 	if(gui_window_client_present(destination,true,0,NULL)<0||
 		gui_window_client_set_visible(destination,true,0)<0||
-		gui_window_client_manager_focus(&state->manager,replacement,true,0)<0){
+		gui_window_client_manager_focus(&state->manager,replacement,true,0)<0||
+		gui_window_client_manager_window(
+			&state->manager,WINDOW_QUERY_BY_ID,0,replacement,0,&made
+		)<0){
 		result=errno;goto out_destroy;
 	}
-	if(gui_wm_client_close(source,id,birth)<0){
+	if(gui_wm_client_close(source,target.id,birth)<0){
 		/* The destination is valid even when the source has already gone. */
 		if(errno!=ENOENT)result=errno;
 	}
 	ipcbus_writer_init(&reply,NULL,0);ipcbus_write_map_begin(&reply);
 	ipcbus_write_key(&reply,"id");ipcbus_write_int(&reply,replacement);
+	ipcbus_write_key(&reply,"birth");ipcbus_write_int(&reply,(int64_t)made.birth);
 	ipcbus_write_map_end(&reply);
 	result=wm_bus_reply(call,&reply);
 	free(pixels);
@@ -6272,7 +6299,8 @@ static bool wm_route_allows_window(wm_state*state,wm_window_ref held,uint32_t id
 }
 
 /* Focus asked for on behalf of the input: refused, where wm_manager_focus() would give it to the holder. */
-static int wm_route_focus(wm_state*state,uint32_t id){
+static int wm_route_focus(wm_state*state,wm_window_ref target){
+	const uint32_t id=target.id;
 	wm_lock_verify(state);
 	bool locked=state->locked||state->output_locked;
 	wm_window_ref held=wm_focus_holder(state);
@@ -6280,39 +6308,41 @@ static int wm_route_focus(wm_state*state,uint32_t id){
 		(held.id&&!wm_route_allows_window(state,held,id,locked))||
 		wm_system_request_locked(state,id)){errno=EBUSY;return -1;}
 	if(!wm_kiosk_allows_window(state,id)){errno=EPERM;return -1;}
+	wm_pin_ref(state,target);
 	return gui_window_client_manager_focus(&state->manager,id,true,0);
 }
 
 int32_t wm_on_focus_window(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	wm_state*state=userdata;
-	uint32_t id;
+	wm_window_ref target;
 	(void)bus;
-	if(wm_bus_window(message,&id)<0||wm_route_focus(state,id)<0)
+	if(wm_bus_known_window(message,&target)<0||wm_route_focus(state,target)<0)
 		return wm_bus_error(call,errno);
 	return 0;
 }
 
 int32_t wm_on_freeze_input(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	wm_state*state=userdata;
-	uint32_t id;
+	wm_window_ref target;
 	int refused;
 	(void)bus;
-	if(wm_bus_window(message,&id)<0)return wm_bus_error(call,errno);
-	if((refused=wm_window_refusal(state,id)))return wm_bus_error(call,refused);
-	if(gui_window_client_manager_cancel_touches(&state->manager,id,0)<0)
+	if(wm_bus_known_window(message,&target)<0)return wm_bus_error(call,errno);
+	if((refused=wm_window_refusal(state,target.id)))return wm_bus_error(call,refused);
+	wm_pin_ref(state,target);
+	if(gui_window_client_manager_cancel_touches(&state->manager,target.id,0)<0)
 		return wm_bus_error(call,errno);
 	return 0;
 }
 
 int32_t wm_on_route_input(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	wm_state*state=userdata;
-	uint32_t id;
+	wm_window_ref target;
 	int64_t generation;
 	(void)bus;
 	if(!wm_input_caller_authorized(message))return wm_bus_error(call,EPERM);
-	if(wm_bus_window(message,&id)<0||
+	if(wm_bus_known_window(message,&target)<0||
 		!ipcbus_view_int(ipcbus_view_get(message->value,"generation"),&generation)||generation<=0||
-		wm_route_focus(state,id)<0)
+		wm_route_focus(state,target)<0)
 		return wm_bus_error(call,errno);
 	(void)generation;
 	return 0;
@@ -6320,14 +6350,17 @@ int32_t wm_on_route_input(int bus,ipcbus_call*call,const ipcbus_message*message,
 
 int32_t wm_on_placeholder(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	wm_state*state=userdata;
+	wm_window_ref known;
 	uint32_t id;
 	bool visible;
 	int refused;
 	(void)bus;
-	if(wm_bus_window(message,&id)<0||
+	if(wm_bus_known_window(message,&known)<0||
 		!ipcbus_view_bool(ipcbus_view_get(message->value,"visible"),&visible))
 		return wm_bus_error(call,errno);
+	id=known.id;
 	if((refused=wm_window_refusal(state,id)))return wm_bus_error(call,refused);
+	wm_pin_ref(state,known);
 	/* Under a kiosk nothing is shown over it: what was asked for is kept for when that ends. */
 	if(state->kiosk.active){
 		gui_window_manager_window window;
@@ -8425,12 +8458,12 @@ int wm_bus_open(wm_state*state){
 		{"RequestClose",wm_on_request_close,false,true,2},
 		{"Show",wm_on_show,true,false,1},
 		{"ShowFullscreen",wm_on_show_fullscreen,true,false,1},
-		{"MoveWindow",wm_on_move_window,false,false,6},
-		{"MigrateWindow",wm_on_migrate_window,false,false,7},
-		{"FocusWindow",wm_on_focus_window,false,false,1},
-		{"FreezeInput",wm_on_freeze_input,false,false,1},
-		{"RouteInput",wm_on_route_input,false,false,2},
-		{"Placeholder",wm_on_placeholder,false,false,2},
+		{"MoveWindow",wm_on_move_window,false,false,7},
+		{"MigrateWindow",wm_on_migrate_window,false,false,8},
+		{"FocusWindow",wm_on_focus_window,false,false,2},
+		{"FreezeInput",wm_on_freeze_input,false,false,2},
+		{"RouteInput",wm_on_route_input,false,false,3},
+		{"Placeholder",wm_on_placeholder,false,false,3},
 		{"SetTransient",wm_on_set_transient,true,false,3},
 		{"ShowModal",wm_on_show_modal,false,false,1},
 		{"HideModal",wm_on_hide_modal,false,false,1},

@@ -9,7 +9,7 @@ static unsigned failures;
 
 typedef struct migration_mock{
 	unsigned freeze,cancel,move,create,retire,focus,route,placeholder;
-	int move_error,placeholder_error;
+	int move_error,create_error,placeholder_error;
 	uint64_t birth;
 }migration_mock;
 
@@ -28,7 +28,10 @@ static int migration_move(void*opaque,const desktop_multimon_window*window,
 static int migration_create(void*opaque,const desktop_multimon_window*window,
 	uint32_t display,uint32_t workspace,const desktop_multimon_rect*rect,uint32_t*replacement,
 	uint64_t*birth){
-	migration_mock*mock=opaque;(void)window;(void)display;(void)workspace;(void)rect;mock->create++;*replacement=77;*birth=770;return 0;
+	migration_mock*mock=opaque;(void)window;(void)display;(void)workspace;(void)rect;mock->create++;
+	if(mock->create_error){errno=mock->create_error;return -1;}
+	*replacement=77,*birth=770;
+	return 0;
 }
 static int migration_retire(void*opaque,const desktop_multimon_window*window){
 	migration_mock*mock=opaque;(void)window;mock->retire++;return 0;
@@ -274,6 +277,27 @@ unsigned desktop_session_multimon_selftest(void){
 			desktop_multimon_get_window(&model,7,&window)==0&&window.display==2&&
 			window.handle==77&&window.birth==770&&mock.birth==770,
 			"a window made anew on another display brings its own birth");
+		/* The other manager's window of that number is not the one that moves. */
+		mock.move_error=ESTALE,mock.create_error=ESTALE;
+		check(desktop_multimon_add_display(&model,1,2,3)==0&&
+			desktop_multimon_remove_display(&model,2,1)==0&&mock.create==2&&
+			desktop_multimon_get_window(&model,7,&window)==0&&window.parked&&
+			window.handle==77&&window.birth==770&&window.migration_error==ESTALE&&
+			window.migration==DESKTOP_MULTIMON_MIGRATION_FAILED,
+			"one that cannot be made there stays what it was, and is parked");
+	}
+	{
+		migration_mock mock={0};
+		desktop_multimon_init(&model);
+		desktop_multimon_set_migration_ops(&model,&migration_ops,&mock);
+		mock.move_error=ESTALE;
+		check(desktop_multimon_add_display(&model,1,2,1)==0&&
+			desktop_multimon_add_display(&model,2,2,1)==0&&
+			desktop_multimon_register_window(&model,7,1,0)==0&&
+			desktop_multimon_prepare_move(&model,7,2,0,model.revision,&move)==0&&
+			desktop_multimon_commit_move(&model,&move)<0&&errno==ESTALE&&mock.move==1&&
+			desktop_multimon_get_window(&model,7,&window)==0&&window.display==1,
+			"a move the manager refused is not committed");
 	}
 	{
 		migration_mock mock={0};

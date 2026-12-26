@@ -7852,6 +7852,11 @@ static int32_t wm_test_shell_call(wm_state*state,const ipcbus_message*shell,wm_t
 	wm_test_put_int(&args,"sourceVendor",1);
 	wm_test_put_int(&args,"sourceProduct",1);
 	wm_test_put_int(&args,"sourceVersion",1);
+	wm_test_put_int(&args,"x",10);
+	wm_test_put_int(&args,"y",10);
+	wm_test_put_int(&args,"width",100);
+	wm_test_put_int(&args,"height",100);
+	wm_test_put_int(&args,"desktop",1);
 	ipcbus_write_key(&args,"grabbed");ipcbus_write_bool(&args,!wm_test_ungrab);
 	ipcbus_write_key(&args,"visible");ipcbus_write_bool(&args,true);
 	ipcbus_write_map_end(&args);
@@ -7861,6 +7866,54 @@ static int32_t wm_test_shell_call(wm_state*state,const ipcbus_message*shell,wm_t
 	}
 	ipcbus_writer_fini(&args);
 	return status;
+}
+
+/* A call of the session, which names the window listed under id now; the bus unpins it afterwards. */
+static int32_t wm_test_known_call(wm_state*state,const ipcbus_message*caller,wm_test_handler handler,uint32_t id){
+	const uint64_t saved=wm_test_call_birth;
+	int32_t status;
+	wm_test_call_birth=1;
+	for(uint32_t index=0;index<wm_test_window_count;index++)
+		if(wm_test_windows[index].id==id)wm_test_call_birth=wm_test_windows[index].birth;
+	status=wm_test_shell_call(state,caller,handler,id);
+	wm_test_call_birth=saved;
+	state->manager.manager_target_id=0,state->manager.manager_target_birth=0;
+	return status;
+}
+
+/* What the session does to a window it moves is done to that window, not to a later one of its id. */
+static void wm_test_known_window(wm_state*state,wm_action_mock*mock,uint32_t id,uint64_t birth){
+	static const struct{
+		wm_test_handler handler;
+		const char*name;
+	}calls[]={
+		{wm_on_move_window,"MoveWindow"},{wm_on_focus_window,"FocusWindow"},
+		{wm_on_route_input,"RouteInput"},{wm_on_freeze_input,"FreezeInput"},
+		{wm_on_placeholder,"Placeholder"},
+	};
+	const ipcbus_message admin={.uid=0,.role=AUX_ROLE_ADMIN,.caps=~UINT64_C(0)};
+	const uint64_t saved=wm_test_call_birth;
+	const uint32_t focused=wm_test_focused_id;
+	char name[128];
+	for(size_t index=0;index<sizeof(calls)/sizeof(*calls);index++){
+		mock->count=0;
+		wm_test_call_birth=0;
+		snprintf(name,sizeof(name),"%s: a window is not known by its id alone",calls[index].name);
+		check_named(wm_test_shell_call(state,&admin,calls[index].handler,id)==-EINVAL&&!mock->count,name);
+		mock->expected_birth=birth;
+		wm_test_call_birth=birth+1U;
+		snprintf(name,sizeof(name),"%s: another window with its id is refused",calls[index].name);
+		check_named(wm_test_shell_call(state,&admin,calls[index].handler,id)==-ESTALE&&
+			mock->count==1&&wm_test_focused_id==focused,name);
+		wm_test_call_birth=birth;
+		snprintf(name,sizeof(name),"%s: the window itself is served",calls[index].name);
+		check_named(!wm_test_shell_call(state,&admin,calls[index].handler,id),name);
+		wm_test_focused_id=focused;
+		mock->expected_birth=0;
+		state->manager.manager_target_id=0,state->manager.manager_target_birth=0;
+	}
+	wm_test_call_birth=saved;
+	mock->count=0;
 }
 
 /* The two calls that move the focus for the input service are held to what an activation is. */
@@ -7876,7 +7929,7 @@ static void wm_test_route_focus(
 	for(size_t index=0;index<sizeof(calls)/sizeof(*calls);index++){
 		uint32_t focused=wm_test_focused_id;
 		mock->count=0;
-		int32_t status=wm_test_shell_call(state,&admin,calls[index].handler,id);
+		int32_t status=wm_test_known_call(state,&admin,calls[index].handler,id);
 		bool asked=mock->count&&mock->actions[0].id==id;
 		snprintf(name,sizeof(name),"%s: %s",calls[index].name,what);
 		check_named(refused?status==refused&&!mock->count&&wm_test_focused_id==focused:
@@ -7900,7 +7953,7 @@ static void wm_test_desktop_calls(wm_state*state,wm_action_mock*mock,int32_t ref
 	char name[128];
 	for(size_t index=0;index<sizeof(calls)/sizeof(*calls);index++){
 		mock->count=0;
-		int32_t status=wm_test_shell_call(state,&admin,calls[index].handler,1);
+		int32_t status=wm_test_known_call(state,&admin,calls[index].handler,1);
 		snprintf(name,sizeof(name),"%s: %s",calls[index].name,what);
 		check_named(refused?status==refused&&!mock->count:status!=-EBUSY&&status!=-EPERM,name);
 	}
@@ -7917,7 +7970,7 @@ static void wm_test_target(wm_state*state,wm_action_mock*mock,uint32_t id,int32_
 	char name[128];
 	for(size_t index=0;index<sizeof(calls)/sizeof(*calls);index++){
 		mock->count=0;
-		int32_t status=wm_test_shell_call(state,&admin,calls[index].handler,id);
+		int32_t status=wm_test_known_call(state,&admin,calls[index].handler,id);
 		bool shown=wm_mock_action(mock,0,WM_TEST_SET_VISIBLE,id,1);
 		snprintf(name,sizeof(name),"%s: %s",calls[index].name,what);
 		check_named(refused?status==refused&&!mock->count:
@@ -8574,6 +8627,7 @@ static void test_output_lock(void){
 	wm_test_route_focus(&state,&mock,client,0,"an unlocked window is given the focus");
 	wm_test_desktop_calls(&state,&mock,0,"let through while nothing forbids it");
 	wm_test_target(&state,&mock,client,0,"an ordinary window is served");
+	wm_test_known_window(&state,&mock,client,wm_test_windows[0].birth);
 	check_named(wm_test_grab(&state,&mock,&shell),"the shell grabs the touchpad");
 	check_named(wm_test_shell_call(&state,&shell,wm_on_enter_kiosk,client)==0&&
 		wm_mock_action_since(&mock,0,WM_TEST_TOUCHPAD,0,0),"entering a kiosk lets the grab go");
@@ -8586,14 +8640,14 @@ static void test_output_lock(void){
 	wm_test_target(&state,&mock,client,-EPERM,"the kiosk window is left alone");
 	wm_test_target(&state,&mock,shell_id,-EPERM,"so is the shell's cover");
 	mock.count=0;
-	check_named(wm_test_shell_call(&state,&shell,wm_on_placeholder,lock)==0&&
+	check_named(wm_test_known_call(&state,&shell,wm_on_placeholder,lock)==0&&
 		!wm_mock_action(&mock,0,WM_TEST_SET_VISIBLE,lock,1)&&state.kiosk_hidden_count==1&&
 		state.kiosk_hidden[0].target.id==lock&&state.kiosk_hidden[0].visible,
 		"another window is not shown over a kiosk, and will be when it ends");
 	for(size_t index=0;index<WM_KIOSK_HIDDEN_MAX;index++)
 		state.kiosk_hidden[index].target=(wm_window_ref){1000U+(uint32_t)index,1};
 	state.kiosk_hidden_count=WM_KIOSK_HIDDEN_MAX;
-	check_named(wm_test_shell_call(&state,&shell,wm_on_placeholder,lock)==-ENOSPC,
+	check_named(wm_test_known_call(&state,&shell,wm_on_placeholder,lock)==-ENOSPC,
 		"a window which cannot be remembered is refused");
 	state.kiosk_hidden_count=0;
 	wm_test_route_focus(&state,&mock,client,0,"the kiosk window is given the focus");

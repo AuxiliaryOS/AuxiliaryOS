@@ -92,6 +92,24 @@ static int wm_call_target(const char*path,const char*name,uint32_t window_id,uin
 	return wm_call(path,name,&writer,result,WM_CLIENT_ACTION_TIMEOUT_MS);
 }
 
+/* The same, and it has to be the window of this birth. */
+static int wm_call_known(const char*path,const char*name,uint32_t window_id,uint64_t birth){
+	if(!window_id||!birth){errno=EINVAL;return -1;}
+	return wm_call_target(path,name,window_id,birth,NULL);
+}
+
+/* Begins the arguments of such a call; more follow. */
+static int wm_known_begin(ipcbus_writer*writer,uint32_t window_id,uint64_t birth){
+	if(!window_id||!birth||birth>INT64_MAX){errno=EINVAL;return -1;}
+	ipcbus_writer_init(writer,NULL,0);
+	ipcbus_write_map_begin(writer);
+	ipcbus_write_key(writer,"id");
+	ipcbus_write_int(writer,window_id);
+	ipcbus_write_key(writer,"birth");
+	ipcbus_write_int(writer,(int64_t)birth);
+	return 0;
+}
+
 static int wm_call_window(const char*path,const char*name,uint32_t id,ipcbus_result*result){
 	return wm_call_target(path,name,id,0,result);
 }
@@ -228,8 +246,8 @@ int gui_wm_client_activate_seen(const char*path,uint32_t window_id,uint64_t rev)
 	return wm_call(path,"Activate",&writer,NULL,WM_CLIENT_ACTION_TIMEOUT_MS);
 }
 
-int gui_wm_client_focus(const char*path,uint32_t window_id){
-	return wm_call_window(path,"FocusWindow",window_id,NULL);
+int gui_wm_client_focus(const char*path,uint32_t window_id,uint64_t birth){
+	return wm_call_known(path,"FocusWindow",window_id,birth);
 }
 
 int gui_wm_client_close(const char*path,uint32_t window_id,uint64_t birth){
@@ -241,13 +259,12 @@ int gui_wm_client_request_close(const char*path,uint32_t window_id,uint64_t birt
 }
 
 int gui_wm_client_move(
-	const char*path,uint32_t window_id,int64_t x,int64_t y,
+	const char*path,uint32_t window_id,uint64_t birth,int64_t x,int64_t y,
 	uint32_t width,uint32_t height,uint32_t desktop
 ){
 	ipcbus_writer writer;
-	if(!window_id||!width||!height){errno=EINVAL;return -1;}
-	ipcbus_writer_init(&writer,NULL,0);ipcbus_write_map_begin(&writer);
-	ipcbus_write_key(&writer,"id");ipcbus_write_int(&writer,window_id);
+	if(!width||!height){errno=EINVAL;return -1;}
+	if(wm_known_begin(&writer,window_id,birth)<0)return -1;
 	ipcbus_write_key(&writer,"x");ipcbus_write_int(&writer,x);
 	ipcbus_write_key(&writer,"y");ipcbus_write_int(&writer,y);
 	ipcbus_write_key(&writer,"width");ipcbus_write_int(&writer,width);
@@ -258,14 +275,13 @@ int gui_wm_client_move(
 }
 
 int gui_wm_client_migrate(
-	const char*path,const char*source_path,uint32_t window_id,
+	const char*path,const char*source_path,uint32_t window_id,uint64_t birth,
 	int64_t x,int64_t y,uint32_t width,uint32_t height,uint32_t desktop,
-	uint32_t*replacement
+	uint32_t*replacement,uint64_t*replacement_birth
 ){
-	ipcbus_writer writer;ipcbus_result result={0};int64_t id;int bus;
-	if(!source_path||!window_id||!width||!height||!replacement){errno=EINVAL;return -1;}
-	ipcbus_writer_init(&writer,NULL,0);ipcbus_write_map_begin(&writer);
-	ipcbus_write_key(&writer,"id");ipcbus_write_int(&writer,window_id);
+	ipcbus_writer writer;ipcbus_result result={0};int64_t id,made;int bus;
+	if(!source_path||!width||!height||!replacement||!replacement_birth){errno=EINVAL;return -1;}
+	if(wm_known_begin(&writer,window_id,birth)<0)return -1;
 	ipcbus_write_key(&writer,"sourcePath");ipcbus_write_string(&writer,source_path);
 	ipcbus_write_key(&writer,"x");ipcbus_write_int(&writer,x);
 	ipcbus_write_key(&writer,"y");ipcbus_write_int(&writer,y);
@@ -275,33 +291,34 @@ int gui_wm_client_migrate(
 	ipcbus_write_map_end(&writer);
 	if(wm_call(path,"MigrateWindow",&writer,&result,WM_CLIENT_ACTION_TIMEOUT_MS)<0)return -1;
 	bus=gui_bus();
-	if(!ipcbus_view_int(ipcbus_view_get(result.value,"id"),&id)||id<=0||id>UINT32_MAX){
+	if(!wm_number(result.value,"id",1,UINT32_MAX,&id)||!wm_number(result.value,"birth",1,INT64_MAX,&made)){
 		ipcbus_result_release(bus,&result);errno=EPROTO;return -1;
 	}
 	*replacement=(uint32_t)id;
+	*replacement_birth=(uint64_t)made;
 	ipcbus_result_release(bus,&result);
 	return 0;
 }
 
-int gui_wm_client_freeze_input(const char*path,uint32_t window_id){
-	return wm_call_window(path,"FreezeInput",window_id,NULL);
+int gui_wm_client_freeze_input(const char*path,uint32_t window_id,uint64_t birth){
+	return wm_call_known(path,"FreezeInput",window_id,birth);
 }
 
 int gui_wm_client_route_input(
-	const char*path,uint32_t window_id,uint64_t generation
+	const char*path,uint32_t window_id,uint64_t birth,uint64_t generation
 ){
 	ipcbus_writer writer;
-	ipcbus_writer_init(&writer,NULL,0);ipcbus_write_map_begin(&writer);
-	ipcbus_write_key(&writer,"id");ipcbus_write_int(&writer,window_id);
+	if(wm_known_begin(&writer,window_id,birth)<0)return -1;
 	ipcbus_write_key(&writer,"generation");ipcbus_write_int(&writer,(int64_t)generation);
 	ipcbus_write_map_end(&writer);
 	return wm_call(path,"RouteInput",&writer,NULL,WM_CLIENT_ACTION_TIMEOUT_MS);
 }
 
-int gui_wm_client_placeholder(const char*path,uint32_t window_id,bool visible){
+int gui_wm_client_placeholder(
+	const char*path,uint32_t window_id,uint64_t birth,bool visible
+){
 	ipcbus_writer writer;
-	ipcbus_writer_init(&writer,NULL,0);ipcbus_write_map_begin(&writer);
-	ipcbus_write_key(&writer,"id");ipcbus_write_int(&writer,window_id);
+	if(wm_known_begin(&writer,window_id,birth)<0)return -1;
 	ipcbus_write_key(&writer,"visible");ipcbus_write_bool(&writer,visible);
 	ipcbus_write_map_end(&writer);
 	return wm_call(path,"Placeholder",&writer,NULL,WM_CLIENT_ACTION_TIMEOUT_MS);
