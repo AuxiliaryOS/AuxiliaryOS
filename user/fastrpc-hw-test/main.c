@@ -22,7 +22,53 @@ static void report(const char *format, ...)
 	fflush(stdout);
 }
 
-int main(void)
+/*
+ * The attributes of a DSP, by two files at a time: it has to read a request
+ * and write the answer, each in the memory of that file. Attaches to nothing.
+ */
+static int query(const char *device)
+{
+	uint32_t seen[2][16];
+	int fds[2], failed = 0;
+
+	memset(seen, 0, sizeof(seen));
+	for (unsigned int i = 0; i < 2; i++) {
+		fds[i] = open(device, O_RDWR);
+		if (fds[i] < 0) {
+			report("open %s failed: %s", device, strerror(errno));
+			failed = 1;
+		}
+	}
+	for (unsigned int id = 0; id < 32 && !failed; id++) {
+		struct fastrpc_ioctl_capability capability = {
+			.attribute_id = id / 2 };
+
+		if (ioctl(fds[id % 2], FASTRPC_IOCTL_GET_DSP_INFO,
+			  &capability) < 0) {
+			report("%s file %u attribute %u failed: %s", device,
+			       id % 2, id / 2, strerror(errno));
+			failed = 1;
+		}
+		seen[id % 2][id / 2] = capability.capability;
+	}
+	for (unsigned int id = 0; id < 16 && !failed; id++) {
+		report("%s attribute %u: %#x", device, id, seen[0][id]);
+		if (seen[0][id] != seen[1][id]) {
+			report("the other file got %#x", seen[1][id]);
+			failed = 1;
+		}
+	}
+	for (unsigned int i = 0; i < 2; i++)
+		if (fds[i] >= 0 && close(fds[i])) {
+			report("close failed: %s", strerror(errno));
+			failed = 1;
+		}
+	report("RESULT %s", failed ? "FAIL" : "PASS");
+	return failed;
+}
+
+/* fastrpc-hw-test [--info NODE] */
+int main(int argc, char **argv)
 {
 	static const char *const devices[] = {
 		"/dev/fastrpc-sdsp",
@@ -34,6 +80,12 @@ int main(void)
 	int failed = 0;
 	int attached = 0;
 
+	if (argc == 3 && !strcmp(argv[1], "--info"))
+		return query(argv[2]);
+	if (argc != 1) {
+		report("usage: fastrpc-hw-test [--info NODE]");
+		return 2;
+	}
 	for (unsigned int i = 0; i < 180; i++) {
 		for (const char *const *candidate = devices;
 		     candidate != devices + 2; candidate++) {
