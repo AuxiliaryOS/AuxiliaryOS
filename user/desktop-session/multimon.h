@@ -308,6 +308,15 @@ extern int desktop_multimon_get_move_connection(
 	const desktop_multimon*model,uint64_t token,uint64_t owner_bus,
 	uint64_t capability,desktop_multimon_move*move
 );
+/*
+ * Forgets the windows on display for which gone returns 1. Where it returns -1
+ * and errno the rest is left, and so does this. released is how many it forgot.
+ */
+extern int desktop_multimon_release_gone(
+	desktop_multimon*model,uint32_t display,
+	int(*gone)(void*opaque,const desktop_multimon_window*window),
+	void*opaque,size_t*released
+);
 extern size_t desktop_multimon_release_owner(
 	desktop_multimon*model,uint64_t owner_bus
 );

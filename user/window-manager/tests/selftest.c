@@ -7979,6 +7979,22 @@ static void wm_test_target(wm_state*state,wm_action_mock*mock,uint32_t id,int32_
 	mock->count=0;
 }
 
+/* Whether a window is still there is told of any, listed or not, and nothing is done to it. */
+static void wm_test_check_window(wm_state*state,wm_action_mock*mock,uint32_t id,uint64_t birth,const char*what){
+	const ipcbus_message admin={.uid=0,.role=AUX_ROLE_ADMIN,.caps=~UINT64_C(0)};
+	const uint64_t saved=wm_test_call_birth;
+	char name[128];
+	mock->count=0;
+	snprintf(name,sizeof(name),"CheckWindow: %s",what);
+	wm_test_call_birth=birth;
+	bool there=wm_test_shell_call(state,&admin,wm_on_check_window,id)==0;
+	bool gone=wm_test_shell_call(state,&admin,wm_on_check_window,id+1000U)==-ESTALE;
+	wm_test_call_birth=birth+1U;
+	bool other=wm_test_shell_call(state,&admin,wm_on_check_window,id)==-ESTALE;
+	wm_test_call_birth=saved;
+	check_named(there&&gone&&other&&!mock->count,name);
+}
+
 /* A grab of the touchpad is let go by the manager as the desktop is restricted. */
 static bool wm_test_grab(wm_state*state,wm_action_mock*mock,const ipcbus_message*shell){
 	mock->count=0;
@@ -8628,6 +8644,7 @@ static void test_output_lock(void){
 	wm_test_desktop_calls(&state,&mock,0,"let through while nothing forbids it");
 	wm_test_target(&state,&mock,client,0,"an ordinary window is served");
 	wm_test_known_window(&state,&mock,client,wm_test_windows[0].birth);
+	wm_test_check_window(&state,&mock,client,wm_test_windows[0].birth,"a window is told from a gone one");
 	check_named(wm_test_grab(&state,&mock,&shell),"the shell grabs the touchpad");
 	check_named(wm_test_shell_call(&state,&shell,wm_on_enter_kiosk,client)==0&&
 		wm_mock_action_since(&mock,0,WM_TEST_TOUCHPAD,0,0),"entering a kiosk lets the grab go");
@@ -8688,6 +8705,7 @@ static void test_output_lock(void){
 	wm_test_route_focus(&state,&mock,client,-EBUSY,"nothing behind the lock screen is");
 	wm_test_desktop_calls(&state,&mock,-EBUSY,"refused while the output is locked");
 	wm_test_target(&state,&mock,lock,-EBUSY,"the lock screen is left alone");
+	wm_test_check_window(&state,&mock,client,wm_test_windows[0].birth,"also behind a lock screen");
 	wm_test_windows[2].birth=9;
 	wm_test_route_focus(&state,&mock,lock,-EBUSY,"a window which took the lock screen's id is not it");
 	wm_test_windows[2].birth=2;

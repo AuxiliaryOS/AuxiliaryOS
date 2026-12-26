@@ -6322,6 +6322,19 @@ int32_t wm_on_focus_window(int bus,ipcbus_call*call,const ipcbus_message*message
 	return 0;
 }
 
+/* Changes nothing, so neither a lock screen nor a kiosk is a reason to refuse it. */
+int32_t wm_on_check_window(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	wm_state*state=userdata;
+	gui_window_manager_window window;
+	wm_window_ref target;
+	(void)bus;
+	if(wm_bus_known_window(message,&target)<0)return wm_bus_error(call,errno);
+	/* ENOENT is what a caller gets without a manager to ask. */
+	if(wm_manager_query_ref(state,target,&window)<0)
+		return wm_bus_error(call,errno==ENOENT?ESTALE:errno);
+	return 0;
+}
+
 int32_t wm_on_freeze_input(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	wm_state*state=userdata;
 	wm_window_ref target;
@@ -8462,6 +8475,7 @@ int wm_bus_open(wm_state*state){
 		{"MoveWindow",wm_on_move_window,false,false,7},
 		{"MigrateWindow",wm_on_migrate_window,false,false,8},
 		{"FocusWindow",wm_on_focus_window,false,false,2},
+		{"CheckWindow",wm_on_check_window,false,false,2},
 		{"FreezeInput",wm_on_freeze_input,false,false,2},
 		{"RouteInput",wm_on_route_input,false,false,3},
 		{"Placeholder",wm_on_placeholder,false,false,3},

@@ -44,6 +44,8 @@ extern int gui_wm_client_migrate(
 	int64_t x,int64_t y,uint32_t width,uint32_t height,uint32_t desktop,
 	uint32_t*replacement,uint64_t*replacement_birth
 );
+/* Asks no more than whether it still is, whatever is shown now. */
+extern int gui_wm_client_check_window(const char*path,uint32_t window_id,uint64_t birth);
 extern int gui_wm_client_freeze_input(const char*path,uint32_t window_id,uint64_t birth);
 extern int gui_wm_client_route_input(
 	const char*path,uint32_t window_id,uint64_t birth,uint64_t generation

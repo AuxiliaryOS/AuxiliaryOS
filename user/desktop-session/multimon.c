@@ -1088,6 +1088,27 @@ size_t desktop_multimon_release_owner(desktop_multimon*model,uint64_t owner_bus)
 	return released;
 }
 
+int desktop_multimon_release_gone(
+	desktop_multimon*model,uint32_t display,
+	int(*gone)(void*opaque,const desktop_multimon_window*window),
+	void*opaque,size_t*released
+){
+	int result=0;
+	if(released)*released=0;
+	if(!model||!gone||!released||display==DESKTOP_MULTIMON_DISPLAY_NONE){errno=EINVAL;return -1;}
+	for(size_t index=0;index<model->window_count;){
+		desktop_multimon_window*window=&model->windows[index];
+		if(window->display!=display||window->owner_bus==DESKTOP_MULTIMON_LOCAL_OWNER){index++;continue;}
+		if((result=gone(opaque,window))<0)break;
+		if(!result){index++;continue;}
+		/* Another registration is in its place now, so look here again. */
+		multimon_drop_window(model,window);
+		++*released;
+	}
+	if(*released)multimon_bump(model);
+	return result<0?-1:0;
+}
+
 size_t desktop_multimon_release_dead_owners(desktop_multimon*model){
 	uint64_t buses[DESKTOP_MULTIMON_MAX_WINDOWS];
 	size_t count=0,released=0;

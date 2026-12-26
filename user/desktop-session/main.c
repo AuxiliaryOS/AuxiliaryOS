@@ -226,7 +226,7 @@ typedef struct desktop_session_manager_watch{
 	uint32_t display;
 	int ready;
 	int scene;
-	/* A registered window was missing in what it said last: its scene has to be read. */
+	/* A registered window was missing in what it said last: it has to be asked for it. */
 	bool check;
 	/* Messages were lost; the subscriptions are made anew and tell what is true now. */
 	bool renew;
@@ -352,36 +352,35 @@ static void desktop_session_watch_managers(desktop_session*session){
 	}
 }
 
+static int desktop_session_window_gone(void*opaque,const desktop_multimon_window*window){
+	if(!window->birth)return 1;
+	if(!gui_wm_client_check_window(opaque,window->handle,window->birth))return 0;
+	return errno==ESTALE?1:-1;
+}
+
 /*
- * The kernel closes a window client when its IPCBUS owner hangs up. A window
- * its manager no longer lists has the owner released, though the process may
- * live on without its bus. What the manager said may be older than the
- * registration, so its present scene decides.
+ * The kernel closes a window client when its IPCBUS owner hangs up, though the
+ * process may live on without its bus, so a registration can outlive its window.
+ * A window its manager does not list need not be gone: none is listed while
+ * locked, nor those of other desktops. The manager is asked for each instead.
  */
 size_t desktop_session_release_disconnected_windows(desktop_session*session){
-	static struct wm_window_info listed[WM_SCENE_TASK_MAX];
 	size_t released=0,count;
 	uint64_t now;
 	if(!session||desktop_session_posix_now(NULL,&now)<0)return 0;
 	for(size_t index=0;index<desktop_session_manager_count;index++){
 		desktop_session_manager_watch*manager=&desktop_session_managers[index];
 		if(!manager->check||desktop_session_manager_backs_off(manager,now))continue;
-		if(gui_wm_client_scene_tasks(manager->path,listed,WM_SCENE_TASK_MAX,&count)<0){
+		if(desktop_multimon_release_gone(&session->multimon,manager->display,
+			desktop_session_window_gone,manager->path,&count)<0){
+			released+=count;
 			/* Without a manager there is no scene; the next one's comes by itself. */
 			if(errno==ENOENT)manager->check=false;
-			else desktop_session_manager_failed(manager,now,"read scene");
+			else desktop_session_manager_failed(manager,now,"check windows");
 			continue;
 		}
+		released+=count;
 		manager->check=false,manager->retry_ms=0,manager->retry_at=0;
-		for(size_t window=0;window<session->multimon.window_count;){
-			const desktop_multimon_window*known=&session->multimon.windows[window];
-			bool found=known->display!=manager->display;
-			for(size_t task=0;task<count&&!found;task++)
-				found=desktop_multimon_window_is(known,listed[task].id,listed[task].birth);
-			if(!found&&desktop_multimon_release_owner(&session->multimon,known->owner_bus))
-				released++,window=0;
-			else window++;
-		}
 	}
 	return released;
 }

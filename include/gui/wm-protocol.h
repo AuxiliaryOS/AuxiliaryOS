@@ -38,6 +38,9 @@
  *   Placeholder {id, birth, visible}
  *                              the session's, moving a window between outputs:
  *                              ESTALE if id is not the window of this birth
+ *   CheckWindow {id, birth}    the session's: whether that window is still there,
+ *                              ESTALE if not. The Scene does not tell: it lists
+ *                              none while locked, nor those of other desktops.
  *   ShowDesktop, ImeHide {id?}
  *   ShowModal, HideModal {id}   root-owned system dialog, above the lock
  *   ImeShow {id}

@@ -300,6 +300,10 @@ int gui_wm_client_migrate(
 	return 0;
 }
 
+int gui_wm_client_check_window(const char*path,uint32_t window_id,uint64_t birth){
+	return wm_call_known(path,"CheckWindow",window_id,birth);
+}
+
 int gui_wm_client_freeze_input(const char*path,uint32_t window_id,uint64_t birth){
 	return wm_call_known(path,"FreezeInput",window_id,birth);
 }

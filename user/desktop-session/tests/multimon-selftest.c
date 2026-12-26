@@ -55,6 +55,14 @@ static const desktop_multimon_migration_ops migration_ops={
 	.route_input=migration_route,.show_placeholder=migration_placeholder,
 };
 
+/* Where the windows of handle 21 and up are gone; one of handle 30 cannot be told. */
+static int window_gone(void*opaque,const desktop_multimon_window*window){
+	unsigned*asked=opaque;
+	++*asked;
+	if(window->handle==30){errno=EAGAIN;return -1;}
+	return window->handle>20;
+}
+
 static void check(bool condition,const char*message){
 	if(condition)return;
 	failures++;
@@ -388,6 +396,31 @@ unsigned desktop_session_multimon_selftest(void){
 			!model.window_count&&desktop_multimon_get_window(&model,7,&window)<0&&
 			desktop_multimon_next_restore(&model)==UINT64_MAX,
 			"windows that are gone are released, not restored");
+	}
+	{
+		size_t released=9;
+		unsigned asked=0;
+		desktop_multimon_init(&model);
+		check(desktop_multimon_add_display(&model,1,2,1)==0&&
+			desktop_multimon_add_display(&model,2,2,1)==0&&
+			desktop_multimon_register_window_connection(&model,1,21,1,0,500,11,0)==0&&
+			desktop_multimon_register_window_connection(&model,2,20,1,0,500,11,0)==0&&
+			desktop_multimon_register_window_connection(&model,3,22,2,0,500,11,0)==0&&
+			desktop_multimon_register_window_connection(&model,4,23,1,0,501,12,0)==0,
+			"register windows of two owners on two displays");
+		check(desktop_multimon_release_gone(&model,1,window_gone,&asked,&released)==0&&
+			released==2&&asked==3&&model.window_count==2&&
+			desktop_multimon_get_window(&model,2,&window)==0&&
+			desktop_multimon_get_window(&model,3,&window)==0,
+			"only what is gone there is forgotten, not its owner's other windows");
+		revision=model.revision;
+		check(desktop_multimon_release_gone(&model,1,window_gone,&asked,&released)==0&&
+			!released&&model.revision==revision,"with nothing gone nothing changes");
+		check(desktop_multimon_register_window_connection(&model,5,30,2,0,501,12,0)==0&&
+			desktop_multimon_release_gone(&model,2,window_gone,&asked,&released)<0&&
+			errno==EAGAIN&&released==1&&model.window_count==2&&
+			desktop_multimon_get_window(&model,5,&window)==0,
+			"one that cannot be told is kept");
 	}
 	window=(desktop_multimon_window){.handle=7,.birth=70};
 	check(desktop_multimon_window_is(&window,7,70)&&!desktop_multimon_window_is(&window,7,71)&&

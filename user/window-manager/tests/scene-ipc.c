@@ -489,6 +489,9 @@ int wm_test_scene_shell(unsigned output){
 	step="placeholder of a window no Scene lists";
 	if(!scene_ipc_stale_at("placeholder",gui_wm_client_placeholder(path,old.id,old.birth,true))||
 		gui_wm_client_placeholder(path,replacement.id,replacement.birth,true)<0)goto out;
+	step="check of a window no Scene lists";
+	if(!scene_ipc_stale_at("check",gui_wm_client_check_window(path,old.id,old.birth))||
+		gui_wm_client_check_window(path,replacement.id,replacement.birth)<0)goto out;
 	step="locked Scene and screen capture";
 	struct wm_snapshot_info screen_info;
 	if(scene_ipc_window(&lock,output,WINDOW_UAPI_ID_AUTO,"Lock Screen",&old)<0||
@@ -500,7 +503,8 @@ int wm_test_scene_shell(unsigned output){
 		if(ipcbus_view_bool(ipcbus_view_get(scene,"locked"),&locked)&&locked){
 			if(ipcbus_view_count(ipcbus_view_get(scene,"tasks"))||
 				!ipcbus_view_is_null(ipcbus_view_get(scene,"active"))||
-				!ipcbus_view_is_null(ipcbus_view_get(scene,"workarea")))goto out;
+				!ipcbus_view_is_null(ipcbus_view_get(scene,"workarea"))||
+				gui_wm_client_check_window(path,replacement.id,replacement.birth)<0)goto out;
 			break;
 		}
 		if(retry==249)goto out;
