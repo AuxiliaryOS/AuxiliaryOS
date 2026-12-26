@@ -60,6 +60,7 @@ extern bool test_block_release(page*block,unsigned int order);
 extern void test_align(void);
 extern void test_alloc(void);
 extern void test_buddy_merge(void);
+extern void test_page_cache(void);
 extern void test_exit_releases_mm(void);
 extern void test_file_mapping_invalidation(void);
 extern void test_file_mapping_fork_invalidation(void);

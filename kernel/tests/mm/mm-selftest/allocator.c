@@ -13,6 +13,7 @@
 #include "mm-selftest-private.h"
 #include<kernel/mm/numa.h>
 #include<kernel/mm/page-range.h>
+#include<kernel/mm/inventory-capture.h>
 #include<kernel/task/signal.h>
 #include "../../../mm/page_alloc/page-allocator-private.h"
 
@@ -453,6 +454,41 @@ void test_reclaim_watermarks(void){
 	if (isolated)
 		released = test_block_release(held, 0);
 	check(!shrinker.registered && (!isolated || released), "a shrinker unregisters");
+}
+
+void test_page_cache(void){
+	page*p,*q;
+	mm_inventory_capture_guard guard={0};
+	if(!(p=alloc_pages(0))){
+		check(false,"allocate a page for the per-CPU cache");
+		return;
+	}
+	free_pages(p,0);
+	/* page_pcp=0, more than one node or a small machine: nothing to test */
+	if(!has_bit(p->flags,PAGE_FLAG_PCP))return;
+	mm_page_cache_test_low(true);
+	q=page_cache_alloc(0,NULL);
+	check(!q,"below the min watermark an ordinary request leaves the cache alone");
+	if(q)free_pages(q,0);
+	q=page_cache_alloc(MM_ALLOC_RESERVE,NULL);
+	check(q!=NULL,"a reserve request may still take from it");
+	if(q)free_pages(q,0);
+	mm_page_cache_test_low(false);
+	/* Frozen, a freed page goes to the free lists and none is taken. */
+	check(mm_page_cache_freeze(true),"freeze the caches");
+	check(!page_cache_alloc(MM_ALLOC_RESERVE,NULL),"a frozen cache hands out nothing");
+	if((q=alloc_pages(0))){
+		free_pages(q,0);
+		check(!has_bit(q->flags,PAGE_FLAG_PCP),"a frozen cache takes nothing");
+	}
+	mm_page_cache_enable();
+	unsigned held=mm_page_cache_test_held();
+	bool captured=false;
+	for(unsigned i=0;i<1000&&!(captured=mm_inventory_capture_begin(&guard));i++)task_yield();
+	/* Nothing is allocated or logged while the capture holds its locks. */
+	unsigned during=mm_page_cache_test_held();
+	mm_inventory_capture_end(&guard);
+	check(captured&&during>held,"an inventory capture holds the caches still");
 }
 
 void test_page_table_pages(void){
