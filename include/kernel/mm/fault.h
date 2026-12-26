@@ -77,6 +77,8 @@ extern void vfree(void*addr);
 #if defined(HAVE_uintn_t)
 /* A range for good, for what the caller maps itself before there are pages to give out. */
 extern uintn_t vmalloc_reserve_boot(size_t size);
+// and back, when mapping it stopped after done bytes: 0 or an errno, the range kept then
+extern int vmalloc_release_boot(uintn_t va,size_t done);
 #endif
 #ifdef CONFIG_MODULES
 extern int vfree_checked(void*addr);

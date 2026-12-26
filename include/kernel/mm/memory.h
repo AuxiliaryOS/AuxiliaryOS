@@ -170,6 +170,8 @@ extern size_t mm_phy_map_room(void);
 extern bool mm_phy_range_mmio(uint64_t base,uint64_t size,uint64_t*generation);
 // take a reservation back out of the map, for the caller to add as RAM
 extern int mm_phy_release_reserved(uintn_t base,size_t len,const char*name);
+// a MEM_KERNEL reservation nothing came to use, back to the RAM it was cut from
+extern int mm_phy_unreserve_kernel(uintn_t base,size_t len,const char*name);
 /* Change one complete named reservation to RAM in one physical-map update. */
 extern int mm_phy_promote_reserved(
 	uintn_t base,size_t len,const char*name,mem_type type,uint32_t flags

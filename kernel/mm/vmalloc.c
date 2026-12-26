@@ -57,6 +57,8 @@ struct vm_struct{
 	bool physical_zero;
 	// mapping aliases externally owned pages and must only remove its PTEs
 	bool external_physical;
+	// its PTEs are gone already, only the range is left to release
+	bool unmapped;
 	mem_type type;
 	memory_map_flags flags;
 	// exact duplicate physical-zero aliases share the reservation
@@ -207,6 +209,30 @@ uintn_t vmalloc_reserve_boot(size_t size){
 		return 0;
 	}
 	return a->addr;
+}
+
+/*
+ * Give back a range of vmalloc_reserve_boot() whose mapping stopped part way:
+ * done bytes are mapped, and of what follows them maybe a beginning. vfree()
+ * alone stops at the first hole and keeps the range.
+ */
+int vmalloc_release_boot(uintn_t va,size_t done){
+	vm_struct*a;
+	table_desc*d;
+	u8 level;
+	int r=0;
+	spinlock_lock(&vmalloc_lock);
+	a=find_area(va);
+	if(unlikely(!a||a->addr!=va||!a->external_physical||done>a->size))r=EINVAL;
+	else if(done)r=mm_unmap_virt(va,done);
+	for(uintn_t at=va+done;!r&&at<va+a->size&&(d=mmu_lookup_map(at,&level))&&d->valid;){
+		size_t len=MMU_BLOCK_SIZE(level);
+		if(likely(!(r=mm_unmap_virt(at,len))))at+=len;
+	}
+	if(likely(!r))a->unmapped=true;
+	spinlock_unlock(&vmalloc_lock);
+	if(likely(!r))vfree((void*)va);
+	return r;
 }
 
 void*vmap_phys(uintn_t phys,size_t len,mem_type type,memory_map_flags flags){
@@ -418,7 +444,7 @@ static int unmap_area(vm_struct*a){
 		return ENOMEM;
 	}
 #endif
-	if(a->external_physical)return mm_unmap_virt(a->addr,a->size);
+	if(a->external_physical)return a->unmapped?0:mm_unmap_virt(a->addr,a->size);
 	for(va=a->addr;va<a->addr+a->size;va+=PAGE_SIZE){
 		if(!(d=mmu_lookup_map(va,&lvl)))continue;
 		if(!d->valid||lvl!=MMU_LAST_LEVEL)continue;

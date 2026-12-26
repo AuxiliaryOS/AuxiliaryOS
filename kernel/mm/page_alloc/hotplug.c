@@ -609,15 +609,20 @@ static int boot_metadata_chunked(const mm_page_boot_plan*plan,size_t count){
 static uintn_t boot_metadata_pages(size_t mapped){
 	memory_map_flags flags={.num=MEM_FLAG_RW};
 	size_t span=0,run,done=0,pieces=0;
-	uintn_t at=mm_early_reserve_stretch("page metadata",mapped,PAGE_SIZE,&span),end=at+span,virt;
-	if(unlikely(!at||!(virt=vmalloc_reserve_boot(mapped))))return 0;
-	for(;done<mapped&&(run=mm_usable_next(&at,end));at+=run){
+	uintn_t first=mm_early_reserve_stretch("page metadata",mapped,PAGE_SIZE,&span),at=first,end=first+span,virt;
+	int r;
+	if(unlikely(!first))return 0;
+	if(likely((virt=vmalloc_reserve_boot(mapped))))for(;done<mapped&&(run=mm_usable_next(&at,end));at+=run){
 		run=MIN(run,mapped-done);
 		if(unlikely(mm_map_virt_to_phy(virt+done,at,run,MEM_KERNEL,flags)))break;
 		done+=run,pieces++;
 	}
-	if(unlikely(done<mapped)){
-		vfree((void*)virt);
+	if(unlikely(!virt||done<mapped)){
+		// the RAM only goes back once nothing maps it
+		if((r=virt?vmalloc_release_boot(virt,done):0))
+			log_error("cannot release the page metadata mapping: %s",strerror(r));
+		else if((r=mm_phy_unreserve_kernel(first,span,"page metadata")))
+			log_error("cannot give back the page metadata RAM: %s",strerror(r));
 		return 0;
 	}
 	log_info("page metadata: %"FMT_S" bytes in %"FMT_S" pieces, mapped side by side",mapped,pieces);
