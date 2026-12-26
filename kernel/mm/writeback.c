@@ -23,6 +23,9 @@ static workqueue*writeback_queue;
 static list*domains,*devices;
 /* Dirty pages of the shared domain and the devices' together, and how many domains that is. */
 static unsigned shared_pages,shared_domains;
+/* Domains of file systems without a disk, under devices_lock. */
+static unsigned diskless_domains;
+#define WRITEBACK_MAX_DISKLESS 8U
 static writeback_domain global_domain;
 static bool global_ready;
 static unsigned expire_msecs=WRITEBACK_DEFAULT_EXPIRE_MSECS;
@@ -431,7 +434,13 @@ writeback_domain*writeback_bdi_get(uint64_t key,dev_t dev,const char*name){
 	 */
 	if(!found&&!current->memalloc){
 		current->memalloc=true;
-		if(!writeback_global_ensure())found=writeback_bdi_create(key,dev,name);
+		/*
+		 * Devices are few, mounts without one need not be: past their share of workers they use the
+		 * shared domain, and keep to it so that no later write looks again.
+		 */
+		if(!writeback_global_ensure())found=key>>63&&diskless_domains>=WRITEBACK_MAX_DISKLESS?
+			&global_domain:writeback_bdi_create(key,dev,name);
+		if(found&&found!=&global_domain&&key>>63)diskless_domains++;
 		current->memalloc=false;
 	}
 	mutex_unlock(&devices_lock);
@@ -443,7 +452,10 @@ void writeback_bdi_put(writeback_domain*wb){
 	if(!wb||wb==&global_domain)return;
 	mutex_lock_uninterruptible(&devices_lock);
 	const bool last=!--wb->refs;
-	if(last)list_obj_strip(&devices,&wb->device);
+	if(last){
+		list_obj_strip(&devices,&wb->device);
+		if(wb->key>>63)diskless_domains--;
+	}
 	mutex_unlock(&devices_lock);
 	if(last)(void)schedule_work(&wb->destroy);
 }
