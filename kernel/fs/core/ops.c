@@ -22,6 +22,16 @@ static filesystem_mount_move_commit_test_hook mount_move_commit_test_hook;
 static void*mount_move_commit_test_context;
 static file_rename_target_test_hook rename_target_test_hook;
 static void*rename_target_test_context;
+static file_rename_target_test_hook remove_test_hook;
+static void*remove_test_context;
+
+/* Run between the checks of a removal and its mutation lock. */
+void file_remove_set_test_hook(
+	file_rename_target_test_hook hook,void*context
+){
+	remove_test_hook=hook;
+	remove_test_context=context;
+}
 
 void file_rename_target_set_test_hook(
 	file_rename_target_test_hook hook,void*context
@@ -167,7 +177,35 @@ int file_writeback(file*fo,off_t start,off_t end,unsigned int flags){
 	return r;
 }
 
-static bool is_mount_root(file*fo);
+/*
+ * Whether fo no longer has the name it was opened by: renamed or removed
+ * through another handle. Operations on the name must then find nothing, as
+ * permissions are checked, and drivers look, by what the handle remembers.
+ * Operations on the open file itself are not affected.
+ */
+static int name_left(file*fo){
+	if(!fo->dentry||!fo->parent||file_is_mount_root(fo))return 0;
+	struct fs_dentry*up=dentry_of(fo->parent);
+	if(unlikely(!up))return ENOMEM;
+	return dentry_named(fo->dentry,up,fo->name)?0:ENOENT;
+}
+
+/*
+ * After a rename of fo, for the drivers which leave the handle as it was. It
+ * stays behind if folder was opened through fo, which would close a circle.
+ * The one renaming through a handle must be its only user meanwhile, as
+ * drivers which set these already take for granted.
+ */
+static void follow_rename(file*fo,file*folder,const char*name){
+	if(fo->name!=name)strlcpy(fo->name,name,sizeof(fo->name));
+	if(fo->parent==folder)return;
+	file*at=folder;
+	for(unsigned depth=FILE_PATH_MAX/2;at&&at!=fo&&depth;depth--)at=at->parent;
+	if(at)return;
+	file*old=fo->parent;
+	fo->parent=file_ref(folder);
+	file_unref(old);
+}
 
 /*
  * What a new file still lacks for others to use it, under the mutation lock:
@@ -242,12 +280,19 @@ again:
 		goto again;
 	}
 	// removing the folder a filesystem is mounted on would orphan it
-	if(unlikely(fo->fs->mount==fo||fo->alias_of||is_mount_root(fo)||
+	if(unlikely(fo->fs->mount==fo||fo->alias_of||file_is_mount_root(fo)||
 		filesystem_has_mount_below(fo)))r=EBUSY;
-	else if(!(r=file_may_delete(fo->parent,fo)))
+	else if(!(r=name_left(fo))&&!(r=file_may_delete(fo->parent,fo)))
 		r=fo->type==FILE_FOLDER?security_inode_rmdir(fo->parent,fo):
 			security_inode_unlink(fo->parent,fo);
-	if(r||(r=file_dir_removing(fo))||(r=dcache_mutation_begin_killable(fo->fs)))goto unguard;
+	if(r||(r=file_dir_removing(fo)))goto unguard;
+	if(remove_test_hook)remove_test_hook(remove_test_context);
+	if((r=dcache_mutation_begin_killable(fo->fs)))goto unguard;
+	// another handle may have renamed it by now, and put a file in its place
+	if((r=name_left(fo))){
+		dcache_mutation_end(fo->fs);
+		goto unguard;
+	}
 	r=drv->fs_remove(fo);
 	if(!r)file_dir_removed(fo);
 	dcache_mutation_end(fo->fs);
@@ -269,10 +314,17 @@ int file_remove_kernel(file*fo){
 	if(unlikely(file_mount_flags(fo)&MS_RDONLY))RET(EROFS);
 	if(unlikely(!drv->fs_remove))RET(ENOTSUP);
 	if(unlikely(fo->fs->mount==fo))RET(EBUSY);
-	if(unlikely(fo->alias_of||is_mount_root(fo)))RET(EBUSY);
+	if(unlikely(fo->alias_of||file_is_mount_root(fo)))RET(EBUSY);
 	if(unlikely(fo->type==FILE_FOLDER&&filesystem_has_mount_below(fo)))RET(EBUSY);
+	if((r=name_left(fo)))RET(r);
 	if((r=file_may_delete(fo->parent,fo)))return r;
-	if((r=file_dir_removing(fo))||(r=dcache_mutation_begin(fo->fs)))return r;
+	if((r=file_dir_removing(fo)))return r;
+	if(remove_test_hook)remove_test_hook(remove_test_context);
+	if((r=dcache_mutation_begin(fo->fs)))return r;
+	if((r=name_left(fo))){
+		dcache_mutation_end(fo->fs);
+		RET(r);
+	}
 	r=drv->fs_remove(fo);
 	if(!r)file_dir_removed(fo);
 	dcache_mutation_end(fo->fs);
@@ -305,6 +357,7 @@ static int may_move(file*fo,file*folder,const char*name){
 	fs_driver*drv=file_driver(folder);
 	file*old=NULL;
 	int r;
+	if((r=name_left(fo)))RET(r);
 	if((r=security_inode_rename(fo,folder,name?:fo->name)))return r;
 	if((r=file_may_delete(fo->parent,fo)))return r;
 	if((r=file_permission(folder,PERM_WRITE|PERM_EXEC)))return r;
@@ -316,7 +369,7 @@ static int may_move(file*fo,file*folder,const char*name){
 	return r;
 }
 
-static bool is_mount_root(file*fo){
+bool file_is_mount_root(file*fo){
 	file*root=fo&&fo->fs?fo->fs->mount:NULL;
 	if(fo&&fo->mount)return !file_same_mount(fo,fo->parent);
 	return root&&fo!=filesystem_get_root()&&file_same_inode(fo,root);
@@ -425,7 +478,7 @@ static int rename_possible(file*fo,file*folder){
 	if(file_is_extent_pinned(fo))RET(ETXTBSY);
 	if(unlikely(file_mount_flags(fo)&MS_RDONLY))RET(EROFS);
 	if(unlikely(fo->fs->mount==fo))RET(EBUSY);
-	if(unlikely(fo->alias_of||is_mount_root(fo)||!fo->parent||fo->parent->fs!=fo->fs))RET(EBUSY);
+	if(unlikely(fo->alias_of||file_is_mount_root(fo)||!fo->parent||fo->parent->fs!=fo->fs))RET(EBUSY);
 	if(unlikely(!file_same_mount(fo,folder)))RET(EXDEV);
 	return 0;
 }
@@ -466,6 +519,12 @@ again:
 	if((r=mount_move_check(fo,folder,from,folder_path,base,fo->name,
 		false,&plan,&removing))!=0)goto done;
 	if((r=namespace_add_begin(folder))){filesystem_mount_move_cancel(plan);goto done;}
+	// an unlink and a creation do not take turns with renames
+	if((r=name_left(fo))){
+		dcache_mutation_end(fo->fs);
+		filesystem_mount_move_cancel(plan);
+		goto done;
+	}
 	// what has the name there already is replaced, and if it is a folder it is removed as by a rename
 	file*target=NULL;
 	if(drv->fs_open&&(r=drv->fs_open(folder,&target,fo->name,FILE_PATH))==ENOENT)r=0;
@@ -479,6 +538,7 @@ again:
 	if(!r)left=dentry_move(moved,dir,fo->name);
 	dcache_mutation_end(fo->fs);
 	dentry_put(left);
+	if(!r)follow_rename(fo,folder,fo->name);
 	if(target)file_unref(target);
 	if(!r&&mount_move_commit_test_hook)
 		mount_move_commit_test_hook(mount_move_commit_test_context);
@@ -536,6 +596,7 @@ again:
 	}
 	ended=filesystem_mount_remove_ended();
 	if((r=rename_possible(fo,folder)))goto done;
+	if((r=name_left(fo)))goto done;
 	if((r=mount_move_guard(fo,folder,name,paths,&guard))!=0){
 		removing=r==EAGAIN;
 		goto done;
@@ -571,6 +632,12 @@ again:
 	if(!dir||!moved||(exchange&&!other)){r=ENOMEM;goto done;}
 	if((r=mount_move_check(fo,folder,from,folder_path,base,name,exchange,&plan,&removing))!=0)goto done;
 	if((r=namespace_add_begin(folder))){filesystem_mount_move_cancel(plan);goto done;}
+	// an unlink and a creation do not take turns with renames
+	if((r=name_left(fo))){
+		dcache_mutation_end(fo->fs);
+		filesystem_mount_move_cancel(plan);
+		goto done;
+	}
 	if((r=rename_target_changed(drv,folder,name,target,&changed))||changed){
 		dcache_mutation_end(fo->fs);
 		filesystem_mount_move_cancel(plan);
@@ -586,6 +653,7 @@ again:
 	}
 	dcache_mutation_end(fo->fs);
 	dentry_put(left);
+	if(!r)follow_rename(fo,folder,name);
 	if(r)filesystem_write_failed(fo->fs,r);
 	if(!r&&mount_move_commit_test_hook)
 		mount_move_commit_test_hook(mount_move_commit_test_context);

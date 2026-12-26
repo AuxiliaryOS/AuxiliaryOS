@@ -3,6 +3,7 @@
 #include <sys/types.h>
 #include <stdio.h>
 #include <sys/mman.h>
+#include <kernel/fs/dentry.h>
 #include <kernel/fs/filesystem.h>
 #include <kernel/task/perm.h>
 #include "mac-private.h"
@@ -57,7 +58,11 @@ static int file_sid(struct file *file,uint32_t *sid,bool xattrs)
 	/* genfs keys are relative to the filesystem root, independent of mounts. */
 	size_t offset=sizeof(path)-1;
 	path[offset]=0;
-	for(struct file *node=file;node&&node->fs==fs&&node->parent&&node->parent->fs==fs;node=node->parent){
+	// the name as it is now, which the handles opened through may not have
+	if(file->dentry){
+		int error=dentry_prepend(file->dentry,NULL,NULL,path,&offset,0,NULL);
+		if(error)return error;
+	}else for(struct file *node=file;node&&node->fs==fs&&node->parent&&node->parent->fs==fs;node=node->parent){
 		size_t length=strlen(node->name);
 		if(length+1>offset)return ENAMETOOLONG;
 		offset-=length;memcpy(path+offset,node->name,length);path[--offset]='/';

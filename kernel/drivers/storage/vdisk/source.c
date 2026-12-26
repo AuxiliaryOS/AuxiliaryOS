@@ -120,7 +120,7 @@ static bool path_has_dotdot(const char*path){
 
 int vdisk_source_open_relative(vdisk_source*base,const char*path,
 	bool writable,vdisk_source**out){
-	file*dir=NULL,*cur=NULL,*next=NULL,*opened=NULL;
+	file*cur=NULL,*next=NULL,*opened=NULL;
 	char*pending=NULL,*link=NULL,*joined=NULL,*comp=NULL;
 	unsigned links=0;
 	int r;
@@ -128,15 +128,16 @@ int vdisk_source_open_relative(vdisk_source*base,const char*path,
 	*out=NULL;
 	if(!path[0]||strlen(path)>=FILE_PATH_MAX||path[0]=='/'||
 	   path_has_dotdot(path))return EINVAL;
-	if(!base->file||!(dir=base->file->parent)||dir->type!=FILE_FOLDER)
-		return EINVAL;
+	if(!base->file||!base->file->parent)return EINVAL;
 	pending=malloc(FILE_PATH_MAX);
 	link=malloc(FILE_PATH_MAX);
 	joined=malloc(FILE_PATH_MAX);
 	comp=malloc(FILE_NAME_MAX);
 	if(!pending||!link||!joined||!comp){r=ENOMEM;goto out;}
 	strlcpy(pending,path,FILE_PATH_MAX);
-	cur=file_ref(dir);
+	// the folder the image is in now, it may have been moved since it was opened
+	if((r=file_get_parent(base->file,&cur)))goto out;
+	if(cur->type!=FILE_FOLDER){r=EINVAL;goto out;}
 	for(;;){
 		char*p=pending,*sep;
 		const char*rest;

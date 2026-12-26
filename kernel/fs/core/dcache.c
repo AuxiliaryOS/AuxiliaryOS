@@ -11,6 +11,8 @@
 struct dentry{
 	filesystem*sb;
 	struct inode*parent,*node;
+	/* The name in the tree, kept so that a lookup need not make it again. */
+	struct fs_dentry*named;
 	struct dentry*hash_next,*prev,*next,*sb_prev,*sb_next;
 	uint64_t hash,time,generation;
 	unsigned refs;
@@ -60,6 +62,7 @@ static void dput(struct dentry*d){
 	bool dead=!--d->refs;
 	spinlock_unlock(&d_lock);
 	if(!dead)return;
+	dentry_put(d->named);
 	iput(d->node);iput(d->parent);free(d);
 }
 
@@ -150,6 +153,7 @@ static void dadd(file*parent,file*fo,const char*name,uint64_t generation,
 	if(!d)return;
 	d->sb=parent->fs;d->parent=igrab(parent->f_inode);
 	d->node=fo?igrab(fo->f_inode):NULL;
+	d->named=fo?dentry_ref(fo->dentry):NULL;
 	d->time=fo?fo->cache_time:negative_until;d->refs=1;d->hashed=true;
 	d->generation=generation;
 	d->hash=name_hash(d->parent,name);
@@ -273,6 +277,7 @@ size_t shrink_dcache_memory(size_t target){
 		struct inode*node=dead?d->node:NULL;
 		filesystem*sb=d->sb;
 		spinlock_unlock(&d_lock);
+		if(dead)dentry_put_deferred(d->named);
 		if(node){filesystem_cache_ref(sb);iput_deferred(node);}
 		iput_deferred(parent);
 		if(dead)free(d);

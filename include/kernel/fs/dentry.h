@@ -4,8 +4,9 @@
  *
  * One dentry stands for a name in a folder, shared by every file reached by
  * it. A rename moves it and a removal takes it out of the lookup, so that each
- * of those files finds the name as it is now. Only tests read it so far,
- * file->parent and file->name still stand.
+ * of those files finds the name as it is now. Paths and ".." are read from it.
+ * Drivers still use file->parent and file->name, which a rename through another
+ * handle leaves behind; such a handle renames and removes no name.
  *
  * The inode of a dentry is released with its last reference, which may evict
  * it: no spinlock may be held then, and no namespace_lock unless said here.
@@ -45,6 +46,29 @@ extern struct fs_dentry*dentry_move(struct fs_dentry*d,struct fs_dentry*parent,c
 extern void dentry_exchange(struct fs_dentry*a,struct fs_dentry*b);
 /* fo, found by the name of its dentry, has node; safe under namespace_lock. */
 extern void dentry_set_inode(file*fo,struct inode*node);
+/* The same as dentry_put where the caller holds locks, which puts eviction off. */
+extern void dentry_put_deferred(struct fs_dentry*d);
+/*
+ * Readers of where a name is now, which no rename changes under them.
+ *
+ * dentry_prepend puts "/name" of d and of each folder above it before *at in
+ * out, not going below low, up to but without top, or to the root of the file
+ * system for a NULL top. It stops early at root, saying so in at_root. ENOENT
+ * if top is not above d, ENAMETOOLONG if it does not fit.
+ */
+extern int dentry_prepend(
+	struct fs_dentry*d,const struct fs_dentry*top,const struct fs_dentry*root,
+	char*out,size_t*at,size_t low,bool*at_root
+);
+/* 1 if a folder above d, up to top, is root or has node; -1 if top is not above d. */
+extern int dentry_within(
+	struct fs_dentry*d,const struct fs_dentry*top,
+	const struct fs_dentry*root,const struct inode*node
+);
+/* A reference of the folder d is in, NULL for a root. */
+extern struct fs_dentry*dentry_ref_parent(struct fs_dentry*d);
+/* Whether a lookup of name in parent finds d. */
+extern bool dentry_named(struct fs_dentry*d,const struct fs_dentry*parent,const char*name);
 /* Dentries of fs which are still referenced. */
 extern size_t dentry_count(filesystem*fs);
 extern void dentry_set_test_fail(bool fail);

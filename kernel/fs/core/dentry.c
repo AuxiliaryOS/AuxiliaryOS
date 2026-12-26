@@ -262,6 +262,76 @@ void dentry_set_inode(file*fo,struct inode*node){
 	dentry_release(d,true);
 }
 
+void dentry_put_deferred(struct fs_dentry*d){
+	dentry_release(d,true);
+}
+
+int dentry_prepend(
+	struct fs_dentry*d,const struct fs_dentry*top,const struct fs_dentry*root,
+	char*out,size_t*at,size_t low,bool*at_root
+){
+	int r=0;
+	if(at_root)*at_root=false;
+	spinlock_lock(&tree_lock);
+	/*
+	 * Folders are renamed under this lock, and each holds the one above it.
+	 * Every step takes a byte of out, which bounds the time it is held.
+	 */
+	for(;d!=top;d=d->parent){
+		if(root&&d==root){
+			if(at_root)*at_root=true;
+			break;
+		}
+		if(!d->parent){
+			if(top)r=ENOENT;
+			break;
+		}
+		const size_t length=strlen(d->name);
+		if(*at<length+1+low){r=ENAMETOOLONG;break;}
+		*at-=length;
+		memcpy(out+*at,d->name,length);
+		out[--*at]='/';
+	}
+	spinlock_unlock(&tree_lock);
+	return r;
+}
+
+int dentry_within(
+	struct fs_dentry*d,const struct fs_dentry*top,
+	const struct fs_dentry*root,const struct inode*node
+){
+	int r=0;
+	// no path of more names than this can be assembled
+	unsigned depth=FILE_PATH_MAX/2;
+	spinlock_lock(&tree_lock);
+	while(d!=top){
+		if(!(d=d->parent)||!depth--){
+			if(top||d)r=-1;
+			break;
+		}
+		if(d==root||(node&&__atomic_load_n(&d->inode,__ATOMIC_ACQUIRE)==node)){r=1;break;}
+	}
+	spinlock_unlock(&tree_lock);
+	return r;
+}
+
+struct fs_dentry*dentry_ref_parent(struct fs_dentry*d){
+	spinlock_lock(&tree_lock);
+	struct fs_dentry*parent=dentry_ref(d->parent);
+	spinlock_unlock(&tree_lock);
+	return parent;
+}
+
+bool dentry_named(struct fs_dentry*d,const struct fs_dentry*parent,const char*name){
+	spinlock_lock(&tree_lock);
+	struct dentry_bucket*b=dentry_lock(d);
+	const bool named=d->hashed&&d->parent==parent&&
+		(folds(d->sb)?!strcasecmp(d->name,name):!strcmp(d->name,name));
+	spinlock_unlock(&b->lock);
+	spinlock_unlock(&tree_lock);
+	return named;
+}
+
 size_t dentry_count(filesystem*fs){
 	return fs?__atomic_load_n(&fs->dentry_live,__ATOMIC_ACQUIRE):0;
 }

@@ -851,6 +851,9 @@ extern char*file_get_path_from_root(file*root,file*file,char*out,size_t len);
 // kernel/fs/core/path.c: append the path of a file to out
 extern char*file_append_path(file*file,char*out,size_t len);
 
+/* kernel/fs/core/path.c: a reference of the folder fo is in now, fo itself at a root. */
+extern int file_get_parent(file*fo,file**out);
+
 /*
  * kernel/fs/core/open.c: resolve path relative to parent (or to the root
  * when parent is NULL or path is absolute) and return a new handle.

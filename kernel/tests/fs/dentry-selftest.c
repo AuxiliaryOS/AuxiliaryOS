@@ -2,10 +2,13 @@
 #include <errno.h>
 #include <string.h>
 #include <kernel/core/log.h>
+#include <kernel/fs/dcache.h>
 #include <kernel/fs/dentry.h>
 #include <kernel/fs/filesystem.h>
 #include <kernel/mm/writeback.h>
+#include <kernel/task/task-api.h>
 #include <kernel/tests/selftest.h>
+#include "../../fs/core/fs.h"
 
 static unsigned int passed, failed;
 
@@ -129,6 +132,157 @@ out:
 	dentry_put(b);
 }
 
+/* Handles opened before their folder moved, and before the file was renamed. */
+static void tree_moved(file *root)
+{
+	file *mv = NULL, *in = NULL, *out = NULL, *f = NULL, *again = NULL, *up = NULL, *g = NULL;
+	char path[64];
+
+	if (!check(!file_mkdir(root, &mv, "mv", 0700) && !file_mkdir(mv, &in, "in", 0700) &&
+			   !file_mkdir(root, &out, "out", 0700) &&
+			   !file_create(in, &f, "f", FILE_RW, 0600) &&
+			   !file_lookup(mv, &again, "in", FILE_READ) && !file_rename(again, out, "in"),
+		   "move a folder above open handles"))
+		goto done;
+	check(file_get_path(f, path, sizeof(path)) && !strcmp(path, "/out/in/f") &&
+		      file_get_path(in, path, sizeof(path)) && !strcmp(path, "/out/in"),
+	      "their paths follow it");
+	check(!file_lookup(in, &up, "..", FILE_READ) && up->dentry == out->dentry,
+	      "and so does \"..\"");
+	if (!check(!file_lookup(in, &g, "f", FILE_RW) && !file_rename(g, out, "g"),
+		   "rename the file through another handle"))
+		goto done;
+	check(!file_chmod(f, 0400) && !file_truncate(f, 3) && !file_pwrite(f, 0, "abc", 3),
+	      "the open file is still changed through the old handle");
+	check(file_remove(f) == ENOENT && file_rename(f, root, "x") == ENOENT,
+	      "which no longer names it");
+	check(!file_rename(g, root, "g") && !file_remove(g),
+	      "the handle which renamed it still does");
+done:
+	file_unref(g);
+	file_unref(up);
+	file_unref(again);
+	file_unref(f);
+	file_unref(out);
+	file_unref(in);
+	file_unref(mv);
+}
+
+/* ".." from a folder which was moved out of the root it was opened in. */
+static void tree_jail(file *root)
+{
+	task *current = task_current();
+	file *jail = NULL, *d = NULL, *again = NULL, *up = NULL, *saved = NULL;
+	bool entered = false;
+
+	if (!check(!file_mkdir(root, &jail, "jail", 0700) && !file_mkdir(jail, &d, "d", 0700) &&
+			   (saved = task_get_root(current)) && !task_set_root(current, jail),
+		   "enter a jail"))
+		goto done;
+	entered = true;
+	check(!file_open(d, &up, "..", FILE_PATH) && up->dentry == jail->dentry,
+	      "\"..\" leads to the root of the jail");
+	file_unref(up), up = NULL;
+	if (check(!file_lookup(jail, &again, "d", FILE_READ) && !file_rename(again, root, "gone"),
+		  "move the folder out of the jail"))
+		check(file_open(d, &up, "..", FILE_PATH) == ENOENT && !up,
+		      "\"..\" does not lead out of the jail");
+done:
+	if (entered)
+		check(!task_set_root(current, saved), "leave the jail");
+	file_unref(saved);
+	file_unref(up);
+	file_unref(again);
+	file_unref(d);
+	file_unref(jail);
+}
+
+/*
+ * A driver which acts on the name a handle remembers, as fuse and 9p do; the
+ * one of tmpfs would notice another file there by itself.
+ */
+static fs_driver *raced_driver;
+
+static int remove_by_name(file *fo)
+{
+	file *now = NULL;
+	int r = raced_driver->fs_open(fo->parent, &now, fo->name, FILE_PATH);
+
+	if (!r)
+		r = raced_driver->fs_remove(now);
+	file_unref(now);
+	return r;
+}
+
+static int rename_by_name(file *fo, file *folder, const char *name, file *target, unsigned flags)
+{
+	file *now = NULL;
+	int r = raced_driver->fs_open(fo->parent, &now, fo->name, FILE_PATH);
+
+	if (!r)
+		r = raced_driver->fs_rename(now, folder, name, target, flags);
+	file_unref(now);
+	return r;
+}
+
+struct name_race {
+	file *dir, *other, *fresh;
+	bool done;
+};
+
+/* The name goes away through another handle and another file takes it. */
+static void take_name(void *context)
+{
+	struct name_race *race = context;
+
+	if (race->done)
+		return;
+	race->done = true;
+	check(!file_remove_kernel(race->other) &&
+		      !file_create(race->dir, &race->fresh, "n", FILE_RW, 0600),
+	      "replace the file under the name");
+}
+
+static void tree_race(filesystem *fs, file *root)
+{
+	fs_driver *driver = fs->drv, named = *fs->drv;
+	file *f = NULL, *now = NULL;
+
+	raced_driver = driver;
+	named.fs_remove = remove_by_name;
+	named.fs_rename = rename_by_name;
+	fs->drv = &named;
+	for (unsigned op = 0; op < 3; op++) {
+		struct name_race race = {.dir = root};
+
+		if (!check(!file_create(root, &f, "n", FILE_RW, 0600) &&
+				   !file_lookup(root, &race.other, "n", FILE_RW),
+			   "make a file with two handles"))
+			break;
+		if (op == 2)
+			file_rename_target_set_test_hook(take_name, &race);
+		else
+			file_remove_set_test_hook(take_name, &race);
+		int r = op == 0 ? file_remove(f) :
+			op == 1 ? file_remove_kernel(f) :
+				  file_rename(f, root, "z");
+
+		file_remove_set_test_hook(NULL, NULL);
+		file_rename_target_set_test_hook(NULL, NULL);
+		check(race.done && r == ENOENT &&
+			      !file_lookup(root, &now, "n", FILE_READ) && now->dentry == race.fresh->dentry,
+		      "an operation on a name leaves the file which took it");
+		if (race.fresh)
+			(void)file_remove(race.fresh);
+		file_unref(now), now = NULL;
+		file_unref(race.fresh);
+		file_unref(race.other);
+		file_unref(f), f = NULL;
+	}
+	file_unref(f);
+	fs->drv = driver;
+}
+
 static void tree_nomem(filesystem *fs, file *root)
 {
 	size_t count = dentry_count(fs);
@@ -164,8 +318,13 @@ static int dentry_selftest(void)
 	tree_replace(root);
 	tree_bind(root);
 	tree_flags(fs, root);
+	tree_moved(root);
+	tree_jail(root);
+	tree_race(fs, root);
 	tree_nomem(fs, root);
 	(void)writeback_global_sync_scope(fs);
+	/* Cache entries keep the names they stand for. */
+	dcache_invalidate(fs);
 	filesystem_ref(fs);
 	/* The root alone is left, and it goes with its handle. */
 	check(dentry_count(fs) == 1, "closing the files releases their dentries");

@@ -219,12 +219,19 @@ extern void file_create_set_conflict_test_hook(
 extern void file_create_run_conflict_test(void);
 extern void file_create_run_failed_test(file*fo);
 extern int file_create_finish(file*fo,file*parent);
+/* Whether fo is what its mount is entered by, not a name below that. */
+extern bool file_is_mount_root(file*fo);
+/* The first such of fo and the folders above its handle, NULL for a circle. */
+extern file*file_mount_top(file*fo);
 extern int namespace_add_begin(file*dir);
 typedef void(*file_create_failed_test_hook)(void*,file*);
 extern void file_create_set_failed_test_hook(
 	file_create_failed_test_hook hook,void*context
 );
 typedef void(*file_rename_target_test_hook)(void*);
+extern void file_remove_set_test_hook(
+	file_rename_target_test_hook hook,void*context
+);
 extern void file_rename_target_set_test_hook(
 	file_rename_target_test_hook hook,void*context
 );

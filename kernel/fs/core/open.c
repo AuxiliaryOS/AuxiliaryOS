@@ -134,13 +134,36 @@ static bool file_same_identity(const file*left,const file*right){
 	return file_same_inode(left,right);
 }
 
+/* Whether fo was reached through root, whatever was renamed since. */
+static bool file_opened_beneath(file*root,file*fo){
+	if(!root||file_same_identity(root,filesystem_get_root()))return true;
+	for(file*at=fo;at;at=at->parent)
+		if(file_same_identity(at,root))return true;
+	return false;
+}
+
+/* Whether root is above fo where it is now. */
 static bool file_beneath_root(file*root,file*fo){
-	file*at;
 	if(!root)return true;
 	if(!fo)return false;
 	if(file_same_identity(root,filesystem_get_root()))return true;
-	for(at=fo;at;at=at->parent)
+	for(file*at=fo;at;){
 		if(file_same_identity(at,root))return true;
+		if(!at->dentry||!at->parent||file_is_mount_root(at)){
+			at=at->parent;
+			continue;
+		}
+		file*top=file_mount_top(at->parent);
+		struct fs_dentry*anchor=top?dentry_of(top):NULL;
+		const bool same=root->fs==at->fs;
+		struct fs_dentry*stop=same?dentry_of(root):NULL;
+		if(same&&!stop)return false;
+		int found=anchor?dentry_within(at->dentry,anchor,
+			stop,same?root->f_inode:NULL):-1;
+		// moved to where this mount does not show it, so below no root
+		if(found)return found>0;
+		at=top;
+	}
 	return false;
 }
 
@@ -194,7 +217,7 @@ static int file_lookup_mode(
 		return 0;
 	}
 	if(strcmp(name,"..")==0){
-		*out=file_ref(parent->parent?:parent);
+		if((r=file_get_parent(parent,out)))RET(r);
 		return 0;
 	}
 	/*
@@ -353,6 +376,12 @@ static int resolve(
 			!*p&&must_dir
 		);
 		if(unlikely(r!=0))goto fail;
+		// a folder moved out from under the root does not lead out of it
+		if(!strcmp(name,"..")&&file_opened_beneath(root,cur)&&
+			!file_beneath_root(root,next)){
+			r=SETERR(ENOENT);
+			goto fail;
+		}
 #ifdef CONFIG_PROTECTED_SYMLINKS
 		if(next->type==FILE_SYMLINK&&!*p&&(follow||must_dir)&&
 			(r=may_follow_link(cur,next)))goto fail;
