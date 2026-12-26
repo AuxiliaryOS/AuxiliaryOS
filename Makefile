@@ -65,7 +65,7 @@ LD             = ld.lld
 endif
 toolchain-info-mk := $(O)/.toolchain-info.mk
 toolchain-info-goal := $(filter-out clean %defconfig menuconfig oldconfig \
-	olddefconfig savedefconfig toolchain-versions,$(or $(MAKECMDGOALS),all))
+	olddefconfig savedefconfig toolchain-versions fast-check,$(or $(MAKECMDGOALS),all))
 ifneq ($(strip $(toolchain-info-goal)),)
 -include $(toolchain-info-mk)
 endif
@@ -589,10 +589,14 @@ check-acpi-usb:
 	CC="$(HOSTCC)" bash utils/acpi-dt-dump.sh "$$work/eusb2.dtb" "$$work/eusb2" &&\
 	python3 utils/check-acpi-usb.py "$$work/tables" "$$work/sm8750" "$$work/eusb2"
 
+fast-check:
+	@mkdir -p "$(O)"
+	@O="$(O)" bash $(TOPDIR)/utils/fast-check.sh
+
 cloc:
 	cloc include kernel user libc utils
 
-.PHONY: all clean qemu cloc check-acpi-dt-dump check-acpi-usb
+.PHONY: all clean qemu cloc check-acpi-dt-dump check-acpi-usb fast-check
 .FORCE:
 
 initramfs.cpio: $(O)/initramfs.cpio
