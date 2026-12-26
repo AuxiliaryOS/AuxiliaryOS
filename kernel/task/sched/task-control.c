@@ -566,6 +566,26 @@ uint64_t task_group_runtime_milliseconds(pid_t tgid){
 	return total;
 }
 
+void task_group_faults(pid_t tgid,uint64_t*min,uint64_t*maj){
+	task*target;
+	*min=*maj=0;
+	if(tgid<=0||!(target=task_find_get(tgid)))return;
+	if(target->group){
+		task_group*group=target->group;
+		uintn_t flags=spinlock_lock_irqsave(&group->lock);
+		list*node;
+		*min=group->min_faults,*maj=group->maj_faults;
+		for(node=list_first(group->members.head);node;node=list_next(node)){
+			container_val(member,node,task,group_node);
+			if(member->group_runtime_accounted)continue;
+			*min+=__atomic_load_n(&member->min_faults,__ATOMIC_RELAXED);
+			*maj+=__atomic_load_n(&member->maj_faults,__ATOMIC_RELAXED);
+		}
+		spinlock_unlock_irqrestore(&group->lock,flags);
+	}
+	task_put(target);
+}
+
 void task_group_cputime_milliseconds(
 	task*target,uint64_t*utime_ms,uint64_t*stime_ms
 ){

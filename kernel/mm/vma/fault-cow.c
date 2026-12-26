@@ -332,6 +332,8 @@ static int populate_page_storage_locked(mm_struct*mm,vm_area*a,uintn_t addr,file
 	mm_mapped_pages_add_page(mm,a,p);
 	if(swapped&&mm_swap_discard(mm,va)&&mm->swapped_pages>0)
 		mm->swapped_pages--;
+	task*current=task_current();
+	if(swapped&&current&&current->mm==mm)current->maj_faults++;
 	return 0;
 free:
 	free_page(p);

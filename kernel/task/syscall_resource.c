@@ -88,6 +88,12 @@ static intn_t sys_getrusage(
 	result.ru_utime.tv_sec=(time_t)(runtime/1000);
 	result.ru_utime.tv_usec=(suseconds_t)((runtime%1000)*1000);
 	result.ru_nvcsw=(long)t->switches;
+	/* as for the times above, nothing is kept of children */
+	uint64_t min=0,maj=0;
+	if((intn_t)who==RUSAGE_SELF)task_group_faults(t->tgid,&min,&maj);
+	else if((intn_t)who==RUSAGE_THREAD)min=t->min_faults,maj=t->maj_faults;
+	result.ru_minflt=(long)min;
+	result.ru_majflt=(long)maj;
 	if(mm_copy_to_user(mm,usage,&result,sizeof(result))!=0)return -EFAULT;
 	return 0;
 }

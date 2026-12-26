@@ -215,8 +215,11 @@ bool mm_handle_fault(cpu_context*ctx){
 		return true;
 	}
 	// a user address is resolved against the faulting task's address space
+	task*current=task_current();
+	uint64_t major=current?current->maj_faults:0;
 	if(mm_user_fault(&fi)){
 		fault_count++;
+		if(current&&current->maj_faults==major)current->min_faults++;
 		return true;
 	}
 	return false;

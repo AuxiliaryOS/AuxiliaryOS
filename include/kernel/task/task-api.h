@@ -164,6 +164,7 @@ extern int task_ptrace_mm_environ_get(task*target,task_ptrace_mode mode,
 	struct mm_struct**out,task_environment**environment);
 extern uint64_t task_runtime_milliseconds(task*t);
 extern uint64_t task_group_runtime_milliseconds(pid_t tgid);
+extern void task_group_faults(pid_t tgid,uint64_t*min,uint64_t*maj);
 extern void task_group_cputime_milliseconds(
 	task*t,uint64_t*utime_ms,uint64_t*stime_ms
 );

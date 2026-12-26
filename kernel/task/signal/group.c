@@ -22,6 +22,8 @@ static void group_account_runtime_locked(task_group*group,struct task*t){
 	if(t->group_runtime_accounted)return;
 	t->group_runtime_accounted=true;
 	group->runtime_ms+=__atomic_load_n(&t->runtime_ms,__ATOMIC_RELAXED);
+	group->min_faults+=__atomic_load_n(&t->min_faults,__ATOMIC_RELAXED);
+	group->maj_faults+=__atomic_load_n(&t->maj_faults,__ATOMIC_RELAXED);
 }
 
 size_t task_group_member_count(const struct task*t){

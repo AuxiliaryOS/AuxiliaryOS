@@ -13,6 +13,8 @@ struct task_group{
 	size_t member_count;
 	list_queue members;
 	uint64_t runtime_ms;
+	/* of the threads that exited */
+	uint64_t min_faults,maj_faults;
 	uint64_t pending;
 	struct k_siginfo info[NSIG];
 };

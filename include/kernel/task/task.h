@@ -341,6 +341,8 @@ struct task{
 	// number of times this task was switched in
 	uint64_t switches;
 	uint64_t voluntary_switches,involuntary_switches;
+	/* page faults it resolved; a major one had to be read back from swap */
+	uint64_t min_faults,maj_faults;
 	/* Linux PF_* flags exported by /proc/<pid>/stat field 9. */
 	uint64_t flags;
 	uint64_t runtime_ms;
