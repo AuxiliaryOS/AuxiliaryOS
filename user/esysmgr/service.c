@@ -2362,6 +2362,7 @@ static bool in_group(service*s,pid_t pid){
  * was read a while ago and may be another process's by now: the process is
  * pinned first, looked at again, and signalled through what pins it. The main
  * process is our child, not yet reaped, and may not be in its group yet.
+ * Only the privileged move processes between groups: the look holds for them.
  */
 static void tell(service*s,pid_t pid,int sig){
 	int fd;
@@ -2396,18 +2397,26 @@ static void tell(service*s,pid_t pid,int sig){
 struct telling{
 	service*s;
 	int sig;
+	size_t processes;
 };
 
 static void tell_each(void*ctx,pid_t pid){
-	const struct telling*telling=ctx;
+	struct telling*telling=ctx;
+	telling->processes++;
 	tell(telling->s,pid,telling->sig);
 }
 
+// a walk this long held up everything else the manager does, and is told
+#define TELL_SLOW_MS 100
+
 // sig to each process in its group, or one below, not told before
 static void signal_new(service*s,int sig){
-	struct telling telling={s,sig};
+	struct telling telling={s,sig,0};
+	uint64_t began=now_ms(),took;
 	int error=cgroup_each_pid_below(s->cg,tell_each,&telling);
 	if(error)tell_failed(s,error);
+	if((took=now_ms()-began)>TELL_SLOW_MS)mgr_log(LOG_WARN,"going through %zu processes of %s took %llu ms",
+		telling.processes,cgroup_path(s->cg),(unsigned long long)took);
 }
 
 /*

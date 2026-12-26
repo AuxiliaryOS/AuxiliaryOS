@@ -1473,13 +1473,22 @@ static int wm_manager_restack(wm_state*state,uint32_t id);
 
 /* The cover is raised, then what is to be seen over it. */
 static int wm_kiosk_stack(wm_state*state){
-	/* A shell not yet of the output's size is no shell window of the layout, but is its report. */
-	uint32_t above=state->kiosk.window_id?:state->kiosk_shows_shell?state->shell_window_id?:state->trust.shell_id:0;
+	wm_window_ref above={0};
+	gui_window_manager_window window;
+	if(state->kiosk.window_id)above=(wm_window_ref){state->kiosk.window_id,state->kiosk.window_birth};
+	else if(state->kiosk_shows_shell)
+		/* A shell not yet of the output's size is no shell window of the layout, but is its report. */
+		above=state->shell_window_id?(wm_window_ref){state->shell_window_id,state->shell_window_birth}:
+			(wm_window_ref){state->trust.shell_id,state->trust.shell_birth};
 	if(gui_window_client_restack(
 		aux_lv_window_client(state->kiosk_cover),WINDOW_RESTACK_RAISE,++state->cookie
 	)<0)return -1;
-	/* What does not come over the cover is merely not seen. */
-	if(above)(void)wm_manager_restack(state,above);
+	/*
+	 * By birth: with the window gone its id may be another's, which must not rise
+	 * over the cover. What does not come over it is merely not seen.
+	 */
+	if(above.id&&above.birth&&!wm_manager_query_ref(state,above,&window))
+		(void)wm_manager_restack_ref(state,above);
 	return 0;
 }
 
@@ -1561,12 +1570,13 @@ static void wm_kiosk_prune(wm_state*state,const gui_window_manager_window*window
 static void wm_kiosk_show_shell(wm_state*state,const gui_window_manager_window*window){
 	const wm_window_ref shell={window->id,window->birth};
 	if(!state->kiosk.active||state->kiosk.window_id||!state->kiosk_shows_shell||
-		(window->flags&WINDOW_STATE_VISIBLE)||!wm_is_attached_shell(state,window))return;
+		!wm_is_attached_shell(state,window))return;
 	for(size_t index=0;index<state->kiosk_hidden_count;index++){
 		if(!wm_ref_equal(state->kiosk_hidden[index].target,shell)||!state->kiosk_hidden[index].visible)continue;
-		if(wm_manager_set_visible_ref(state,shell,true)<0)return;
+		/* Kept until it is both shown and over the cover: tried again at the next event. */
+		if((!(window->flags&WINDOW_STATE_VISIBLE)&&wm_manager_set_visible_ref(state,shell,true)<0)||
+			wm_manager_restack_ref(state,shell)<0)return;
 		state->kiosk_hidden[index]=state->kiosk_hidden[--state->kiosk_hidden_count];
-		(void)wm_manager_restack(state,shell.id);
 		return;
 	}
 }
@@ -3923,6 +3933,13 @@ int wm_manager_restack_ref(wm_state*state,wm_window_ref target){
 }
 
 static int wm_manager_restack(wm_state*state,uint32_t id){
+	/* Over a kiosk rises only what it allows, taken by birth: the id may be another's by now. */
+	if(state->kiosk.active){
+		gui_window_manager_window window;
+		if(gui_window_client_manager_window(&state->manager,WINDOW_QUERY_BY_ID,0,id,0,&window)<0)return -1;
+		return wm_kiosk_window_allowed(state,&window)?
+			wm_manager_restack_ref(state,(wm_window_ref){window.id,window.birth}):0;
+	}
 	wm_manager_scope saved=wm_manager_scope_begin(state,id);
 	unsigned spins=0;
 	int r;
@@ -5136,7 +5153,8 @@ int wm_sync_all(wm_state*state){
 					wm_is_fullscreen(state,(wm_window_ref){window->id,window->birth})
 				);
 				if(window->flags&WINDOW_STATE_VISIBLE&&
-					wm_manager_set_visible(state,window->id,false)<0&&errno!=ENOENT){
+					wm_manager_set_visible_ref(state,(wm_window_ref){window->id,window->birth},false)<0&&
+					!wm_target_gone(errno)){
 					free(windows);
 					return -1;
 				}
@@ -5430,7 +5448,8 @@ static int wm_handle_manager_event(wm_state*state,const struct window_event*even
 			wm_is_fullscreen(state,(wm_window_ref){window.id,window.birth})
 		);
 		if((window.flags&WINDOW_STATE_VISIBLE)&&
-			wm_manager_set_visible(state,window.id,false)<0&&errno!=ENOENT)return -1;
+			wm_manager_set_visible_ref(state,(wm_window_ref){window.id,window.birth},false)<0&&
+			!wm_target_gone(errno))return -1;
 		wm_remove_client(state,window.id);
 		state->manager_generation=event->manager.generation;
 		return 0;
@@ -6590,10 +6609,12 @@ static void wm_show_next(wm_state*state){
  * A tool that draws over the whole output, such as a touch or screen test,
  * shows without a frame, at the output's origin and size, over the panels.
  */
-static int wm_show_fullscreen_window(wm_state*state,uint32_t id,bool system_surface){
+static int wm_show_fullscreen_window(wm_state*state,uint32_t id,uint64_t birth,bool system_surface){
 	gui_window_manager_window window;
 	if(gui_window_client_manager_window(&state->manager,WINDOW_QUERY_BY_ID,0,id,0,&window)<0)
 		return -1;
+	/* 0 for whichever has the id now. */
+	if(birth&&window.birth!=birth){errno=ESTALE;return -1;}
 	if(wm_effective_mode(state)==SHELL_PREFS_MODE_WATCH&&
 		!wm_watch_app_fullscreen_allowed(state,system_surface)&&
 		!wm_is_desktop_shell_surface(state,&window)){errno=EPERM;return -1;}
@@ -6608,13 +6629,14 @@ static int wm_show_fullscreen_window(wm_state*state,uint32_t id,bool system_surf
 		state->fullscreen_refs[state->fullscreen_count++]=target;
 	}
 	(void)wm_remove_client(state,id);
-	if((window.border_width&&wm_manager_set_border(state,id,0,0)<0)||
+	/* All by birth: an id is given out again, and the next window of it is not the one asked for. */
+	if((window.border_width&&wm_manager_set_border_ref(state,target,0,0)<0)||
 		((window.width!=state->output_width||window.height!=state->output_height)&&
-			wm_manager_resize(state,id,state->output_width,state->output_height)<0)||
-		((window.x||window.y)&&wm_manager_move(state,id,0,0)<0)||
-		wm_manager_set_visible(state,id,true)<0||wm_manager_activate(state,id,true)<0)
+			wm_manager_resize_ref(state,target,state->output_width,state->output_height)<0)||
+		((window.x||window.y)&&wm_manager_move_ref(state,target,0,0)<0)||
+		wm_manager_set_visible_ref(state,target,true)<0||wm_manager_activate_ref(state,target,true)<0)
 		return -1;
-	if(wm_manager_restack(state,id)==0)state->raised_focus_id=id;
+	if(wm_manager_restack_ref(state,target)==0)state->raised_focus_id=id;
 	(void)wm_minimized_remove(state,target);
 	(void)wm_restack_cursor(state);
 	(void)wm_gesture_apply_regions(state);
@@ -6622,7 +6644,7 @@ static int wm_show_fullscreen_window(wm_state*state,uint32_t id,bool system_surf
 }
 
 /* Reassert the protected surface after a manager event or an app race. */
-int wm_kiosk_enforce(wm_state*state){
+static int wm_kiosk_apply(wm_state*state){
 	gui_window_manager_window window;
 	if(!state||!state->kiosk.active||!state->kiosk.window_id)return 0;
 	if(gui_window_client_manager_window(
@@ -6640,16 +6662,21 @@ int wm_kiosk_enforce(wm_state*state){
 		if(state->fullscreen_count>=WM_FULLSCREEN_MAX){errno=ENOSPC;return -1;}
 		state->fullscreen_refs[state->fullscreen_count++]=target;
 	}
-	if(window.border_width&&wm_manager_set_border(state,window.id,0,0)<0)return -1;
+	if(window.border_width&&wm_manager_set_border_ref(state,target,0,0)<0)return -1;
 	if((window.width!=state->output_width||window.height!=state->output_height)&&
-		wm_manager_resize(state,window.id,state->output_width,state->output_height)<0)return -1;
-	if((window.x||window.y)&&wm_manager_move(state,window.id,0,0)<0)return -1;
-	if(!(window.flags&WINDOW_STATE_VISIBLE)&&wm_manager_set_visible(state,window.id,true)<0)return -1;
-	if(wm_manager_activate(state,window.id,true)<0)return -1;
-	if(wm_manager_restack(state,window.id)<0&&errno!=EBUSY&&errno!=EAGAIN)return -1;
+		wm_manager_resize_ref(state,target,state->output_width,state->output_height)<0)return -1;
+	if((window.x||window.y)&&wm_manager_move_ref(state,target,0,0)<0)return -1;
+	if(!(window.flags&WINDOW_STATE_VISIBLE)&&wm_manager_set_visible_ref(state,target,true)<0)return -1;
+	if(wm_manager_activate_ref(state,target,true)<0)return -1;
+	if(wm_manager_restack_ref(state,target)<0&&errno!=EBUSY&&errno!=EAGAIN)return -1;
 	(void)wm_restack_cursor(state);
 	state->raised_focus_id=window.id;
 	return 0;
+}
+
+int wm_kiosk_enforce(wm_state*state){
+	/* A window which went while it was asserted takes none of this with its id. */
+	return wm_kiosk_apply(state)<0&&!wm_target_gone(errno)?-1:0;
 }
 
 static void wm_fullscreen_drop(wm_state*state,wm_window_ref target){
@@ -6820,7 +6847,7 @@ int32_t wm_on_enter_kiosk(
 	const wm_kiosk_policy previous=state->kiosk;
 	size_t first=state->kiosk_hidden_count;
 	if(wm_kiosk_policy_enter(&state->kiosk,id,window.birth)<0)return wm_bus_error(call,errno);
-	if(wm_kiosk_hide_all(state,&first)<0||wm_show_fullscreen_window(state,id,false)<0){
+	if(wm_kiosk_hide_all(state,&first)<0||wm_show_fullscreen_window(state,id,window.birth,false)<0){
 		int saved=errno;
 		state->kiosk=previous;
 		if(previous.active){
@@ -6900,7 +6927,7 @@ static int32_t wm_on_show_fullscreen(int bus,ipcbus_call*call,const ipcbus_messa
 		return wm_bus_error(call,errno);
 	if(wm_user_target(state,message,id,false,&window)<0)return wm_bus_error(call,errno);
 	if(message->uid&&!wm_owned_foreground(state,message,&window))return wm_bus_error(call,EPERM);
-	if(wm_show_fullscreen_window(state,id,false)<0)return wm_bus_error(call,errno);
+	if(wm_show_fullscreen_window(state,id,0,false)<0)return wm_bus_error(call,errno);
 	return 0;
 }
 
@@ -7143,7 +7170,7 @@ int32_t wm_on_show_modal(int bus,ipcbus_call*call,const ipcbus_message*message,v
 	state->modal_id=id;
 	state->modal_birth=window.birth;
 	wm_touchpad_suspend(state);
-	if(wm_show_fullscreen_window(state,id,true)<0||
+	if(wm_show_fullscreen_window(state,id,window.birth,true)<0||
 		gui_window_client_manager_set_modal(&state->manager,id,true,++state->cookie)<0){
 		int saved=errno;
 		state->modal_id=old_modal;

@@ -8580,8 +8580,27 @@ static void test_kiosk_armed(void){
 	wm_test_window_count=2;
 	check_named(wm_sync_all(&state)==0&&!wm_test_window_shown(shell_id),"not yet known, it is hidden");
 	state.trust.shell_birth=9;
-	check_named(wm_sync_all(&state)==0&&wm_test_window_shown(shell_id),"and shown once it is the attached shell");
+	/* The manager is busy at the first try to put it over the cover: it is not forgotten. */
+	mock.count=0;
+	mock.transient_action=WM_TEST_RAISE,mock.transient_id=shell_id;
+	mock.transient_failures=41,mock.transient_error=EBUSY;
+	const size_t remembered=state.kiosk_hidden_count;
+	check_named(wm_sync_all(&state)==0&&wm_test_window_shown(shell_id)&&!mock.transient_failures&&
+		state.kiosk_hidden_count==remembered,"and shown once it is the attached shell");
+	mock.count=0;
+	check_named(wm_sync_all(&state)==0&&wm_mock_action_since(&mock,0,WM_TEST_RAISE,shell_id,0)&&
+		state.kiosk_hidden_count==remembered-1,"the next event puts it over the cover");
 	check(wm_test_shell_call(&state,&shell,wm_on_exit_kiosk,0)==0,"leave the turned kiosk");
+	state.output_width=800,state.output_height=600;
+	/* The program goes, and another is given its id: that one never rises over the cover. */
+	check(wm_test_shell_call(&state,&shell,wm_on_enter_kiosk,client)==0,"enter a program to replace");
+	wm_test_windows[0].birth=7,wm_test_windows[0].flags=WINDOW_STATE_VISIBLE;
+	state.output_width=600,state.output_height=800;
+	mock.count=0;
+	check_named(wm_sync_all(&state)==0&&!wm_mock_action_since(&mock,0,WM_TEST_RAISE,client,0)&&
+		!wm_test_window_shown(client),"a window which reused the kiosk's id is not stacked over the cover");
+	check(wm_test_shell_call(&state,&shell,wm_on_exit_kiosk,0)==0,"and leave");
+	wm_test_windows[0].birth=1;
 	state.output_width=800,state.output_height=600;
 	close(state.trust.shell_fd);close(state.trust.supervisor_fd);
 	wm_test_window_fixture=false;
