@@ -23,6 +23,7 @@ target-user-gui-lvgl += $(O)/user/gui/image-client.c.o
 target-user-gui-lvgl += $(O)/user/gui/image-animation.c.o
 target-user-gui-lvgl += $(O)/user/gui/gfx2d-client.c.o
 target-user-gui-lvgl += $(O)/user/gui/lvgl-app-host.c.o
+target-user-gui-lvgl += $(O)/user/gui/lvgl-rehome.c.o
 target-user-gui-lvgl += $(O)/user/gui/shell-prefs.c.o
 target-user-gui-lvgl += $(O)/user/gui/rotation-lock.c.o
 target-user-gui-lvgl += $(O)/user/gui/safe-area.c.o
@@ -153,6 +154,11 @@ target-flags-user-gui-lvgl-xml-style.c.o += $(target-flags-user-gui-lvgl-xml-bas
 target-flags-user-gui-lvgl-xml.c.o += $(target-flags-user-gui-lvgl-xml-base.c.o)
 target-flags-user-gui-lvgl-evdev.c.o += \
 	-I$(TOPDIR)/include
+target-flags-user-gui-lvgl-rehome.c.o += \
+	-DLV_CONF_INCLUDE_SIMPLE \
+	-DLV_LVGL_H_INCLUDE_SIMPLE \
+	-I$(TOPDIR)/libs/lvgl \
+	-I$(TOPDIR)/libs/lvgl/src
 target-flags-user-gui-lvgl-app-host.c.o += \
 	-DLV_CONF_INCLUDE_SIMPLE \
 	-DLV_LVGL_H_INCLUDE_SIMPLE \

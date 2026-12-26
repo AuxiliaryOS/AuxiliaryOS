@@ -1683,6 +1683,109 @@ static void test_serial(void){
 		"a serial session closes its descriptor once");
 }
 
+extern const char*aux_lv_rehome_path;
+
+typedef struct terminal_session{
+	int bus;
+	unsigned asks,told;
+	int64_t asked,now;
+}terminal_session;
+
+static bool output_is_gone;
+
+static int gone_hook(window_fake*fake,const char*method,ipcbus_view args,gui_window_answer*answer){
+	if(output_is_gone){errno=ENODEV;return -1;}
+	return mock_window_hook(fake,method,args,answer);
+}
+
+/* There is another output, and the window goes there. */
+static int32_t session_rehome(int bus,ipcbus_call*call,const ipcbus_message*message,void*opaque){
+	static const struct{const char*key;int64_t value;}place[]={
+		{"display",1},{"x",30},{"y",40},{"width",800},{"height",400},
+	};
+	terminal_session*session=opaque;
+	ipcbus_writer writer;
+	(void)bus;
+	(void)ipcbus_view_int(ipcbus_view_get(message->value,"birth"),&session->asked);
+	session->asks++;
+	output_is_gone=false,mock.window.caps.output_index=1;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	for(size_t i=0;i<sizeof(place)/sizeof(place[0]);i++){
+		ipcbus_write_key(&writer,place[i].key);ipcbus_write_int(&writer,place[i].value);
+	}
+	ipcbus_write_key(&writer,"placement");ipcbus_write_string(&writer,"normal");
+	ipcbus_write_map_end(&writer);
+	(void)ipcbus_reply_writer(call,0,&writer);
+	ipcbus_writer_fini(&writer);
+	return 0;
+}
+
+static int32_t session_rehomed(int bus,ipcbus_call*call,const ipcbus_message*message,void*opaque){
+	terminal_session*session=opaque;
+	(void)bus,(void)call;
+	(void)ipcbus_view_int(ipcbus_view_get(message->value,"now"),&session->now);
+	session->told++;
+	return 0;
+}
+
+/* Has the output go, with the event the window's end comes with: what the step says that finds it. */
+static int test_lose_output(void){
+	output_is_gone=true;
+	window_fake_events(&mock.window,&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_DESTROYED,
+		.flags=WINDOW_EVENT_HAS_TARGET,.window_id=mock.window.info.id,
+	},1);
+	for(unsigned i=0;i<4U&&!aux_lv_window_lost(ui.window);i++)if(terminal_ui_step(&ui,0)<=0)return 0;
+	return 1;
+}
+
+/* A terminal outlives its output, and goes on where the session has a place for it. */
+static void test_other_output(void){
+	static char*arguments[]={"/bin/sh",NULL};
+	static const char late[]="late\033]0;Renamed\007";
+	terminal_config config=mock_config(arguments);
+	terminal_session session={.bus=ipcbus_create()};
+	size_t columns;
+	int step=1;
+	aux_lv_rehome_path="/test/terminal/session";
+	mock_reset();
+	mock.window.hook=gone_hook,output_is_gone=false;
+	mock.window.caps.features|=WINDOW_FEATURE_TITLE;
+	if(!named_check(session.bus>=0&&
+		ipcbus_create_method(session.bus,aux_lv_rehome_path,"Rehome",session_rehome,&session)>=0&&
+		ipcbus_create_method(session.bus,aux_lv_rehome_path,"Rehomed",session_rehomed,&session)>=0&&
+		test_open(&config),"a terminal opens beside a session to ask"))goto out;
+	columns=ui.app.screen.columns;
+	named_check(test_lose_output()==1&&aux_lv_window_lost(ui.window)&&ui.app.running&&!mock.signal_count,
+		"without its output the terminal goes on");
+	memcpy(mock.pty_output,late,sizeof(late)-1U);
+	mock.pty_output_read=0,mock.pty_output_length=sizeof(late)-1U;
+	/* The question is out after this one, and nobody has read it yet. */
+	step=terminal_ui_step(&ui,0);
+	named_check(step==1&&!session.asks&&mock.pty_output_read==mock.pty_output_length&&
+		!strcmp(ui.app.title,"Renamed")&&!ui.app.write_error,"what its program says meanwhile is taken");
+	for(unsigned i=0;i<200U&&step>0&&!session.told;i++){
+		(void)ipcbus_poll(session.bus,5);
+		step=test_step();
+	}
+	named_check(step==1&&aux_lv_window_alive(ui.window)&&session.asks==1&&session.told==1&&
+		session.asked==1001&&session.now==1002,"the session is asked once, and told of the new window");
+	named_check(!strcmp(mock.window.path,"/kernel/window/1")&&mock.window.info.x==30&&mock.window.info.y==40&&
+		mock.window.info.width==800&&(mock.window.info.flags&WINDOW_STATE_VISIBLE)&&ui.app.output==1&&
+		!strcmp(mock.window.title,"Renamed"),"it is shown where that said, with the title it has by now");
+	for(unsigned i=0;i<TEST_SETTLE_STEPS&&step>0;i++)step=test_step();
+	named_check(step==1&&mock.spawns==1&&ui.app.screen.columns>columns,"its grid fits the new size, its program is the same");
+	(void)ipcbus_destroy(session.bus);
+	session.bus=-1;
+	for(step=test_lose_output()?1:0;step>0;)step=terminal_ui_step(&ui,0);
+	named_check(step==0&&!aux_lv_window_alive(ui.window),"with nobody to ask it ends, as when it is closed");
+	(void)terminal_ui_close(&ui);
+out:
+	if(session.bus>=0)(void)ipcbus_destroy(session.bus);
+	output_is_gone=false;
+}
+
 int main(void){
 	test_wm_show_policy();
 	test_serial();
@@ -1712,6 +1815,7 @@ int main(void){
 	test_touch_scrollback();
 	test_vt_damage();
 	test_cursor_scrollback();
+	test_other_output();
 	if(failures){
 		printf("Terminal selftest: %u failure(s)\n",failures);
 		return 1;

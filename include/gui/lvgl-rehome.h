@@ -1,0 +1,62 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#ifndef AUXILIARYOS_GUI_LVGL_REHOME_H
+#define AUXILIARYOS_GUI_LVGL_REHOME_H
+
+/*
+ * For the loop of a program whose window is movable: once its output went, the
+ * session is asked where the window goes on. It answers when there is a place,
+ * be that at once or when a display is plugged in again.
+ *
+ *	if(aux_lv_window_lost(window)){
+ *		int step=aux_lv_rehome_step(&rehome,window,dpi);
+ *		if(step<0)...the window is over, as if it had been closed
+ *		if(step>0)...it is there again, hidden: show it, then
+ *			aux_lv_rehome_shown(&rehome,window);
+ *		else...wait for aux_lv_rehome_wait_ms(&rehome) at most
+ *	}
+ */
+
+#include<gui/lvgl-window.h>
+#include<stdbool.h>
+#include<stdint.h>
+
+#ifdef __cplusplus
+extern "C"{
+#endif
+
+/* Zeroed it is ready for use; it must not move while a window is lost. */
+typedef struct aux_lv_rehome{
+	/* The window as the session knows it, 0 with none to tell of. */
+	uint64_t birth;
+	/* An open question, and its handle. */
+	bool asking;
+	int call;
+	bool placed,refused;
+	struct aux_lv_window_place place;
+	char placement[16];
+	/* When to ask again after a failure, 0 at once, and the wait before that. */
+	uint64_t retry_at_ms;
+	uint32_t delay_ms;
+	/* How often in a row the question got no answer. */
+	unsigned unanswered;
+	/* The output it went to has another density: what is sized for the old one is to be made again. */
+	bool rescaled;
+}aux_lv_rehome;
+
+/*
+ * Takes a lost window on: 1 once it is made again, hidden, 0 while that is to
+ * come, or -1 when it is not. configured is the density set by the user or the
+ * program, 0 for that of the output.
+ */
+extern int aux_lv_rehome_step(aux_lv_rehome*rehome,aux_lv_window*window,uint32_t configured);
+/* How long to wait for the next step if nothing else happens: milliseconds, or -1. */
+extern int aux_lv_rehome_wait_ms(const aux_lv_rehome*rehome);
+/* It is shown: maximized or at a side if it was, with its dialogs, and the session knows it again. */
+extern void aux_lv_rehome_shown(aux_lv_rehome*rehome,aux_lv_window*window);
+/* The program is done with the window, lost or not. */
+extern void aux_lv_rehome_end(aux_lv_rehome*rehome);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

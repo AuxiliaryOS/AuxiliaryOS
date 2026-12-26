@@ -1,0 +1,184 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include<gui/lvgl-rehome.h>
+#include<gui/bus.h>
+#include<gui/lvgl-app-host.h>
+#include<gui/session.h>
+#include<gui/shell-prefs.h>
+#include<gui/window-client.h>
+#include<gui/wm-client.h>
+#include<errno.h>
+#include<limits.h>
+#include<stdio.h>
+#include<string.h>
+#include<time.h>
+
+#define AUX_LV_REHOME_RETRY_MS 1000U
+#define AUX_LV_REHOME_RETRY_MAX_MS 30000U
+/* A session that does not even refuse is gone for good after so many tries, half a minute in all. */
+#define AUX_LV_REHOME_UNANSWERED 5U
+
+/* Where the session serves; a test has one of its own. */
+extern const char*aux_lv_rehome_path;
+const char*aux_lv_rehome_path=GUI_SESSION_PATH;
+
+static uint64_t rehome_now_ms(void){
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC,&now);
+	return (uint64_t)now.tv_sec*1000U+(uint64_t)now.tv_nsec/1000000U;
+}
+
+static void rehome_later(aux_lv_rehome*rehome){
+	rehome->delay_ms=!rehome->delay_ms?AUX_LV_REHOME_RETRY_MS:
+		rehome->delay_ms<AUX_LV_REHOME_RETRY_MAX_MS/2U?rehome->delay_ms*2U:AUX_LV_REHOME_RETRY_MAX_MS;
+	rehome->retry_at_ms=rehome_now_ms()+rehome->delay_ms;
+}
+
+/* No answer came, of whatever kind: another session may give one. */
+static void rehome_unanswered(aux_lv_rehome*rehome,int error){
+	/* Nobody serves it, or not to this program: nothing to wait for. */
+	if(error==ENOENT||error==EACCES||error==EPERM||++rehome->unanswered>AUX_LV_REHOME_UNANSWERED)
+		rehome->refused=true;
+	else rehome_later(rehome);
+}
+
+static bool rehome_number(ipcbus_view value,const char*key,int64_t least,int64_t most,int64_t*number){
+	return ipcbus_view_int(ipcbus_view_get(value,key),number)&&*number>=least&&*number<=most;
+}
+
+static bool rehome_read(aux_lv_rehome*rehome,ipcbus_view value){
+	const char*placement=ipcbus_view_string(ipcbus_view_get(value,"placement"),NULL);
+	int64_t display,x,y,width,height;
+	if(!rehome_number(value,"display",0,WINDOW_OUTPUT_INDEX_MAX,&display)||
+		!rehome_number(value,"x",INT32_MIN,INT32_MAX,&x)||!rehome_number(value,"y",INT32_MIN,INT32_MAX,&y)||
+		!rehome_number(value,"width",1,INT32_MAX,&width)||!rehome_number(value,"height",1,INT32_MAX,&height)||
+		!placement||strlen(placement)>=sizeof(rehome->placement))return false;
+	rehome->place=(struct aux_lv_window_place){
+		.output=(unsigned)display,.x=x,.y=y,.width=(uint32_t)width,.height=(uint32_t)height,
+	};
+	strcpy(rehome->placement,placement);
+	return true;
+}
+
+static void rehome_answered(int bus,int call,const ipcbus_message*message,void*userdata){
+	aux_lv_rehome*rehome=userdata;
+	const char*error=ipcbus_error_name(message->value,message->flags,NULL),*dot;
+	(void)bus,(void)call;
+	rehome->asking=false;
+	gui_window_interrupt();
+	if(error){
+		dot=strrchr(error,'.');
+		/* Canceled is a question that was asked again; all else that has a name is a no. */
+		if(dot&&!strcmp(dot,".Canceled"))rehome_unanswered(rehome,ECANCELED);
+		else rehome->refused=true;
+	}else if(message->status<0)rehome_unanswered(rehome,-message->status);
+	else if(!rehome_read(rehome,message->value))rehome_unanswered(rehome,EPROTO);
+	else rehome->placed=true,rehome->unanswered=0;
+}
+
+static void rehome_args(ipcbus_writer*writer,uint64_t birth,uint64_t now){
+	ipcbus_writer_init(writer,NULL,0);
+	ipcbus_write_map_begin(writer);
+	ipcbus_write_key(writer,"birth");ipcbus_write_int(writer,(int64_t)birth);
+	if(now){
+		ipcbus_write_key(writer,"now");ipcbus_write_int(writer,(int64_t)now);
+	}
+	ipcbus_write_map_end(writer);
+}
+
+static void rehome_tell(const char*method,uint64_t birth,uint64_t now){
+	ipcbus_writer writer;
+	int bus=gui_bus();
+	if(bus<0)return;
+	rehome_args(&writer,birth,now);
+	if((writer.error||ipcbus_call_method_oneway_writer(bus,aux_lv_rehome_path,method,&writer)<0)&&errno!=ENOENT)
+		fprintf(stderr,"gui: cannot tell the session of a moved window: %s: %s\n",method,strerror(errno));
+	ipcbus_writer_fini(&writer);
+}
+
+static void rehome_ask(aux_lv_rehome*rehome){
+	ipcbus_writer writer;
+	int bus=gui_bus();
+	rehome->retry_at_ms=0;
+	if(bus<0){
+		rehome_unanswered(rehome,errno==ENOENT?EIO:errno);
+		return;
+	}
+	rehome_args(&writer,rehome->birth,0);
+	/* It may take until somebody plugs a display in: there is no time limit. */
+	rehome->asking=true;
+	rehome->call=writer.error?-1:ipcbus_call_method_async_writer(
+		bus,aux_lv_rehome_path,"Rehome",&writer,-1,rehome_answered,rehome
+	);
+	if(rehome->call<0){
+		rehome->asking=false;
+		rehome_unanswered(rehome,writer.error?:errno);
+	}
+	ipcbus_writer_fini(&writer);
+}
+
+int aux_lv_rehome_step(aux_lv_rehome*rehome,aux_lv_window*window,uint32_t configured){
+	gui_window_caps caps;
+	uint32_t old;
+	if(!rehome||!window||!aux_lv_window_lost(window)){errno=EINVAL;return -1;}
+	/* One that got lost again before the session was told of it is still the one it knows. */
+	if(!rehome->birth&&!(rehome->birth=aux_lv_window_birth(window)))rehome->refused=true;
+	if(!rehome->refused&&!rehome->asking&&!rehome->placed&&
+		(!rehome->retry_at_ms||rehome_now_ms()>=rehome->retry_at_ms))rehome_ask(rehome);
+	if(rehome->refused){
+		/* The session has no window of that kind, or keeps none. */
+		rehome->birth=0,rehome->refused=false,rehome->unanswered=0;
+		errno=ENODEV;
+		return -1;
+	}
+	if(!rehome->placed)return 0;
+	rehome->placed=false;
+	old=shell_prefs_ui_dpi();
+	rehome->place.dpi=aux_lv_app_output_dpi(rehome->place.output,configured,&caps);
+	shell_prefs_set_ui_dpi(rehome->place.dpi);
+	if(aux_lv_window_reopen(window,&rehome->place)<0){
+		/* That output may be gone as well by now. */
+		fprintf(stderr,"gui: cannot open the window on output %u: %s\n",rehome->place.output,strerror(errno));
+		shell_prefs_set_ui_dpi(old);
+		rehome_later(rehome);
+		return 0;
+	}
+	rehome->rescaled=shell_prefs_ui_dpi()!=old;
+	return 1;
+}
+
+int aux_lv_rehome_wait_ms(const aux_lv_rehome*rehome){
+	uint64_t now;
+	if(!rehome||rehome->asking)return -1;
+	if(rehome->placed||rehome->refused||!rehome->retry_at_ms)return 0;
+	now=rehome_now_ms();
+	return rehome->retry_at_ms>now?(int)(rehome->retry_at_ms-now):0;
+}
+
+static void rehome_arrange(const aux_lv_rehome*rehome,aux_lv_window*window,uint64_t birth){
+	char path[GUI_WINDOW_PATH_MAX];
+	uint32_t id=aux_lv_window_id(window);
+	if(aux_lv_window_manager_path(window,path,sizeof(path))<0)return;
+	/* It can be used where it is as well, so a manager that does not is no failure. */
+	if(!strcmp(rehome->placement,"maximized"))(void)gui_wm_client_toggle_maximize(path,id,birth);
+	else if(!strcmp(rehome->placement,"left"))(void)gui_wm_client_snap_left(path,id,birth);
+	else if(!strcmp(rehome->placement,"right"))(void)gui_wm_client_snap_right(path,id,birth);
+}
+
+void aux_lv_rehome_shown(aux_lv_rehome*rehome,aux_lv_window*window){
+	gui_window_info info;
+	if(!rehome||!window||!rehome->birth||!aux_lv_window_alive(window))return;
+	/* It is lost again if this fails, which its next poll finds. */
+	if(gui_window_client_get_info(aux_lv_window_client(window),&info)<0||!info.birth)return;
+	rehome_tell("Rehomed",rehome->birth,info.birth);
+	rehome_arrange(rehome,window,info.birth);
+	rehome->birth=0,rehome->delay_ms=0;
+	aux_lv_window_reopen_transients(window);
+}
+
+void aux_lv_rehome_end(aux_lv_rehome*rehome){
+	if(!rehome)return;
+	if(rehome->asking)(void)ipcbus_close(rehome->call);
+	if(rehome->birth)rehome_tell("Forget",rehome->birth,0);
+	*rehome=(aux_lv_rehome){0};
+}

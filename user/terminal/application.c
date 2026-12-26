@@ -169,10 +169,16 @@ int terminal_app_open_serial(terminal_app*app,const char*path,unsigned baud){
 	snprintf(title,sizeof(title),_("Serial %s"),path);
 	strlcpy(app->title,title,sizeof(app->title));
 	app->title_is_default=false;
-	if(app->window_alive&&app->client&&(app->client->caps.features&WINDOW_FEATURE_TITLE))
-		(void)gui_window_client_set_title(app->client,app->title);
+	(void)terminal_app_tell_title(app);
 	if(terminal_app_feed_output(app,"\033[2J\033[H",7)<0)return -1;
 	return 0;
+}
+
+int terminal_app_tell_title(terminal_app*app){
+	if(!app->window_alive||!app->client)return 0;
+	if(!gui_window_client_is_open(app->client))return gui_window_client_keep_title(app->client,app->title);
+	return app->client->caps.features&WINDOW_FEATURE_TITLE?
+		gui_window_client_set_title(app->client,app->title):0;
 }
 
 void terminal_app_input_lost(terminal_app*app){

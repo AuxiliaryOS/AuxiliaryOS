@@ -1387,7 +1387,7 @@ static void terminal_prefs_check(terminal_ui*ui){
 	if(gui_i18n_sync_prefs(NULL)){
 		if(ui->app.title_is_default){
 			strlcpy(ui->app.title,_("Terminal"),sizeof(ui->app.title));
-			(void)gui_window_client_set_title(ui->app.client,ui->app.title);
+			(void)aux_lv_window_set_title(ui->window,ui->app.title);
 		}
 		ui->app.dirty=true;
 	}
@@ -1496,6 +1496,8 @@ int terminal_ui_open(terminal_ui*ui,uint32_t dpi,const gui_window_caps*caps,shel
 	if(!(ui->window=aux_lv_window_create(&create)))return -1;
 	ui->app.client=aux_lv_window_client(ui->window);
 	ui->app.window_alive=true;
+	/* The program in it outlives the output. */
+	(void)aux_lv_window_set_movable(ui->window,true);
 	aux_lv_window_set_refresh(ui->window,false);
 	ui->screen=(lv_obj_t*)aux_lv_window_screen(ui->window);
 	display = lv_obj_get_display(ui->screen);
@@ -1516,10 +1518,19 @@ int terminal_ui_open(terminal_ui*ui,uint32_t dpi,const gui_window_caps*caps,shel
 	return 0;
 }
 
+/* The manager shows the window with its frame; without one, it shows itself. */
+static int terminal_ui_show(terminal_ui*ui){
+	int saved;
+	if(!ui->wm_socket[0])return gui_window_client_set_visible(ui->app.client,true,1);
+	if(gui_wm_client_show(ui->wm_socket,aux_lv_window_id(ui->window))==0)return 0;
+	saved=errno;
+	if(saved!=ENOENT&&saved!=ETIMEDOUT){errno=saved;return -1;}
+	return gui_window_client_set_visible(ui->app.client,true,1);
+}
+
 int terminal_ui_start(terminal_ui*ui){
 	size_t columns=ui->app.terminal_frame.width/ui->app.cell_width;
 	size_t rows=ui->app.terminal_frame.height/ui->app.cell_height;
-	int saved;
 	if(terminal_app_start(&ui->app,columns?:1U,rows?:1U)<0)return -1;
 	terminal_ui_sync(ui);
 	if(!ui->app.client->activity){
@@ -1535,17 +1546,75 @@ int terminal_ui_start(terminal_ui*ui){
 		if (ui->app.client->mapping)
 			ui->rendered_generation = ui->app.client->mapped_info.generation;
 	}
-	/* The manager shows the window with its frame; without one, it shows itself. */
-	if(!ui->wm_socket[0]){
-		if(gui_window_client_set_visible(ui->app.client,true,1)<0)return -1;
-	}else if(gui_wm_client_show(ui->wm_socket,aux_lv_window_id(ui->window))<0){
-		saved=errno;
-		if(saved!=ENOENT&&saved!=ETIMEDOUT){errno=saved;return -1;}
-		if(gui_window_client_set_visible(ui->app.client,true,1)<0)return -1;
-	}
+	if(terminal_ui_show(ui)<0)return -1;
 	aux_lv_window_set_refresh(ui->window,true);
 	ui->ticked=terminal_now_ms();
 	return 0;
+}
+
+/* What a step says when its window failed: 1 if only the output went, so that it is to be made again, or else result. */
+static int terminal_ui_over(terminal_ui*ui,int result){
+	int saved=errno;
+	if(aux_lv_window_alive(ui->window))(void)aux_lv_window_poll(ui->window,0);
+	errno=saved;
+	return aux_lv_window_lost(ui->window)?1:result;
+}
+
+/* All that is sized by the density again; the grid keeps its font. */
+static void terminal_ui_rescale(terminal_ui*ui){
+	if(ui->serial_dialog)terminal_serial_dialog_close(ui);
+	aux_css_clear(ui->screen);
+	lv_obj_clean(ui->screen);
+	ui->pad=(int32_t)shell_prefs_px(TERMINAL_PAD);
+	terminal_build(ui);
+	terminal_ui_apply_theme(ui,ui->theme);
+}
+
+/* The window is there again, on another output. */
+static int terminal_ui_moved(terminal_ui*ui,const shell_prefs*prefs){
+	const gui_window_caps*caps=&ui->app.client->caps;
+	ui->app.output=ui->rehome.place.output;
+	if(aux_lv_window_manager_path(ui->window,ui->wm_socket,sizeof(ui->wm_socket))<0)ui->wm_socket[0]=0;
+	ui->phone=shell_prefs_output_is_mobile(
+		(shell_prefs_form_factor)caps->form_factor,
+		caps->width,caps->height,caps->width_mm,caps->height_mm,prefs->mode
+	);
+	if(ui->rehome.rescaled)terminal_ui_rescale(ui);
+	ui->presented=ui->drawn_valid=ui->pointer_captured=false;
+	ui->rendered_generation=0;
+	ui->app.dirty=ui->accessibility_dirty=true;
+	lv_obj_update_layout(ui->screen);
+	terminal_ui_regrid(ui);
+	if(terminal_ui_show(ui)<0)return terminal_ui_over(ui,-1);
+	aux_lv_rehome_shown(&ui->rehome,ui->window);
+	return 1;
+}
+
+/* A step without a window: the program in the terminal goes on, and its output is kept. */
+static int terminal_ui_step_lost(terminal_ui*ui,int timeout_ms){
+	terminal_app*app=&ui->app;
+	struct pollfd fds[3];
+	shell_prefs prefs;
+	int wait_ms=aux_lv_rehome_wait_ms(&ui->rehome),ready,step;
+	if(!app->running)return 0;
+	fds[0]=(struct pollfd){.fd=app->pty_fd,
+		.events=app->input_offset<app->input_length?POLLIN|POLLOUT:POLLIN};
+	fds[1]=(struct pollfd){.fd=gui_bus_current(),.events=POLLIN};
+	fds[2]=(struct pollfd){.fd=gui_window_interrupt_fd(),.events=POLLIN};
+	if(timeout_ms<0||(wait_ms>=0&&wait_ms<timeout_ms))timeout_ms=wait_ms;
+	ready=app->backend->poll(app->backend_opaque,fds,3,gui_bus_wait_limit(timeout_ms));
+	if(ready<0)return errno==EINTR?1:-1;
+	if(ready>0&&fds[2].revents)gui_window_interrupt_clear();
+	(void)gui_bus_dispatch();
+	if(ready>0&&terminal_app_service_pty(app,fds[0].revents)<0)return -1;
+	ui->ticked=terminal_now_ms();
+	if(!app->running)return 0;
+	shell_prefs_init(&prefs);
+	(void)shell_prefs_load(&prefs,NULL);
+	step=aux_lv_rehome_step(&ui->rehome,ui->window,prefs.dpi);
+	/* Nobody has a place for it: as if it had been closed. */
+	if(step<0)return 0;
+	return step?terminal_ui_moved(ui,&prefs):1;
 }
 
 /*
@@ -1564,6 +1633,7 @@ int terminal_ui_step(terminal_ui*ui,int timeout_ms){
 	uint64_t now;
 	int ready;
 	if(ui->error){errno=ui->error;return -1;}
+	if(aux_lv_window_lost(ui->window))return terminal_ui_step_lost(ui,timeout_ms);
 	if(!app->running||!aux_lv_window_alive(ui->window))return 0;
 	if(app->input_offset<app->input_length)pty_events|=POLLOUT;
 	fds[0]=(struct pollfd){.fd=app->pty_fd,.events=pty_events};
@@ -1604,8 +1674,8 @@ int terminal_ui_step(terminal_ui*ui,int timeout_ms){
 	if(fds[1].fd>=0&&fds[1].revents)(void)gui_bus_dispatch();
 	if(ready>0&&terminal_app_service_pty(app,fds[0].revents)<0)return -1;
 	if(app->client->activity){
-		if(aux_lv_window_dispatch_input(ui->window)<0)return errno==ENODEV?0:-1;
-		if(!aux_lv_window_alive(ui->window))return 0;
+		if(aux_lv_window_dispatch_input(ui->window)<0)return terminal_ui_over(ui,errno==ENODEV?0:-1);
+		if(!aux_lv_window_alive(ui->window))return terminal_ui_over(ui,0);
 		active=window_activity_accepts_input(app->client->activity);
 		draw=window_activity_draws(app->client->activity)&&app->client->mapping;
 	}
@@ -1647,7 +1717,9 @@ int terminal_ui_step(terminal_ui*ui,int timeout_ms){
 		lv_obj_invalidate(ui->screen);
 		lv_refr_now(lv_obj_get_display(ui->screen));
 		if (aux_lv_window_present(ui->window) < 0)
-			return errno == ENODEV ? 0 : -1;
+			return terminal_ui_over(ui, errno == ENODEV ? 0 : -1);
+		if (aux_lv_window_lost(ui->window))
+			return 1;
 		if (!aux_lv_window_needs_present(ui->window)) {
 			ui->rendered_generation = app->client->mapped_info.generation;
 			ui->presented = true;
@@ -1690,6 +1762,7 @@ int terminal_ui_step(terminal_ui*ui,int timeout_ms){
 		if(errno==ENODEV)return 0;
 		return -1;
 	}
+	if(aux_lv_window_lost(ui->window))return app->running?1:0;
 	/* An accessibility activation queued above asks for the serial dialog now. */
 	if(app->serial_request)terminal_ui_sync(ui);
 	/* Input LVGL just delivered may have changed the grid; draw that before sleeping. */
@@ -1717,6 +1790,7 @@ int terminal_ui_run(terminal_ui*ui){
 
 int terminal_ui_close(terminal_ui*ui){
 	int saved=0;
+	aux_lv_rehome_end(&ui->rehome);
 	if(ui->window)(void)aux_lv_window_sync_ime(ui->window,false);
 	if(terminal_app_destroy(&ui->app)<0)saved=errno;
 	free(ui->peek_row);

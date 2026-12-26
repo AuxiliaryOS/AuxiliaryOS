@@ -115,8 +115,7 @@ static void terminal_osc(struct tsm_vte*vte,const char*text,size_t length,void*d
 		memcpy(app->title+used,text+offset,count),used+=count,offset+=count;
 	}
 	app->title[used]=0,app->title_is_default=false;
-	if(app->window_alive&&app->client&&(app->client->caps.features&WINDOW_FEATURE_TITLE))
-		if(gui_window_client_set_title(app->client,app->title)<0)app->write_error=errno;
+	if(terminal_app_tell_title(app)<0)app->write_error=errno;
 }
 
 void terminal_app_apply_palette(terminal_app*app){

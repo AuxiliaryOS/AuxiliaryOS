@@ -169,6 +169,7 @@ struct aux_lv_window{
 	bool movable;
 	/* Its output went: not alive, and without a client until it is reopened. */
 	bool lost;
+	uint64_t lost_birth;
 	bool frame_continuous;
 	bool continuous_frame;
 	bool frame_clock_unsupported;
@@ -3524,6 +3525,7 @@ static void aux_lv_window_detach(aux_lv_window*window){
 	};
 	bool activity=window->client.activity!=0;
 	window->lost=true;
+	window->lost_birth=window->client.info.birth;
 	for(;;){
 		for(child=aux_lv_windows;child&&(child->transient_parent!=window||
 			child->lost||child->destroying);child=child->next);
@@ -3578,6 +3580,10 @@ int aux_lv_window_set_movable(aux_lv_window*window,bool movable){
 
 bool aux_lv_window_lost(const aux_lv_window*window){
 	return window&&window->lost;
+}
+
+uint64_t aux_lv_window_birth(const aux_lv_window*window){
+	return !window?0:window->lost?window->lost_birth:window->client.info.birth;
 }
 
 int aux_lv_window_set_title(aux_lv_window*window,const char*title){

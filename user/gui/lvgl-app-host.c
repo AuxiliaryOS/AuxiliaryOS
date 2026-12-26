@@ -5,6 +5,7 @@
 #include<gui/lvgl-fonts.h>
 #include<gui/lvgl-material.h>
 #include<gui/lvgl-nav.h>
+#include<gui/lvgl-rehome.h>
 #include<gui/saved-state.h>
 #include<gui/session.h>
 #include<gui/shell-prefs.h>
@@ -139,6 +140,21 @@ static void aux_lv_app_presented(
 	if(state->host->present)state->host->present(frame,state->host->opaque);
 }
 
+/* The manager of the output the window is on now, which may not be the one it began on. */
+static int aux_lv_app_manager(
+	const struct aux_lv_app_host*host,const aux_lv_window*window,char*path,size_t size
+){
+	return aux_lv_window_manager_path(window,path,size)==0?0:gui_wm_client_path(host->output,path,size);
+}
+
+/* Whether what just failed did so because the window's output went; errno stays. */
+static bool aux_lv_app_lost(aux_lv_window*window){
+	int saved=errno;
+	if(!aux_lv_window_lost(window)&&aux_lv_window_alive(window))(void)aux_lv_window_poll(window,0);
+	errno=saved;
+	return aux_lv_window_lost(window);
+}
+
 /*
  * Back the app had no step for: on a phone the window goes to the background
  * and stays in recents. True when the app asked to quit instead.
@@ -160,7 +176,7 @@ static enum aux_lv_app_back_result aux_lv_app_back(
 	}
 	if(!shell_prefs_mode_is_mobile(prefs->mode,caps->width,caps->height))
 		return AUX_LV_APP_BACK_UNHANDLED;
-	if(gui_wm_client_path(host->output,path,sizeof(path))==0)
+	if(aux_lv_app_manager(host,window,path,sizeof(path))==0)
 		(void)gui_wm_client_minimize(path,aux_lv_window_id(window),0);
 	/* The host's default background action is itself a consumed Back. */
 	return AUX_LV_APP_BACK_HANDLED;
@@ -178,7 +194,7 @@ static int aux_lv_app_show(const struct aux_lv_app_host*host,aux_lv_window*windo
 	int r;
 	if(host->window_ops)r=gui_window_client_set_visible(client,true,1);
 	else{
-		if(gui_wm_client_path(host->output,path,sizeof(path))<0)return -1;
+		if(aux_lv_app_manager(host,window,path,sizeof(path))<0)return -1;
 		if(host->fullscreen&&!geteuid())r=gui_wm_client_show_fullscreen(path,id);
 		else{
 			r=gui_wm_client_show(path,id);
@@ -393,9 +409,23 @@ uint32_t aux_lv_app_output_dpi(unsigned output,uint32_t configured,gui_window_ca
 	return gui_tv_resolve_dpi(prefs.mode,caps->features,caps->form_factor,configured,detected);
 }
 
+/* How long a turn of the loop waits: with its window lost only for what it still has to do. */
+static int aux_lv_app_wait_ms(
+	const struct aux_lv_app_host*host,const aux_lv_window*window,const aux_lv_rehome*rehome
+){
+	int wait_ms;
+	if(!aux_lv_window_lost(window))return aux_lv_window_client((aux_lv_window*)window)->activity?-1:50;
+	wait_ms=aux_lv_rehome_wait_ms(rehome);
+	/* LVGL's timers stand still meanwhile, and with them the one that turns the loop. */
+	if(host->tick_hidden&&host->tick&&!host->tick_on_event&&
+		(wait_ms<0||(unsigned)wait_ms>AUX_LV_APP_TURN_MS))wait_ms=AUX_LV_APP_TURN_MS;
+	return wait_ms;
+}
+
 int aux_lv_app_run(const struct aux_lv_app_host*host){
 	struct aux_lv_window_create create;
 	aux_lv_app_observer_state observer={.host=host};
+	aux_lv_rehome rehome={0};
 	shell_prefs prefs;
 	gui_window_caps caps={0};
 	aux_lv_window*window;
@@ -526,6 +556,8 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 		return -1;
 	}
 	window_live=true;
+	/* It outlives its output, wherever the session has it go on. */
+	(void)aux_lv_window_set_movable(window,true);
 	setvbuf(stderr,NULL,_IONBF,0);
 	fprintf(stdout,"lvgl-app: created %s id=%u\n",host->title,aux_lv_window_id(window));
 	screen=(lv_obj_t*)aux_lv_window_screen(window);
@@ -577,7 +609,7 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 		while(!aux_lv_app_stopping){
 			/* The window renders and runs its timers while it waits. */
 			{
-				int poll=aux_lv_window_poll(window,client->activity?-1:50);
+				int poll=aux_lv_window_poll(window,aux_lv_app_wait_ms(host,window,&rehome));
 				if(poll<0){
 					/* Closing from its frame answers ENODEV until the destroyed event is read. */
 					result=errno==ENODEV?0:-1;
@@ -592,6 +624,33 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 			/* Cleared before anything is looked at, so what comes later wakes the next wait. */
 			gui_window_interrupt_clear();
 			(void)gui_bus_dispatch();
+			if(aux_lv_window_lost(window)){
+				int step;
+				/* What was asked of the window that went is over with it. */
+				observer.back=observer.back_commit=observer.close_request=false;
+				if(observer.save_due){
+					observer.save_due=false;
+					aux_lv_app_state_save(host,state_app,state_task,state_activity,&state_revision);
+				}
+				if(!observer.error&&!observer.quit&&host->tick_hidden&&host->tick&&
+					host->tick(host->opaque)<0)observer.error=errno?:EIO;
+				if(observer.error){errno=observer.error;result=-1;break;}
+				if(observer.quit||aux_lv_app_stopping){result=0;break;}
+				step=aux_lv_rehome_step(&rehome,window,host->dpi?host->dpi:prefs.dpi);
+				/* Nobody has a place for it: as if it had been closed. */
+				if(step<0){result=0;break;}
+				if(!step)continue;
+				if(rehome.rescaled)pack=aux_lv_app_rebuild(host,window,screen,pack);
+				rendered_generation=observer.presented_generation=0;
+				observer.redraw=observer.redraw_full=true;
+				if(aux_lv_app_show(host,window)<0){
+					if(aux_lv_app_lost(window))continue;
+					result=-1;
+					break;
+				}
+				aux_lv_rehome_shown(&rehome,window);
+				continue;
+			}
 			/* Closing the window from its frame ends the app as quitting does. */
 			if(!aux_lv_window_alive(window)){result=0;break;}
 			if(observer.back_commit){
@@ -603,7 +662,7 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 				if(gui_window_client_complete_back(
 					client,client->info.navigation_epoch,observer.back_gesture,
 					observer.back_revision,consumed
-				)<0&&errno!=ESTALE&&errno!=EAGAIN){
+				)<0&&errno!=ESTALE&&errno!=EAGAIN&&!aux_lv_app_lost(window)){
 					result=-1;break;
 				}
 				if(back_result==AUX_LV_APP_BACK_QUIT){result=0;break;}
@@ -611,7 +670,7 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 			if(observer.close_request){
 				observer.close_request=false;
 				if(!host->close_request||host->close_request(host->opaque)){result=0;break;}
-				if(gui_window_client_keep_open(client)<0&&errno!=ENODEV){result=-1;break;}
+				if(gui_window_client_keep_open(client)<0&&errno!=ENODEV&&!aux_lv_app_lost(window)){result=-1;break;}
 			}
 			if(observer.error){errno=observer.error;result=-1;break;}
 			if (observer.quit || aux_lv_app_stopping ||
@@ -663,6 +722,7 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 				/* The window may go before its destroyed event is read. */
 				{
 					int present = aux_lv_app_present_now(window, screen, full);
+					if(present<0&&aux_lv_app_lost(window))continue;
 					if(present<0){result=errno==ENODEV?0:-1;break;}
 					if(present==AUX_LV_WINDOW_DESTROYED){
 						window_live=false;
@@ -682,9 +742,7 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 			if(prefs_watch<0||prefs_due){
 				prefs_due=false;
 				if(gui_i18n_sync_prefs(NULL)){
-					if(gui_window_client_set_title(
-						aux_lv_window_client(window),_(host->title)
-					)<0)break;
+					if(aux_lv_window_set_title(window,_(host->title))<0&&!aux_lv_app_lost(window))break;
 					aux_lv_app_state_save(host, state_app,
 							      state_task,
 							      state_activity,
@@ -711,6 +769,7 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 done:
 	{
 		int saved=errno;
+		aux_lv_rehome_end(&rehome);
 		aux_lv_app_state_save(host, state_app, state_task,
 				      state_activity, &state_revision);
 		if(window_live&&aux_lv_window_alive(window)&&aux_lv_window_client(window)->created&&

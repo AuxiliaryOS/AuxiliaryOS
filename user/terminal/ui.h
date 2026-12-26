@@ -4,6 +4,7 @@
 #define AUXILIARYOS_USER_TERMINAL_UI_H
 
 #include"terminal-private.h"
+#include<gui/lvgl-rehome.h>
 #include<gui/lvgl-window.h>
 #include<gui/shell-prefs.h>
 #include<gui/wm-client.h>
@@ -88,6 +89,8 @@ struct terminal_ui{
 	bool embedded;
 	/* Says the output to a reader where the host publishes the accessibility tree. */
 	lv_obj_t*reader;
+	/* The window's way to another output after its own went. */
+	aux_lv_rehome rehome;
 };
 
 /* Set from a signal handler to end terminal_ui_run. */

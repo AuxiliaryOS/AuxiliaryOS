@@ -230,6 +230,8 @@ extern int terminal_app_init_model(terminal_app*app,const terminal_config*config
 extern int terminal_app_handle_event(terminal_app*app,const struct window_event*event);
 /* Input state that cannot be trusted after events were lost. */
 extern void terminal_app_input_lost(terminal_app*app);
+/* Gives the window the terminal's title, now or when it is made again. */
+extern int terminal_app_tell_title(terminal_app*app);
 /* Size the screen and start the command on a new pseudo-terminal. */
 extern int terminal_app_start(terminal_app*app,size_t columns,size_t rows);
 /* Replaces the running command or serial session with a raw serial port. */

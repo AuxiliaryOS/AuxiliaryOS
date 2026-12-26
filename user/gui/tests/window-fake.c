@@ -214,6 +214,7 @@ static int window_fake_answer_info(window_fake*fake,gui_window_answer*answer){
 	gui_window_info*info=&fake->info;
 	ipcbus_writer*writer=gui_window_answer_begin(answer);
 	window_fake_put_int(writer,"id",info->id);
+	window_fake_put_int(writer,"birth",(int64_t)info->birth);
 	window_fake_put_int(writer,"desktop",info->desktop_id);
 	window_fake_put_int(writer,"x",info->x);
 	window_fake_put_int(writer,"y",info->y);
@@ -284,6 +285,7 @@ static int window_fake_create(window_fake*fake,ipcbus_view args,gui_window_answe
 	fake->info.generation=fake->info.navigation_revision=1;
 	fake->created=true,fake->live_windows++;
 	fake->creates++;
+	fake->info.birth=1000U+fake->creates;
 	return window_fake_answer_buffer(fake,answer);
 }
 
