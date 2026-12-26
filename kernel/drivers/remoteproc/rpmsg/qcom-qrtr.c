@@ -4,8 +4,14 @@
 #define TAG "qcom-qrtr"
 #include<defines.h>
 #include<errno.h>
+#include<stdint.h>
+#include<stddef.h>
 #include<stdlib.h>
+#include<string.h>
 #include<kernel/core/initdata.h>
+#include<kernel/core/log.h>
+#include<kernel/core/of.h>
+#include<kernel/core/of-tree.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/net/qrtr.h>
 #include<kernel/remoteproc/rpmsg.h>
@@ -96,16 +102,23 @@ static int qcom_qrtr_receive(
 
 static int qcom_qrtr_probe(rpmsg_device*rpdev){
 	qcom_rpmsg_qrtr*transport;
+	/* The device tree has one node for the way to each. Without a name it is just not trusted as a processor. */
+	char processor[QRTR_PROCESSOR_NAME];
 	int result;
 	if(!rpdev||!rpdev->endpoint)return EINVAL;
 	if(!(transport=zalloc(sizeof(*transport))))return ENOMEM;
+	result=rpdev->edge?of_node_full_name(rpdev->edge,processor,sizeof(processor)):-ENOENT;
+	if(result<0)log_warn("%s: no name for the processor behind it",rpdev->id.name);
 	transport->channel=rpdev->endpoint;
 	transport->endpoint=(qrtr_endpoint){
-		.xmit=qcom_qrtr_xmit,.priv=transport,
+		.xmit=qcom_qrtr_xmit,.priv=transport,.processor=result<0?NULL:processor,
 	};
 	completion_init(&transport->callbacks_drained,"qcom-qrtr-callbacks");
 	INIT_DELAYED_WORK(&transport->hello,qcom_qrtr_hello);
-	if((result=qrtr_endpoint_register(&transport->endpoint,QRTR_EP_NID_AUTO))!=0){
+	result=qrtr_endpoint_register(&transport->endpoint,QRTR_EP_NID_AUTO);
+	/* It has a copy. */
+	transport->endpoint.processor=NULL;
+	if(result){
 		free(transport);
 		return result;
 	}

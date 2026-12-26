@@ -12,6 +12,7 @@
 #include<kernel/core/driver.h>
 #include<kernel/core/fdt.h>
 #include<kernel/core/of.h>
+#include<kernel/core/of-tree.h>
 #include<kernel/core/log.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/remoteproc/rpmsg.h>
@@ -770,6 +771,29 @@ static int smd_binding_cases(fdt tree,size_t size){
 	return r;
 }
 
+/* Both are nodes below one device: only their own nodes tell the processors behind them apart. */
+static void smd_edge_names_case(const smd_mock_edge*mocks){
+	static qcom_smd_channel channels[2];
+	char names[2][64]={{0}};
+	int made=0;
+	memset(channels,0,sizeof(channels));
+	for(;made<2;made++){
+		qcom_smd_channel*channel=&channels[made];
+		channel->edge=mocks[made].edge;
+		strlcpy(channel->name,"nobody-has-this",sizeof(channel->name));
+		mutex_init(&channel->rx_lock,"smd-names-rx");
+		mutex_init(&channel->tx_lock,"smd-names-tx");
+		if(!check(!qcom_smd_device_create(channel)&&channel->rpdev,"make a device of a channel"))break;
+		check(channel->rpdev->edge&&of_node_full_name(channel->rpdev->edge,names[made],sizeof(names[made]))>=0,
+			"a channel leads to the node of its edge");
+	}
+	if(made==2)check(channels[0].rpdev->parent==channels[1].rpdev->parent&&
+		!strcmp(names[0],"/smd/first")&&!strcmp(names[1],"/smd/second"),
+		"two edges below one device have names of their own");
+	while(made--)check(!qcom_smd_device_destroy(container_of(channels[made].rpdev,qcom_smd_device,rpdev)),
+		"remove the device of a channel");
+}
+
 static void smd_remove_retry_case(void){
 	uint8_t buffer[1024];
 	fdt tree=buffer,alias=buffer;
@@ -799,6 +823,7 @@ static void smd_remove_retry_case(void){
 		if(!check(mock->edge!=NULL,"register an empty mock SMD edge"))goto out;
 		flush_work(&mock->edge->work);
 	}
+	smd_edge_names_case(mocks);
 	{
 		of_node duplicate=mocks[0].node;
 		qcom_smd_edge*shared;

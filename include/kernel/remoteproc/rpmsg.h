@@ -78,6 +78,8 @@ struct rpmsg_device_ops{
 struct rpmsg_device{
 	device*parent;
 	of_node*of;
+	/* The way to the remote processor, the same one for all its channels and each time it is started. Or NULL. */
+	of_node*edge;
 	rpmsg_device_id id;
 	uint32_t src;
 	uint32_t dst;

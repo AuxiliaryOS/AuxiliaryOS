@@ -34,6 +34,12 @@ struct qrtr_node{
 	qrtr_ref ref;
 	qrtr_endpoint*ep;
 	uint32_t nid;
+	/* Another one each time it came or left. */
+	uint64_t generation;
+	/* Empty for a device on a bus. */
+	char processor[QRTR_PROCESSOR_NAME];
+	/* nid is that of this processor, as far as one can tell. */
+	bool bound;
 	bool hello;
 	unsigned num_servers,num_flows;
 	qrtr_server*servers;

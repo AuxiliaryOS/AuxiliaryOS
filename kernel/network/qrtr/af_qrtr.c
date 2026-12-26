@@ -124,6 +124,77 @@ static void qrtr_broadcast_server_ctrl(unsigned type,const qrtr_service*svc){
 	free(nodes);
 }
 
+/* The number each processor has, or had last. More than there are in any SoC. */
+#define QRTR_MAX_PROCESSORS 32U
+static struct{char name[QRTR_PROCESSOR_NAME];uint32_t nid;}qrtr_processors[QRTR_MAX_PROCESSORS];
+static uint64_t qrtr_generations;
+
+/* 0 is for what has none. */
+static uint64_t qrtr_next_generation_locked(void){
+	if(!++qrtr_generations)++qrtr_generations;
+	return qrtr_generations;
+}
+
+#if defined(CONFIG_FULL_SELFTEST)&&CONFIG_FULL_SELFTEST
+void qrtr_test_generation(uint64_t last){
+	(void)mutex_lock_uninterruptible(&qrtr_lock);
+	qrtr_generations=last;
+	mutex_unlock(&qrtr_lock);
+}
+
+void qrtr_test_forget(const char*prefix){
+	size_t kept=0;
+	(void)mutex_lock_uninterruptible(&qrtr_lock);
+	for(size_t i=0;i<QRTR_MAX_PROCESSORS&&qrtr_processors[i].name[0];i++)
+		if(strncmp(qrtr_processors[i].name,prefix,strlen(prefix)))qrtr_processors[kept++]=qrtr_processors[i];
+	for(;kept<QRTR_MAX_PROCESSORS;kept++)qrtr_processors[kept].name[0]=0;
+	mutex_unlock(&qrtr_lock);
+}
+#endif
+
+/*
+ * Whether node is what it says to be with nid. The number of a processor is
+ * for nobody else, also while it is away. A processor has one: it may come
+ * back with another, but not have two. If not, node has its number all the
+ * same: that costs it what is for processors only, never its connection.
+ */
+static bool qrtr_bind_locked(const qrtr_node*node,uint32_t nid){
+	size_t own=QRTR_MAX_PROCESSORS;
+	for(size_t i=0;i<QRTR_MAX_PROCESSORS;i++){
+		const char*name=qrtr_processors[i].name;
+		if(!name[0]){
+			if(own==QRTR_MAX_PROCESSORS)own=i;
+			break;
+		}
+		if(node->processor[0]&&!strcmp(name,node->processor))own=i;
+		else if(qrtr_processors[i].nid==nid)return false;
+	}
+	if(!node->processor[0])return false;
+	for(const qrtr_node*other=qrtr_nodes;other;other=other->next)
+		if(other!=node&&other->bound&&!strcmp(other->processor,node->processor)){
+			log_warn("%s has the numbers %u and %u: only the first counts",node->processor,other->nid,nid);
+			return false;
+		}
+	if(own==QRTR_MAX_PROCESSORS){
+		log_warn("too many processors: %s does not count as one",node->processor);
+		return false;
+	}
+	strlcpy(qrtr_processors[own].name,node->processor,sizeof(qrtr_processors[own].name));
+	qrtr_processors[own].nid=nid;
+	return true;
+}
+
+uint64_t qrtr_processor_generation(uint32_t nid){
+	const qrtr_node*node;
+	uint64_t generation;
+	if(nid==QRTR_EP_NID_AUTO)return 0;
+	(void)mutex_lock_uninterruptible(&qrtr_lock);
+	node=qrtr_find_node(nid);
+	generation=node&&node->bound?node->generation:0;
+	mutex_unlock(&qrtr_lock);
+	return generation;
+}
+
 int qrtr_endpoint_register(qrtr_endpoint*ep,uint32_t nid){
 	qrtr_node*node;
 	int r;
@@ -132,10 +203,17 @@ int qrtr_endpoint_register(qrtr_endpoint*ep,uint32_t nid){
 	qrtr_ref_init(&node->ref);
 	node->ep=ep;
 	node->nid=nid;
+	/* A name which is cut could be that of two. */
+	if(ep->processor&&strlcpy(node->processor,ep->processor,sizeof(node->processor))>=sizeof(node->processor)){
+		log_warn("the name of a processor is too long: %s",ep->processor);
+		node->processor[0]=0;
+	}
 	if((r=mutex_lock(&qrtr_lock))){free(node);return r;}
 	if(qrtr_num_nodes==QRTR_MAX_NODES)r=ENOSPC;
 	else if(nid!=QRTR_EP_NID_AUTO&&qrtr_find_node(nid))r=EEXIST;
 	else{
+		node->bound=nid!=QRTR_EP_NID_AUTO&&qrtr_bind_locked(node,nid);
+		node->generation=qrtr_next_generation_locked();
 		node->next=qrtr_nodes;
 		qrtr_nodes=node;
 		qrtr_num_nodes++;
@@ -185,8 +263,9 @@ void qrtr_endpoint_unregister(qrtr_endpoint*ep){
 	if(*at)*at=node->next;
 	qrtr_num_nodes--;
 	ep->node=NULL;
-	notify=node->hello;
 	nid=node->nid;
+	/* What a processor asked for is served without a hello, too. */
+	notify=node->hello||node->bound;
 	mutex_unlock(&qrtr_lock);
 	qrtr_ref_drain(&node->ref);
 	qrtr_ns_remove(node);
@@ -461,8 +540,10 @@ int qrtr_endpoint_post(qrtr_endpoint*ep,const void*data,size_t len){
 	if(!node){r=ENODEV;goto unlock;}
 	if(node->nid==QRTR_EP_NID_AUTO){
 		if(qrtr_find_node(from.node)){r=EEXIST;goto unlock;}
+		node->bound=qrtr_bind_locked(node,from.node);
 		node->nid=from.node;
-		log_debug("learned endpoint node=%u",node->nid);
+		node->generation=qrtr_next_generation_locked();
+		log_debug("learned endpoint node=%u%s%s",node->nid,node->bound?" of ":"",node->bound?node->processor:"");
 	}
 	if(node->nid!=from.node){
 		log_debug("drop mismatch node=%u from=%u:%u type=%u",node->nid,from.node,from.port,type);
@@ -494,7 +575,8 @@ int qrtr_endpoint_post(qrtr_endpoint*ep,const void*data,size_t len){
 		bool was_online=node->hello;
 		r=qrtr_ns_message(node,type,&pkt);
 		if(type==QRTR_TYPE_EXIT)node->hello=false;
-		notify_down=was_online&&
+		if(type==QRTR_TYPE_BYE||type==QRTR_TYPE_EXIT)node->generation=qrtr_next_generation_locked();
+		notify_down=(was_online||node->bound)&&
 			(type==QRTR_TYPE_BYE||type==QRTR_TYPE_EXIT);
 		/* Also of a node which leaves without having said hello. */
 		services=!r&&(type==QRTR_TYPE_NEW_SERVER||type==QRTR_TYPE_DEL_SERVER||type==QRTR_TYPE_DEL_CLIENT||

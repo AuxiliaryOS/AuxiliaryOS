@@ -415,6 +415,7 @@ int glink_register_channel_device(glink_channel*channel){
 	if(!rpdev)return ENOMEM;
 	strlcpy(rpdev->id.name,channel->name,sizeof(rpdev->id.name));
 	rpdev->parent=channel->glink->dev;
+	rpdev->edge=channel->glink->node;
 	rpdev->src=RPMSG_ADDR_ANY;
 	rpdev->dst=RPMSG_ADDR_ANY;
 	rpdev->ops=&glink_device_ops;

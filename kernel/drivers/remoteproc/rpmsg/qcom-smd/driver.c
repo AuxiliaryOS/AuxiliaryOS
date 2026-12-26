@@ -136,6 +136,8 @@ int qcom_smd_device_create(qcom_smd_channel*channel){
 	qsdev->edge=channel->edge,qsdev->channel=channel;
 	rpdev=&qsdev->rpdev;
 	rpdev->parent=channel->edge->dev;
+	/* The parent is that of all edges, if they are nodes below one. */
+	rpdev->edge=&channel->edge->node;
 	if(!r){
 		if(!(rpdev->of=malloc(sizeof(*rpdev->of)))){
 			free(qsdev);
