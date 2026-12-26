@@ -4715,6 +4715,49 @@ static __attribute__((noinline)) void test_configure_lifecycle(
 	}
 }
 
+/* An output that is too busy to tell of a window's buffer is no end of the window, and nothing draws meanwhile. */
+static __attribute__((noinline)) void test_busy_buffer(void){
+	aux_lv_window*window;
+	gui_window_client*client;
+	lv_display_t*display;
+	unsigned turns;
+	mock_reset();
+	if(!(window=movable_window(&mock,NULL)))return;
+	client=aux_lv_window_client(window),display=aux_lv_window_display(window);
+	mock.fail_method="Info",mock.fail_errno=EBUSY,mock.fail_count=1;
+	errno=0;
+	check(aux_lv_window_resize(window,300,200,1)<0&&errno==EBUSY&&aux_lv_window_alive(window)&&!client->mapping,
+		"a window whose new buffer is not told of yet goes on without one");
+	lv_obj_invalidate(aux_lv_window_screen(window));
+	lv_refr_now(display);
+	check(aux_lv_window_wait_limit(window,1000)<=16,"it asks again soon");
+	check(aux_lv_window_poll(window,0)==0&&client->mapping&&
+		lv_display_get_horizontal_resolution(display)==300&&aux_lv_window_resize(window,300,200,2)==0,
+		"and has its new size then");
+
+	mock.info.generation++;
+	mock.fail_method="Info",mock.fail_count=3;
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_CONFIGURE,
+		.flags=WINDOW_EVENT_CONFIGURE_BUFFER_CHANGED,.width=300,.height=200,
+	});
+	check(aux_lv_window_dispatch_input(window)==0&&aux_lv_window_alive(window)&&!client->mapping,
+		"nor does it end when somebody else gave it a new buffer");
+	for(turns=0;turns<10U&&!client->mapping;turns++){
+		lv_obj_invalidate(aux_lv_window_screen(window));
+		if(aux_lv_window_poll(window,0)<0)break;
+	}
+	check(turns>1U&&client->mapping&&aux_lv_window_alive(window),"it waits as long as that takes");
+
+	client->activity=WINDOW_ACTIVITY_RESUMED;
+	client->mapping_stale=true;
+	mock.fail_method="Info",mock.fail_count=2;
+	for(turns=0;turns<10U&&(!turns||!client->mapping);turns++)
+		if(aux_lv_window_poll(window,1)<0)break;
+	check(!mock.fail_method&&client->mapping&&aux_lv_window_alive(window),"and so does an application's");
+	aux_lv_window_destroy(window);
+}
+
 static volatile sig_atomic_t probe_resize;
 static volatile sig_atomic_t probe_show;
 
@@ -5050,6 +5093,7 @@ int main(int argc,char**argv){
 	test_lost_window();
 	test_reopened_dialog_waits();
 	test_reopened_dialog_eink();
+	test_busy_buffer();
 	test_manager_path();
 	test_present_timeouts();
 	test_active_poll_waits();
