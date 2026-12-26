@@ -684,14 +684,20 @@ static uint32_t wm_tablet_split_pushed(wm_state*state,int64_t x){
 	return 0;
 }
 
-/* Its application is put away, and the other one has the screen and the focus. */
+/* Its application is put away, and the other one has the screen and the focus; or both stay as they were. */
 static int wm_tablet_split_push(wm_state*state,uint32_t client_id){
+	const wm_tablet_split before=state->tablet_split;
+	gui_window_manager_status status;
 	wm_frame*frame=wm_tablet_find(state,client_id);
 	uint32_t other=state->tablet_split.left_id==client_id?
 		state->tablet_split.right_id:state->tablet_split.left_id;
 	if(!frame){errno=ENOENT;return -1;}
-	if(wm_frame_minimize(state,frame)<0)return -1;
-	return wm_manager_activate(state,other,false);
+	if(gui_window_client_manager_status(&state->manager,&status)<0||
+		wm_manager_activate(state,other,false)<0)return -1;
+	if(wm_frame_minimize(state,frame)==0)return 0;
+	wm_tablet_split_again(state,&before,status.focused_id);
+	wm_tablet_refocus(state,status.focused_id);
+	return -1;
 }
 
 bool wm_tablet_split_input(

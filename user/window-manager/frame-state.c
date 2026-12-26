@@ -786,7 +786,11 @@ int wm_frame_sync_title(wm_state*state,wm_frame*frame){
 	if(!state||!frame){errno=EINVAL;return -1;}
 	bare=wm_tablet_window_bare(state,frame->client_id);
 	if(frame->bare==bare)return 0;
-	if(frame->visible&&wm_manager_set_visible(state,frame->frame_id,!bare)<0)return -1;
+	if(frame->visible&&wm_manager_set_visible(state,frame->frame_id,!bare)<0){
+		/* The next sync tries it again. */
+		state->frames_stale=true;
+		return -1;
+	}
 	frame->bare=bare;
 	return 0;
 }
@@ -807,7 +811,7 @@ int wm_frame_set_visible(wm_state*state,wm_frame*frame,bool visible){
 	if(wm_manager_set_visible(state,first,visible)<0)return -1;
 	if(wm_manager_set_visible(state,second,visible)<0){
 		saved=errno;
-		(void)wm_manager_set_visible(state,first,old);
+		(void)wm_manager_set_visible(state,first,old&&(visible||!frame->bare));
 		errno=saved;
 		return -1;
 	}

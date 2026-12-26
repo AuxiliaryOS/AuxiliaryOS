@@ -78,6 +78,7 @@ enum wm_test_action{
 	WM_TEST_INJECT_INPUT,
 	WM_TEST_SET_LOCKED,
 	WM_TEST_SET_MODAL,
+	WM_TEST_CANCEL_TOUCHES,
 	WM_TEST_TOUCHPAD,
 };
 
@@ -1130,6 +1131,7 @@ static uint32_t wm_mock_action_number(const char*name){
 		[WM_TEST_INJECT_KEY]="injectKey",[WM_TEST_SET_BORDER]="setBorder",
 		[WM_TEST_INJECT_INPUT] = "injectInput",
 		[WM_TEST_SET_LOCKED]="setLocked",[WM_TEST_SET_MODAL]="setModal",
+		[WM_TEST_CANCEL_TOUCHES]="cancelTouches",
 	};
 	if(name&&!strcmp(name,"focus"))return WM_TEST_ACTIVATE;
 	if(name&&!strcmp(name,"requestClose"))return WM_TEST_CLOSE;
@@ -5981,6 +5983,15 @@ static void test_tablet_open_hidden(void){
 		wm_mock_action_since(&mock,0,WM_TEST_SET_VISIBLE,21,0)&&
 		wm_mock_action_since(&mock,0,WM_TEST_SET_VISIBLE,22,0),
 		"neither side has a title, and both start at the top");
+	frames[0]->bare=false;
+	state.frames_stale=false;
+	mock.transient_action=WM_TEST_SET_VISIBLE;
+	mock.transient_id=21;
+	mock.transient_failures=1;
+	check(wm_tablet_split_apply(&state)==0&&!mock.transient_failures&&!frames[0]->bare&&state.frames_stale,
+		"a title that does not go is left to the next sync");
+	check(wm_tablet_split_apply(&state)==0&&frames[0]->bare,"and goes when it is tried again");
+	mock.transient_action=WM_TEST_ACTIVATE;
 	state.manager.caps.features|=WINDOW_FEATURE_DESKTOPS;
 	wm_test_windows[1].desktop_id=2;
 	check(wm_tablet_split_open(&state,12,11,11,0)<0&&errno==EBUSY&&state.tablet_split.active&&
@@ -6101,9 +6112,22 @@ static void test_tablet_open_hidden(void){
 		const int64_t eighth=side?1049:150,beyond=side?1050:149;
 		mock.count=0;
 		check(wm_tablet_split_open(&state,11,12,11,0)==0,"both have a side again");
+		drag.window_id=pushed->client_id;
 		drag.input.global_x=(int64_t)frames[0]->client_x+frames[0]->client_width+WM_TABLET_SPLIT_DIVIDER/2;
 		drag.input.global_y=frames[0]->client_y+10;
-		check(wm_tablet_split_input(&state,&drag),"the divider is taken");
+		mock.transient_action=WM_TEST_CANCEL_TOUCHES;
+		mock.transient_id=pushed->client_id;
+		mock.transient_error=EPERM;
+		mock.transient_failures=1;
+		check(!wm_tablet_split_input(&state,&drag)&&!state.tablet_split.dragging&&!mock.transient_failures,
+			"a finger that cannot be taken from its application is not the divider's");
+		drag.type=WINDOW_EVENT_TOUCH_MOTION;
+		check(!wm_tablet_split_input(&state,&drag),"nor is what it does next");
+		drag.type=WINDOW_EVENT_TOUCH_UP;
+		check(!wm_tablet_split_input(&state,&drag)&&!state.border_drag.active,"until it is lifted");
+		drag.type=WINDOW_EVENT_TOUCH_DOWN;
+		check(wm_tablet_split_input(&state,&drag)&&state.tablet_split.dragging&&
+			wm_mock_action_since(&mock,0,WM_TEST_CANCEL_TOUCHES,pushed->client_id,0),"the divider is taken");
 		drag.type=WINDOW_EVENT_TOUCH_UP;
 		drag.input.global_x=eighth;
 		check(wm_tablet_split_input(&state,&drag)&&state.tablet_split.active,"an eighth of the screen is a side");
@@ -6114,6 +6138,23 @@ static void test_tablet_open_hidden(void){
 		drag.input.global_x=beyond;
 		check(wm_tablet_split_input(&state,&drag)&&state.tablet_split.active,"nothing goes before it is let go");
 		drag.type=WINDOW_EVENT_TOUCH_UP;
+		/* First the other one does not get the focus, then this one does not go. */
+		for(unsigned step=0;step<2U;step++){
+			const uint32_t focused=wm_test_focused_id;
+			mock.count=0;
+			mock.transient_action=step?WM_TEST_SET_VISIBLE:WM_TEST_ACTIVATE;
+			mock.transient_id=step?pushed->client_id:kept->client_id;
+			mock.transient_failures=1;
+			check(wm_tablet_split_input(&state,&drag)&&!mock.transient_failures&&!state.tablet_split.dragging&&
+				state.tablet_split.active&&state.tablet_split.left_id==11&&state.tablet_split.right_id==12&&
+				pushed->visible&&!pushed->minimized&&kept->visible&&pushed->bare&&kept->bare&&
+				wm_test_focused_id==focused,"a side that cannot be put away stays, and so does the split");
+			drag.type=WINDOW_EVENT_TOUCH_DOWN;
+			drag.input.global_x=(int64_t)frames[0]->client_x+frames[0]->client_width+WM_TABLET_SPLIT_DIVIDER/2;
+			check(wm_tablet_split_input(&state,&drag),"its divider can be taken again");
+			drag.type=WINDOW_EVENT_TOUCH_UP;
+			drag.input.global_x=beyond;
+		}
 		check(wm_tablet_split_input(&state,&drag)&&!state.tablet_split.active&&
 			pushed->minimized&&!pushed->visible&&kept->visible&&!wm_tablet_window_framed(&state,kept->client_id)&&
 			wm_test_focused_id==kept->client_id,"less is none, and the other fills the screen");
