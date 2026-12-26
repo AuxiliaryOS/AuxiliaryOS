@@ -717,7 +717,8 @@ uintn_t mm_adjust_brk(mm_struct*mm,uintn_t address){
 		}
 		/* One region however often the break is moved, or each move would count. */
 		vm_area*last=find_area_locked(mm,old-1);
-		if(last&&last->end==old&&brk_extends(last,area))mm_area_resize_locked(mm,last,last->start,want);
+		/* The program's own zeroed data may end where the heap starts. */
+		if(last&&last->end==old&&last->start>=mm->brk_start&&brk_extends(last,area))mm_area_resize_locked(mm,last,last->start,want);
 		else if(map_count_full_locked(mm,1)){
 			want=old;
 			populate=false;
