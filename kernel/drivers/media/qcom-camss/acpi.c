@@ -766,7 +766,7 @@ static void camera_clock_status(aml_bytes*device,const void*fdt,const dsdt_camer
 	aml_bytes_init(&predicate);
 	aml_gen_equal(&predicate,&arg,&zero);
 	aml_bytes_init(&version);
-	aml_gen_integer(&version,0x43535407U);
+	aml_gen_integer(&version,0x43535408U);
 	aml_bytes_init(&statement);
 	aml_gen_return(&statement,&version);
 	aml_gen_if_else(&body,&predicate,&statement,NULL);
@@ -828,7 +828,7 @@ static bool camera_clock_method(aml_bytes*device,acpi_dt_context*context){
 	if(!plan)return false;
 	camera_clock_status(device,context->fdt,plan);
 	aml_bytes_init(&fields);
-	aml_gen_integer(&fields,7);
+	aml_gen_integer(&fields,8);
 	aml_gen_integer(&fields,plan->buses);
 	aml_gen_integer(&fields,plan->sensors);
 	aml_gen_integer(&fields,plan->receivers);

@@ -760,8 +760,12 @@ static bool pep_add_pcie_device(aml_bytes*device,const void*fdt){
 }
 
 #ifdef DSDT_CAMERA_POWER
-/* Camera clocks are runtime components, not boot or D0 votes. Component
- * zero powers CCI. Each subsequent component owns a single sensor clock. */
+/*
+ * Camera clocks are runtime components, not boot or D0 votes. Component zero
+ * holds the rails, and each other one a sensor clock, a receiver, the CCI, the
+ * fabric or the TFE. PoFx moves them in any order, and the PEP waits without
+ * limit for a domain to collapse: so each holds all that supplies its own part.
+ */
 static void pep_camera_rate(aml_bytes*state,const dsdt_camera_clock*clock){
 	aml_bytes fields;
 	aml_bytes_init(&fields);
@@ -816,17 +820,27 @@ static size_t pep_camera_domain(aml_bytes*state,const dsdt_camera_plan*plan,bool
 	return count;
 }
 
+/*
+ * One component's votes for the rails and the top domain. The PEP counts them
+ * by component, so the domain goes with the last of them, and as it has seen it
+ * collapse before it goes on, the rails after that.
+ */
+static size_t pep_camera_hold(aml_bytes*state,const dsdt_camera_plan*plan,bool active){
+	size_t count=pep_camera_domain(state,plan,active,active);
+	return count+pep_camera_domain(state,plan,active,!active);
+}
+
 static size_t pep_camera_cci(aml_bytes*state,const dsdt_camera_plan*plan,bool active){
 	size_t count;
 	if(active){
-		count=pep_camera_domain(state,plan,true,false);
+		count=pep_camera_hold(state,plan,true);
 		for(size_t i=0;i<plan->pad_count;i++)pep_camera_pad(state,&plan->cci_pads[i].active);
 		for(size_t i=0;i<plan->buses;i++)pep_camera_rate(state,&plan->cci[i]);
 	}else{
 		for(size_t i=plan->buses;i>0;i--)
 			pep_add_named_setting(state,"CLOCK",plan->cci[i-1].name,PEP_CLOCK_DISABLE);
 		for(size_t i=plan->pad_count;i>0;i--)pep_camera_pad(state,&plan->cci_pads[i-1].sleep);
-		count=pep_camera_domain(state,plan,false,false);
+		count=pep_camera_hold(state,plan,false);
 	}
 	return count+plan->buses+plan->pad_count;
 }
@@ -847,8 +861,10 @@ bool dsdt_camera_rail(const dsdt_rpmh_rail_id*rail,dsdt_camera_vote*vote){
 
 /* PPP combines independent component voters by OR for enable and MAX for
  * voltage. Each receiver must release its own vote, including shared rails. */
-static void pep_camera_phy(aml_bytes*state,const dsdt_camera_phy*p,bool enable){
+static size_t pep_camera_phy(aml_bytes*state,const dsdt_camera_plan*plan,const dsdt_camera_phy*p,bool enable){
+	size_t count;
 	if(enable){
+		count=pep_camera_hold(state,plan,true);
 		pep_emit_rail(state,p->pll.name,PEP_VREG_TYPE_LDO,p->pll.uv,true,PEP_VREG_MODE_HPM);
 		pep_emit_rail(state,p->analog.name,PEP_VREG_TYPE_LDO,p->analog.uv,true,PEP_VREG_MODE_HPM);
 		pep_camera_rate(state,&p->rx);
@@ -858,19 +874,12 @@ static void pep_camera_phy(aml_bytes*state,const dsdt_camera_phy*p,bool enable){
 		pep_add_named_setting(state,"CLOCK",p->rx.name,PEP_CLOCK_DISABLE);
 		pep_emit_rail(state,p->analog.name,PEP_VREG_TYPE_LDO,p->analog.uv,false,PEP_VREG_MODE_HPM);
 		pep_emit_rail(state,p->pll.name,PEP_VREG_TYPE_LDO,p->pll.uv,false,PEP_VREG_MODE_HPM);
+		count=pep_camera_hold(state,plan,false);
 	}
+	return count+4;
 }
 
-static size_t pep_camera_pixel(aml_bytes*state,const dsdt_camera_pipeline*p,bool tfe,bool active){
-	const dsdt_camera_gate*gates=tfe?p->tfe:p->fabric;
-	size_t count=tfe?ARRAY_SIZE(p->tfe):ARRAY_SIZE(p->fabric);
-	if(active&&tfe)pep_add_named_setting(state,"FOOTSWITCH",p->tfe_domain,PEP_CLOCK_ENABLE);
-	if(active&&!tfe){
-		/* A 1280x960 NV12 viewfinder writes 55.3 MB/s at 30 fps.
-		 * CPAS also specifies a minimum peak rate for the RT fabric. */
-		pep_add_bus_vote(state,"ICBID_MASTER_CAMNOC_HF0","ICBID_SLAVE_EBI1",p->min_ib,64ULL<<20);
-		pep_add_bus_vote(state,"ICBID_MASTER_CAMNOC_SF","ICBID_SLAVE_EBI1",400ULL<<20,64ULL<<20);
-	}
+static size_t pep_camera_gates(aml_bytes*state,const dsdt_camera_gate*gates,size_t count,bool active){
 	for(size_t i=0;i<count;i++){
 		const dsdt_camera_gate*g=gates+(active?i:count-1-i);
 		if(active&&g->rate){
@@ -878,12 +887,57 @@ static size_t pep_camera_pixel(aml_bytes*state,const dsdt_camera_pipeline*p,bool
 			pep_camera_rate(state,&clock);
 		}else pep_add_named_setting(state,"CLOCK",g->name,active?PEP_CLOCK_ENABLE:PEP_CLOCK_DISABLE);
 	}
-	if(!active&&tfe)pep_add_named_setting(state,"FOOTSWITCH",p->tfe_domain,PEP_CLOCK_DISABLE);
-	if(!active&&!tfe){
+	return count;
+}
+
+static size_t pep_camera_fabric(aml_bytes*state,const dsdt_camera_plan*plan,bool active){
+	const dsdt_camera_pipeline*p=&plan->pipeline;
+	size_t count;
+	if(active){
+		count=pep_camera_hold(state,plan,true);
+		/* A 1280x960 NV12 viewfinder writes 55.3 MB/s at 30 fps.
+		 * CPAS also specifies a minimum peak rate for the RT fabric. */
+		pep_add_bus_vote(state,"ICBID_MASTER_CAMNOC_HF0","ICBID_SLAVE_EBI1",p->min_ib,64ULL<<20);
+		pep_add_bus_vote(state,"ICBID_MASTER_CAMNOC_SF","ICBID_SLAVE_EBI1",400ULL<<20,64ULL<<20);
+		count+=pep_camera_gates(state,p->fabric,ARRAY_SIZE(p->fabric),true);
+	}else{
+		count=pep_camera_gates(state,p->fabric,ARRAY_SIZE(p->fabric),false);
 		pep_add_bus_vote(state,"ICBID_MASTER_CAMNOC_SF","ICBID_SLAVE_EBI1",0,0);
 		pep_add_bus_vote(state,"ICBID_MASTER_CAMNOC_HF0","ICBID_SLAVE_EBI1",0,0);
+		count+=pep_camera_hold(state,plan,false);
 	}
-	return count+(tfe?1:2);
+	return count+2;
+}
+
+/* The TFE writes through the fabric, and holds that too. */
+static size_t pep_camera_tfe(aml_bytes*state,const dsdt_camera_plan*plan,bool active){
+	const dsdt_camera_pipeline*p=&plan->pipeline;
+	size_t count;
+	if(active){
+		count=pep_camera_fabric(state,plan,true);
+		pep_add_named_setting(state,"FOOTSWITCH",p->tfe_domain,PEP_CLOCK_ENABLE);
+		count+=pep_camera_gates(state,p->tfe,ARRAY_SIZE(p->tfe),true);
+	}else{
+		count=pep_camera_gates(state,p->tfe,ARRAY_SIZE(p->tfe),false);
+		pep_add_named_setting(state,"FOOTSWITCH",p->tfe_domain,PEP_CLOCK_DISABLE);
+		count+=pep_camera_fabric(state,plan,false);
+	}
+	return count+1;
+}
+
+static size_t pep_camera_sensor(aml_bytes*state,const dsdt_camera_plan*plan,unsigned i,bool active){
+	const dsdt_camera_pad*pad=plan->mclk_pads+i;
+	size_t count;
+	if(active){
+		count=pep_camera_hold(state,plan,true);
+		pep_camera_pad(state,&pad->active);
+		pep_camera_rate(state,&plan->mclk[i]);
+		return count+2;
+	}
+	pep_add_named_setting(state,"CLOCK",plan->mclk[i].name,PEP_CLOCK_DISABLE);
+	if(pad->sleep.function)pep_camera_pad(state,&pad->sleep);
+	count=pep_camera_hold(state,plan,false);
+	return count+(pad->sleep.function?2:1);
 }
 
 static bool pep_add_camera_device(aml_bytes*device,acpi_dt_context*context){
@@ -911,30 +965,27 @@ static bool pep_add_camera_device(aml_bytes*device,acpi_dt_context*context){
 		aml_gen_string(&idle,"FSTATE");
 		aml_gen_integer(&idle,1);
 		for(unsigned level=0;level<=1;level++){
-			size_t count=2;
+			size_t count;
 			aml_bytes_init(&state);
 			aml_gen_string(&state,level?"EXIT":"ENTER");
 			if(!i)count=pep_camera_domain(&state,&plan,level!=0,true);
+			else if(i<=plan.sensors)count=pep_camera_sensor(&state,&plan,i-1,level!=0);
+			else if(i<cci)count=pep_camera_phy(&state,&plan,&plan.phy[i-plan.sensors-1],level!=0);
 			else if(i==cci)count=pep_camera_cci(&state,&plan,level!=0);
-			else if(i>cci)count=pep_camera_pixel(&state,&plan.pipeline,i==cci+2,level!=0);
-			else if(i>plan.sensors){
-				count=4;
-				pep_camera_phy(&state,&plan.phy[i-plan.sensors-1],level!=0);
-			}else if(level){
-				pep_camera_pad(&state,&plan.mclk_pads[i-1].active);
-				pep_camera_rate(&state,&plan.mclk[i-1]);
-			}else{
-				pep_add_named_setting(&state,"CLOCK",plan.mclk[i-1].name,PEP_CLOCK_DISABLE);
-				if(plan.mclk_pads[i-1].sleep.function)
-					pep_camera_pad(&state,&plan.mclk_pads[i-1].sleep);
-				else count--;
-			}
+			else if(i==cci+1)count=pep_camera_fabric(&state,&plan,level!=0);
+			else count=pep_camera_tfe(&state,&plan,level!=0);
 			aml_gen_package(&idle,1+count,&state);
 			aml_bytes_free(&state);
 		}
 		aml_gen_package(&component,4,&idle);
 		aml_bytes_free(&idle);
-		aml_gen_package(&fields,4,&component);
+		/* PoFx leaves the components in F0 as the driver unregisters, and nobody idles them after that. */
+		aml_bytes_init(&state);
+		aml_gen_string(&state,"ABANDON_FSTATE");
+		aml_gen_integer(&state,1);
+		aml_gen_package(&component,2,&state);
+		aml_bytes_free(&state);
+		aml_gen_package(&fields,5,&component);
 		aml_bytes_free(&component);
 	}
 	aml_bytes_init(&entry);
