@@ -9,6 +9,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<kernel/mm/page.h>
+#include<kernel/mm/shmem.h>
 #include<kernel/core/of-tree.h>
 #include<kernel/task/task-api.h>
 #include<kernel/task/workqueue.h>
@@ -1230,27 +1231,73 @@ static void test_lock_input_race(lock_input_fixture*t){
 	window_device_accessibility_release_owner(t->manager);
 }
 
-static bool lock_shown(const window_client*client){
-	display_layer_info info;
-	return client->win&&!display_layer_get_info(client->win->layer,&info)&&info.state.visible;
-}
-
 /* Whether nothing but the given window is shown, or nothing at all, and only it is hit. */
 static bool lock_shows_only(lock_input_fixture*t,const window_client*client){
 	window_client*clients[]={t->app,t->overlay,t->lock};
 	window_info hit;
 	for(size_t index=0;index<ARRAY_SIZE(clients);index++)
-		if(lock_shown(clients[index])!=(clients[index]==client))return false;
+		if(layer_composited(clients[index])!=(clients[index]==client))return false;
 	return client!=t->lock||(!window_compositor_hit_test(t->manager->device->compositor,1,1,&hit)&&
 		hit.config.id==t->lock->window_id);
+}
+
+static int lock_paint_white(window_client*client){
+	if(!client->staging.buffer)return ENODEV;
+	memset(client->staging.buffer,0xff,client->staging.buffer_size);
+	return call(client,window_method_present,4);
+}
+
+/* Whether what is composed can be read, and is black at x and y or is not, as asked. */
+static bool lock_pixel(lock_input_fixture*t,size_t x,size_t y,bool black){
+	static uint8_t pixels[16*16*4];
+	const uint8_t*at=&pixels[(y*16U+x)*4U];
+	memset(pixels,black?0xff:0,sizeof(pixels));
+	return !display_capture(t->manager->device->display,pixels,sizeof(pixels),16,16,64,FORMAT_RGBA8888)&&
+		(at[0]||at[1]||at[2])!=black;
+}
+
+/* The manager's snapshot of a single window. */
+static int lock_snapshot(lock_input_fixture*t,const window_client*target){
+	file*memory=NULL;
+	ipcbus_kcall caller={.files=&memory,.nfiles=1,.who={.bus=t->manager->bus,.role=AUX_ROLE_ACCESSIBILITY}};
+	window_request request={.call=&caller,.device=t->manager->device,.client=t->manager};
+	ipcbus_writer args;
+	const void*data;
+	size_t length;
+	int r=shmem_file_create("lock-snapshot",PAGE_SIZE,FILE_READ|FILE_WRITE,&memory);
+	if(r)return r;
+	shmem_allow_sealing(memory);
+	ipcbus_writer_init(&args,NULL,0);
+	ipcbus_write_map_begin(&args);
+	ipcbus_write_key(&args,"id");ipcbus_write_int(&args,target->window_id);
+	ipcbus_write_key(&args,"birth");ipcbus_write_int(&args,(int64_t)target->birth);
+	ipcbus_write_key(&args,"width");ipcbus_write_int(&args,4);
+	ipcbus_write_key(&args,"height");ipcbus_write_int(&args,4);
+	ipcbus_write_key(&args,"format");ipcbus_write_int(&args,WINDOW_FORMAT_RGBA8888);
+	ipcbus_write_key(&args,"pixels");ipcbus_write_shm(&args,0,0,PAGE_SIZE,true);
+	ipcbus_write_map_end(&args);
+	if(!(r=shmem_add_seals(memory,SHMEM_SEAL_SHRINK))&&!(r=ipcbus_writer_finish(&args,&data,&length))){
+		request.args=ipcbus_view_root(data,length,NULL);
+		r=window_method_manager_snapshot(&request);
+	}
+	if(request.replying)ipcbus_writer_fini(&request.reply);
+	ipcbus_writer_fini(&args);
+	file_unref(memory);
+	return r;
 }
 
 /* Nothing behind the lock is seen, whatever becomes of the lock screen and of what is behind it. */
 static void test_lock_cover(lock_input_fixture*t){
 	int r;
-	named_check(lock_shown(t->app)&&lock_shown(t->overlay),"what is open is shown while the output is unlocked");
-	r=window_client_set_locked(t->lock,true);
-	named_check(!r&&lock_shows_only(t,NULL),"none of it is before the lock screen shows");
+	r=lock_paint_white(t->app);
+	if(!r)r=lock_paint_white(t->overlay);
+	named_check(!r&&layer_composited(t->app)&&layer_composited(t->overlay)&&lock_pixel(t,3,3,false),
+		"what is open is shown while the output is unlocked");
+	named_check(!lock_snapshot(t,t->app),"and the manager may read one window of it");
+	if(!r)r=window_client_set_locked(t->lock,true);
+	named_check(!r&&lock_shows_only(t,NULL)&&lock_pixel(t,3,3,true),"none of it is before the lock screen shows");
+	named_check(lock_snapshot(t,t->app)==EBUSY&&lock_snapshot(t,t->overlay)==EBUSY,
+		"nor is it read one window at a time");
 	if(!r)r=window_set_visible(t->overlay->win,false);
 	if(!r)r=window_set_visible(t->overlay->win,true);
 	if(!r)r=window_raise(t->app->win);
@@ -1266,6 +1313,11 @@ static void test_lock_cover(lock_input_fixture*t){
 	if(!r)r=window_raise(t->app->win);
 	if(!r)r=window_raise(t->overlay->win);
 	named_check(!r&&lock_shows_only(t,t->lock),"with nothing raised over it");
+	named_check(!lock_snapshot(t,t->lock)&&lock_snapshot(t,t->app)==EBUSY,"it alone may be read");
+	if(!r)r=lock_paint_white(t->lock);
+	named_check(!r&&lock_pixel(t,3,3,false),"it covers what it is as large as");
+	if(!r)r=window_resize(t->lock->win,2,2);
+	named_check(!r&&lock_shows_only(t,t->lock)&&lock_pixel(t,3,3,true),"what it leaves when it shrinks is black");
 	if(!r)r=window_set_visible(t->lock->win,false);
 	named_check(!r&&lock_shows_only(t,NULL),"nothing is when it is hidden");
 	if(!r)r=call(t->lock,window_method_destroy,0);
@@ -1274,8 +1326,8 @@ static void test_lock_cover(lock_input_fixture*t){
 	if(!r)r=window_client_set_locked(t->lock,true);
 	named_check(!r&&lock_shows_only(t,NULL),"nor while a new one takes over the lock");
 	if(!r)r=window_client_set_locked(t->lock,false);
-	named_check(!r&&lock_shown(t->app)&&lock_shown(t->overlay)&&!lock_shown(t->lock),
-		"the unlock shows all of it again");
+	named_check(!r&&layer_composited(t->app)&&layer_composited(t->overlay)&&!layer_composited(t->lock)&&
+		lock_pixel(t,3,3,false),"the unlock shows all of it again");
 	(void)window_seat_set_keyboard_focus(t->seat,t->app->win);
 }
 
