@@ -270,6 +270,50 @@ int main(void){
 		check(!shell_wallpaper_backdrop(NULL)&&errno==EINVAL,"no wallpaper gives no backdrop");
 	}
 	shell_wallpaper_release();
+	{
+		/* A screen turned back finds its picture as it was, without drawing it. */
+		const shell_prefs_wallpaper aurora=SHELL_PREFS_WALLPAPER_AURORA;
+		const shell_prefs_theme dark=SHELL_PREFS_THEME_DARK;
+		const lv_image_dsc_t*image;
+		const void*wide=NULL,*tall=NULL;
+		shell_wallpaper_release();
+		check(!shell_wallpaper_turn(aurora,dark,64,40)&&(image=shell_wallpaper_image(aurora,dark,64,40))&&
+			image->header.w==64&&(wide=image->data)&&wallpaper_exact(64,40),"a first picture is drawn");
+		check(!shell_wallpaper_turn(aurora,dark,40,64)&&(image=shell_wallpaper_image(aurora,dark,40,64))&&
+			image->header.w==40&&(tall=image->data)&&tall!=wide&&shell_wallpaper_pixels(true)==wide,
+			"that of the turned screen is another, and the first is kept");
+		if(wide)((uint8_t*)(uintptr_t)wide)[0]^=0xffU;
+		check(!shell_wallpaper_turn(aurora,dark,64,40)&&(image=shell_wallpaper_image(aurora,dark,64,40))&&
+			image->data==wide&&image->header.w==64&&((const uint8_t*)wide)[0]!=((const uint8_t*)tall)[0]&&
+			shell_wallpaper_pixels(true)==tall,"turned back it is there without being drawn");
+		check(shell_wallpaper_turn(SHELL_PREFS_WALLPAPER_MIST,dark,64,40)==wide&&
+			shell_wallpaper_turn(SHELL_PREFS_WALLPAPER_MIST,dark,40,64)==tall,
+			"another wallpaper is drawn over them, which is told");
+		check(shell_wallpaper_turn(aurora,dark,50,50)!=NULL&&shell_wallpaper_image(aurora,dark,50,50)&&
+			wallpaper_exact(50,50),"and so is one of a third size");
+		shell_wallpaper_release();
+		check(!shell_wallpaper_pixels(false)&&!shell_wallpaper_pixels(true),"a release lets go of both");
+	}
+	{
+		/* The limit is on both pictures together, and is met exactly. */
+		const shell_prefs_wallpaper aurora=SHELL_PREFS_WALLPAPER_AURORA;
+		const shell_prefs_theme dark=SHELL_PREFS_THEME_DARK;
+		const size_t one=2048U*2000U*4U;
+		check(shell_wallpaper_keeps(2048,2000,one)&&!shell_wallpaper_keeps(2048,2000,one-1U),
+			"a first picture is measured alone");
+		check(!shell_wallpaper_turn(aurora,dark,2048,2000)&&shell_wallpaper_image(aurora,dark,2048,2000)&&
+			!shell_wallpaper_keeps(2000,2048,2U*one-1U)&&shell_wallpaper_keeps(2000,2048,2U*one),
+			"the second counts with the one it sets aside");
+		check(!shell_wallpaper_turn(aurora,dark,2000,2048)&&shell_wallpaper_image(aurora,dark,2000,2048)&&
+			shell_wallpaper_resource_bytes()==2U*one&&!shell_wallpaper_keeps(2000,2048,2U*one-1U)&&
+			shell_wallpaper_keeps(2000,2048,2U*one)&&shell_wallpaper_keeps(2048,2000,2U*one),
+			"and what is kept is what was counted");
+		shell_wallpaper_release();
+		check(shell_wallpaper_memory_short("MemTotal: 8000 kB\nMemFree: 10 kB\nMemAvailable: 999 kB\n")&&
+			!shell_wallpaper_memory_short("MemTotal: 8000 kB\nMemFree: 10 kB\nMemAvailable: 1000 kB\n")&&
+			!shell_wallpaper_memory_short("MemTotal: 8000 kB\n")&&!shell_wallpaper_memory_short(NULL),
+			"memory is short with less than an eighth of it available");
+	}
 	check(shell_wallpaper_resource_bytes()==0,
 		"renderer teardown releases the wallpaper CPU backing");
 	{

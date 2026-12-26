@@ -24,6 +24,14 @@ static int wallpaper_cached_kind=-1;
 static uint32_t wallpaper_cached_w;
 static uint32_t wallpaper_cached_h;
 static uint64_t wallpaper_cached_frame;
+/* The picture for the other way the screen is held. */
+static struct{
+	uint8_t*pixels;
+	size_t capacity;
+	lv_image_dsc_t dsc;
+	uint32_t w,cached_w,cached_h;
+	int kind;
+}wallpaper_aside={.kind=-1};
 static unsigned wallpaper_render_failures;
 static live_wallpaper_client wallpaper_renderer={.bus=-1};
 static bool wallpaper_renderer_open;
@@ -36,6 +44,9 @@ static void shell_wallpaper_drop_pixels(void){
 	wallpaper_cached_kind=-1,wallpaper_cached_w=0,wallpaper_cached_h=0;
 	wallpaper_cached_frame=0;
 	wallpaper_render_failures=0;
+	free(wallpaper_aside.pixels);
+	memset(&wallpaper_aside,0,sizeof(wallpaper_aside));
+	wallpaper_aside.kind=-1;
 }
 
 int shell_wallpaper_apply_service_state(
@@ -428,6 +439,44 @@ const lv_image_dsc_t *shell_wallpaper_image(
 	return shell_wallpaper_image_at(wallpaper,theme,width,height,0,false);
 }
 
+const void*shell_wallpaper_turn(
+	shell_prefs_wallpaper wallpaper,shell_prefs_theme theme,uint32_t width,uint32_t height
+){
+	__typeof__(wallpaper_aside) now={
+		.pixels=wallpaper_pixels,.capacity=wallpaper_capacity,.dsc=wallpaper_dsc,
+		.w=wallpaper_w,.cached_w=wallpaper_cached_w,.cached_h=wallpaper_cached_h,.kind=wallpaper_cached_kind,
+	};
+	/* The same size again is no turn: the picture stays, or is drawn over. */
+	if(wallpaper_cached_w!=width||wallpaper_cached_h!=height){
+		wallpaper_pixels=wallpaper_aside.pixels,wallpaper_capacity=wallpaper_aside.capacity;
+		wallpaper_dsc=wallpaper_aside.dsc,wallpaper_w=wallpaper_aside.w;
+		wallpaper_cached_w=wallpaper_aside.cached_w,wallpaper_cached_h=wallpaper_aside.cached_h;
+		wallpaper_cached_kind=wallpaper_aside.kind,wallpaper_cached_frame=0;
+		wallpaper_aside=now;
+	}
+	return wallpaper_cached_kind==(int)wallpaper_resolve(wallpaper,theme)&&
+		wallpaper_cached_w==width&&wallpaper_cached_h==height?NULL:wallpaper_pixels;
+}
+
+bool shell_wallpaper_keeps(uint32_t width,uint32_t height,size_t limit){
+	uint64_t bytes=(uint64_t)width*height*4U;
+	/* As shell_wallpaper_turn() does: the same size again leaves the other where it is. */
+	uint64_t other=wallpaper_cached_w==width&&wallpaper_cached_h==height?wallpaper_aside.capacity:wallpaper_capacity;
+	return bytes<=limit&&other<=limit-bytes;
+}
+
+bool shell_wallpaper_memory_short(const char*meminfo){
+	const char*total=meminfo?strstr(meminfo,"MemTotal:"):NULL,*available=meminfo?strstr(meminfo,"MemAvailable:"):NULL;
+	unsigned long long all,left;
+	if(!total||!available||sscanf(total,"MemTotal: %llu",&all)!=1||
+		sscanf(available,"MemAvailable: %llu",&left)!=1)return false;
+	return left<all/8U;
+}
+
+const void*shell_wallpaper_pixels(bool aside){
+	return aside?wallpaper_aside.pixels:wallpaper_pixels;
+}
+
 bool shell_wallpaper_is_light(
 	shell_prefs_wallpaper wallpaper, shell_prefs_theme theme
 )
@@ -563,4 +612,4 @@ lv_image_dsc_t*shell_wallpaper_backdrop(const lv_image_dsc_t*source){
 	return backdrop;
 }
 
-size_t shell_wallpaper_resource_bytes(void){return wallpaper_capacity;}
+size_t shell_wallpaper_resource_bytes(void){return wallpaper_capacity+wallpaper_aside.capacity;}

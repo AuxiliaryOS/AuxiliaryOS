@@ -74,6 +74,20 @@ extern bool shell_wallpaper_display_on_bus(int bus,unsigned output);
 extern int shell_wallpaper_display_path(int bus,unsigned output,char*path,size_t size);
 extern bool shell_wallpaper_display_power_view(ipcbus_view value);
 extern int64_t shell_wallpaper_display_id_view(ipcbus_view value,unsigned output);
+/*
+ * For a screen that turns: sets the picture aside, and takes the one that was
+ * set aside before. Returns the pixels that shell_wallpaper_image() is going to
+ * draw over, or NULL if it has the picture asked for, or none at all.
+ */
+extern const void*shell_wallpaper_turn(
+	shell_prefs_wallpaper wallpaper,shell_prefs_theme theme,uint32_t width,uint32_t height
+);
+/* Whether a picture of this size and the one it sets aside are together within limit bytes. */
+extern bool shell_wallpaper_keeps(uint32_t width,uint32_t height,size_t limit);
+/* Whether /proc/meminfo, as given, leaves too little to keep a picture nothing shows. Unknown is not. */
+extern bool shell_wallpaper_memory_short(const char*meminfo);
+/* The pixels of the picture, and of the one set aside: whoever keeps copies drops them before a release. */
+extern const void*shell_wallpaper_pixels(bool aside);
 extern void shell_wallpaper_release(void);
 extern size_t shell_wallpaper_resource_bytes(void);
 

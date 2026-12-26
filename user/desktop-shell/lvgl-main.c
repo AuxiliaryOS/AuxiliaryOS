@@ -170,6 +170,8 @@
 #define SHELL_WM_SUBSCRIBE_RETRY_MS 1000U
 /* Until a keyboard that is wanted and could not be opened is tried again: twice as long each time, up to this. */
 #define SHELL_IME_OPEN_RETRY_MS 1000U
+/* The largest wallpaper that is kept while the screen is held the other way. */
+#define SHELL_WALLPAPER_KEEP_BYTES (32U<<20)
 #define SHELL_IME_OPEN_RETRY_MAX_MS 30000U
 /* The configure event of the size the shell gave its own window, which it is built for by then. */
 #define SHELL_OUTPUT_FIT_COOKIE UINT64_C(0x7368656c6c666974)
@@ -2744,6 +2746,49 @@ static bool shell_wallpaper_override(shell_prefs*prefs){
 	return shell_wallpaper_apply_service_state(prefs,wallpaper.image,wallpaper.preset)==0;
 }
 
+/* No picture is left, neither here nor with the 2D engine, which knows them by their pixels. */
+static void shell_drop_wallpaper(shell_state*state){
+	if(state->window)for(unsigned aside=0;aside<2U;aside++)
+		aux_lv_gfx2d_release_image(aux_lv_window_display(state->window),shell_wallpaper_pixels(aside));
+	shell_wallpaper_release();
+}
+
+static bool shell_memory_short(void){
+	char text[256];
+	ssize_t length;
+	int fd=open("/proc/meminfo",O_RDONLY|O_CLOEXEC);
+	if(fd<0)return false;
+	length=read(fd,text,sizeof(text)-1U);
+	(void)close(fd);
+	if(length<=0)return false;
+	text[length]=0;
+	return shell_wallpaper_memory_short(text);
+}
+
+/*
+ * The picture for the size the screen has now. The one before is kept, here and
+ * with the 2D engine, for when it has that size again: drawing one and handing
+ * it over takes longer than all else of a turn. Only while both are within the
+ * limit and memory is not short, though: else there is but the one shown.
+ */
+static const lv_image_dsc_t*shell_turn_wallpaper(shell_state*state){
+	shell_prefs_wallpaper wallpaper=state->prefs.wallpaper;
+	const lv_image_dsc_t*image;
+	if(!state->window||wallpaper==SHELL_PREFS_WALLPAPER_LIVE||
+		!shell_wallpaper_keeps(state->width,state->height,SHELL_WALLPAPER_KEEP_BYTES)||
+		shell_memory_short())shell_drop_wallpaper(state);
+	else aux_lv_gfx2d_release_image(aux_lv_window_display(state->window),
+		shell_wallpaper_turn(wallpaper,state->prefs.theme,state->width,state->height));
+	image=shell_wallpaper_image(wallpaper,state->prefs.theme,state->width,state->height);
+	if(!image){
+		shell_drop_wallpaper(state);
+		/* What was kept may be what it had no room beside. */
+		if(wallpaper!=SHELL_PREFS_WALLPAPER_LIVE)
+			image=shell_wallpaper_image(wallpaper,state->prefs.theme,state->width,state->height);
+	}
+	return image;
+}
+
 static int shell_refresh_wallpaper(shell_state*state){
 	gui_wallpaper_state wallpaper;
 	lv_obj_t*screen,*next=NULL;
@@ -2758,12 +2803,10 @@ static int shell_refresh_wallpaper(shell_state*state){
 	state->mobile_home_snapshot_valid=false;
 	if(!state->window)return 0;
 	if(state->wallpaper_object){
-		const lv_image_dsc_t*old=(const lv_image_dsc_t*)lv_image_get_src(state->wallpaper_object);
-		aux_lv_gfx2d_release_image(aux_lv_window_display(state->window),old?old->data:NULL);
 		lv_obj_del(state->wallpaper_object);
 		state->wallpaper_object=NULL;
 	}
-	shell_wallpaper_release();
+	shell_drop_wallpaper(state);
 	screen=(lv_obj_t*)aux_lv_window_screen(state->window);
 	if(!screen)return -1;
 	source=shell_wallpaper_image(
@@ -2787,18 +2830,15 @@ static int shell_refresh_wallpaper(shell_state*state){
 }
 
 static void shell_teardown_live_wallpaper(shell_state*state){
-	const lv_image_dsc_t*old;
 	if(!state)return;
 	if(state->wallpaper_object){
 		lv_obj_t*screen=state->window?(lv_obj_t*)aux_lv_window_screen(state->window):NULL;
 		state->mobile_home_snapshot_valid=false;
-		old=(const lv_image_dsc_t*)lv_image_get_src(state->wallpaper_object);
-		aux_lv_gfx2d_release_image(aux_lv_window_display(state->window),old?old->data:NULL);
 		lv_obj_del(state->wallpaper_object);
 		state->wallpaper_object=NULL;
 		if(screen)lv_obj_set_style_bg_opa(screen,LV_OPA_COVER,0);
 	}
-	shell_wallpaper_release();
+	shell_drop_wallpaper(state);
 }
 
 static int shell_refresh_live_wallpaper(shell_state*state,uint64_t now_ms){
@@ -3602,19 +3642,9 @@ static void shell_apply_wallpaper(shell_state*state,lv_obj_t*screen){
 	const lv_image_dsc_t*src;
 	lv_obj_t*img;
 	if(!state||!screen)return;
-	if (state->wallpaper_object && state->window) {
-		const lv_image_dsc_t *old = (const lv_image_dsc_t *)
-			lv_image_get_src(state->wallpaper_object);
-
-		aux_lv_gfx2d_release_image(aux_lv_window_display(state->window),
-					   old ? old->data : NULL);
-	}
 	state->wallpaper_object=NULL;
 	shell_wallpaper_runtime_reset(&state->wallpaper_runtime);
-	shell_wallpaper_release();
-	src=shell_wallpaper_image(
-		state->prefs.wallpaper,state->prefs.theme,state->width,state->height
-	);
+	src=shell_turn_wallpaper(state);
 	if(src){
 		img=lv_image_create(screen);
 		lv_image_set_src(img,src);
@@ -14643,15 +14673,8 @@ static int shell_build_ui(shell_state*state){
 	state->desktop_workspace=NULL;
 	state->desktop_dock=NULL;
 	shell_turn_mark(SHELL_TURN_MODE);
-	/* Release GFX2D cached textures before lv_obj_clean destroys their owners. */
-	if (state->wallpaper_object && state->window) {
-		const lv_image_dsc_t *old = (const lv_image_dsc_t *)
-			lv_image_get_src(state->wallpaper_object);
-
-		aux_lv_gfx2d_release_image(aux_lv_window_display(state->window),
-					   old ? old->data : NULL);
-		state->wallpaper_object = NULL;
-	}
+	/* Its picture outlives it, and is kept or let go of when the next one is made. */
+	state->wallpaper_object=NULL;
 	shell_turn_mark(SHELL_TURN_FREE_IMAGE);
 	shell_invalidate_mobile_home_snapshot(state);
 	if(state->mobile_home_snapshot_dsc.data&&state->window){
