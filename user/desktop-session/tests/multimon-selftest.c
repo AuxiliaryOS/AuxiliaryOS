@@ -9,6 +9,8 @@ static unsigned failures;
 
 typedef struct migration_mock{
 	unsigned freeze,cancel,move,create,retire,focus,route,placeholder;
+	int move_error,placeholder_error;
+	uint64_t birth;
 }migration_mock;
 
 static int migration_freeze(void*opaque,const desktop_multimon_window*window){
@@ -19,11 +21,14 @@ static int migration_cancel(void*opaque,const desktop_multimon_window*window){
 }
 static int migration_move(void*opaque,const desktop_multimon_window*window,
 	uint32_t display,uint32_t workspace,const desktop_multimon_rect*rect){
-	migration_mock*mock=opaque;(void)window;(void)display;(void)workspace;(void)rect;mock->move++;return 0;
+	migration_mock*mock=opaque;(void)window;(void)display;(void)workspace;(void)rect;mock->move++;
+	if(mock->move_error){errno=mock->move_error;return -1;}
+	return 0;
 }
 static int migration_create(void*opaque,const desktop_multimon_window*window,
-	uint32_t display,uint32_t workspace,const desktop_multimon_rect*rect,uint32_t*replacement){
-	migration_mock*mock=opaque;(void)window;(void)display;(void)workspace;(void)rect;mock->create++;*replacement=77;return 0;
+	uint32_t display,uint32_t workspace,const desktop_multimon_rect*rect,uint32_t*replacement,
+	uint64_t*birth){
+	migration_mock*mock=opaque;(void)window;(void)display;(void)workspace;(void)rect;mock->create++;*replacement=77;*birth=770;return 0;
 }
 static int migration_retire(void*opaque,const desktop_multimon_window*window){
 	migration_mock*mock=opaque;(void)window;mock->retire++;return 0;
@@ -35,7 +40,9 @@ static int migration_route(void*opaque,uint32_t seat,uint32_t window,uint64_t ge
 	migration_mock*mock=opaque;(void)seat;(void)window;(void)generation;mock->route++;return 0;
 }
 static int migration_placeholder(void*opaque,const desktop_multimon_window*window,bool visible){
-	migration_mock*mock=opaque;(void)window;(void)visible;mock->placeholder++;return 0;
+	migration_mock*mock=opaque;(void)visible;mock->placeholder++;mock->birth=window->birth;
+	if(mock->placeholder_error){errno=mock->placeholder_error;return -1;}
+	return 0;
 }
 
 static const desktop_multimon_migration_ops migration_ops={
@@ -246,5 +253,81 @@ unsigned desktop_session_multimon_selftest(void){
 			desktop_multimon_get_window(&model,90,&migrated)<0&&errno==ENOENT,
 			"disconnect cleanup releases registrations and pending operations");
 	}
+	{
+		migration_mock mock={0};
+		desktop_multimon_init(&model);
+		desktop_multimon_set_migration_ops(&model,&migration_ops,&mock);
+		check(desktop_multimon_add_display(&model,1,2,1)==0&&
+			desktop_multimon_register_window(&model,7,1,0)==0&&
+			desktop_multimon_set_window_birth(&model,7,70)==0&&
+			desktop_multimon_set_window_birth(&model,8,80)<0&&errno==ENOENT,
+			"a window is registered with its birth");
+		check(desktop_multimon_remove_display(&model,1,DESKTOP_MULTIMON_DISPLAY_NONE)==0&&
+			desktop_multimon_get_window(&model,7,&window)==0&&window.parked&&window.birth==70,
+			"a parked window keeps its birth");
+		mock.placeholder=0,mock.birth=0;
+		check(desktop_multimon_add_display(&model,1,2,2)==0&&mock.placeholder==1&&mock.birth==70,
+			"and is restored by it, not by its number alone");
+		mock.move_error=ENOENT;
+		check(desktop_multimon_add_display(&model,2,2,1)==0&&
+			desktop_multimon_remove_display(&model,1,2)==0&&mock.create==1&&
+			desktop_multimon_get_window(&model,7,&window)==0&&window.display==2&&
+			window.handle==77&&window.birth==770&&mock.birth==770,
+			"a window made anew on another display brings its own birth");
+	}
+	{
+		migration_mock mock={0};
+		desktop_multimon_init(&model);
+		desktop_multimon_set_migration_ops(&model,&migration_ops,&mock);
+		check(desktop_multimon_add_display(&model,1,2,1)==0&&
+			desktop_multimon_register_window(&model,7,1,1)==0&&
+			desktop_multimon_register_window(&model,8,1,0)==0&&
+			desktop_multimon_remove_display(&model,1,DESKTOP_MULTIMON_DISPLAY_NONE)==0&&
+			desktop_multimon_get_window(&model,7,&window)==0&&window.parked,
+			"park two windows");
+		uint64_t generation=window.generation;
+		mock.placeholder_error=ENOENT;
+		check(desktop_multimon_add_display(&model,1,2,2)==0&&model.window_count==2&&
+			desktop_multimon_get_window(&model,7,&window)==0&&window.parked&&
+			window.placeholder&&window.display==DESKTOP_MULTIMON_DISPLAY_NONE&&
+			window.parked_display==1&&window.parked_workspace==1&&
+			window.migration==DESKTOP_MULTIMON_MIGRATION_PARKED&&window.generation==generation,
+			"a window its manager did not take stays parked");
+		revision=model.revision;
+		mock.placeholder=0,mock.placeholder_error=0;
+		check(!desktop_multimon_restore_windows(&model)&&!mock.placeholder,
+			"the manager is not asked again unless something happened");
+		mock.placeholder_error=ENOENT;
+		desktop_multimon_request_restore(&model,1);
+		check(!desktop_multimon_restore_windows(&model)&&mock.placeholder==2&&
+			!desktop_multimon_restore_windows(&model)&&mock.placeholder==2&&
+			model.revision==revision,
+			"a manager that came up is asked once, and changes nothing if it fails");
+		mock.placeholder_error=0;
+		check(desktop_multimon_add_display(&model,1,2,2)==0&&mock.placeholder==2,
+			"an output that never went is not one that came back");
+		revision=model.revision;
+		desktop_multimon_request_restore(&model,1);
+		check(desktop_multimon_restore_windows(&model)==2&&model.revision!=revision&&
+			desktop_multimon_get_window(&model,7,&window)==0&&!window.parked&&
+			!window.placeholder&&window.display==1&&window.workspace==1&&
+			window.migration==DESKTOP_MULTIMON_MIGRATION_STABLE&&window.generation!=generation,
+			"and it is restored once the manager takes it");
+		mock.placeholder=0;
+		desktop_multimon_request_restore(&model,1);
+		check(!desktop_multimon_restore_windows(&model)&&!mock.placeholder,
+			"a window that is back is left alone");
+		mock.placeholder_error=ESTALE;
+		check(desktop_multimon_remove_display(&model,1,DESKTOP_MULTIMON_DISPLAY_NONE)==0&&
+			model.window_count==2&&desktop_multimon_add_display(&model,1,2,3)==0&&
+			!model.window_count&&desktop_multimon_get_window(&model,7,&window)<0,
+			"windows whose numbers went to others are released, not restored");
+	}
+	window=(desktop_multimon_window){.handle=7,.birth=70};
+	check(desktop_multimon_window_is(&window,7,70)&&!desktop_multimon_window_is(&window,7,71)&&
+		!desktop_multimon_window_is(&window,8,70),"a reused handle is another window");
+	window.birth=0;
+	check(!desktop_multimon_window_is(&window,7,70)&&!desktop_multimon_window_is(&window,7,0),
+		"a window without a known birth is none");
 	return failures;
 }

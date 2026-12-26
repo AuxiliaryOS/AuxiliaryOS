@@ -115,17 +115,19 @@ static int session_migration_move(void*opaque,const desktop_multimon_window*wind
 
 static int session_migration_create(void*opaque,const desktop_multimon_window*window,
 	uint32_t display,uint32_t workspace,const desktop_multimon_rect*rect,
-	uint32_t*replacement){
+	uint32_t*replacement,uint64_t*birth){
 	desktop_session*session=opaque;
 	char target_path[DESKTOP_SESSION_WM_PATH_MAX];
 	char source_path[DESKTOP_SESSION_WM_PATH_MAX];
 	const desktop_session_display*source;
-	if(!session||!window||!rect||!replacement)return EINVAL;
+	if(!session||!window||!rect||!replacement||!birth)return EINVAL;
 	source=session_display_by_id(session,window->display);
 	if(!source||gui_wm_client_path(source->transport_index,source_path,sizeof(source_path))<0||
 		session_migration_path(session,display,target_path,sizeof(target_path))<0)return errno;
 	if(gui_wm_client_migrate(target_path,source_path,window->handle,rect->x,rect->y,
 		rect->width,rect->height,workspace,replacement)<0)return errno;
+	/* It is there already; without its birth the registration goes at the next check. */
+	if(session_migration_window_birth(target_path,*replacement,birth)<0)*birth=0;
 	return 0;
 }
 
@@ -170,8 +172,12 @@ static int session_migration_route(void*opaque,uint32_t seat,uint32_t window,uin
 static int session_migration_placeholder(void*opaque,const desktop_multimon_window*window,bool visible){
 	desktop_session*session=opaque;
 	char path[DESKTOP_SESSION_WM_PATH_MAX];
+	uint64_t birth;
 	if(!window||window->display==DESKTOP_MULTIMON_DISPLAY_NONE)return 0;
-	if(session_migration_path(session,window->display,path,sizeof(path))<0)return -1;
+	if(session_migration_path(session,window->display,path,sizeof(path))<0||
+		session_migration_window_birth(path,window->handle,&birth)<0)return -1;
+	/* While its display was away the window may have gone and left its number to another. */
+	if(!desktop_multimon_window_is(window,window->handle,birth)){errno=ESTALE;return -1;}
 	return gui_wm_client_placeholder(path,window->handle,visible);
 }
 
@@ -658,6 +664,13 @@ static bool session_has_children(const desktop_session*session){
 	return false;
 }
 
+/* It holds its output, and can take the windows that waited for it. */
+static void session_manager_up(desktop_session*session,desktop_session_service*manager){
+	manager->ready=true;
+	desktop_multimon_request_restore(&session->multimon,
+		session->options->displays[manager->display_index].id);
+}
+
 /*
  * imaged decodes every icon the desktop draws: until it serves, what draws
  * waits, or the first icons are decoded where they are drawn. It waits no
@@ -720,7 +733,7 @@ static bool session_manager_pending(
 		if(session->process->wm_ready(
 			session->backend_opaque,manager->wm_path,manager->pid
 		)){
-			manager->ready=true;
+			session_manager_up(session,manager);
 			return false;
 		}
 		return now-manager->spawned_at<DESKTOP_SESSION_WM_WAIT_MS;
@@ -1149,7 +1162,7 @@ static void session_bind_shells(desktop_session*session,uint64_t now){
 			if(session->process->wm_ready&&!wm->ready){
 				if(session->process->wm_ready(
 					session->backend_opaque,wm->wm_path,wm->pid
-				))wm->ready=true;
+				))session_manager_up(session,wm);
 				else continue;
 			}
 			same_display=wm->display_index==shell->display_index;
@@ -1180,6 +1193,7 @@ int desktop_session_step(desktop_session*session){
 		size_t changed=desktop_multimon_expire_moves(&session->multimon,now);
 		changed+=desktop_multimon_release_dead_owners(&session->multimon);
 		changed+=desktop_session_release_disconnected_windows(session);
+		changed+=desktop_multimon_restore_windows(&session->multimon);
 		if(changed)(void)desktop_session_publish_multimon(session);
 	}
 	if(!session->stopping&&session_output_presence(session,now)<0)return -1;

@@ -1232,6 +1232,20 @@ static void test_window_manager_gate(void){
 		mock.service_ids[3]==DESKTOP_SESSION_SERVICE_SHELL,
 		"and starts once the new manager does");
 	stop_session();
+	/* Windows parked with the display are its manager's to take once it is up, and only then. */
+	mock_reset();
+	check(desktop_session_init(&session,&options,&mock_process_wm,&mock_clock,&mock)==0&&
+		desktop_session_sync_multimon(&session)==0&&desktop_session_start(&session)==0&&
+		desktop_session_step(&session)==0&&session.multimon.display_count==1&&
+		session.multimon.displays[0].present&&!session.multimon.displays[0].restore_pending,
+		"nothing is asked of a manager that is not up");
+	strcpy(mock.wm_ready_path,"/desktop/wm/0"),mock.now+=10U;
+	check(desktop_session_step(&session)==0&&session.multimon.displays[0].restore_pending,
+		"a manager that came up may take the windows parked there");
+	check(desktop_session_step(&session)==0&&!session.multimon.displays[0].restore_pending&&
+		desktop_session_step(&session)==0&&!session.multimon.displays[0].restore_pending,
+		"it is asked once");
+	stop_session();
 	mock_reset();
 	check(desktop_session_init(&session,&options,&mock_process_wm,&mock_clock,&mock)==0&&
 		desktop_session_start(&session)==0&&mock.spawn_count==1,

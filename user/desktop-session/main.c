@@ -174,7 +174,7 @@ static uint64_t desktop_session_bus_id(const ipcbus_message*message){
 
 static int desktop_session_window_geometry(
 	desktop_session*session,uint32_t display,uint32_t handle,
-	desktop_multimon_rect*pixel_rect
+	desktop_multimon_rect*pixel_rect,uint64_t*birth
 ){
 	static struct wm_window_info windows[64];
 	size_t count=0;
@@ -192,7 +192,8 @@ static int desktop_session_window_geometry(
 				.x=windows[index].x,.y=windows[index].y,
 				.width=windows[index].width,.height=windows[index].height,
 			};
-			if(!pixel_rect->width||!pixel_rect->height){errno=EPROTO;return -1;}
+			if(!pixel_rect->width||!pixel_rect->height||!windows[index].birth){errno=EPROTO;return -1;}
+			*birth=windows[index].birth;
 			return 0;
 		}
 	errno=ENOENT;
@@ -219,7 +220,8 @@ size_t desktop_session_release_disconnected_windows(desktop_session*session){
 			display->transport_index,path,sizeof(path))<0)continue;
 		if(gui_wm_client_scene_tasks(path,listed,sizeof(listed)/sizeof(listed[0]),&count)<0)continue;
 		for(size_t listed_index=0;listed_index<count&&listed_index<sizeof(listed)/sizeof(listed[0]);listed_index++)
-			if(listed[listed_index].id==window.handle){found=true;break;}
+			if(desktop_multimon_window_is(&window,listed[listed_index].id,
+				listed[listed_index].birth)){found=true;break;}
 		if(!found&&desktop_multimon_release_owner(&session->multimon,window.owner_bus))
 			released++;
 	}
@@ -349,7 +351,7 @@ static int32_t desktop_session_on_register_window(
 ){
 	desktop_session*session=userdata;
 	uint32_t window,handle,display,workspace;
-	uint64_t owner_bus,capability;
+	uint64_t owner_bus,capability,birth;
 	desktop_multimon_window state;
 	desktop_multimon_rect pixel_rect;
 	char lease_name[32];
@@ -366,13 +368,14 @@ static int32_t desktop_session_on_register_window(
 	if(desktop_session_validate_window_lease(session,display,handle,
 		desktop_session_bus_owner(message),lease_name,sizeof(lease_name))<0)
 		return desktop_session_bus_error(call,errno);
-	if(desktop_session_window_geometry(session,display,handle,&pixel_rect)<0)
+	if(desktop_session_window_geometry(session,display,handle,&pixel_rect,&birth)<0)
 		return desktop_session_bus_error(call,ENOTSUP);
 	if(desktop_multimon_register_window_connection_rect(
 		&session->multimon,window,handle,display,workspace,
 		desktop_session_bus_owner(message),owner_bus,0,&pixel_rect,NULL
 	)<0)
 		return desktop_session_bus_error(call,errno);
+	(void)desktop_multimon_set_window_birth(&session->multimon,window,birth);
 	if(desktop_multimon_window_capability(&session->multimon,window,owner_bus,&capability)<0)
 		return desktop_session_bus_error(call,errno);
 	{

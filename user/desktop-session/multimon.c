@@ -163,29 +163,76 @@ int desktop_multimon_display_id(
 	return 0;
 }
 
-static void multimon_restore_parked(
-	desktop_multimon*model,desktop_multimon_display*display
+/* The last registration takes the place of this one. */
+static void multimon_drop_window(
+	desktop_multimon*model,desktop_multimon_window*window
 ){
-	for(size_t index=0;index<model->window_count;index++){
+	for(size_t index=0;index<DESKTOP_MULTIMON_MAX_WINDOWS;index++)
+		if(model->moves[index].active&&model->moves[index].window_id==window->id){
+			model->moves[index].active=false;
+			model->moves[index].operation=DESKTOP_MULTIMON_OPERATION_ABORTED;
+			model->moves[index].error=ECANCELED;
+		}
+	*window=model->windows[--model->window_count];
+	memset(&model->windows[model->window_count],0,sizeof(*window));
+}
+
+/*
+ * A window is back on its display once its manager took it, and stays parked
+ * until then: the manager of a display that just returned may not be up yet.
+ */
+static size_t multimon_restore_parked(
+	desktop_multimon*model,const desktop_multimon_display*display
+){
+	size_t changed=0;
+	for(size_t index=0;index<model->window_count;){
 		desktop_multimon_window*window=&model->windows[index];
-		if(!window->parked||window->parked_display!=display->id)continue;
-		window->display=display->id;
-		window->workspace=window->parked_workspace<display->workspace_count?
+		desktop_multimon_window restored=*window;
+		if(!window->parked||window->parked_display!=display->id){index++;continue;}
+		restored.display=display->id;
+		restored.workspace=window->parked_workspace<display->workspace_count?
 			window->parked_workspace:display->workspace_count-1U;
-		window->parked_display=DESKTOP_MULTIMON_DISPLAY_NONE;
-		window->parked_workspace=0;
-		window->parked_generation=0;
-		window->parked=false;
-		window->placeholder=false;
-		window->migration=DESKTOP_MULTIMON_MIGRATION_STABLE;
-		window->migration_error=0;
-		window->generation++;
-		if(!window->generation)window->generation=1;
-		if(model->migration&&model->migration->show_placeholder)
-			(void)model->migration->show_placeholder(
-				model->migration_opaque,window,false
-			);
+		restored.parked_display=DESKTOP_MULTIMON_DISPLAY_NONE;
+		restored.parked_workspace=0;
+		restored.parked_generation=0;
+		restored.parked=false;
+		restored.placeholder=false;
+		restored.migration=DESKTOP_MULTIMON_MIGRATION_STABLE;
+		restored.migration_error=0;
+		restored.generation++;
+		if(!restored.generation)restored.generation=1;
+		if(model->migration&&model->migration->show_placeholder&&
+			model->migration->show_placeholder(
+				model->migration_opaque,&restored,false
+			)<0){
+			if(errno!=ESTALE){index++;continue;}
+			/* Another registration is in its place now, so look here again. */
+			multimon_drop_window(model,window);
+			changed++;
+			continue;
+		}
+		*window=restored;
+		index++,changed++;
 	}
+	return changed;
+}
+
+void desktop_multimon_request_restore(desktop_multimon*model,uint32_t display){
+	desktop_multimon_display*found=model?multimon_display(model,display):NULL;
+	if(found&&found->present)found->restore_pending=true;
+}
+
+size_t desktop_multimon_restore_windows(desktop_multimon*model){
+	size_t changed=0;
+	if(!model)return 0;
+	for(size_t index=0;index<model->display_count;index++){
+		desktop_multimon_display*display=&model->displays[index];
+		if(!display->restore_pending)continue;
+		display->restore_pending=false;
+		if(display->present)changed+=multimon_restore_parked(model,display);
+	}
+	if(changed)multimon_bump(model);
+	return changed;
 }
 
 int desktop_multimon_add_output(
@@ -226,8 +273,11 @@ int desktop_multimon_add_output(
 	display->font_scale_milli=output.font_scale_milli;
 	if(display->active_workspace>=display->workspace_count)
 		display->active_workspace=display->workspace_count-1U;
-	display->present=true;
-	multimon_restore_parked(model,display);
+	if(!display->present){
+		display->present=true;
+		display->restore_pending=false;
+		(void)multimon_restore_parked(model,display);
+	}
 	multimon_bump(model);
 	return 0;
 }
@@ -409,11 +459,12 @@ static int multimon_migrate_window(
 		result=errno;
 		if((result==ENOTSUP||result==ENOENT)&&model->migration->create_destination){
 			uint32_t replacement=0;
+			uint64_t birth=0;
 			result=model->migration->create_destination(
 				model->migration_opaque,&snapshot,fallback->id,
-				fallback->active_workspace,&target_rect,&replacement
+				fallback->active_workspace,&target_rect,&replacement,&birth
 			);
-			if(!result&&replacement)window->handle=replacement;
+			if(!result&&replacement)window->handle=replacement,window->birth=birth;
 		}
 	}
 	if(result){
@@ -625,6 +676,22 @@ int desktop_multimon_register_window_connection(
 	);
 }
 
+int desktop_multimon_set_window_birth(
+	desktop_multimon*model,uint32_t id,uint64_t birth
+){
+	desktop_multimon_window*window;
+	if(!model){errno=EINVAL;return -1;}
+	if(!(window=multimon_window(model,id))){errno=ENOENT;return -1;}
+	window->birth=birth;
+	return 0;
+}
+
+bool desktop_multimon_window_is(
+	const desktop_multimon_window*window,uint32_t handle,uint64_t birth
+){
+	return window&&birth&&window->handle==handle&&window->birth==birth;
+}
+
 int desktop_multimon_set_window_rect(
 	desktop_multimon*model,uint32_t id,const desktop_multimon_rect*pixel_rect
 ){
@@ -682,14 +749,7 @@ int desktop_multimon_unregister_window_owned(
 	if(!window){errno=ENOENT;return -1;}
 	if(window->owner_tgid>0&&
 		(owner_tgid<=0||window->owner_tgid!=owner_tgid)){errno=EPERM;return -1;}
-	for(size_t index=0;index<DESKTOP_MULTIMON_MAX_WINDOWS;index++)
-		if(model->moves[index].active&&model->moves[index].window_id==id){
-			model->moves[index].active=false;
-			model->moves[index].operation=DESKTOP_MULTIMON_OPERATION_ABORTED;
-			model->moves[index].error=ECANCELED;
-		}
-	*window=model->windows[--model->window_count];
-	memset(&model->windows[model->window_count],0,sizeof(*window));
+	multimon_drop_window(model,window);
 	multimon_bump(model);
 	return 0;
 }
@@ -706,14 +766,7 @@ int desktop_multimon_unregister_window_connection(
 	window=multimon_window(model,id);
 	if(!window){errno=ENOENT;return -1;}
 	if(window->owner_bus!=owner_bus||!multimon_capability_equal(window->capability,capability)){errno=EPERM;return -1;}
-	for(size_t index=0;index<DESKTOP_MULTIMON_MAX_WINDOWS;index++)
-		if(model->moves[index].active&&model->moves[index].window_id==id){
-			model->moves[index].active=false;
-			model->moves[index].operation=DESKTOP_MULTIMON_OPERATION_ABORTED;
-			model->moves[index].error=ECANCELED;
-		}
-	*window=model->windows[--model->window_count];
-	memset(&model->windows[model->window_count],0,sizeof(*window));
+	multimon_drop_window(model,window);
 	multimon_bump(model);
 	return 0;
 }
@@ -974,14 +1027,7 @@ size_t desktop_multimon_release_owner(desktop_multimon*model,uint64_t owner_bus)
 	for(size_t index=model->window_count;index;index--){
 		desktop_multimon_window*window=&model->windows[index-1U];
 		if(window->owner_bus!=owner_bus)continue;
-		for(size_t move=0;move<DESKTOP_MULTIMON_MAX_WINDOWS;move++)
-			if(model->moves[move].active&&model->moves[move].window_id==window->id){
-				model->moves[move].active=false;
-				model->moves[move].operation=DESKTOP_MULTIMON_OPERATION_ABORTED;
-				model->moves[move].error=ECANCELED;
-			}
-		model->windows[index-1U]=model->windows[--model->window_count];
-		memset(&model->windows[model->window_count],0,sizeof(*window));
+		multimon_drop_window(model,window);
 		released++;
 	}
 	if(released)multimon_bump(model);

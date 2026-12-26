@@ -74,11 +74,12 @@ struct desktop_multimon_migration_ops{
 		const desktop_multimon_rect*rect);
 	int(*create_destination)(void*opaque,const desktop_multimon_window*window,
 		uint32_t target_display,uint32_t target_workspace,
-		const desktop_multimon_rect*rect,uint32_t*replacement);
+		const desktop_multimon_rect*rect,uint32_t*replacement,uint64_t*birth);
 	int(*retire_window)(void*opaque,const desktop_multimon_window*window);
 	int(*restore_focus)(void*opaque,uint32_t seat,uint32_t window_id);
 	int(*route_input)(void*opaque,uint32_t seat,uint32_t window_id,
 		uint64_t generation);
+	/* ESTALE: the handle is another window's by now, and the registration goes. */
 	int(*show_placeholder)(void*opaque,const desktop_multimon_window*window,
 		bool visible);
 	void*opaque;
@@ -98,11 +99,15 @@ struct desktop_multimon_display{
 	uint32_t ui_scale_milli;
 	uint32_t font_scale_milli;
 	bool present;
+	/* Its manager may take the windows still parked here now. */
+	bool restore_pending;
 };
 
 struct desktop_multimon_window{
 	uint32_t id;
 	uint32_t handle;
+	/* Tells the window of this handle from a later one; 0 is not known, and is no window's. */
+	uint64_t birth;
 	uint32_t display;
 	uint32_t workspace;
 	uint32_t parked_display;
@@ -222,6 +227,17 @@ extern int desktop_multimon_register_window_connection_rect(
 	uint64_t capability,const desktop_multimon_rect*pixel_rect,
 	const desktop_multimon_rect*logical_rect
 );
+extern int desktop_multimon_set_window_birth(
+	desktop_multimon*model,uint32_t id,uint64_t birth
+);
+/* Whether the window of this handle and birth is the one registered. */
+extern bool desktop_multimon_window_is(
+	const desktop_multimon_window*window,uint32_t handle,uint64_t birth
+);
+/* The manager of this display came up: windows it did not take before are tried once more. */
+extern void desktop_multimon_request_restore(desktop_multimon*model,uint32_t display);
+/* Make the tries asked for since the last call; how many registrations changed. */
+extern size_t desktop_multimon_restore_windows(desktop_multimon*model);
 extern int desktop_multimon_set_window_rect(
 	desktop_multimon*model,uint32_t id,const desktop_multimon_rect*pixel_rect
 );
