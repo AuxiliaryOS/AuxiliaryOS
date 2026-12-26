@@ -28,6 +28,7 @@ struct blk_crypto_keyslot{
 	uint64_t last_used;
 	int evict_result;
 	bool programmed,poisoned,failed_key_valid,evict_on_idle;
+	bool pinned;       /* one of the references is hardware's: it may never be dropped */
 };
 
 #ifdef CONFIG_FULL_SELFTEST
@@ -581,7 +582,9 @@ int blk_crypto_evict_key_sync(blk_crypto_profile*profile,const blk_crypto_key*ke
 			found=true;
 			if(slot->refs){
 				slot->evict_on_idle=true;
-				wait=true;
+				/* Hardware still uses it: a wait might never end. */
+				if(slot->pinned)r=EBUSY;
+				else wait=true;
 				break;
 			}
 			if(!profile->ll_ops.keyslot_evict){
@@ -605,6 +608,28 @@ int blk_crypto_evict_key_sync(blk_crypto_profile*profile,const blk_crypto_key*ke
 #endif
 		if((r=wait_for_completion(&profile->idle_slots))!=0)return r;
 	}
+}
+
+/*
+ * A driver that returns a request its hardware has not given back keeps the
+ * slot referenced, so the key is neither replaced nor evicted under the late
+ * DMA. The caller still holds a reference of its own.
+ */
+void blk_crypto_pin_keyslot(blk_crypto_keyslot*slot){
+	blk_crypto_profile*profile;
+	if(unlikely(!slot||!(profile=slot->profile)))return;
+	(void)mutex_lock_uninterruptible(&profile->lock);
+	if(!WARN_ON(!slot->refs))slot->refs++,slot->pinned=true;
+	mutex_unlock(&profile->lock);
+}
+
+void blk_crypto_unpin_keyslot(blk_crypto_keyslot*slot){
+	blk_crypto_profile*profile;
+	if(unlikely(!slot||!(profile=slot->profile)))return;
+	(void)mutex_lock_uninterruptible(&profile->lock);
+	slot->pinned=false;
+	mutex_unlock(&profile->lock);
+	blk_crypto_put_keyslot(slot);
 }
 
 /* The profile lock is held. */

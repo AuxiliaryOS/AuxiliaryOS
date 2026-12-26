@@ -511,6 +511,7 @@ typedef struct qcom_ufs{
 	unsigned command_timeout_ms;        /* shortened while recovering */
 	uint32_t unflushed_luns;            /* written since their last cache flush */
 	uint32_t lost_luns;                 /* a reset may have dropped writes: fail one flush */
+	blk_crypto_keyslot*pinned_keyslot;  /* used by the request the controller still has */
 	bool mode_sense_snapshot_valid;
 	uint8_t mode_sense_snapshot_response[QCOM_UFS_UPIU_SIZE];
 	uint8_t mode_sense_snapshot_ocs;
@@ -641,6 +642,7 @@ extern void qcom_ufs_mcq_write(qcom_ufs *q, unsigned int region, unsigned int of
 			       uint32_t value);
 extern int qcom_ufs_setup_lists(qcom_ufs*q);
 extern bool qcom_ufs_slot_busy(qcom_ufs*q);
+extern void qcom_ufs_unpin_keyslot(qcom_ufs*q);
 extern void qcom_ufs_sync_for_cpu(qcom_ufs*q,unsigned direction,size_t length);
 extern bool qcom_ufs_reap(qcom_ufs*q,unsigned direction,size_t length,int*result);
 extern int qcom_ufs_clear_slot(qcom_ufs*q,unsigned lun);

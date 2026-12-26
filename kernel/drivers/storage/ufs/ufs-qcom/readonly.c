@@ -653,7 +653,7 @@ int qcom_ufs_readonly_bind(gendisk*d,const blk_crypto_key*key){
 	if(q->readonly_bound||q->readonly_finished||q->readonly_fs_verified||q->readonly_s11_used||
 		q->readonly_stage||q->readonly_window_open||q->readonly_window_closing||
 		!s||s->target||s->lun||!s->sector_size||s->sector_size>4096U||
-		4096U%s->sector_size||d->start_sector%8U||!q->crypto_initialized||q->mcq_inflight||
+		4096U%s->sector_size||d->start_sector%8U||!q->crypto_initialized||qcom_ufs_slot_busy(q)||
 		blk_readonly_stopped(&q->readonly))r=EROFS;
 	else{
 		q->readonly_key=key,q->readonly_start=d->start_sector,q->readonly_sectors=d->capacity;
@@ -674,7 +674,7 @@ int qcom_ufs_readonly_bind_fbe(gendisk*d,const blk_crypto_key*key){
 	if(!q||!key||!q->readonly_bound||q->readonly_finished||blk_readonly_stopped(&q->readonly)||
 		!valid_wrapped_xts_key(q,key))return EROFS;
 	if((r=mutex_lock(&q->host->lock)))return r;
-	if(!q->crypto_initialized||q->mcq_inflight||key==q->readonly_key||
+	if(!q->crypto_initialized||qcom_ufs_slot_busy(q)||key==q->readonly_key||
 		q->readonly_fbe_count>=QCOM_UFS_READONLY_MAX_FBE_KEYS||
 		q->readonly_fbe_count+1U>=q->crypto_profile.num_slots)r=EROFS;
 	else{
@@ -700,7 +700,8 @@ int qcom_ufs_readonly_finish(gendisk*d,const blk_crypto_key*key){
 	int r;
 	if(!q||!q->readonly_bound||q->readonly_key!=key)return EINVAL;
 	(void)mutex_lock_uninterruptible(&q->host->lock);
-	r=q->mcq_inflight||q->readonly_pending||q->readonly_window_open||
+	/* Refused before any state is touched while the controller still has a request. */
+	r=qcom_ufs_slot_busy(q)||q->readonly_pending||q->readonly_window_open||
 		q->readonly_evict_error||q->readonly_programs!=q->readonly_clears?EBUSY:0;
 	if(!r){
 		q->readonly_finished=true;

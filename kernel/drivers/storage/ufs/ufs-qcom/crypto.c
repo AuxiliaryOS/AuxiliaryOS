@@ -13,6 +13,11 @@ static int qcom_ufs_crypto_program(
 	if(q&&q->readonly.enabled){
 		bool allowed=false;
 		if((r=mutex_lock(&q->host->lock)))return r;
+		/* No key changes while a request the controller still has may use it. */
+		if(qcom_ufs_slot_busy(q)){
+			mutex_unlock(&q->host->lock);
+			return EBUSY;
+		}
 		/* Slot 0 holds the metadata key; slots 1.. hold bound FBE content keys.
 		 * Each (key,slot) may be programmed once while bound and not finished. */
 		if(q->readonly_bound&&!q->readonly_finished&&!blk_readonly_stopped(&q->readonly)){
@@ -51,7 +56,7 @@ int qcom_ufs_crypto_evict(
 		unsigned fbe_idx=0;
 		(void)mutex_lock_uninterruptible(&q->host->lock);
 		/* Refuse before consuming anything while the hardware is busy or wedged. */
-		if(!q->readonly_bound||q->readonly_evict_error||q->mcq_inflight||q->readonly_pending||
+		if(!q->readonly_bound||q->readonly_evict_error||qcom_ufs_slot_busy(q)||q->readonly_pending||
 			(qcom_ufs_has_legacy(q,q->capabilities)&&qcom_ufs_read(q,UFS_REG_UTRL_DOORBELL))){
 			mutex_unlock(&q->host->lock);return EBUSY;
 		}

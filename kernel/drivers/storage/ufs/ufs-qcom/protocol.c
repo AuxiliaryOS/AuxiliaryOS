@@ -76,7 +76,19 @@ bool qcom_ufs_slot_busy(qcom_ufs*q){
 	if(q->mcq_inflight)return true;
 	if(q->legacy_inflight&&!(qcom_ufs_read(q,UFS_REG_UTRL_DOORBELL)&BIT(0)))
 		q->legacy_inflight=false;
-	return q->legacy_inflight;
+	if(q->legacy_inflight)return true;
+	qcom_ufs_unpin_keyslot(q);
+	return false;
+}
+
+/*
+ * The keyslot a request left with the controller, once the slot is free. Never
+ * pinned in read-only mode, whose program callback runs under the profile lock.
+ */
+void qcom_ufs_unpin_keyslot(qcom_ufs*q){
+	if(!q->pinned_keyslot)return;
+	blk_crypto_unpin_keyslot(q->pinned_keyslot);
+	q->pinned_keyslot=NULL;
 }
 
 int qcom_ufs_setup_lists(qcom_ufs*q){
@@ -749,6 +761,7 @@ int qcom_ufs_quiesce(qcom_ufs*q){
 		q->mcq_enabled = false;
 		q->mcq_inflight = false;
 		q->legacy_inflight = false;
+		qcom_ufs_unpin_keyslot(q);
 	}
 	return stopped ?: r;
 }
@@ -1122,8 +1135,13 @@ static int qcom_ufs_scsi_queue(scsi_command*cmd){
 	r=qcom_ufs_execute(q,cmd,direction,&answered);
 	if(!answered){
 		qcom_ufs_readonly_complete_locked(q,cmd,r);
-		if(cmd->crypt_key&&!qcom_ufs_slot_busy(q))
-			explicit_bzero(q->bounce,cmd->data_len);
+		if(cmd->crypt_key){
+			if(!qcom_ufs_slot_busy(q))explicit_bzero(q->bounce,cmd->data_len);
+			else if(!q->readonly.enabled){
+				blk_crypto_pin_keyslot(cmd->crypt_keyslot);
+				q->pinned_keyslot=cmd->crypt_keyslot;
+			}
+		}
 		if(cmd->device->lun!=0xc4&&cmd->cdb[0]!=SCSI_OP_MODE_SENSE_6&&
 			cmd->cdb[0]!=SCSI_OP_MODE_SENSE_10)
 			qcom_ufs_log_scsi_failure(q,cmd,"transfer",r);

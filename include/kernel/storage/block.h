@@ -573,6 +573,8 @@ extern int blk_crypto_get_fresh_keyslot(
 	blk_crypto_profile*profile,const blk_crypto_key*key,blk_crypto_keyslot**slot
 );
 extern void blk_crypto_put_keyslot(blk_crypto_keyslot*slot);
+extern void blk_crypto_pin_keyslot(blk_crypto_keyslot*slot);
+extern void blk_crypto_unpin_keyslot(blk_crypto_keyslot*slot);
 extern int blk_crypto_keyslot_take_ownership(blk_crypto_keyslot*slot,blk_crypto_key*key);
 extern unsigned blk_crypto_keyslot_index(const blk_crypto_keyslot*slot);
 extern bool blk_crypto_keyslot_matches(const blk_crypto_keyslot*slot,const blk_crypto_profile*profile,const blk_crypto_key*key);

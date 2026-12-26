@@ -35,7 +35,7 @@ typedef struct fake_ufs{
 	bool attention;
 	unsigned issued,queries,aborts,lun_resets;
 	/* The host reset: whether the controller comes back, and a caller arriving meanwhile. */
-	bool hce_dead,contend;
+	bool hce_dead,hce_stuck,contend;
 	unsigned resets;
 	task*contender;
 	scsi_command second;
@@ -146,7 +146,9 @@ static void fake_uic(fake_ufs*f,uint32_t command){
 }
 
 static void fake_controller_enable(fake_ufs*f,uint32_t*value){
-	if(!(*value&UFS_HCE_ENABLE))return;
+	/* A stuck controller cannot even be stopped. */
+	if(f->hce_stuck)*value=UFS_HCE_ENABLE;
+	if(!(*value&UFS_HCE_ENABLE)||f->hce_stuck)return;
 	f->resets++;
 	if(f->hce_dead)*value=0;
 	if(!f->contend)return;
@@ -367,12 +369,78 @@ static void fake_test_host_reset(fake_test*t,bool mcq){
 	fake_free(f);
 }
 
+static unsigned fake_evictions;
+
+static int fake_program(blk_crypto_profile*profile,const blk_crypto_key*key,unsigned slot){
+	(void)profile,(void)key,(void)slot;
+	return 0;
+}
+
+static int fake_evict(blk_crypto_profile*profile,const blk_crypto_key*key,unsigned slot){
+	(void)profile,(void)key,(void)slot;
+	fake_evictions++;
+	return 0;
+}
+
+/* A request the controller never gives back keeps its key in the keyslot. */
+static void fake_test_keyslot(fake_test*t,bool mcq){
+	static const uint8_t raw[64]={1,[32]=2};
+	blk_crypto_keyslot*slot=NULL;
+	blk_crypto_key key;
+	fake_ufs*f=fake_new(mcq);
+	qcom_ufs*q;
+	if(!f){
+		fake_check(t,false,"set up the fake controller",mcq);
+		return;
+	}
+	q=&f->q;
+	if(blk_crypto_profile_init(&q->crypto_profile,2)){
+		fake_check(t,false,"set up a keyslot profile",mcq);
+		fake_free(f);
+		return;
+	}
+	q->crypto_profile.ll_ops=(blk_crypto_ll_ops){.keyslot_program=fake_program,.keyslot_evict=fake_evict};
+	q->crypto_profile.private=q;
+	q->crypto_profile.max_dun_bytes_supported=8;
+	q->crypto_profile.key_types_supported=BLK_CRYPTO_KEY_TYPE_RAW;
+	q->crypto_profile.modes_supported[BLK_ENCRYPTION_MODE_AES_256_XTS]=512;
+	q->crypto_initialized=true;
+	fake_evictions=0;
+	fake_check(t,!blk_crypto_init_key(&key,raw,sizeof(raw),BLK_CRYPTO_KEY_TYPE_RAW,
+		BLK_ENCRYPTION_MODE_AES_256_XTS,8,512)&&!blk_crypto_get_keyslot(&q->crypto_profile,&key,&slot),
+		"program a key",mcq);
+	if(slot){
+		f->hang=1,f->tm_dead=true,f->clear_fails=true,f->hce_stuck=true;
+		f->cmd=(scsi_command){
+			.device=&f->device,.cdb={SCSI_OP_READ_10},.cdb_len=10,.data=f->data,.data_len=sizeof(f->data),
+			.direction=SCSI_DATA_FROM_DEVICE,.crypt_key=&key,.crypt_keyslot=slot,
+		};
+		if(!mutex_lock(&f->host.lock)){
+			fake_check(t,f->host.template->queuecommand(&f->cmd)==EIO&&q->dead&&q->pinned_keyslot==slot,
+				"the keyslot of an unreturned request is pinned",mcq);
+			mutex_unlock(&f->host.lock);
+		}
+		blk_crypto_put_keyslot(slot);
+		fake_check(t,blk_crypto_evict_key(&q->crypto_profile,&key)==EBUSY&&
+			blk_crypto_evict_key_sync(&q->crypto_profile,&key)==EBUSY&&!fake_evictions,
+			"an eviction neither clears a pinned keyslot nor waits for it",mcq);
+		/* Once the controller stops, the deferred eviction runs. */
+		f->hce_stuck=false,f->clear_fails=false;
+		fake_check(t,!qcom_ufs_quiesce(q)&&!q->pinned_keyslot&&fake_evictions==1U,
+			"stopping the controller releases the pinned keyslot",mcq);
+	}
+	q->crypto_initialized=false;
+	fake_check(t,!blk_crypto_profile_destroy(&q->crypto_profile),"destroy the keyslot profile",mcq);
+	fake_free(f);
+}
+
 static int ufs_recovery_selftest(void){
 	fake_test t={0};
 	for(unsigned mode=0;mode<2;mode++){
 		fake_test_basic(&t,!!mode);
 		fake_test_abort(&t,!!mode);
 		fake_test_host_reset(&t,!!mode);
+		fake_test_keyslot(&t,!!mode);
 	}
 	log_info("=== Qualcomm UFS recovery self test: %u passed, %u failed ===",t.passed,t.failed);
 	return t.failed?EIO:0;
