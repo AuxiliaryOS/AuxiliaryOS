@@ -383,8 +383,9 @@ found at the jump:
   refused. When a record is missing, unreadable or odd, or the room is too
   small, the version stays 0, the count says which record and why
   (`shared_why` in kexec-into-auxos-shared.c), and AuxOS takes no marked
-  page back. The bitmap is made without this list, from what the old kernel
-  uses; AuxOS warns of an entry it leaves free.
+  page back. The bitmap is made from what the old kernel uses, and marks of
+  this list the whole regions a remote processor takes its buffers from, free
+  pages too; AuxOS warns of any other entry it leaves free.
 - `/chosen auxiliaryos,remotes` lists the enabled remote processors: version
   2, count, the same checksum, then phandle, state (0 off, 1 started by the
   firmware, 2 running) and flags per entry, big-endian, zeroes to the end.

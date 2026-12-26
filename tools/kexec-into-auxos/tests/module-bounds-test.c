@@ -43,6 +43,13 @@ bool shared_write(void)
 	return true;
 }
 
+bool shared_region_get(unsigned int i, struct kexec_into_auxos_run *region)
+{
+	(void)i;
+	(void)region;
+	return false;
+}
+
 bool remotes_write(void)
 {
 	return true;

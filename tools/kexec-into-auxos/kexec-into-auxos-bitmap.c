@@ -79,16 +79,25 @@ void full_mem_fine_add(struct full_mem_scan *sc, unsigned long pfn)
 	bits[bit / 8] |= 1U << (bit % 8);
 }
 
-static void bitmap_set_usable(u64 start, u64 end)
+static void bitmap_mark(u64 start, u64 end, bool usable)
 {
 	u8 *bits = full_mem_bitmap + KEXEC_INTO_AUXOS_BITMAP_HEADER;
 
 	for (unsigned long pfn = PHYS_PFN(start); pfn < PHYS_PFN(PAGE_ALIGN(end)); pfn++) {
 		s64 bit = bitmap_bit(pfn);
 
-		if (bit >= 0)
+		if (bit < 0)
+			continue;
+		if (usable)
 			bits[bit / 8] |= 1U << (bit % 8);
+		else
+			bits[bit / 8] &= ~(1U << (bit % 8));
 	}
+}
+
+static void bitmap_set_usable(u64 start, u64 end)
+{
+	bitmap_mark(start, end, true);
 }
 
 /* A buffer of this module's, kmalloc'd or vmalloc'd, page by page. */
@@ -316,8 +325,12 @@ static int full_mem_write_unusable(u64 *unusable)
 	u8 *bits = full_mem_bitmap + KEXEC_INTO_AUXOS_BITMAP_HEADER;
 	size_t table = 24 + (size_t)bitmap_ranges * 16, bytes = (bitmap_bits + 7) / 8;
 	__be32 *head = (__be32 *)full_mem_bitmap;
+	struct kexec_into_auxos_run region;
 	u64 count = 0;
 
+	/* another owner's as a whole, though the scan found free pages in it */
+	for (unsigned int i = 0; shared_region_get(i, &region); i++)
+		bitmap_mark(region.start, region.end, false);
 	for (unsigned int i = 0; i < range_count; i++)
 		bitmap_set_usable(ranges[i].start, ranges[i].end);
 	/* AuxOS reserves these itself before anything can reuse them */

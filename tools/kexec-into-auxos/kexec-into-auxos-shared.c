@@ -144,6 +144,15 @@ bool shared_region_add(u64 base, u64 size)
 	return true;
 }
 
+/* The one of number i, for the bitmap: its owner may take buffers anywhere in it, now free or not. */
+bool shared_region_get(unsigned int i, struct kexec_into_auxos_run *region)
+{
+	if (i >= shared_regions)
+		return false;
+	*region = shared_region[i];
+	return true;
+}
+
 static bool shared_no(enum shared_why why)
 {
 	shared_why = why;
