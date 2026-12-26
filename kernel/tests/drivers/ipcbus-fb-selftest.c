@@ -153,7 +153,7 @@ static int ipcbus_fb_selftest(void){
 		.width=FB_TEST_WIDTH,.height=FB_TEST_HEIGHT,.stride=FB_TEST_STRIDE,
 		.buffer_length=FB_TEST_BYTES,.format=FORMAT_BGRA8888,.refresh_millihz=0,
 	};
-	display_device display={0};
+	static display_device display;
 	device dev={
 		.id="ipcbus-fb-test",.driver=&fb_test_driver.driver,
 		.data=&display,.status=DEVICE_STARTED,

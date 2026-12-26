@@ -93,6 +93,13 @@ extern void display_layer_screen_flushed(screen*scr,int result);
 extern void display_layer_screen_release(screen*scr);
 extern int display_layer_set_overlay_position(display_layer*layer,int64_t x,int64_t y);
 extern void display_clients_schedule(display_device*display);
+/* Stops the output if it holds a present, and frees the retained buffers. */
 extern int display_fenced_invalidate(display_device*display);
+/* As that, and tells in stopped, unless NULL, when the first of the two is done. */
+extern int display_fenced_stop(display_device*display,bool*stopped);
+/* Stop the output and set its mode again; stopped tells whether it did stop. EBUSY as display_mode_set. */
+extern int display_mode_restart(device*dev,bool*stopped);
+/* The present queue holds every buffer: start the output anew, at once if it was just lit, else if that lasts. */
+extern void display_restart_later(display_device*display,bool lit);
 
 #endif

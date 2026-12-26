@@ -1217,7 +1217,7 @@ void test_window_seat_rotation(void){
 	window*full=NULL;
 	window_seat_test_state*routed=zalloc(sizeof(*routed));
 	input_dev*touch=zalloc(sizeof(*touch)),*tablet=zalloc(sizeof(*tablet));
-	display_test_state display={
+	static display_test_state display={
 		.modes={{
 			.id=0,.width=12,.height=8,.stride=12*3,.buffer_length=sizeof(output),
 			.format=FORMAT_RGB888,

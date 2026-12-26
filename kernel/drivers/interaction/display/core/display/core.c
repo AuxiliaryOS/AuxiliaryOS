@@ -232,6 +232,67 @@ void display_redraw_later(display_device*display){
 	display_fenced_redraw_queue(display);
 }
 
+/* How long the present queue may hold every buffer before its output is started anew. Settable, for the tests. */
+unsigned display_present_stuck_ms=1000U;
+
+static void display_restart_arm(display_device*display,unsigned ms){
+	uintn_t flags=spinlock_lock_irqsave(&display_redraw_lock);
+	/* Not on the queue of the redraws: a stop waits for all of that one. */
+	if(!display->fenced_redraw_stopped)(void)mod_delayed_work(system_highpri_wq,&display->fenced_restart_work,ms);
+	spinlock_unlock_irqrestore(&display_redraw_lock,flags);
+}
+
+void display_restart_later(display_device*display,bool lit){
+	if(!display)return;
+	if(lit){
+		/* Lit by the restart itself, or nothing to start anew. */
+		if(__atomic_load_n(&display->fenced_restart_owed,__ATOMIC_ACQUIRE)||!display_present_stuck(display))return;
+		__atomic_store_n(&display->fenced_restarts,0U,__ATOMIC_RELAXED);
+	}
+	display_restart_arm(display,lit?0U:display_present_stuck_ms);
+}
+
+/*
+ * Only a stop proves that the output reads none of the buffers it was given and did not show. One which is dark
+ * is left alone: it is asked again once it is lit.
+ */
+static void display_restart_work(work_struct*work){
+	display_device*display=container_of(to_delayed_work(work),display_device,fenced_restart_work);
+	device*dev=display->dev;
+	display_frame_state clock;
+	bool stopped,owed=__atomic_load_n(&display->fenced_restart_owed,__ATOMIC_ACQUIRE);
+	int r;
+	if(!dev)return;
+	if(!owed){
+		/* The frame may be done, and its news still on the way here. */
+		display_present_look(display);
+		if(!display_present_stuck(display)||display_frame_get(dev,&clock)||!clock.power_on)return;
+	}
+	if(__atomic_load_n(&display->fenced_restarts,__ATOMIC_RELAXED)>=DISPLAY_FENCED_RETRIES){
+		__atomic_store_n(&display->fenced_restart_owed,false,__ATOMIC_RELEASE);
+		dev_error(dev,"the output shows nothing, however often it is started anew");
+		return;
+	}
+	/* Before it is lit again, which must not count as someone else's doing. */
+	__atomic_store_n(&display->fenced_restart_owed,true,__ATOMIC_RELEASE);
+	r=display_mode_restart(dev,&stopped);
+	__atomic_store_n(&display->fenced_restart_owed,r&&(owed||stopped),__ATOMIC_RELEASE);
+	/* Not stopped is not started anew: that does not count, and what is shown stays. */
+	if(r&&!stopped&&(!owed||r==EBUSY)&&r!=ENOTSUP&&r!=ENODEV){
+		display_restart_arm(display,r==EBUSY?display_compose_retry_ms:display_present_stuck_ms);
+		return;
+	}
+	__atomic_add_fetch(&display->fenced_restarts,1U,__ATOMIC_RELAXED);
+	if(!r){
+		dev_warn(dev,"two frames in a row were not shown: the output was started anew");
+		display_redraw_later(display);
+		return;
+	}
+	dev_warn(dev,"cannot start an output anew which shows no frames: %s",strerror(r));
+	if(r!=ENOTSUP&&r!=ENODEV)display_restart_arm(display,display_present_stuck_ms);
+	else __atomic_store_n(&display->fenced_restart_owed,false,__ATOMIC_RELEASE);
+}
+
 /* The present released its buffer: if drawing it failed, it never reached the screen. */
 static void display_fenced_redraw_signal(display_fence_callback*callback){
 	display_fenced_redraw*redraw=container_of(callback,display_fenced_redraw,callback);
@@ -1020,6 +1081,8 @@ static int display_rotation_apply(display_device*display){
 		if(!r){
 			display->rotation=degrees;
 			display->turns++;
+			/* What the output refused was a picture of another turn. */
+			if(display->rotated)display->rotated->refused=false;
 			display_geometry_publish(display);
 			/*
 			 * A turn to the opposite side keeps the picture's size, so it is
@@ -1853,6 +1916,15 @@ free_arrays:
 static int display_rotated_take(display_device*display,int*slot);
 static int display_rotated_present(display_device*display,int slot,const area*logical);
 
+/* Have the driver show what is no scene. The buffer of the last scene is free once it does. */
+static int display_driver_flush(display_device*display,const area*dirty){
+	display_frame_state clock={0};
+	uint64_t shown=display_present_shown(display,&clock);
+	CHKRET(((const display_driver*)display->dev->driver)->ops->flush(display->dev,dirty));
+	display_present_replaced(display,shown,&clock);
+	return 0;
+}
+
 static int display_scanout_flush(display_device*display,const area*dirty){
 	const display_driver*driver;
 	area clipped;
@@ -1872,7 +1944,7 @@ static int display_scanout_flush(display_device*display,const area*dirty){
 		CHKRET(display_rotate_to_scanout(display,dirty,&clipped));
 		if(!driver->ops||!driver->ops->flush)RET(0);
 		display->scanout_frame=true;
-		return driver->ops->flush(display->dev,&clipped);
+		return display_driver_flush(display,&clipped);
 	}
 	if(!driver->ops||!driver->ops->flush)RET(0);
 	clipped=*dirty,area_fix(&clipped);
@@ -1880,7 +1952,7 @@ static int display_scanout_flush(display_device*display,const area*dirty){
 	clipped.d.x=MIN(clipped.d.x,display->screen.width);
 	clipped.d.y=MIN(clipped.d.y,display->screen.height);
 	if(unlikely(clipped.s.x>=clipped.d.x||clipped.s.y>=clipped.d.y))RET(EINVAL);
-	return driver->ops->flush(display->dev,&clipped);
+	return display_driver_flush(display,&clipped);
 }
 
 static void display_fenced_release_completed(display_device*display){
@@ -2369,6 +2441,10 @@ static int display_fenced_destroy(display_device*display,int timeout_ms){
 }
 
 int display_fenced_invalidate(display_device*display){
+	return display_fenced_stop(display,NULL);
+}
+
+int display_fenced_stop(display_device*display,bool*stopped){
 	int r;
 	if(!display)return EINVAL;
 	for(unsigned i=0;i<ARRAYLEN(display->fenced_present);i++)
@@ -2376,6 +2452,7 @@ int display_fenced_invalidate(display_device*display){
 			(void)display_present_cancel(display->fenced_present[i]);
 	r=display_present_stop(display);
 	if(r)return r;
+	if(stopped)*stopped=true;
 	return display_fenced_destroy(display,DISPLAY_FENCED_RELEASE_MS);
 }
 
@@ -2649,7 +2726,7 @@ static int display_black_out(display_device*display){
 	driver=(const display_driver*)display->dev->driver;
 	if(!r&&driver->ops&&driver->ops->flush){
 		display->scanout_frame=true;
-		r=driver->ops->flush(display->dev,&full);
+		r=display_driver_flush(display,&full);
 	}
 	display_overlay_end(display);
 	mutex_unlock(&display->overlay_lock);
@@ -2923,7 +3000,7 @@ static int display_screen_flush(screen*scr,const area*dirty){
 		if(!r&&slot==DISPLAY_SLOT_SCREEN&&driver->ops&&driver->ops->flush){
 			/* A software or rotated frame is in the scanout buffer; a hardware one is not. */
 			display->scanout_frame=!hardware;
-			r=driver->ops->flush(display->dev,&scanout);
+			r=display_driver_flush(display,&scanout);
 		}
 		if(begin)flushed=timer_read_tick();
 		if(!hardware)
@@ -2963,7 +3040,7 @@ static int display_screen_flush(screen*scr,const area*dirty){
 	}
 	if(!driver->ops||!driver->ops->flush)RET(0);
 	display->scanout_frame=true;
-	return driver->ops->flush(display->dev,&composed);
+	return display_driver_flush(display,&composed);
 }
 
 /*
@@ -3097,6 +3174,8 @@ static int display_device_init_common(
 	INIT_WORK(&display->fenced_redraw_work,display_fenced_redraw_work);
 	display->fenced_redraw_owed=display->fenced_redraw_stopped=false;
 	INIT_DELAYED_WORK(&display->cover_retry_work,display_cover_retry_work);
+	INIT_DELAYED_WORK(&display->fenced_restart_work,display_restart_work);
+	display->fenced_restart_owed=false,display->fenced_restarts=0;
 	/* Window clients need the published identity before they attach. */
 	display_endpoint_publish(display);
 	if (announce) {
@@ -3169,15 +3248,16 @@ int display_device_unregister(display_device*display){
 	spinlock_unlock_irqrestore(&display->screen.lock,flags);
 	if(!r){
 		display_clients_pending_clear(display);
-		display_frame_disconnect(display);
-		display_frame_bus_remove(dev);
-		display_present_destroy(display);
-		/* Compose events go on until the screen is gone: none may queue it again. */
+		/* Compose events go on until the screen is gone: none may queue these again. */
 		flags=spinlock_lock_irqsave(&display_redraw_lock);
 		display->fenced_redraw_stopped=true;
 		spinlock_unlock_irqrestore(&display_redraw_lock,flags);
 		(void)cancel_delayed_work_sync(&display->cover_retry_work);
+		(void)cancel_delayed_work_sync(&display->fenced_restart_work);
 		cancel_work_sync(&display->fenced_redraw_work);
+		display_frame_disconnect(display);
+		display_frame_bus_remove(dev);
+		display_present_destroy(display);
 		/* The display is freed after this, and a late release would still use it: this wait has no end. */
 		(void)display_fenced_destroy(display,-1);
 		display_frame_destroy(display);

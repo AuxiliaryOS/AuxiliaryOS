@@ -428,6 +428,7 @@ int display_frame_power_set(device*dev,bool on){
 	/* Turned pictures are held back while it is dark. */
 	if(on&&display->rotation)display_redraw_later(display);
 	if(on)display_cover_retry(display);
+	if(on)display_restart_later(display,true);
 	return 0;
 }
 

@@ -900,7 +900,7 @@ void test_display_software_layers(void){
 	display_layer*base=NULL,*top=NULL;
 	display_layer_info info;
 	display_layer_state state;
-	display_test_state test={
+	static display_test_state test={
 		.modes={{
 			.id=0,
 			.width=4,

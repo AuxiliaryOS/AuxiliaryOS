@@ -356,6 +356,12 @@ struct display_device{
 	bool covered,cover_lost,cover_black,cover_waiting;
 	unsigned cover_retry_ms;
 	delayed_work cover_retry_work;
+	/* an output whose present queue holds every buffer and gets none back is started anew */
+	delayed_work fenced_restart_work;
+	/* stopped for that, and not started yet */
+	bool fenced_restart_owed;
+	/* how often since it last showed a scene or was lit */
+	unsigned fenced_restarts;
 	uint64_t client_retry_generation;
 	bool client_work_stopping;
 	bool layers_managed;
@@ -582,6 +588,7 @@ extern bool display_covered(display_device*display);
  */
 extern void display_compose_wait_refused(display_device*display,uint64_t epoch,unsigned*looked,unsigned timeout_ms);
 extern unsigned display_compose_retry_ms;
+extern unsigned display_present_stuck_ms;
 extern void display_compose_hold_locked(display_device*display);
 extern void display_compose_drop_locked(display_device*display);
 /* Installed on the output's screen and on every layer's: ends of changing or flushing are events. */

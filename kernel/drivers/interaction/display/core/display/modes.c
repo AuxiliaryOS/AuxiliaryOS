@@ -40,7 +40,8 @@ int display_mode_current(device*dev,size_t*index,display_mode*mode){
 	return r;
 }
 
-int display_mode_set(device*dev,size_t index){
+/* Sets the mode index, or if stopped is given the current one again, as if the output had just come up. */
+static int display_mode_change(device*dev,size_t index,bool*stopped){
 	int r=0;
 	bool switch_mode=false,detached=false;
 	uint64_t mode_generation=0;
@@ -56,10 +57,11 @@ int display_mode_set(device*dev,size_t index){
 	driver=(const display_driver*)dev->driver;
 	flags=spinlock_lock_irqsave(&display->screen.lock);
 	layer_flags=spinlock_lock_irqsave(&display->layer_lock);
-	if(unlikely(!display->registered))r=ENODEV;
+	if(stopped)index=display->current_mode;
+	if(unlikely(!display->registered||(stopped&&display->unregistering)))r=ENODEV;
 	else if(unlikely(index>=display->mode_count))r=ERANGE;
 	else if(display->endpoint&&__atomic_load_n(&display->endpoint->handoff_reserved,__ATOMIC_ACQUIRE))r=EBUSY;
-	else if(index==display->current_mode)r=0;
+	else if(index==display->current_mode&&!stopped)r=0;
 	else if(unlikely(display->screen.changing||display->screen.flushing||display->composing))r=EBUSY;
 	else if(unlikely(!driver->ops||!driver->ops->set_mode))r=ENOTSUP;
 	else{
@@ -90,7 +92,7 @@ int display_mode_set(device*dev,size_t index){
 	spinlock_unlock_irqrestore(&display->layer_lock,layer_flags);
 	spinlock_unlock_irqrestore(&display->screen.lock,flags);
 	if(!switch_mode)return r;
-	r=display_fenced_invalidate(display);
+	r=display_fenced_stop(display,stopped);
 	if(r){
 		flags=spinlock_lock_irqsave(&display->screen.lock);
 		screen_set_changing_locked(&display->screen,false);
@@ -142,6 +144,15 @@ int display_mode_set(device*dev,size_t index){
 	}
 	display_clients_schedule(display);
 	return r;
+}
+
+int display_mode_set(device*dev,size_t index){
+	return display_mode_change(dev,index,NULL);
+}
+
+int display_mode_restart(device*dev,bool*stopped){
+	*stopped=false;
+	return display_mode_change(dev,0,stopped);
 }
 
 static int display_refresh_output(device*dev,bool nonblocking){

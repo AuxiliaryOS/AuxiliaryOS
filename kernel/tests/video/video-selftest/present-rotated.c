@@ -7,6 +7,8 @@
 #include<kernel/interaction/display/display-present.h>
 
 extern int display_rotation_last_turn(const display_device*display,bool*hardware,int*fallback);
+extern bool display_present_stuck(display_device*display);
+extern void display_restart_later(display_device*display,bool lit);
 
 #define ROTATED_JUNK UINT32_C(0xdeadbeef)
 
@@ -37,6 +39,12 @@ typedef struct rotated_fixture{
 	bool draw;
 	int draw_error;
 	unsigned drawn;
+	/* How many frames the output is to take and never show, and how often it was stopped and started. */
+	unsigned lose,stops,starts;
+	/* How often it is not to be stopped when asked to. */
+	unsigned busy;
+	/* Whether a flush of the screen buffer is told to be done. */
+	bool flush_done;
 }rotated_fixture;
 
 static int rotated_test_exec(gfx2d_engine*engine,const gfx2d_op*op,void*src,void*dst){
@@ -78,6 +86,7 @@ static int rotated_test_commit(device*dev,gfx_bo*bo,const area*dirty,display_fra
 	t->asked++;
 	if(t->refuse){t->refuse--;return EIO;}
 	*retained=true;
+	if(t->lose){t->lose--;return EIO;}
 	if(t->f.delay){
 		complete(&t->f.entered);
 		(void)wait_for_completion(&t->f.finish);
@@ -108,12 +117,32 @@ static int rotated_test_present_check(device*dev,const gfx_bo*bo){
 	return t->reject;
 }
 
+static rotated_fixture*rotated_test_fixture(device*dev){
+	return container_of(container_of((display_test_state*)dev->data,rotated_output,display),rotated_fixture,f);
+}
+
 static int rotated_test_present_stop(device*dev){
-	(void)dev;
+	rotated_fixture*t=rotated_test_fixture(dev);
+	if(t->busy){t->busy--;return EIO;}
+	t->stops++;
+	return 0;
+}
+
+static int rotated_test_set_mode(device*dev,const display_mode*mode){
+	(void)mode;
+	rotated_test_fixture(dev)->starts++;
+	return 0;
+}
+
+static int rotated_test_flush(device*dev,const area*dirty){
+	(void)dirty;
+	if(rotated_test_fixture(dev)->flush_done)display_frame_done(dev,display_frame_now_ns(),0);
 	return 0;
 }
 
 static const display_ops rotated_test_ops={
+	.set_mode=rotated_test_set_mode,
+	.flush=rotated_test_flush,
 	.compose=rotated_test_compose,
 	.present_check=rotated_test_present_check,
 	.present=rotated_test_commit,
@@ -260,6 +289,111 @@ static void rotated_test_rejected(rotated_fixture*t,uint32_t*picture){
 	t->reject=0;
 	check(!display_frame_power_set(&t->f.dev,false)&&!display_frame_power_set(&t->f.dev,true)&&
 		rotated_test_redrawn(t,picture),"until it is lit again");
+}
+
+/* Have the output take frames until it lost all it is to lose. */
+static bool rotated_test_lost(rotated_fixture*t){
+	area full={{0,0},{2,3}};
+	for(unsigned i=0;i<200&&t->lose;i++){
+		(void)screen_refresh_replace(&t->f.display.display.screen,&full);
+		rotated_test_pulse(t);
+		flush_workqueue(system_wq);
+		task_msleep(1);
+	}
+	return !t->lose;
+}
+
+/* Frames which the output took and never showed keep every buffer, as it may read them still. */
+static void rotated_test_stuck(rotated_fixture*t,uint32_t*picture){
+	display_device*display=&t->f.display.display;
+	area full={{0,0},{2,3}};
+	unsigned saved=display_present_stuck_ms,starts=t->starts,stops=t->stops,commits;
+	int r=rotated_test_settle(t,picture);
+	display_present_stuck_ms=1;
+	t->lose=2;
+	picture[1]=0xff000000U|0x901U;
+	check(!r&&rotated_test_lost(t)&&rotated_test_redrawn(t,picture)&&t->starts==starts+1U&&t->stops==stops+1U,
+		"an output which holds every buffer is started anew, and shows the picture");
+
+	/* More often than it is started anew for nothing. */
+	starts=t->starts,stops=t->stops;
+	r=rotated_test_settle(t,picture);
+	t->lose=2,t->busy=5;
+	picture[1]=0xff000000U|0x904U;
+	check(!r&&rotated_test_lost(t)&&rotated_test_redrawn(t,picture)&&!t->busy&&t->starts==starts+1U&&
+		t->stops==stops+1U,"one which cannot be stopped for a while is once it can");
+
+	display_present_stuck_ms=600000;
+	starts=t->starts;
+	r=rotated_test_settle(t,picture);
+	t->lose=2;
+	picture[1]=0xff000000U|0x905U;
+	check(!r&&rotated_test_lost(t)&&display_present_stuck(display),"two frames are lost once more");
+	/* They were only late: the time is up before anyone looked. */
+	display_frame_done(&t->f.dev,display_frame_now_ns(),0);
+	display_frame_done(&t->f.dev,display_frame_now_ns(),0);
+	display_present_stuck_ms=0;
+	display_restart_later(display,false);
+	flush_workqueue(system_highpri_wq);
+	check(!display_present_stuck(display)&&t->starts==starts&&!display->fenced_restarts,
+		"an output which is done with them after all is not started anew");
+
+	display_present_stuck_ms=600000;
+	starts=t->starts;
+	r=rotated_test_settle(t,picture);
+	t->lose=2;
+	picture[1]=0xff000000U|0x902U;
+	check(!r&&rotated_test_lost(t)&&screen_refresh_replace(&display->screen,&full)==EBUSY&&t->starts==starts,
+		"it is given time to show one after all");
+	commits=t->f.commits;
+	check(!display_frame_power_set(&t->f.dev,false),"it goes dark meanwhile");
+	flush_workqueue(system_highpri_wq);
+	check(t->starts==starts&&t->f.commits==commits,"and is left alone");
+	check(!display_frame_power_set(&t->f.dev,true)&&rotated_test_redrawn(t,picture)&&t->starts==starts+1U,
+		"until it is lit, which starts it anew at once");
+
+	display_present_stuck_ms=1;
+	starts=t->starts;
+	t->lose=UINT_MAX;
+	for(unsigned i=0;i<100;i++){
+		(void)screen_refresh_replace(&display->screen,&full);
+		rotated_test_pulse(t);
+		flush_workqueue(system_wq);
+		task_msleep(1);
+	}
+	check(t->starts>starts&&t->starts-starts<=3U,"an output which never shows any is not started for ever");
+	t->lose=0;
+	picture[1]=0xff000000U|0x903U;
+	check(!display_frame_power_set(&t->f.dev,false)&&!display_frame_power_set(&t->f.dev,true)&&
+		rotated_test_redrawn(t,picture),"but again when it is lit");
+	display_present_stuck_ms=saved;
+}
+
+/* The screen buffer takes over from the last scene, and a turn lets the output be asked for scenes again. */
+static void rotated_test_replaced(rotated_fixture*t,uint32_t*picture){
+	display_device*display=&t->f.display.display;
+	area full={{0,0},{2,3}};
+	bool held=false;
+	int r=rotated_test_settle(t,picture);
+	t->reject=ENOTSUP,t->flush_done=true;
+	picture[1]=0xff000000U|0xa01U;
+	(void)screen_refresh_replace(&display->screen,&full);
+	check(!r&&rotated_test_fell_back(t,picture),"the picture goes to the screen buffer");
+	display_present_queue_flush(display->present_queue);
+	for(unsigned i=0;i<ARRAY_SIZE(display->fenced_present);i++){
+		display_fence_state state={0};
+		display_fence*release;
+		if(!display->fenced_present[i])continue;
+		release=display_present_fence(display->fenced_present[i],true);
+		(void)display_fence_get_state(release,&state);
+		display_fence_put(release);
+		held|=!state.complete;
+	}
+	check(!held,"and once that is shown no scene keeps its buffer");
+	t->reject=0,t->flush_done=false;
+	r=display_set_rotation_override(&t->f.dev,true,270);
+	if(!r)r=display_set_rotation_override(&t->f.dev,true,90);
+	check(!r&&!rotated_test_settle(t,picture),"an output which turned is asked for scenes again");
 }
 
 /* A turned output which is dark before anything was presented to it. */
@@ -533,6 +667,8 @@ void test_display_rotated_present(void){
 		}
 		check(followed,"a buffer that missed frames gets their areas with its own");
 	}
+	rotated_test_stuck(t,picture);
+	rotated_test_replaced(t,picture);
 	for(unsigned i=0;i<ARRAY_SIZE(kept);i++)kept[i]=display->fenced_bo[i];
 	/* The engine leaves junk and fails, over an area smaller than the junk. */
 	t->error=EIO;

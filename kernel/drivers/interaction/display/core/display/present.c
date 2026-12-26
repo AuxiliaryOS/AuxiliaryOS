@@ -30,6 +30,8 @@ struct display_present_queue{
 	work_struct work;
 	display_present*head,*tail,*active,*quarantine,*quarantine_next,*inflight,*producers;
 	uint64_t next_id,quiescence,observed_quiescence,quarantine_done_count;
+	/* The active scene which something else was flushed over, and the clock before that. */
+	uint64_t replaced_id,replaced_generation,replaced_done_count;
 	unsigned count,refs,debt;
 	int error,quarantine_error,quarantine_next_error;
 	bool closing;
@@ -239,6 +241,8 @@ static bool present_recover_locked(display_present_queue*q,display_frame_state*s
 	}
 	q->clock=live;
 	q->error=0;
+	/* It did show one, only late. */
+	__atomic_store_n(&((display_device*)q->dev->data)->fenced_restarts,0U,__ATOMIC_RELAXED);
 	if(retired)q->count--;
 	if(replaced)q->count--;
 	*retired_out=retired;
@@ -256,6 +260,18 @@ static bool present_behind_cover(const display_present_queue*q,const display_pre
 static void present_scene_lost(const display_present_queue*q,const display_present*p){
 	display_device*display=display_from_device(q->dev);
 	if(p->kernel_scene&&display&&(p->covered||display->cover_black))display_scene_lost(display);
+}
+
+/* The active scene, if the output shows what was flushed over it by now. */
+static display_present*present_replaced_locked(display_present_queue*q,display_frame_state*state){
+	display_frame_state live;
+	display_present*retired=q->active;
+	if(!retired||q->replaced_id!=retired->id||q->quarantine||q->quarantine_next)return NULL;
+	if(display_frame_get(q->dev,&live)||!live.connected||live.generation!=q->replaced_generation||
+		live.done_count<=q->replaced_done_count)return NULL;
+	q->active=NULL,q->count--;
+	*state=live;
+	return retired;
 }
 
 static void present_work(work_struct*work){
@@ -284,6 +300,7 @@ static void present_work(work_struct*work){
 		}
 		if(!retired&&!replaced)
 			present_recover_locked(q,&recovery_state,&retired,&replaced,&replaced_error);
+		if(!retired&&!replaced)retired=present_replaced_locked(q,&recovery_state);
 		p=q->head;
 		if(retired||replaced){
 			spinlock_unlock_irqrestore(&q->lock,flags);
@@ -362,6 +379,7 @@ static void present_work(work_struct*work){
 					}else{
 						/* Keep both possible scanout sources until a stop or a later success. */
 						q->quarantine_next=p,q->quarantine_next_error=error;
+						display_restart_later(display_from_device(q->dev),false);
 					}
 				}else{
 					display_frame_state live={0};
@@ -378,6 +396,8 @@ static void present_work(work_struct*work){
 				}
 			}
 		}else{
+			display_device*display=display_from_device(q->dev);
+			if(display)__atomic_store_n(&display->fenced_restarts,0U,__ATOMIC_RELAXED);
 			retired=q->active,q->active=p;
 			if(retired)q->count--;
 			replaced=q->quarantine,q->quarantine=NULL;
@@ -602,7 +622,7 @@ void display_present_queue_flush(display_present_queue*q){
 	if(q&&!q->closing)flush_work(&q->work);
 }
 
-void display_present_cover(display_device*display){
+void display_present_look(display_device*display){
 	display_present_queue*q=__atomic_load_n(&display->present_queue,__ATOMIC_ACQUIRE);
 	if(!q)return;
 	uintn_t flags=spinlock_lock_irqsave(&q->lock);
@@ -638,6 +658,43 @@ void display_present_destroy(display_device*display){
 	q->dev=NULL;
 	spinlock_unlock_irqrestore(&q->lock,flags);
 	display_present_queue_put(q);
+}
+
+void display_present_cover(display_device*display){
+	display_present_look(display);
+}
+
+bool display_present_stuck(display_device*display){
+	display_present_queue*q=display->present_queue;
+	if(!q)return false;
+	uintn_t flags=spinlock_lock_irqsave(&q->lock);
+	bool stuck=q->quarantine_next!=NULL;
+	spinlock_unlock_irqrestore(&q->lock,flags);
+	return stuck;
+}
+
+uint64_t display_present_shown(display_device*display,display_frame_state*clock){
+	display_present_queue*q=display->present_queue;
+	uint64_t id=0;
+	if(!q)return 0;
+	uintn_t flags=spinlock_lock_irqsave(&q->lock);
+	if(q->active&&!q->head&&!q->inflight&&!q->quarantine&&!q->quarantine_next&&
+		!display_frame_get(display->dev,clock))id=q->active->id;
+	spinlock_unlock_irqrestore(&q->lock,flags);
+	return id;
+}
+
+void display_present_replaced(display_device*display,uint64_t id,const display_frame_state*clock){
+	display_present_queue*q=display->present_queue;
+	if(!q||!id)return;
+	uintn_t flags=spinlock_lock_irqsave(&q->lock);
+	if(q->active&&q->active->id==id&&(q->replaced_id!=id||q->replaced_generation!=clock->generation)){
+		q->replaced_id=id;
+		q->replaced_generation=clock->generation;
+		q->replaced_done_count=clock->done_count;
+		if(!q->closing)queue_work(q->wq,&q->work);
+	}
+	spinlock_unlock_irqrestore(&q->lock,flags);
 }
 
 int display_present_stop(display_device*display){
