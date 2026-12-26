@@ -463,7 +463,7 @@ $(O)/%.s.o: %.s $(build-options-stamp)
 	CMD="$(AS) -c $< -o $@";\
 	$${CMD}&&echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst
 
-$(O)/%.lds: %.lds.S $(O)/include/config.h $(O)/utils/print-folder $(build-options-stamp)
+$(O)/%.lds: %.lds.S $(O)/include/config.h $(KCONFIG_AUTOCONFIG) $(O)/utils/print-folder $(build-options-stamp)
 	$(guard-output)
 	@DIR=$$(dirname $@);mkdir -p $${DIR}
 	@DST=$$(realpath --relative-to=$(O) $@);\
