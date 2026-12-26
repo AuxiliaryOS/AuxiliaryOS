@@ -274,20 +274,21 @@ static int qcom_ufs_handoff_idle(qcom_ufs*q){
  */
 int qcom_ufs_handoff_stop(device*dev){
 	qcom_ufs*q=dev->data;
+	bool published;
 	int r;
 	if(unlikely(!q))return EINVAL;
 	/* a bound key blocks the stop unless a published view retains it for the next OS */
 	if((q->readonly_key&&!q->readonly_retained)||q->readonly_window_open)return EBUSY;
 	if(!q->mmio_active)return rpmb_device_unregister(&q->rpmb);
 	if(q->host&&mutex_trylock(&q->host->lock))return EBUSY;
-	r=qcom_ufs_handoff_idle(q);
-	if(q->host)mutex_unlock(&q->host->lock);
-	if(r)return r;
-	/* Outside the lock: an RPMB request in progress takes it too. */
-	if((r=rpmb_device_unregister(&q->rpmb))!=0)return r;
-	if(q->host&&mutex_trylock(&q->host->lock))return EBUSY;
-	/* Clears run-stop and HCE, polling HCE for up to 100 ms. */
-	r=qcom_ufs_quiesce(q);
+	published=q->rpmb.registered;
+	/* Unregistering does not wait: it refuses while the RPMB device has a user. */
+	if(!(r=qcom_ufs_handoff_idle(q))&&!(r=rpmb_device_unregister(&q->rpmb))){
+		/* Clears run-stop and HCE, polling HCE for up to 100 ms. */
+		r=qcom_ufs_quiesce(q);
+		/* A refused handoff leaves the running system its RPMB device. */
+		if(r&&published)(void)rpmb_device_register(&q->rpmb);
+	}
 	if(q->host)mutex_unlock(&q->host->lock);
 	return r;
 }
