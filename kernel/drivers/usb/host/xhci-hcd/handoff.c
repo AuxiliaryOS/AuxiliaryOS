@@ -65,6 +65,7 @@ int xhci_handoff_stop(void*prepared,uint64_t timeout_ms){
 	if(command==UINT32_MAX)return ENODEV;
 	mmio_write32(xhci->op,command&~(XHCI_CMD_RUN|XHCI_CMD_INTERRUPT_ENABLE));
 	mmio_write32(xhci->runtime+0x20,XHCI_IMAN_PENDING);
+	__atomic_store_n(&xhci->irq_enabled,false,__ATOMIC_RELEASE);
 	uint64_t start=timer_read_milliseconds();
 	for(;;){
 		uint32_t status=mmio_read32(xhci->op+4);
@@ -89,7 +90,7 @@ int xhci_handoff_stop(void*prepared,uint64_t timeout_ms){
 		task_yield_if_safe();
 		cpu_relax();
 	}
-	xhci->running=false;
+	__atomic_store_n(&xhci->running,false,__ATOMIC_RELEASE);
 	xhci->dma_quiesced=true;
 	/* DCBAA, command/event rings, scratchpads and endpoint contexts stay
 	 * allocated until the irreversible OS transition. PCI subsequently clears

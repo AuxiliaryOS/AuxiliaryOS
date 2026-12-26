@@ -84,7 +84,7 @@ int xhci_abort_endpoint(xhci_controller*xhci,xhci_device*xdev,uint8_t dci,unsign
 	r=xhci_set_dequeue(xhci,xdev,ep,ring,stream_id);
 	/* Stop Endpoint completion guarantees DMA is quiescent even if the
 	 * dequeue command fails. Quarantine the controller in that case. */
-	if(r||xhci_discard_endpoint_events(xhci,xdev->slot_id,dci)!=0)xhci->running=false;
+	if(r||xhci_discard_endpoint_events(xhci,xdev->slot_id,dci)!=0)xhci_mark_stopped(xhci);
 	return 0;
 }
 
@@ -108,6 +108,6 @@ int xhci_reset_endpoint(xhci_controller*xhci,xhci_device*xdev,uint8_t address){
 		r=xhci_set_dequeue(xhci,xdev,ep,&ep->ring,0);
 	}
 	if(!r)r=xhci_discard_endpoint_events(xhci,xdev->slot_id,dci);
-	if(r)xhci->running=false;
+	if(r)xhci_mark_stopped(xhci);
 	return r;
 }

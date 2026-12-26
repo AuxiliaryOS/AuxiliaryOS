@@ -141,7 +141,7 @@ int xhci_wait_td(
 	if(completed)*completed=false;
 	if(!seen){
 		if(actual)*actual=0;
-		if (r)
+		if (r && !(r == ECANCELED && urb && usb_urb_cancelled(urb)))
 			xhci_trace_transfer_failure(xhci, xdev, ring, dci, first, last,
 						    expected, NULL, requested, 0, urb,
 						    "wait", r, 0, false);
@@ -149,7 +149,7 @@ int xhci_wait_td(
 	}
 	validation=td_event_actual(ring,first,last,&event,requested,&transferred);
 	if(validation!=0){
-		xhci->running=false;
+		xhci_mark_stopped(xhci);
 		if(actual)*actual=0;
 		xhci_trace_transfer_failure(xhci, xdev, ring, dci, first, last,
 					    expected, &event, requested, 0, urb,
@@ -169,6 +169,6 @@ bool xhci_recover_transfer(xhci_controller*xhci,xhci_device*xdev,uint8_t dci,uns
 	if(completed)return true;
 	if(xhci_abort_endpoint(xhci,xdev,dci,stream_id)==0)return true;
 	/* Keep the DMA buffer allocated if the endpoint could not be stopped. */
-	xhci->running=false;
+	xhci_mark_stopped(xhci);
 	return false;
 }

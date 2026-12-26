@@ -373,8 +373,9 @@ static xhci_quiesce_result xhci_halt_reset_sequence(xhci_controller*xhci,
 		commands_locked=true;
 	}
 	__atomic_store_n(&xhci->submissions_blocked,true,__ATOMIC_SEQ_CST);
+	__atomic_store_n(&xhci->irq_enabled,false,__ATOMIC_RELEASE);
 	__atomic_store_n(&xhci->irq_quiescing,true,__ATOMIC_SEQ_CST);
-	__atomic_store_n(&xhci->running,false,__ATOMIC_RELEASE);
+	xhci_mark_stopped(xhci);
 
 	command=io->read(io->ctx,xhci->op);
 	if(command==UINT32_MAX){
@@ -452,8 +453,9 @@ out:
 		uint32_t fallback;
 		xhci->dma_quiesced=false;
 		__atomic_store_n(&xhci->submissions_blocked,true,__ATOMIC_SEQ_CST);
+		__atomic_store_n(&xhci->irq_enabled,false,__ATOMIC_RELEASE);
 		__atomic_store_n(&xhci->irq_quiescing,true,__ATOMIC_SEQ_CST);
-		__atomic_store_n(&xhci->running,false,__ATOMIC_RELEASE);
+		xhci_mark_stopped(xhci);
 		if(io&&io->read&&io->write&&xhci->op&&xhci->runtime){
 			fallback=io->read(io->ctx,xhci->op);
 			if(fallback!=UINT32_MAX){
@@ -524,9 +526,10 @@ static void xhci_mark_retained(xhci_controller*xhci,bool clear_master){
 	__atomic_store_n(&xhci->dma_retained,true,__ATOMIC_RELEASE);
 	__atomic_store_n(&xhci->dead,true,__ATOMIC_RELEASE);
 	__atomic_store_n(&xhci->submissions_blocked,true,__ATOMIC_SEQ_CST);
+	__atomic_store_n(&xhci->irq_enabled,false,__ATOMIC_RELEASE);
 	__atomic_store_n(&xhci->irq_quiescing,true,__ATOMIC_SEQ_CST);
-	__atomic_store_n(&xhci->running,false,__ATOMIC_RELEASE);
 	__atomic_store_n(&xhci->hcd.handoff_closed,true,__ATOMIC_SEQ_CST);
+	xhci_mark_stopped(xhci);
 	if(clear_master&&xhci->pdev)pci_clear_master(xhci->pdev);
 	if(!xhci->pdev&&!was_retained)
 		log_warn("xHCI: DMA retained, controller not quiesced");
@@ -1207,7 +1210,7 @@ static int xhci_program(xhci_controller*xhci){
 			   xhci->op + 4, XHCI_WAIT_STATUS,XHCI_STS_HALTED,0,1000));
 	if(mmio_read32(xhci->op+4)&XHCI_STS_FATAL)RET(EIO);
 	__atomic_store_n(&xhci->irq_quiescing,false,__ATOMIC_RELEASE);
-	xhci->running=true;
+	__atomic_store_n(&xhci->running,true,__ATOMIC_RELEASE);
 	for(unsigned port=1;port<=xhci->max_ports;port++){
 		uint8_t*reg=xhci->op+0x400+(port-1U)*0x10;
 		uint32_t value=XHCI_PORT_NEUTRAL(mmio_read32(reg));
@@ -1222,6 +1225,7 @@ static void xhci_enable_interrupts(xhci_controller*xhci){
 	mmio_write32(xhci->op+4,XHCI_STS_IRQ_MASK);
 	mmio_write32(xhci->runtime+0x20,XHCI_IMAN_PENDING|XHCI_IMAN_ENABLE);
 	mmio_write32(xhci->op,mmio_read32(xhci->op)|XHCI_CMD_INTERRUPT_ENABLE);
+	__atomic_store_n(&xhci->irq_enabled,true,__ATOMIC_RELEASE);
 }
 
 static int xhci_start(usb_hcd*hcd){
@@ -1263,6 +1267,7 @@ static int xhci_start(usb_hcd*hcd){
 	}
 	__atomic_store_n(&xhci->submissions_blocked,false,__ATOMIC_RELEASE);
 	__atomic_store_n(&xhci->hcd.handoff_closed,false,__ATOMIC_RELEASE);
+	if(xhci->irq.registered)xhci_enable_interrupts(xhci);
 	return 0;
 }
 
@@ -1449,7 +1454,6 @@ int xhci_controller_init(
 		return r;
 	}
 	dev_verbose(dev,"xHCI init: HCD registered");
-	xhci_enable_interrupts(xhci);
 	return 0;
 }
 

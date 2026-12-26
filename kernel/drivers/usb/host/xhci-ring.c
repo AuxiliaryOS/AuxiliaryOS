@@ -16,6 +16,7 @@
 #include <kernel/core/boot-trace.h>
 #include<kernel/soc/dma.h>
 #include<kernel/mm/mmio.h>
+#include<kernel/task/task.h>
 #include<kernel/time/timer.h>
 #include<platform.h>
 #include"xhci.h"
@@ -332,7 +333,7 @@ static bool pending_event_take(
 	return false;
 }
 
-static int pending_event_store(xhci_controller*xhci,const xhci_trb*event){
+static int pending_event_store(xhci_controller*xhci,const xhci_trb*event,bool*stored){
 	unsigned type=XHCI_TRB_GET_TYPE(event->control);
 	unsigned code=XHCI_TRB_CC(event->status);
 	if(type==XHCI_TRB_PORT_STATUS){
@@ -343,6 +344,7 @@ static int pending_event_store(xhci_controller*xhci,const xhci_trb*event){
 	if(type==XHCI_TRB_TRANSFER_EVENT&&(code==XHCI_COMP_RING_UNDERRUN||code==XHCI_COMP_RING_OVERRUN))return 0;
 	if(xhci->pending_event_count>=xhci->pending_event_capacity)RET(ENOSPC);
 	xhci->pending_events[xhci->pending_event_count++]=*event;
+	if(stored)*stored=true;
 	return 0;
 }
 
@@ -360,6 +362,8 @@ static int wait_event(
 	spins=timed?(timeout_ms?timeout_ms*200000U:200000U):UINT_MAX;
 	while(true){
 		xhci_trb current;
+		bool stored=false;
+		uint64_t generation=__atomic_load_n(&xhci->hcd.event_wait.generation,__ATOMIC_ACQUIRE);
 		if((r=mutex_lock_uninterruptible(&xhci->event_lock))!=0)return r;
 		if(pending_event_take(xhci,wanted,slot,dci,expected,ring,first,last,event)){
 			mutex_unlock(&xhci->event_lock);
@@ -369,23 +373,68 @@ static int wait_event(
 			if(event_matches(&current,wanted,slot,dci,expected,ring,first,last)){
 				*event=current;
 				mutex_unlock(&xhci->event_lock);
+				if(stored)usb_hcd_notify_event(&xhci->hcd,false);
 				return 0;
 			}
-			if((r=pending_event_store(xhci,&current))!=0)break;
+			if((r=pending_event_store(xhci,&current,&stored))!=0)break;
 		}
 		mutex_unlock(&xhci->event_lock);
+		if(stored)usb_hcd_notify_event(&xhci->hcd,false);
 		if(r)break;
 		if(urb&&usb_urb_cancelled(urb)){
 			r=ECANCELED;
 			break;
 		}
-		if(mmio_read32(xhci->op+4)&XHCI_STS_FATAL){
-			r=EIO;
+		if(!__atomic_load_n(&xhci->running,__ATOMIC_ACQUIRE)||
+		   __atomic_load_n(&xhci->dead,__ATOMIC_ACQUIRE)){
+			r=ENODEV;
 			break;
 		}
-		if(timed&&((deadline&&timer_read_milliseconds()>=deadline)||(!deadline&&!--spins))){
-			r=ETIMEDOUT;
-			break;
+		if(xhci->op){
+			uint32_t status=mmio_read32(xhci->op+4);
+			if(status==UINT32_MAX){
+				r=ENODEV;
+				break;
+			}
+			if(status&XHCI_STS_FATAL){
+				r=EIO;
+				break;
+			}
+		}
+		uint64_t remaining=0;
+		if(timed){
+			if(deadline){
+				uint64_t now=timer_read_milliseconds();
+				if(now>=deadline){
+					r=ETIMEDOUT;
+					break;
+				}
+				remaining=deadline-now;
+			}else if(!--spins){
+				r=ETIMEDOUT;
+				break;
+			}
+		}
+		if(urb&&xhci->irq.registered&&
+		   __atomic_load_n(&xhci->irq_enabled,__ATOMIC_ACQUIRE)&&
+		   sched_is_enabled()&&(!timed||deadline)){
+			wait_queue_entry entry;
+			if(wait_queue_prepare_uninterruptible(
+				&entry,&xhci->hcd.event_wait,remaining,timed
+			)==0){
+				if(
+					__atomic_load_n(&xhci->hcd.event_wait.generation,__ATOMIC_ACQUIRE)!=generation||
+					usb_urb_cancelled(urb)||
+					!__atomic_load_n(&xhci->running,__ATOMIC_ACQUIRE)||
+					__atomic_load_n(&xhci->dead,__ATOMIC_ACQUIRE)||
+					!__atomic_load_n(&xhci->irq_enabled,__ATOMIC_ACQUIRE)
+				){
+					wait_queue_cancel_prepared();
+					continue;
+				}
+				(void)wait_queue_sleep_prepared();
+				continue;
+			}
 		}
 		usb_hcd_wait_event(&xhci->hcd,1);
 	}
@@ -400,6 +449,7 @@ static bool event_owned_by(const xhci_trb*event,uint8_t slot,uint8_t dci){
 static int discard_transfer_events(xhci_controller*xhci,uint8_t slot,uint8_t dci){
 	xhci_trb event;
 	unsigned write=0;
+	bool stored=false;
 	int r;
 	if((r=mutex_lock_uninterruptible(&xhci->event_lock))!=0)return r;
 	for(unsigned i=0;i<xhci->pending_event_count;i++){
@@ -410,9 +460,10 @@ static int discard_transfer_events(xhci_controller*xhci,uint8_t slot,uint8_t dci
 	xhci->pending_event_count=write;
 	while(event_dequeue(xhci,&event)){
 		if(event_owned_by(&event,slot,dci))continue;
-		if((r=pending_event_store(xhci,&event))!=0)break;
+		if((r=pending_event_store(xhci,&event,&stored))!=0)break;
 	}
 	mutex_unlock(&xhci->event_lock);
+	if(stored)usb_hcd_notify_event(&xhci->hcd,false);
 	return r;
 }
 
@@ -428,12 +479,14 @@ int xhci_discard_slot_events(xhci_controller*xhci,uint8_t slot){
 
 int xhci_collect_events(xhci_controller*xhci){
 	xhci_trb event;
+	bool stored=false;
 	int r=0;
 	if(unlikely(!xhci))RET(EINVAL);
 	if((r=mutex_lock_uninterruptible(&xhci->event_lock))!=0)return r;
-	while(event_dequeue(xhci,&event))if((r=pending_event_store(xhci,&event))!=0)break;
+	while(event_dequeue(xhci,&event))if((r=pending_event_store(xhci,&event,&stored))!=0)break;
 	mutex_unlock(&xhci->event_lock);
-	if(r)xhci->running=false;
+	if(stored)usb_hcd_notify_event(&xhci->hcd,false);
+	if(r)xhci_mark_stopped(xhci);
 	return r;
 }
 
@@ -466,21 +519,21 @@ int xhci_command(
 		NULL,0,0,&event,NULL,USB_DEFAULT_TIMEOUT_MS);
 	if(r!=0){
 		stage = "command-wait";
-		xhci->running=false;
+		xhci_mark_stopped(xhci);
 		goto done;
 	}
 	event_valid = true;
 	stage = "completion-pointer";
 	event_dma=(dma_addr_t)event.parameter_lo|((dma_addr_t)event.parameter_hi<<32);
 	if((event_dma&~0xfULL)!=(command_dma&~0xfULL)){
-		xhci->running=false;
+		xhci_mark_stopped(xhci);
 		r=EPROTO;
 		goto done;
 	}
 	stage = "completion-slot";
 	slot=XHCI_TRB_SLOT(control);
 	if(slot&&XHCI_TRB_SLOT(event.control)!=slot){
-		xhci->running=false;
+		xhci_mark_stopped(xhci);
 		r=EPROTO;
 		goto done;
 	}

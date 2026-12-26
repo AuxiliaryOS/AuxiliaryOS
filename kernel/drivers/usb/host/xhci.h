@@ -237,6 +237,7 @@ typedef struct xhci_controller{
 	bool dma_quiesced;
 	bool dma_retained;
 	bool dead;
+	bool irq_enabled;
 	bool irq_quiescing;
 	bool submissions_blocked;
 	bool platform_resources;
@@ -254,6 +255,11 @@ enum xhci_failure_trace_kind {
 };
 
 extern bool xhci_failure_trace_allowed(enum xhci_failure_trace_kind kind);
+
+static inline void xhci_mark_stopped(xhci_controller*xhci){
+	__atomic_store_n(&xhci->running,false,__ATOMIC_RELEASE);
+	if(xhci->hcd.bus.registered)usb_hcd_notify_event(&xhci->hcd,false);
+}
 
 /* OS handoff only: retire ordinary task publishers before drain/stop. Existing
  * URBs remain owned; these methods never unregister devices or free DMA. */

@@ -415,7 +415,7 @@ void xhci_free_usb_device(xhci_controller*xhci,usb_device*udev){
 		xhci->quarantined_devices=xdev;
 		return;
 	}
-	if(!xhci->dma_quiesced&&xhci_discard_slot_events(xhci,xdev->slot_id)!=0)xhci->running=false;
+	if(!xhci->dma_quiesced&&xhci_discard_slot_events(xhci,xdev->slot_id)!=0)xhci_mark_stopped(xhci);
 	xhci_free_device_memory(xhci,xdev);
 }
 
