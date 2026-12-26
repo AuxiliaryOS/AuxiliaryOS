@@ -778,9 +778,11 @@ static void shell_touchpad_retry_release(shell_state*state);
 
 /* What laying out an output that turned is made of. */
 enum shell_turn_step{
-	SHELL_TURN_IME_SIZE,SHELL_TURN_IME_DRAW,SHELL_TURN_RESIZE,SHELL_TURN_MODE,SHELL_TURN_WALLPAPER,
-	SHELL_TURN_BARS,SHELL_TURN_HOME,SHELL_TURN_SHADE,SHELL_TURN_DRAW,SHELL_TURN_PRESENT,
-	SHELL_TURN_READERS,SHELL_TURN_VIEW,SHELL_TURN_FINISH,SHELL_TURN_STEPS,
+	SHELL_TURN_HIDE,SHELL_TURN_IME_SIZE,SHELL_TURN_IME_DRAW,SHELL_TURN_RESIZE,SHELL_TURN_MODE,
+	SHELL_TURN_FREE_IMAGE,SHELL_TURN_FREE_HOME,SHELL_TURN_FREE_SHADE,SHELL_TURN_CLEAN,SHELL_TURN_THEME,
+	SHELL_TURN_WALLPAPER,SHELL_TURN_BARS,SHELL_TURN_HOME,SHELL_TURN_SHADE,SHELL_TURN_DRAW,SHELL_TURN_PRESENT,
+	SHELL_TURN_READERS,SHELL_TURN_MAKE_SHADE,SHELL_TURN_DRAW_SHADE,SHELL_TURN_SHOW_SHADE,
+	SHELL_TURN_VIEW,SHELL_TURN_WORKAREA,SHELL_TURN_FINISH,SHELL_TURN_STEPS,
 };
 
 typedef struct shell_turn_usage{
@@ -4158,10 +4160,11 @@ static void shell_turn_begin(void){
 /* One line: of each step its milliseconds, those the processor worked, and the pages it touched first. */
 static void shell_turn_told(const shell_state*state,bool shade){
 	static const char*const names[SHELL_TURN_STEPS]={
-		"ime-size","ime-draw","resize","mode","wallpaper","bars","home","shade",
-		"draw","present","readers","view","finish",
+		"hide","ime-size","ime-draw","resize","mode","free-image","free-home","free-shade","clean","theme",
+		"wallpaper","bars","home","shade","draw","present","readers","make-shade","draw-shade","show-shade",
+		"view","workarea","finish",
 	};
-	char text[512];
+	char text[1024];
 	size_t used=0;
 	shell_turn_usage all={0};
 	for(size_t step=0;step<SHELL_TURN_STEPS;step++){
@@ -4213,6 +4216,7 @@ static int shell_refresh_output_caps(shell_state*state){
 	/* Its windows cover the screen, and would be blended over all that follows. */
 	if(state->shade_overlay)shell_close_shade_immediate(state);
 	state->output_shade_due=shade_open;
+	shell_turn_mark(SHELL_TURN_HIDE);
 	/* First what has little to draw: the desktop shows where the keyboard was meant to be. */
 	shell_place_ime(state);
 	shell_turn_mark(SHELL_TURN_IME_SIZE);
@@ -4241,6 +4245,7 @@ static int shell_refresh_output_caps(shell_state*state){
 	shell_place_ime(state);
 	shell_apply_pointer_scale(state);
 	shell_publish_workarea(state,true);
+	shell_turn_mark(SHELL_TURN_WORKAREA);
 	if(shell_present_blit(state->window)<0)return -1;
 	state->output_rebuild_due=state->output_shade_due=false;
 	shell_turn_mark(SHELL_TURN_FINISH);
@@ -10714,7 +10719,9 @@ static void shell_set_shade_open(shell_state*state,bool open){
 		int32_t start_y;
 		bool had_overlay=state->shade_overlay;
 		state->shade_closing=false;
+		shell_turn_mark(SHELL_TURN_VIEW);
 		shell_set_shade_overlay_show(state,true,had_overlay);
+		shell_turn_mark(SHELL_TURN_MAKE_SHADE);
 		/* The shell's own panel stands in where it can be seen, never under an application. */
 		if(!state->shade_overlay&&state->mobile_view==SHELL_MOBILE_APP){
 			shell_close_shade_immediate(state);
@@ -10741,6 +10748,7 @@ static void shell_set_shade_open(shell_state*state,bool open){
 				(void)aux_lv_window_present(state->shade_window);
 			}
 		}
+		shell_turn_mark(SHELL_TURN_DRAW_SHADE);
 		panel_h=shell_shade_panel_height(state);
 		closed_y=-panel_h;
 		start_y=(was_visible&&prev_y>closed_y)?prev_y:closed_y;
@@ -10762,6 +10770,7 @@ static void shell_set_shade_open(shell_state*state,bool open){
 					(void)shell_set_overlay_visible(state->shade_window,true);
 			}
 		}
+		shell_turn_mark(SHELL_TURN_SHOW_SHADE);
 		shell_shade_animate_to(state, 0, false);
 	}else{
 		closed_y=shell_shade_closed_y(state);
@@ -14597,6 +14606,7 @@ static int shell_build_ui(shell_state*state){
 	state->desktop_apps=NULL;
 	state->desktop_workspace=NULL;
 	state->desktop_dock=NULL;
+	shell_turn_mark(SHELL_TURN_MODE);
 	/* Release GFX2D cached textures before lv_obj_clean destroys their owners. */
 	if (state->wallpaper_object && state->window) {
 		const lv_image_dsc_t *old = (const lv_image_dsc_t *)
@@ -14606,6 +14616,7 @@ static int shell_build_ui(shell_state*state){
 					   old ? old->data : NULL);
 		state->wallpaper_object = NULL;
 	}
+	shell_turn_mark(SHELL_TURN_FREE_IMAGE);
 	shell_invalidate_mobile_home_snapshot(state);
 	if(state->mobile_home_snapshot_dsc.data&&state->window){
 		aux_lv_gfx2d_release_snapshot(aux_lv_window_display(state->window));
@@ -14614,11 +14625,14 @@ static int shell_build_ui(shell_state*state){
 	state->mobile_bars_opa = LV_OPA_TRANSP;
 	state->shade_signature_valid = false;
 	state->shade_panel_signature_valid = false;
+	shell_turn_mark(SHELL_TURN_FREE_HOME);
 	/* The shade's window was drawn for the old theme and size; the next opening makes a new one. */
 	shell_destroy_shade_window(state);
+	shell_turn_mark(SHELL_TURN_FREE_SHADE);
 	state->shade_open=retain_handheld?previous_shade_open:false;
 	state->shade_dragging=false;
 	lv_obj_clean(screen);
+	shell_turn_mark(SHELL_TURN_CLEAN);
 	shell_apply_display_theme(state,screen);
 	lv_obj_set_style_bg_color(screen,state->theme.background,0);
 	lv_obj_set_style_bg_opa(screen,LV_OPA_COVER,0);
@@ -14631,7 +14645,7 @@ static int shell_build_ui(shell_state*state){
 		lv_obj_set_style_radius(screen,0,0);
 		lv_obj_set_style_clip_corner(screen,false,0);
 	}
-	shell_turn_mark(SHELL_TURN_MODE);
+	shell_turn_mark(SHELL_TURN_THEME);
 	shell_apply_wallpaper(state,screen);
 	shell_turn_mark(SHELL_TURN_WALLPAPER);
 	if(state->watch_mode){
