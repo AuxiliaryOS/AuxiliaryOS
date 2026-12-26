@@ -44,6 +44,7 @@
 #include<kernel/task/workqueue.h>
 #ifdef CONFIG_MM_SELFTEST
 #include<kernel/task/task.h>
+#include<kernel/task/sync.h>
 #endif
 #include<kernel/mm/page.h>
 #include<kernel/mm/fault.h>
@@ -103,6 +104,11 @@ bool vfree_test_hold;
 // a second free of this address is the test's: counted, not warned about
 uintn_t vfree_test_twice;
 unsigned vfree_test_refused;
+static spinlock vfree_test_hook_lock=spinlock_initiator;
+static uintn_t vfree_test_pause_va;
+static completion*vfree_test_pause_entered;
+static completion*vfree_test_pause_resume;
+static unsigned vfree_test_pause_active;
 #endif
 
 size_t vmalloc_reserved(void){
@@ -616,6 +622,48 @@ static void vfree_now(void*addr,bool claimed){
 	if(r&&r!=EBUSY)log_error("release 0x%"FMT_HN" failed: %s",(uintn_t)addr,strerror(r));
 }
 
+#ifdef CONFIG_MM_SELFTEST
+void vfree_test_set_pending_hooks(
+	const void*addr,struct completion*entered,struct completion*resume
+){
+	if(addr&&entered){
+		while(__atomic_load_n(&vfree_test_pause_active,__ATOMIC_ACQUIRE))
+			task_yield();
+		uintn_t flags=spinlock_lock_irqsave(&vfree_test_hook_lock);
+		vfree_test_pause_va=(uintn_t)addr;
+		vfree_test_pause_entered=entered;
+		vfree_test_pause_resume=resume;
+		spinlock_unlock_irqrestore(&vfree_test_hook_lock,flags);
+		return;
+	}
+	uintn_t flags=spinlock_lock_irqsave(&vfree_test_hook_lock);
+	completion*old_resume=vfree_test_pause_resume;
+	vfree_test_pause_va=0;
+	vfree_test_pause_entered=NULL;
+	vfree_test_pause_resume=NULL;
+	spinlock_unlock_irqrestore(&vfree_test_hook_lock,flags);
+	if(old_resume)complete_all(old_resume);
+	while(__atomic_load_n(&vfree_test_pause_active,__ATOMIC_ACQUIRE))
+		task_yield();
+}
+
+static void vfree_test_pause_pending(uintn_t va){
+	completion*entered=NULL,*resume=NULL;
+	uintn_t flags=spinlock_lock_irqsave(&vfree_test_hook_lock);
+	if(vfree_test_pause_va&&vfree_test_pause_va==va){
+		vfree_test_pause_va=0;
+		entered=vfree_test_pause_entered;
+		resume=vfree_test_pause_resume;
+		__atomic_add_fetch(&vfree_test_pause_active,1,__ATOMIC_RELAXED);
+	}
+	spinlock_unlock_irqrestore(&vfree_test_hook_lock,flags);
+	if(!entered)return;
+	complete(entered);
+	if(resume)(void)wait_for_completion_uninterruptible(resume);
+	__atomic_sub_fetch(&vfree_test_pause_active,1,__ATOMIC_RELEASE);
+}
+#endif
+
 // release one waiting free and count its pages: false when none waits
 static bool vfree_pending_one(size_t*pages){
 	uintn_t va=0;
@@ -631,6 +679,9 @@ static bool vfree_pending_one(size_t*pages){
 	}
 	spinlock_unlock_irqrestore(&vmalloc_list_lock,flags);
 	if(!va)return false;
+#ifdef CONFIG_MM_SELFTEST
+	vfree_test_pause_pending(va);
+#endif
 	// the claim this carries keeps the reservation until here
 	vfree_now((void*)va,true);
 	return true;

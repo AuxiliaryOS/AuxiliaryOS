@@ -241,6 +241,92 @@ void test_vmalloc_many(void){
 	);
 }
 
+static void test_vmap_phys_zero_deferred_race(void){
+	extern uintn_t vfree_test_twice;
+	extern unsigned vfree_test_refused;
+	static spinlock lock=spinlock_initiator;
+	memory_map_flags flags={.num=MEM_FLAG_RW};
+	completion entered=completion_initiator("vmap-zero-pause-in");
+	completion resume=completion_initiator("vmap-zero-pause-go");
+	vmalloc_test_area area;
+	vmalloc_test_watch watch,snap;
+	bool watched=false,paused=false;
+	void*a=NULL,*b=NULL;
+	unsigned refused;
+
+	memzero(&watch,sizeof(watch));
+	a=vmap_phys_zero(PAGE_SIZE,MEM_MMIO,flags);
+	check(a!=NULL,"deferred physical-zero race reserves the alias");
+	if(!a)return;
+	watched=vmalloc_test_watch_area(a,&watch);
+	vfree_test_set_pending_hooks(a,&entered,&resume);
+
+	uintn_t irq_flags=spinlock_lock_irqsave(&lock);
+	vfree(a);
+	spinlock_unlock_irqrestore(&lock,irq_flags);
+
+	paused=!selftest_completion_wait(&entered,
+		"vfree worker dequeued physical-zero alias",__FILE__,__LINE__);
+	check(paused,"worker pauses between pending dequeue and vfree_now");
+	if(!paused){
+		vfree_test_set_pending_hooks(NULL,NULL,NULL);
+		goto cleanup;
+	}
+	check(
+		vmalloc_test_query(a,&area)&&area.present&&area.claimed&&
+		area.refs==1&&mm_virt_to_phys((uintn_t)a)==0,
+		"dequeued physical-zero alias stays mapped until vfree_now runs"
+	);
+	b=vmap_phys_zero(PAGE_SIZE,MEM_MMIO,flags);
+	check(
+		b==a&&vmalloc_test_query(a,&area)&&area.present&&area.claimed&&
+		area.refs==2,
+		"new physical-zero alias shares the claimed reservation"
+	);
+	if(b!=a){
+		if(b)vfree(b);
+		vfree_test_set_pending_hooks(NULL,NULL,NULL);
+		goto cleanup;
+	}
+	refused=__atomic_load_n(&vfree_test_refused,__ATOMIC_RELAXED);
+	__atomic_store_n(&vfree_test_twice,(uintn_t)a,__ATOMIC_RELEASE);
+	irq_flags=spinlock_lock_irqsave(&lock);
+	vfree(b);
+	vfree(b);
+	spinlock_unlock_irqrestore(&lock,irq_flags);
+	__atomic_store_n(&vfree_test_twice,0,__ATOMIC_RELEASE);
+	check(
+		__atomic_load_n(&vfree_test_refused,__ATOMIC_RELAXED)==refused+1,
+		"irq-off free of the second alias is accepted and a third is refused"
+	);
+	vmalloc_test_watch_read(&watch,&snap);
+	check(
+		snap.releases==0&&mm_virt_to_phys((uintn_t)a)==0,
+		"alias remains mapped while the paused worker holds its claim"
+	);
+	complete_all(&resume);
+	vfree_test_set_pending_hooks(NULL,NULL,NULL);
+cleanup:
+	vfree_run_deferred();
+	flush_workqueue(system_wq);
+	(void)vfree_flush();
+	uint64_t deadline=timer_read_milliseconds()+1000;
+	for(;;){
+		vmalloc_test_watch_read(&watch,&snap);
+		if(snap.releases)break;
+		if(timer_read_milliseconds()>=deadline)break;
+		task_yield();
+	}
+	vmalloc_test_watch_end(&watch);
+	check(
+		watched&&!vmalloc_test_query(a,&area)&&
+		snap.areas==1&&snap.releases==1&&snap.unmapped==1&&
+		snap.reserved_bytes==PAGE_SIZE&&snap.unreserved_bytes==PAGE_SIZE&&
+		mm_virt_to_phys((uintn_t)a)==UINTN_MAX,
+		"raced physical-zero alias releases once without leaking"
+	);
+}
+
 void test_vmap_phys_zero(void){
 	memory_map_flags flags={.num=MEM_FLAG_RW};
 	vmalloc_test_area area;
@@ -294,6 +380,7 @@ void test_vmap_phys_zero(void){
 		snap.reserved_bytes==PAGE_SIZE&&snap.unreserved_bytes==PAGE_SIZE,
 		"physical-zero alias accounting returns to its baseline"
 	);
+	test_vmap_phys_zero_deferred_race();
 }
 
 void test_vma(void){

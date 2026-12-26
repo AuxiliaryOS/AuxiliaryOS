@@ -115,11 +115,15 @@ typedef struct vmalloc_test_watch{
 	bool fault_alloc_fail;
 	bool fault_alloc_atomic;
 }vmalloc_test_watch;
+struct completion;
 extern bool vmalloc_test_query(const void*addr,vmalloc_test_area*out);
 extern void vmalloc_test_watch_begin(vmalloc_test_watch*watch);
 extern bool vmalloc_test_watch_area(const void*addr,vmalloc_test_watch*watch);
 extern void vmalloc_test_watch_read(const vmalloc_test_watch*watch,vmalloc_test_watch*out);
 extern void vmalloc_test_watch_end(vmalloc_test_watch*watch);
+extern void vfree_test_set_pending_hooks(
+	const void*addr,struct completion*entered,struct completion*resume
+);
 #endif
 #endif
 
