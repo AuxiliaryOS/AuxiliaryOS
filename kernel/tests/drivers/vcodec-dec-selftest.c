@@ -551,6 +551,115 @@ static void partial_rollback_tests(void){
 	close_harness(&h);
 }
 
+static bool retained_empty(harness*h,unsigned n){
+	(void)n;
+	mutex_lock_uninterruptible(&h->core->map_lock);
+	bool empty=!h->core->retained&&!h->core->retained_count;
+	mutex_unlock(&h->core->map_lock);
+	return empty;
+}
+
+/* MUST 1: give_up() drains retained slot mappings before leaving the core FAILED. */
+static void give_up_retained_tests(void){
+	harness h;
+	aux_media_cqe c[8];
+	uint64_t frame;
+	const aux_media_cqe*e;
+	vcodec_fakefw_stats st;
+	unsigned n,maps,refs;
+	if(!open_harness(&h,WIDTH,HEIGHT)){CHECK(false,"open a session for give-up drain");close_harness(&h);return;}
+	CHECK(!configure(&h),"configure for give-up drain");
+	for(unsigned i=0;i<3U;i++){
+		vcodec_fakefw_irq(h.fw,VCODEC_IRQ_WATCHDOG);
+		flush_work(&h.core->fail_work);
+		flush_delayed_work(&h.core->recover_work);
+	}
+	CHECK(h.core->state==VCODEC_CORE_ON&&h.core->crash_streak==3U,"three rapid crashes recovered before give-up");
+	drop_session(&h);
+	if(!new_session(&h,WIDTH,HEIGHT)){CHECK(false,"new session before give-up");close_harness(&h);return;}
+	CHECK(!configure(&h),"configure session before give-up");
+	maps=vcodec_fakefw_live_maps(h.fw);
+	refs=slot_refs(&h,FRAME(0));
+	vcodec_fakefw_reset_log(h.fw);
+	submit(&h,AUX_MEDIA_OP_GIVE_FRAME,FRAME(0),0,0,&frame);
+	CHECK(wait_until(frame_taken,&h,maps+1U),"session holds frame before give-up");
+	vcodec_fakefw_fail_unmaps(h.fw,1,0);
+	CHECK(!flush(&h),"flush creates retained mapping before give-up");
+	n=reap(&h,c,ARRAY_SIZE(c),1);
+	CHECK(n==1&&(e=by_user(c,n,frame))&&e->result==-ECANCELED,"flushed job completes with retained mapping");
+	CHECK(!retained_empty(&h,0)&&slot_refs(&h,FRAME(0))==refs+1U,"retained mapping pins slot pages before give-up");
+	vcodec_fakefw_irq(h.fw,VCODEC_IRQ_WATCHDOG);
+	flush_work(&h.core->fail_work);
+	CHECK(h.core->state==VCODEC_CORE_FAILED&&h.core->given_up,"fourth rapid crash enters give_up FAILED");
+	CHECK(wait_until(retained_empty,&h,0)&&wait_until(first_frame_refs,&h,refs),
+		"give_up drains retained mapping and releases its pages");
+	drop_session(&h);
+	CHECK(wait_until(maps_at,&h,0),"no mappings remain after give-up session close");
+	st=vcodec_fakefw_get_stats(h.fw);
+	CHECK(!st.dma_after_unmap&&!st.bad_unmaps,"give-up drain had no bad unmaps or post-unmap DMA");
+	close_harness(&h);
+}
+
+/* MUST 2: async unmap after vcodec_core_stop() and repeated stop/remove drains newly retained records. */
+static void stop_async_retained_tests(void){
+	harness h;
+	aux_media_cqe c[8];
+	uint64_t frame;
+	const aux_media_cqe*e;
+	vcodec_fakefw_stats st;
+	unsigned n,maps,refs;
+	if(!open_harness(&h,WIDTH,HEIGHT)){CHECK(false,"open a session for async stop drain");close_harness(&h);return;}
+	CHECK(!configure(&h),"configure for async stop drain");
+	vcodec_fakefw_hold(h.fw,true);
+	maps=vcodec_fakefw_live_maps(h.fw);
+	refs=slot_refs(&h,FRAME(0));
+	vcodec_fakefw_reset_log(h.fw);
+	submit(&h,AUX_MEDIA_OP_GIVE_FRAME,FRAME(0),0,0,&frame);
+	CHECK(wait_until(frame_taken,&h,maps+1U),"frame mapped before core stop");
+	vcodec_fakefw_fail_unmaps(h.fw,1,PAGE_SIZE);
+	vcodec_core_stop(h.core);
+	vcodec_core_stop(h.core);
+	n=reap(&h,c,ARRAY_SIZE(c),1);
+	CHECK(n==1&&(e=by_user(c,n,frame))&&e->result==-ESHUTDOWN,"stopped core ends held frame with ESHUTDOWN");
+	CHECK(wait_until(retained_empty,&h,0)&&wait_until(first_frame_refs,&h,refs),
+		"async stop completion drains newly retained mapping and returns slot pages");
+	drop_session(&h);
+	vcodec_media_down(h.core);
+	CHECK(wait_until(maps_at,&h,0)&&retained_empty(&h,0),"remove leaves zero live or retained mappings");
+	st=vcodec_fakefw_get_stats(h.fw);
+	CHECK(!st.dma_after_unmap&&!st.bad_unmaps,"async stop drain had no bad unmaps or post-unmap DMA");
+	close_harness(&h);
+}
+
+/* SHOULD 1: over-reporting unmap length is rejected without underflowing the retained span. */
+static void over_unmap_retained_tests(void){
+	harness h;
+	aux_media_cqe c[8];
+	uint64_t frame,next;
+	const aux_media_cqe*e;
+	unsigned n,maps,refs;
+	size_t over=(size_t)frame_bytes(WIDTH,HEIGHT)+PAGE_SIZE*2U;
+	if(!open_harness(&h,WIDTH,HEIGHT)){CHECK(false,"open a session for over-unmap check");close_harness(&h);return;}
+	CHECK(!configure(&h),"configure for over-unmap check");
+	maps=vcodec_fakefw_live_maps(h.fw);
+	refs=slot_refs(&h,FRAME(0));
+	vcodec_fakefw_reset_log(h.fw);
+	submit(&h,AUX_MEDIA_OP_GIVE_FRAME,FRAME(0),0,0,&frame);
+	CHECK(wait_until(frame_taken,&h,maps+1U),"frame mapped before over-unmap");
+	vcodec_fakefw_fail_unmaps(h.fw,1,over);
+	CHECK(!flush(&h),"flush with over-reporting unmap");
+	n=reap(&h,c,ARRAY_SIZE(c),1);
+	CHECK(n==1&&(e=by_user(c,n,frame))&&e->result==-ECANCELED,"job completes after rejected over-unmap");
+	CHECK(!retained_empty(&h,0)&&vcodec_fakefw_live_maps(h.fw)==maps+1U&&slot_refs(&h,FRAME(0))==refs+1U,
+		"over-reporting unmap keeps original range and pins slot pages");
+	submit(&h,AUX_MEDIA_OP_GIVE_FRAME,FRAME(1),0,0,&next);
+	CHECK(wait_until(first_frame_refs,&h,refs)&&wait_until(retained_empty,&h,0),
+		"later retry unmaps original range cleanly after rejected over-report");
+	CHECK(wait_until(maps_at,&h,maps+1U)&&!vcodec_fakefw_get_stats(h.fw).bad_unmaps,
+		"retry named the exact live range with zero bad unmaps");
+	close_harness(&h);
+}
+
 /*
  * The worker takes SQEs in order, so a parameter job's completion says every submit before it has returned;
  * it is the only completion, or one of those ran out of turn.
@@ -1225,6 +1334,9 @@ static int vcodec_dec_selftest(void){
 		flush_tests();
 		retained_tests();
 		partial_rollback_tests();
+		give_up_retained_tests();
+		stop_async_retained_tests();
+		over_unmap_retained_tests();
 		drain_defer_tests();
 		owner_death_tests(false);
 		owner_death_tests(true);

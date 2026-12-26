@@ -837,7 +837,7 @@ static size_t fake_unmap(void*context,uint64_t iova,size_t span){
 	while(fail)if(__atomic_compare_exchange_n(&fw->fail_unmaps,&fail,fail-1U,
 		false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)){
 		size_t done=fw->fail_done;
-		if(done)fake_map_trim(fw,iova,span,done);
+		if(done&&done<=span)fake_map_trim(fw,iova,span,done);
 		return done;
 	}
 	if(fake_map_drop(fw,iova,span))__atomic_add_fetch(&fw->stats.unmaps,1,__ATOMIC_RELAXED);
