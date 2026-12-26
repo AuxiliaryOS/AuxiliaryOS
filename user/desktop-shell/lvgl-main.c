@@ -170,8 +170,6 @@
 #define SHELL_WM_SUBSCRIBE_RETRY_MS 1000U
 /* Until a keyboard that is wanted and could not be opened is tried again: twice as long each time, up to this. */
 #define SHELL_IME_OPEN_RETRY_MS 1000U
-/* The largest wallpaper that is kept while the screen is held the other way. */
-#define SHELL_WALLPAPER_KEEP_BYTES (32U<<20)
 #define SHELL_IME_OPEN_RETRY_MAX_MS 30000U
 /* The configure event of the size the shell gave its own window, which it is built for by then. */
 #define SHELL_OUTPUT_FIT_COOKIE UINT64_C(0x7368656c6c666974)
@@ -2751,16 +2749,16 @@ static void shell_drop_wallpaper(shell_state*state){
 	shell_wallpaper_release();
 }
 
-static bool shell_memory_short(void){
+static size_t shell_wallpaper_room(void){
 	char text[256];
-	ssize_t length;
+	ssize_t length=0;
 	int fd=open("/proc/meminfo",O_RDONLY|O_CLOEXEC);
-	if(fd<0)return false;
-	length=read(fd,text,sizeof(text)-1U);
-	(void)close(fd);
-	if(length<=0)return false;
-	text[length]=0;
-	return shell_wallpaper_memory_short(text);
+	if(fd>=0){
+		length=read(fd,text,sizeof(text)-1U);
+		(void)close(fd);
+	}
+	text[length>0?length:0]=0;
+	return shell_wallpaper_limit(text);
 }
 
 /*
@@ -2773,8 +2771,7 @@ static const lv_image_dsc_t*shell_turn_wallpaper(shell_state*state){
 	shell_prefs_wallpaper wallpaper=state->prefs.wallpaper;
 	const lv_image_dsc_t*image;
 	if(!state->window||wallpaper==SHELL_PREFS_WALLPAPER_LIVE||
-		!shell_wallpaper_keeps(state->width,state->height,SHELL_WALLPAPER_KEEP_BYTES)||
-		shell_memory_short())shell_drop_wallpaper(state);
+		!shell_wallpaper_keeps(state->width,state->height,shell_wallpaper_room()))shell_drop_wallpaper(state);
 	else aux_lv_gfx2d_release_image(aux_lv_window_display(state->window),
 		shell_wallpaper_turn(wallpaper,state->prefs.theme,state->width,state->height));
 	image=shell_wallpaper_image(wallpaper,state->prefs.theme,state->width,state->height);

@@ -465,12 +465,14 @@ bool shell_wallpaper_keeps(uint32_t width,uint32_t height,size_t limit){
 	return bytes<=limit&&other<=limit-bytes;
 }
 
-bool shell_wallpaper_memory_short(const char*meminfo){
+size_t shell_wallpaper_limit(const char*meminfo){
 	const char*total=meminfo?strstr(meminfo,"MemTotal:"):NULL,*available=meminfo?strstr(meminfo,"MemAvailable:"):NULL;
 	unsigned long long all,left;
 	if(!total||!available||sscanf(total,"MemTotal: %llu",&all)!=1||
-		sscanf(available,"MemAvailable: %llu",&left)!=1)return false;
-	return left<all/8U;
+		sscanf(available,"MemAvailable: %llu",&left)!=1)return SHELL_WALLPAPER_KEEP_BYTES;
+	if(left<all/8U)return 0;
+	/* It counts in KiB. */
+	return all<SHELL_WALLPAPER_KEEP_BYTES/16U?(size_t)all*16U:SHELL_WALLPAPER_KEEP_BYTES;
 }
 
 const void*shell_wallpaper_pixels(bool aside){

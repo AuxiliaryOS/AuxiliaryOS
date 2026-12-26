@@ -12,6 +12,8 @@ extern "C" {
 #endif
 
 #define SHELL_WALLPAPER_LIVE_FRAME_MS 100U
+/* The most the pictures for both ways the screen is held may take together. */
+#define SHELL_WALLPAPER_KEEP_BYTES (48U<<20)
 /* A backdrop takes one pixel of so many each way, at this level and at most this bright, of 256. */
 #define SHELL_WALLPAPER_BACKDROP_STEP 4U
 #define SHELL_WALLPAPER_BACKDROP_LEVEL 192U
@@ -84,8 +86,11 @@ extern const void*shell_wallpaper_turn(
 );
 /* Whether a picture of this size and the one it sets aside are together within limit bytes. */
 extern bool shell_wallpaper_keeps(uint32_t width,uint32_t height,size_t limit);
-/* Whether /proc/meminfo, as given, leaves too little to keep a picture nothing shows. Unknown is not. */
-extern bool shell_wallpaper_memory_short(const char*meminfo);
+/*
+ * That limit by /proc/meminfo, as given: SHELL_WALLPAPER_KEEP_BYTES or a 64th
+ * of the memory, whichever is less, and 0 with less than an eighth available.
+ */
+extern size_t shell_wallpaper_limit(const char*meminfo);
 /* The pixels of the picture, and of the one set aside: whoever keeps copies drops them before a release. */
 extern const void*shell_wallpaper_pixels(bool aside);
 extern void shell_wallpaper_release(void);

@@ -309,10 +309,17 @@ int main(void){
 			shell_wallpaper_keeps(2000,2048,2U*one)&&shell_wallpaper_keeps(2048,2000,2U*one),
 			"and what is kept is what was counted");
 		shell_wallpaper_release();
-		check(shell_wallpaper_memory_short("MemTotal: 8000 kB\nMemFree: 10 kB\nMemAvailable: 999 kB\n")&&
-			!shell_wallpaper_memory_short("MemTotal: 8000 kB\nMemFree: 10 kB\nMemAvailable: 1000 kB\n")&&
-			!shell_wallpaper_memory_short("MemTotal: 8000 kB\n")&&!shell_wallpaper_memory_short(NULL),
-			"memory is short with less than an eighth of it available");
+		check(!shell_wallpaper_limit("MemTotal: 8000000 kB\nMemFree: 10 kB\nMemAvailable: 999999 kB\n")&&
+			shell_wallpaper_limit("MemTotal: 8000000 kB\nMemFree: 10 kB\nMemAvailable: 1000000 kB\n")==
+				SHELL_WALLPAPER_KEEP_BYTES,
+			"with less than an eighth of the memory available none is kept");
+		check(shell_wallpaper_limit("MemTotal: 2097152 kB\nMemFree: 10 kB\nMemAvailable: 1048576 kB\n")==32U<<20&&
+			shell_wallpaper_limit("MemTotal: 3145728 kB\nMemFree: 10 kB\nMemAvailable: 1048576 kB\n")==
+				SHELL_WALLPAPER_KEEP_BYTES,
+			"a machine with less than 3 GiB keeps no more than a 64th of it");
+		check(shell_wallpaper_limit("MemTotal: 8000 kB\n")==SHELL_WALLPAPER_KEEP_BYTES&&
+			shell_wallpaper_limit("")==SHELL_WALLPAPER_KEEP_BYTES&&
+			shell_wallpaper_limit(NULL)==SHELL_WALLPAPER_KEEP_BYTES,"what cannot be read is no limit of its own");
 	}
 	check(shell_wallpaper_resource_bytes()==0,
 		"renderer teardown releases the wallpaper CPU backing");
