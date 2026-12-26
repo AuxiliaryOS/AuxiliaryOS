@@ -131,19 +131,15 @@ static spinlock shrinker_lock=spinlock_initiator;
 static bool reclaiming_shrinkers;
 
 /*
- * Guards page->refcount only.
- *
- * A copy-on-write page is shared between address spaces that have different
- * mm->locks, so the reference count cannot be protected by either of them. It
- * gets its own lock rather than page_lock, because page_ref_dec() has to be
- * callable while deciding whether to free the page.
+ * Guards the pages' mapping counts, for who reads many of them at once
+ * (inventory.c). page->refcount is atomic and needs no lock: a copy-on-write
+ * page is shared between address spaces with different mm->locks.
  */
 spinlock refcount_lock=spinlock_initiator;
 
 /*
  * A page's owner and the address it has it at change together, under a lock
- * chosen by the frame, so that faults in unrelated pages do not meet. Taken
- * after refcount_lock where both are.
+ * chosen by the frame, so that faults in unrelated pages do not meet.
  */
 #define PAGE_OWNER_LOCKS 64U
 static spinlock owner_locks[PAGE_OWNER_LOCKS]={[0 ... PAGE_OWNER_LOCKS-1]=spinlock_initiator};
@@ -161,37 +157,30 @@ static void owner_forget(page*p,struct mm_struct*mm,uintn_t va){
 	spinlock_unlock_irqrestore(owner_lock(p),flags);
 }
 
+/* by more or less one, unless the count is not above zero: then -1 */
+static int ref_move(page*p,int by){
+	int old=__atomic_load_n(&p->refcount,__ATOMIC_RELAXED);
+	do{
+		if(unlikely(old<=0))return -1;
+	}while(!__atomic_compare_exchange_n(&p->refcount,&old,old+by,true,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED));
+	return old+by;
+}
+
 int page_ref_inc(page*p){
-	int r;
-	uintn_t flags;
 	if(unlikely(!p))return 0;
-	flags=spinlock_lock_irqsave(&refcount_lock);
 	/* A zero count belongs to the allocator and must not be resurrected. */
-	if(unlikely(p->refcount<=0))r=0;
-	else r=++p->refcount;
-	spinlock_unlock_irqrestore(&refcount_lock,flags);
-	return r;
+	int r=ref_move(p,1);
+	return r<0?0:r;
 }
 
 int page_ref_dec(page*p){
-	int r;
-	uintn_t flags;
 	if(unlikely(!p))return -1;
-	flags=spinlock_lock_irqsave(&refcount_lock);
-	if(unlikely(p->refcount<=0))r=-1;
-	else r=--p->refcount;
-	spinlock_unlock_irqrestore(&refcount_lock,flags);
-	return r;
+	return ref_move(p,-1);
 }
 
 int page_ref_read(page*p){
-	int r;
-	uintn_t flags;
 	if(unlikely(!p))return 0;
-	flags=spinlock_lock_irqsave(&refcount_lock);
-	r=p->refcount;
-	spinlock_unlock_irqrestore(&refcount_lock,flags);
-	return r;
+	return __atomic_load_n(&p->refcount,__ATOMIC_ACQUIRE);
 }
 
 void page_owner_set(page*p,struct mm_struct*mm,uintn_t va){
@@ -214,36 +203,22 @@ void page_owner_clear(page*p,struct mm_struct*mm,uintn_t va){
 
 size_t page_share_run(page*const*pages,size_t count){
 	size_t at=0;
-	bool refused=false;
-	while(at<count&&!refused){
-		size_t end=MIN(count,at+PAGE_COUNT_BATCH);
-		uintn_t flags=spinlock_lock_irqsave(&refcount_lock);
-		for(;at<end;at++){
-			page*p=pages[at];
-			if(unlikely(!p||p->refcount<=0)){
-				refused=true;
-				break;
-			}
-			p->refcount++;
-			owner_forget(p,NULL,0);
-		}
-		spinlock_unlock_irqrestore(&refcount_lock,flags);
+	for(;at<count;at++){
+		page*p=pages[at];
+		if(unlikely(!p||ref_move(p,1)<0))break;
+		owner_forget(p,NULL,0);
 	}
 	return at;
 }
 
 void page_drop_run(page**pages,size_t count,struct mm_struct*mm,uintn_t va){
-	for(size_t at=0;at<count;){
-		size_t end=MIN(count,at+PAGE_COUNT_BATCH);
-		uintn_t flags=spinlock_lock_irqsave(&refcount_lock);
-		for(;at<end;at++){
-			page*p=pages[at];
-			if(!p)continue;
-			/* Only a space's own entry: a NULL mm forgets none here. */
-			if(mm)owner_forget(p,mm,va+at*PAGE_SIZE);
-			if(unlikely(p->refcount<=0)||--p->refcount)pages[at]=NULL;
-		}
-		spinlock_unlock_irqrestore(&refcount_lock,flags);
+	for(size_t at=0;at<count;at++){
+		page*p=pages[at];
+		if(!p)continue;
+		/* Only a space's own entry: a NULL mm forgets none here. */
+		if(mm)owner_forget(p,mm,va+at*PAGE_SIZE);
+		/* Left for the caller to free only if this was the last reference. */
+		if(ref_move(p,-1))pages[at]=NULL;
 	}
 }
 

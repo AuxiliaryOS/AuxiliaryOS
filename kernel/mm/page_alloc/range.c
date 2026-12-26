@@ -130,7 +130,7 @@ static void acquire_range(uintn_t first,size_t pages){
 	for(size_t index=0;index<pages;index++){
 		page*p=mm_pfn_to_page_any(first+index);
 		p->flags=PAGE_FLAG_HEAD|PAGE_FLAG_RANGE;
-		p->refcount=1;
+		__atomic_store_n(&p->refcount,1,__ATOMIC_RELEASE);
 		p->order=0;
 	}
 	spinlock_unlock(&refcount_lock);

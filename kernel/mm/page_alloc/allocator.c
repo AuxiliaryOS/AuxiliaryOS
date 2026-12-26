@@ -38,15 +38,16 @@ void mm_page_compact_abort(void){
 	spinlock_unlock_irqrestore(&page_lock,flags);
 }
 
-/* refcount_lock held, within an inventory write. */
-static void mark_free_block(page*p,unsigned order){
+// Stamp every page in a free block so compaction can classify tails in O(1).
+void mark_free_block_locked(page*p,unsigned order){
 	size_t i,count=UL(1)<<order;
 	bool uncached=p->flags&PAGE_FLAG_UNCACHED;
+	mm_inventory_write_begin();
 	for(i=0;i<count;i++){
 		p[i].properties|=PAGE_PROP_MANAGED;
 		p[i].flags=(i?PAGE_FLAG_FREE_TAIL:PAGE_FLAG_FREE)|
 			(uncached?PAGE_FLAG_UNCACHED:0);
-		p[i].refcount=0;
+		__atomic_store_n(&p[i].refcount,0,__ATOMIC_RELEASE);
 		p[i].order=i?0:order;
 		p[i].cache=NULL;
 		p[i].freelist=NULL;
@@ -58,19 +59,11 @@ static void mark_free_block(page*p,unsigned order){
 		p[i].user_mappings=p[i].user_executable_mappings=0;
 		p[i].kernel_executable_mappings=0;
 	}
-}
-
-// Stamp every page in a free block so compaction can classify tails in O(1).
-void mark_free_block_locked(page*p,unsigned order){
-	mm_inventory_write_begin();
-	spinlock_lock(&refcount_lock);
-	mark_free_block(p,order);
-	spinlock_unlock(&refcount_lock);
 	mm_inventory_write_end();
 }
 
-/* page_lock held; held says whether refcount_lock is too, with an inventory write begun. */
-static void free_block(page*p,unsigned order,bool held){
+// put a block on its free list, merging upwards. page_lock must be held
+void mm_page_free_block_locked(page*p,unsigned order){
 	page*b;
 	uintn_t pfn,bpfn;
 	mm_zone*zone=mm_zone_for_page(p);
@@ -87,17 +80,11 @@ static void free_block(page*p,unsigned order,bool held){
 		if(bpfn<pfn)p=b;
 		order++;
 	}
-	if(held)mark_free_block(p,order);
-	else mark_free_block_locked(p,order);
+	mark_free_block_locked(p,order);
 	page_poison_fill(p,order);
 	spinlock_lock(&zone->lock);
 	list_queue_push(&zone->free_area[order],&p->node);
 	spinlock_unlock(&zone->lock);
-}
-
-// put a block on its free list, merging upwards. page_lock must be held
-void mm_page_free_block_locked(page*p,unsigned order){
-	free_block(p,order,false);
 }
 
 void mm_page_add_range(uintn_t phys,size_t len){
@@ -273,10 +260,9 @@ static page*alloc_pages_locked(const mm_alloc_request_t*request,nodemask_t*wake)
 		list_queue_push(&zone->free_area[cur],&half->node);
 		spinlock_unlock(&zone->lock);
 	}
-	spinlock_lock(&refcount_lock);
+	/* The count last: a reference can be taken as soon as it is one. */
 	for(size_t i=0;i<(UL(1)<<request->order);i++){
 		p[i].flags=i?0:PAGE_FLAG_HEAD;
-		p[i].refcount=i?0:1;
 		p[i].order=i?0:request->order;
 		p[i].cache=NULL,p[i].freelist=NULL;
 		memzero(p[i].slab_bitmap,sizeof(p[i].slab_bitmap));
@@ -284,8 +270,8 @@ static page*alloc_pages_locked(const mm_alloc_request_t*request,nodemask_t*wake)
 		p[i].inuse=0,p[i].objects=0;
 		p[i].user_mappings=p[i].user_executable_mappings=0;
 		p[i].kernel_executable_mappings=0;
+		__atomic_store_n(&p[i].refcount,i?0:1,__ATOMIC_RELEASE);
 	}
-	spinlock_unlock(&refcount_lock);
 	free_pages_count-=UL(1)<<request->order;
 	zone->free_pages-=UL(1)<<request->order;
 	if(wake&&!has_bit(request->flags,MM_ALLOC_RESERVE)&&zone->free_pages<=zone->watermarks.low)
@@ -355,7 +341,7 @@ page*mm_page_compact_finish(uintn_t start_pfn,unsigned order){
 	spinlock_lock(&refcount_lock);
 	for(size_t i=0;i<(UL(1)<<order);i++){
 		p[i].flags=i?0:PAGE_FLAG_HEAD;
-		p[i].refcount=i?0:1;
+		__atomic_store_n(&p[i].refcount,i?0:1,__ATOMIC_RELEASE);
 		p[i].order=i?0:order;
 		p[i].cache=NULL,p[i].freelist=NULL;
 		memzero(p[i].slab_bitmap,sizeof(p[i].slab_bitmap));
@@ -411,11 +397,11 @@ page*mm_page_take_locked(uint32_t flags,unsigned most,unsigned*order,nodemask_t*
 	return p;
 }
 
-/* An order-0 page of a per-CPU cache goes back: refcount_lock held too, within an inventory write. */
+/* An order-0 page of a per-CPU cache goes back to the free lists. */
 void mm_page_put_locked(page*p){
 	mm_zone*zone=mm_zone_for_page(p);
 	if(WARN_ON(!zone))return;
-	free_block(p,0,true);
+	mm_page_free_block_locked(p,0);
 	free_pages_count++;
 	zone->free_pages++;
 }
@@ -584,7 +570,7 @@ void page_split(page*p,unsigned order){
 	spinlock_lock(&refcount_lock);
 	for(size_t i=0;i<count;i++){
 		p[i].flags=PAGE_FLAG_HEAD|keep;
-		p[i].refcount=1;
+		__atomic_store_n(&p[i].refcount,1,__ATOMIC_RELEASE);
 		p[i].order=0;
 	}
 	spinlock_unlock(&refcount_lock);

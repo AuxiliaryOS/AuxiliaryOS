@@ -12,7 +12,7 @@
  * movable requests only, as from the free lists. Interrupts may allocate and
  * free here, an NMI may not. Nothing empties a cache by timer.
  *
- * Lock order: a cache's lock, then page_lock.
+ * Lock order: a cache's lock, then page_lock. refcount_lock is not taken.
  */
 
 #define TAG "page-cache"
@@ -68,8 +68,7 @@ static page_cache*this_cache(void){
 /* The cache's lock held: n of its pages, the coldest first, back to the free lists. */
 static void flush(page_cache*c,size_t n,size_t*before,size_t*after){
 	spinlock_lock(&page_lock);
-	/* Once for the batch, rather than for every page of it. */
-	spinlock_lock(&refcount_lock);
+	/* One write for the batch: those of the pages nest in it. */
 	mm_inventory_write_begin();
 	*before=free_pages_count;
 	while(n--){
@@ -81,7 +80,6 @@ static void flush(page_cache*c,size_t n,size_t*before,size_t*after){
 	}
 	*after=free_pages_count;
 	mm_inventory_write_end();
-	spinlock_unlock(&refcount_lock);
 	spinlock_unlock(&page_lock);
 }
 
