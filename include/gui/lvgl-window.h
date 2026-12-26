@@ -117,6 +117,11 @@ extern int aux_lv_window_set_title(aux_lv_window*window,const char*title);
  */
 extern int aux_lv_window_reopen(aux_lv_window*window,const struct aux_lv_window_place*place);
 /*
+ * For a program that ends: all that its windows still ask of their outputs is
+ * over in timeout_ms, together, so that one that does not answer keeps nobody.
+ */
+extern void aux_lv_windows_end_within(uint32_t timeout_ms);
+/*
  * Its dialogs after it, once it is shown. Each is shown when its first frame is
  * out, which the poll of the window sees to while the output is busy; one that
  * cannot be made again, or never gets a frame out, is cancelled.

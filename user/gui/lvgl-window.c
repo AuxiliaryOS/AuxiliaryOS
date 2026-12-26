@@ -1029,6 +1029,11 @@ static void aux_lv_window_await_buffer(aux_lv_window*window){
 	errno=saved;
 }
 
+void aux_lv_windows_end_within(uint32_t timeout_ms){
+	uint64_t until=aux_lv_now_ms()+timeout_ms;
+	for(aux_lv_window*window=aux_lv_windows;window;window=window->next)window->client.call_until_ms=until;
+}
+
 /* All that asks for a window's buffer ends by the same time, from when it was first asked for. */
 static void aux_lv_window_buffer_calls(aux_lv_window*window,bool begin,int timeout_ms){
 	if(begin&&!window->buffer_awaited)window->buffer_until=aux_lv_now_ms()+aux_lv_buffer_limit_ms;
@@ -1121,7 +1126,11 @@ fail:
 	if(saved==EBUSY||saved==EAGAIN||saved==ETIMEDOUT){
 		if(window->alive&&aux_lv_now_ms()<window->buffer_until)return 0;
 		/* With a lock screen what is behind it would go on show: its owner decides. */
-		if(window->alive&&!window->secure_input)aux_lv_window_release_output(window);
+		if(window->alive&&!window->secure_input){
+			window->client.call_until_ms=aux_lv_now_ms()+AUX_LV_BUFFER_CALL_MS;
+			aux_lv_window_release_output(window);
+			window->client.call_until_ms=0;
+		}
 	}
 	window->alive=window->buffer_awaited=false;
 	errno=saved;

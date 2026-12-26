@@ -175,6 +175,8 @@
 #define SHELL_OUTPUT_FIT_COOKIE UINT64_C(0x7368656c6c666974)
 /* How many times in a row the manager may fail to lock or unlock before it is worth a warning. */
 #define SHELL_LOCK_FAILURES 5U
+/* What the outputs of the shell's windows have together to let go of them when it ends. */
+#define SHELL_CLOSE_MS 1000U
 /* How long a kiosk program that is no child of the shell may be without a window. */
 #define SHELL_KIOSK_WINDOW_MS 20000U
 #define SHELL_SHADE_PROGRESS 10000
@@ -17811,6 +17813,8 @@ int desktop_shell_main(int argc,char**argv){
 		result=0;
 	}
 close_shell:
+	/* Another shell waits for this one's end, and a locked output for the other's lock screen. */
+	aux_lv_windows_end_within(SHELL_CLOSE_MS);
 	(void)shell_ambient_stop(&shell_main);
 	free(shell_main.wait_fds);
 	if(shell_main.battery_watch>=0)(void)ipcbus_close(shell_main.battery_watch);

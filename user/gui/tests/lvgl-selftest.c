@@ -4811,6 +4811,60 @@ static __attribute__((noinline)) void test_buffer_deadline(void){
 	aux_lv_buffer_limit_ms=limit_ms;
 }
 
+static unsigned stall_ms;
+
+/* An output that hangs: each call takes all the time it has, or that of the bus, and no answer comes. */
+static int output_stalled(window_fake*fake,const char*method,ipcbus_view args,gui_window_answer*answer){
+	int timeout_ms=answer->result.timeout_ms>0?answer->result.timeout_ms:IPCBUS_DEFAULT_TIMEOUT_MS;
+	(void)fake,(void)method,(void)args;
+	usleep((useconds_t)timeout_ms*1000U);
+	errno=ETIMEDOUT;
+	return -1;
+}
+
+/* One that is only slow answers in the end. */
+static int output_slow(window_fake*fake,const char*method,ipcbus_view args,gui_window_answer*answer){
+	(void)fake,(void)method,(void)args,(void)answer;
+	usleep(stall_ms*1000U);
+	return WINDOW_FAKE_UNHANDLED;
+}
+
+/* The time that is waited for an output, from the first call to the last. */
+static __attribute__((noinline)) void test_stalled_output(void){
+	const unsigned limit_ms=aux_lv_buffer_limit_ms;
+	uint64_t started;
+	int r=0;
+	mock_reset();
+	aux_lv_window*window=movable_window(&mock,NULL),*second=NULL;
+	if(!window)return;
+	stall_ms=60,mock.hook=output_slow;
+	aux_lv_window_client(window)->mapping_stale=true;
+	for(unsigned turn=0;turn<10U&&!r&&(!turn||!aux_lv_window_client(window)->mapping);turn++)
+		r=aux_lv_window_poll(window,0);
+	check(!r&&aux_lv_window_alive(window)&&aux_lv_window_client(window)->mapping,
+		"an output that is slow gives a window its buffer");
+	aux_lv_buffer_limit_ms=300;
+	mock.hook=output_stalled;
+	aux_lv_window_client(window)->mapping_stale=true;
+	started=test_now_ms();
+	for(unsigned turn=0;turn<2000U&&!r;turn++)r=aux_lv_window_poll(window,0);
+	aux_lv_window_destroy(window);
+	check(r<0&&test_now_ms()-started<10000U,
+		"one that hangs is given up, and the window closed, long before a call of the bus would end");
+	aux_lv_buffer_limit_ms=limit_ms;
+
+	mock_reset();
+	window_fake_init(&transient_child_mock,320,240);
+	window=movable_window(&mock,NULL),second=movable_window(&transient_child_mock,NULL);
+	mock.hook=transient_child_mock.hook=output_stalled;
+	started=test_now_ms();
+	aux_lv_windows_end_within(200);
+	aux_lv_window_destroy(window),aux_lv_window_destroy(second);
+	check(test_now_ms()-started<10000U,"nor does it keep a program that ends");
+	mock.hook=transient_child_mock.hook=NULL;
+	window_fake_fini(&transient_child_mock);
+}
+
 static volatile sig_atomic_t probe_resize;
 static volatile sig_atomic_t probe_show;
 
@@ -5148,6 +5202,7 @@ int main(int argc,char**argv){
 	test_reopened_dialog_eink();
 	test_busy_buffer();
 	test_buffer_deadline();
+	test_stalled_output();
 	test_manager_path();
 	test_present_timeouts();
 	test_active_poll_waits();
