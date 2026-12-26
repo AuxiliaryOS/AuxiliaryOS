@@ -1543,6 +1543,44 @@ static void test_lock_cover(lock_input_fixture*t){
 	(void)window_seat_set_keyboard_focus(t->seat,t->app->win);
 }
 
+/* Whether the output is black at x and y or is not, as asked, both as composed and as scanned out. */
+static bool lock_output(window_lifecycle_fixture*f,lock_input_fixture*t,size_t x,size_t y,bool black){
+	const uint8_t*at=&f->pixels[(y*16U+x)*4U];
+	flush_workqueue(system_wq);
+	return lock_pixel(t,x,y,black)&&(at[0]||at[1]||at[2])!=black;
+}
+
+/* The console is under the windows. It is not to be seen behind the lock either, least of all once that has died. */
+static void test_lock_console(window_lifecycle_fixture*f,lock_input_fixture*t){
+	static uint8_t console[16*16*4];
+	display_layer_state state={.z=INT32_MIN,.opacity=255,.visible=true,.opaque=true};
+	display_layer*layer=NULL;
+	area full={{0,0},{16,16}};
+	int r;
+	memset(console,0xff,sizeof(console));
+	flush_workqueue(system_wq);
+	r=display_layer_create_owned_primary(&f->dev,&layer,DISPLAY_LAYER_ID_AUTO,console,sizeof(console),
+		16,16,64,FORMAT_RGBA8888,&state,f,NULL);
+	if(!r)r=screen_mark_dirty(&f->display.screen,&full);
+	if(!r)r=display_refresh(&f->dev);
+	named_check(!r&&lock_output(f,t,12,12,false),"the console is seen beside the windows of an unlocked output");
+	if(!r)r=window_client_set_locked(t->lock,true);
+	named_check(!r&&lock_output(f,t,3,3,true)&&lock_output(f,t,12,12,true),"but not before the lock screen shows");
+	if(!r)r=window_set_visible(t->lock->win,true);
+	if(!r)r=call(t->lock,window_method_buffer,0);
+	if(!r)r=lock_paint_white(t->lock);
+	named_check(!r&&lock_output(f,t,1,1,false)&&lock_output(f,t,12,12,true),"nor beside that");
+	if(!r)r=call(t->lock,window_method_destroy,0);
+	named_check(!r&&lock_output(f,t,1,1,true)&&lock_output(f,t,12,12,true)&&display_covered(&f->display),
+		"nor when that has died");
+	if(!r)r=call(t->lock,window_method_create,1);
+	if(!r)r=window_client_set_locked(t->lock,true);
+	if(!r)r=window_client_set_locked(t->lock,false);
+	named_check(!r&&lock_output(f,t,3,3,false)&&lock_output(f,t,12,12,false),"the unlock shows it again");
+	if(layer)named_check(!display_layer_destroy_owned(layer,f),"the console goes away");
+	(void)window_seat_set_keyboard_focus(t->seat,t->app->win);
+}
+
 /* No input reaches a window behind the lock, be there a lock screen to take it or not. */
 static void test_lock_input(window_lifecycle_fixture*f,window_client*manager,window_client*lock){
 	static lock_input_fixture t;
@@ -1638,6 +1676,7 @@ static void test_lock_input(window_lifecycle_fixture*f,window_client*manager,win
 	if(!r)r=lock_call(manager,window_method_manager_action,"setLocked",lock,false,NULL,NULL);
 	named_check(!r,"the output is unlocked again");
 	test_lock_cover(&t);
+	test_lock_console(f,&t);
 	test_lock_flush_error(f,&t);
 	test_lock_refused(&t);
 	test_lock_focus(&t);

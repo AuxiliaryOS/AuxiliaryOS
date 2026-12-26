@@ -50,6 +50,7 @@ static int video_selftest(void){
 	test_display_software_layers();
 	test_display_hardware_layers();
 	test_display_primary_scanout();
+	test_display_primary_cover();
 	test_display_owned_layer();
 	test_display_rotation();
 	test_blit2d_engine();

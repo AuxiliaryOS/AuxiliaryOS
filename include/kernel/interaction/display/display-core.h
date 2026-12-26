@@ -576,7 +576,8 @@ extern void display_redraw_later(display_device*display);
 /*
  * While covered, only what the core composes from then on reaches the screen:
  * presents of others are refused, those still queued are cancelled, and until
- * a frame can be drawn the screen is black. Set it once the layers are changed.
+ * a frame can be drawn the screen is black. The console's background plane is
+ * not composed, nor captured. Set it once the layers are changed.
  */
 extern void display_set_cover(display_device*display,bool covered);
 extern bool display_covered(display_device*display);

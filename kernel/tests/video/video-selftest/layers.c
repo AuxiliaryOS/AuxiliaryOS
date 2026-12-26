@@ -331,6 +331,70 @@ void test_display_primary_scanout(void){
 	display_test_release(&test.display);
 }
 
+/* Whether all of a 2x2 output is black, or white. */
+static bool cover_test_all(const uint8_t*pixels,bool black){
+	for(size_t i=0;i<16;i++)if(i%4!=3&&pixels[i]!=(black?0:255))return false;
+	return true;
+}
+
+/* The console is behind the lock screen, too: a covered output shows none of it, whatever else there is. */
+void test_display_primary_cover(void){
+	static uint8_t output[16],fallback[16],top_buffer[16],captured[16];
+	display_layer*primary=NULL,*top=NULL;
+	screen*primary_screen=NULL;
+	display_layer_state primary_state={.z=INT32_MIN,.opacity=255,.visible=true,.opaque=true};
+	display_layer_state top_state={.opacity=255,.visible=true,.opaque=true};
+	display_test_state test={
+		.modes={{
+			.id=0,.width=2,.height=2,.stride=8,.buffer_length=16,
+			.format=FORMAT_RGBA8888,.flags=DISPLAY_MODE_PREFERRED,
+		}},
+	};
+	device dev={.driver=&display_test_driver.driver,.data=&test};
+	area full={{0,0},{2,2}};
+	unsigned changes;
+	int r;
+	memset(fallback,255,sizeof(fallback));
+	memset(top_buffer,255,sizeof(top_buffer));
+	r=display_device_init(&test.display,&dev,output,sizeof(output),test.modes,1,0);
+	if(!r)r=display_layer_create_owned_primary(&dev,&primary,UINT32_MAX,fallback,sizeof(fallback),2,2,8,
+		FORMAT_RGBA8888,&primary_state,&test,display_test_storage_changed);
+	if(!r&&!(primary_screen=display_layer_get_owned_screen(primary,&test)))r=ENODEV;
+	check(!r&&primary_screen->buffer==output&&cover_test_all(output,false),"the console is shown until its output is covered");
+	if(r)goto out;
+
+	changes=test.storage_changes;
+	display_set_cover(&test.display,true);
+	r=screen_mark_dirty(primary_screen,&full);
+	if(!r)r=display_refresh(&dev);
+	flush_workqueue(system_wq);
+	check(!r&&primary_screen->buffer==fallback&&test.storage_changes==changes+1U&&cover_test_all(output,true),
+		"covered it is not scanned out, and the output is black");
+	check(cover_test_all(fallback,false)&&!display_console_available(&dev),"it keeps its picture, and gets no more text");
+	memset(captured,255,sizeof(captured));
+	r=display_capture(&dev,captured,sizeof(captured),2,2,8,FORMAT_RGBA8888);
+	check(!r&&cover_test_all(captured,true),"nor is it captured");
+
+	r=display_layer_create_with_state(&dev,&top,1,top_buffer,sizeof(top_buffer),1,2,8,FORMAT_RGBA8888,&top_state);
+	if(!r)r=display_refresh(&dev);
+	check(!r&&output[0]==255&&output[4]==0,"what is shown over it leaves black where it is not");
+	r=top?display_layer_destroy(top):ENODEV;
+	if(!r)r=display_refresh(&dev);
+	flush_workqueue(system_wq);
+	check(!r&&primary_screen->buffer==fallback&&cover_test_all(output,true),"with that gone the output is black again");
+
+	display_set_cover(&test.display,false);
+	r=screen_mark_dirty(primary_screen,&full);
+	if(!r)r=display_refresh(&dev);
+	flush_workqueue(system_wq);
+	check(!r&&primary_screen->buffer==output&&cover_test_all(output,false)&&display_console_available(&dev),
+		"and the console is scanned out as before");
+out:
+	if(primary_screen)display_put_screen(primary_screen);
+	if(primary)check(display_layer_destroy_owned(primary,&test)==0,"the covered primary layer unregisters cleanly");
+	display_test_release(&test.display);
+}
+
 void test_display_owned_layer(void){
 	uint8_t output[4]={0},surface[4]={255,0,0,0};
 	display_layer*layer=NULL;

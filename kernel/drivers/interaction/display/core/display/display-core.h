@@ -79,6 +79,8 @@ extern bool display_primary_eligible_locked(
 	const display_device*display,const display_layer*layer,const display_layer_state*state,size_t layer_count
 );
 extern int display_primary_switch_locked(display_device*display,display_layer*layer,bool direct);
+/* The cover changed, and with it whether the primary may be scanned out as it is. False while the output is busy. */
+extern bool display_primary_settle(display_device*display);
 extern bool display_layer_map_area(const display_device*display,const display_layer*layer,const area*source,area*dest);
 /*
  * Set or clear a rotation setting, retrying while the output is busy, until it

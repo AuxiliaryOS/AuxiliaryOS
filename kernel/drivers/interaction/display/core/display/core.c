@@ -106,6 +106,7 @@ static spinlock display_redraw_lock=spinlock_initiator;
 #define DISPLAY_COVER_RETRY_MAX_MS 1000U
 
 static int display_black_out(display_device*display);
+static void display_fenced_redraw_owe(display_device*display);
 
 /* Queue the redraw which is owed, unless the display goes away or the next try is the timer's. */
 static void display_fenced_redraw_queue(display_device*display){
@@ -139,6 +140,7 @@ void display_set_cover(display_device*display,bool covered){
 	display->cover_waiting=false,display->cover_retry_ms=0;
 	spinlock_unlock_irqrestore(&display_redraw_lock,flags);
 	if(covered)display_present_cover(display);
+	if(!display_primary_settle(display))display_fenced_redraw_owe(display);
 	/* Not the wait of the last failure, be it for the lock screen or for what is behind it. */
 	display_fenced_redraw_queue(display);
 }
@@ -209,7 +211,7 @@ static void display_fenced_redraw_work(work_struct*work){
 		display_cover_failed(display,EIO);
 		return;
 	}
-	int r=screen_mark_dirty(&display->screen,&full);
+	int r=display_primary_settle(display)?screen_mark_dirty(&display->screen,&full):EBUSY;
 	bool marked=!r;
 	if(marked)r=screen_flush(&display->screen);
 	if(r==EBUSY){
@@ -219,7 +221,7 @@ static void display_fenced_redraw_work(work_struct*work){
 		flags=spinlock_lock_irqsave(&display->screen.lock);
 		bool busy=display->screen.changing||display->screen.flushing;
 		spinlock_unlock_irqrestore(&display->screen.lock,flags);
-		if(!busy)display_fenced_redraw_queue(display);
+		if(!busy&&display_primary_settle(display))display_fenced_redraw_queue(display);
 	}else if(r&&cover)display_cover_failed(display,r);
 	else if(r)log_warn("cannot draw a failed frame again: %s",strerror(r));
 	/* With a present queue it is only on its way: that one says when it is shown, or lost. */
@@ -1493,7 +1495,7 @@ display_layer*display_primary_locked(display_device*display){
 
 bool display_primary_eligible_locked(const display_device*display,const display_layer*layer,const display_layer_state*state,size_t layer_count){
 	return display&&layer&&state&&layer->primary&&layer_count==1&&!display->rotation&&
-		state->visible&&state->opaque&&state->opacity==255&&
+		!__atomic_load_n(&display->covered,__ATOMIC_ACQUIRE)&&state->visible&&state->opaque&&state->opacity==255&&
 		state->x==0&&state->y==0&&
 		!state->geometry.source_x&&!state->geometry.source_y&&
 		state->geometry.source_width==layer->screen.width&&
@@ -1818,11 +1820,13 @@ static int display_snapshot_prepare(
 	int r=0;
 	size_t expected=0,current=0,prepared=0;
 	uintn_t flags;
+	bool covered;
 	display_layer*layer;
 	display_layer_snapshot*snapshots=NULL;
 	display_layer_view*views=NULL;
 	if(unlikely(!display||!dirty||!snapshot_result||!view_result||!count))RET(EINVAL);
 	*snapshot_result=NULL,*view_result=NULL,*count=0;
+	covered=display_covered(display);
 	flags=spinlock_lock_irqsave(&display->layer_lock);
 	if(unlikely(!display->registered))r=ENODEV;
 	else if(unlikely(display->composing))r=EBUSY;
@@ -1883,6 +1887,8 @@ static int display_snapshot_prepare(
 				.buffer=scr->buffer,
 				.bo=snapshot->layer->bo,
 			};
+			/* The console is behind the lock screen, too, and must not show where that is not. */
+			if(covered&&snapshot->layer->state.z==INT32_MIN)views[prepared].info.state.visible=false;
 			snapshot->bo=snapshot->layer->bo;
 			gfx_bo_get(snapshot->bo);
 			/*
@@ -2706,6 +2712,7 @@ static int display_black_out(display_device*display){
 	bool direct=false;
 	uintn_t flags;
 	int r;
+	if(!display_primary_settle(display))return EBUSY;
 	(void)mutex_lock_uninterruptible(&display->overlay_lock);
 	if((r=display_overlay_begin(display))!=0){
 		mutex_unlock(&display->overlay_lock);
@@ -2714,8 +2721,8 @@ static int display_black_out(display_device*display){
 	full=(area){{0,0},{display->screen.width,display->screen.height}};
 	flags=spinlock_lock_irqsave(&display->layer_lock);
 	for(display_layer*layer=display->layers;layer;layer=layer->next){
-		/* The only layer there is has its picture there and nowhere else, and is what may be seen. */
-		if(layer->direct)direct=true;
+		/* Uncovered, the only layer there is has its picture there and nowhere else, and is what may be seen. */
+		if(layer->direct&&!display_covered(display))direct=true;
 		/* What was under the cursor is not to come back with its next move. */
 		layer->overlay_under_valid=false;
 	}
@@ -3327,7 +3334,7 @@ bool display_console_available(device*dev){
 	if(!display)return false;
 	flags=spinlock_lock_irqsave(&display->layer_lock);
 	if(display->registered&&!display->unregistering){
-		available=!display->console_owner;
+		available=!display->console_owner&&!display_covered(display);
 		for(display_layer*layer=display->layers;layer;layer=layer->next){
 			/* INT32_MIN is the console's background plane. */
 			if(!layer->registered||layer->state.z==INT32_MIN||layer->state.overlay)continue;

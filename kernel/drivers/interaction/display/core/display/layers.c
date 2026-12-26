@@ -235,6 +235,33 @@ int display_layer_create(
 	);
 }
 
+bool display_primary_settle(display_device*display){
+	int r=0;
+	bool direct;
+	uintn_t flags,layer_flags,primary_flags;
+	display_layer*primary;
+	flags=spinlock_lock_irqsave(&display->screen.lock);
+	layer_flags=spinlock_lock_irqsave(&display->layer_lock);
+	primary=display_primary_locked(display);
+	direct=primary&&display_primary_eligible_locked(display,primary,&primary->state,display->layer_count);
+	if(!primary||primary->direct==direct)primary=NULL;
+	else if(display->screen.changing||display->screen.flushing||display->composing)r=EBUSY;
+	else{
+		primary_flags=spinlock_lock_irqsave(&primary->screen.lock);
+		if(primary->screen.changing||primary->screen.flushing)r=EBUSY;
+		else r=display_primary_switch_locked(display,primary,direct);
+		spinlock_unlock_irqrestore(&primary->screen.lock,primary_flags);
+		if(!r)atomic_inc(&primary->references);
+	}
+	spinlock_unlock_irqrestore(&display->layer_lock,layer_flags);
+	spinlock_unlock_irqrestore(&display->screen.lock,flags);
+	if(primary&&!r){
+		if(primary->storage_changed)primary->storage_changed(primary,primary->owner);
+		display_layer_put(primary);
+	}else if(r&&r!=EBUSY)dev_warn(display->dev,"cannot move the console's picture: %s",strerror(r));
+	return r!=EBUSY;
+}
+
 int display_layer_destroy_owned(display_layer*layer,const void*owner){
 	int r=0;
 	area full;

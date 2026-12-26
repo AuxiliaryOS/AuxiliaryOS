@@ -92,6 +92,7 @@ extern void test_gfx2d_cpu(void);
 extern void test_gfx2d_paint(void);
 extern void test_gfx2d_bus(void);
 extern void test_display_primary_scanout(void);
+extern void test_display_primary_cover(void);
 extern void test_display_software_layers(void);
 extern void test_drawing(void);
 extern void test_window_compositor(void);

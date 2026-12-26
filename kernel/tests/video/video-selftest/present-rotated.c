@@ -532,6 +532,37 @@ static void rotated_test_covered(rotated_fixture*t,uint32_t*picture){
 	check(!rotated_test_settle(t,picture),"uncovered it goes on as before");
 }
 
+/* The lock screen of a turned output dies: what is left is black, and not the console under it. */
+static void rotated_test_console(rotated_fixture*t,const uint32_t*picture,display_layer*lock){
+	display_device*display=&t->f.display.display;
+	uint32_t console[6],black[6]={0};
+	display_layer*layer=NULL;
+	display_layer_state under={.z=INT32_MIN,.visible=true,.opaque=true,.opacity=255};
+	display_layer_visibility shown={.layer=lock,.visible=false};
+	int r;
+	for(unsigned i=0;i<ARRAY_SIZE(console);i++)console[i]=0xff000000U|(0xc01U+i);
+	flush_workqueue(system_wq);
+	r=display_layer_create_owned_with_state(&t->f.dev,&layer,2,console,sizeof(console),3,2,12,
+		FORMAT_BGRA8888,&under,t);
+	display_set_cover(display,true);
+	if(!r)r=rotated_test_settle(t,picture);
+	check(!r,"a turned output shows its lock screen over the console");
+	t->old=console[0]&0xffffffU,t->old_shown=false;
+	if(!r)r=display_layers_set_visibility(&shown,1);
+	if(!r)r=rotated_test_settle(t,black);
+	check(!r&&!t->old_shown,"it is black once that has gone, and the console is not shown for a moment");
+	t->old=0;
+	display_set_cover(display,false);
+	if(!r)r=rotated_test_settle(t,console);
+	check(!r,"uncovered it shows the console");
+	shown.visible=true;
+	flush_workqueue(system_wq);
+	r=display_layers_set_visibility(&shown,1);
+	if(!r&&layer)r=display_layer_destroy_owned(layer,t);
+	if(!r)r=rotated_test_settle(t,picture);
+	check(!r,"and what is over it again");
+}
+
 /* Draws until the engine is asked to again, which after a failure is so only a while later. */
 static int rotated_test_asked_again(rotated_fixture*t,const uint32_t*picture){
 	unsigned drawn=t->drawn;
@@ -710,6 +741,7 @@ void test_display_rotated_present(void){
 	}
 	rotated_test_races(t,picture,&engine,&engine_registered);
 	rotated_test_covered(t,picture);
+	rotated_test_console(t,picture,layer);
 	if(engine_registered)rotated_test_drawn(t,picture,&engine);
 	{
 		bool same=true;
