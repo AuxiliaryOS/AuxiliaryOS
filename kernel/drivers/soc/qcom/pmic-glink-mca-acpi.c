@@ -168,6 +168,20 @@ static bool bands_limit_quick(const void*fdt,int node,const char*name,mca_bands*
 	return true;
 }
 
+/*
+ * The vendor floats a cold cell higher than a warm one. No band here goes
+ * above the one that charges the hardest, which is the one at room temperature.
+ */
+static void bands_cap_float(mca_bands*bands){
+	const mca_band*peak=&bands->band[0];
+	for(size_t i=1;i<bands->count;i++){
+		const mca_band*b=&bands->band[i];
+		if(b->first_ma>peak->first_ma||(b->first_ma==peak->first_ma&&b->float_mv<peak->float_mv))peak=b;
+	}
+	int32_t limit=peak->float_mv;
+	for(size_t i=0;i<bands->count;i++)bands->band[i].float_mv=MIN(bands->band[i].float_mv,limit);
+}
+
 /* Past the band that charges the hardest, heat only ever lowers the limits. */
 static bool bands_derate(const mca_bands*bands){
 	bool falling=false;
@@ -317,15 +331,17 @@ static size_t add_cell(aml_bytes*properties,const void*fdt){
 	size_t model_count=cell_names(description,"auxiliaryos,cell-model",models);
 	size_t maker_count=cell_names(description,"auxiliaryos,cell-maker",makers);
 	if(!model_count||!maker_count||!(quick=quick_table(fdt,tables.quick,tables.cell))||
-		!bands_read_jeita(fdt,tables.jeita,&bands)||!bands_limit_quick(fdt,tables.quick,quick,&bands)||!bands_valid(&bands)){
-		acpi_dt_warn("the charging table of cell %s cannot be used; the charge pump stays off",tables.cell);
-		return 0;
-	}
+		!bands_read_jeita(fdt,tables.jeita,&bands)||!bands_limit_quick(fdt,tables.quick,quick,&bands))goto unusable;
+	bands_cap_float(&bands);
+	if(!bands_valid(&bands))goto unusable;
 	add_bands(properties,&bands);
 	add_names(properties,MCA_MODEL_PROPERTY,models,model_count);
 	add_names(properties,MCA_MAKER_PROPERTY,makers,maker_count);
 	acpi_dt_info("cell %s, %u bands from %s",tables.cell,(unsigned)bands.count,quick);
 	return 3;
+unusable:
+	acpi_dt_warn("the charging table of cell %s cannot be used; the charge pump stays off",tables.cell);
+	return 0;
 }
 
 /* The name under which the ADC channel behind a thermal zone is published. */

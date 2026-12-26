@@ -92,6 +92,11 @@ static bool generate(const char*glink,const char*pump,aml_bytes*scope){
 	"-65535\0" "0\0" "0\0" "1\0" "0\0" "4500\0" "4500\0" "null\0" "null\0" "null\0" "null\0" \
 	"0\0" "45\0" "0\0" "2\0" ma "\0" "4480\0" "4550\0" "normal\0" "fast\0" "null\0" "null"
 static const char jeita_good[]=JEITA_ENDS("0","45"),jeita_gap[]=JEITA_ENDS("0","46");
+static const char jeita_cold[]=
+	"-65535\0" "-5\0" "0\0" "0\0" "0\0" "4500\0" "452\0" "null\0"
+	"-5\0" "0\0" "1\0" "2\0" "900\0" "4500\0" "452\0" "null\0"
+	"0\0" "45\0" "1\0" "2\0" "5000\0" "4480\0" "452\0" "null\0"
+	"45\0" "65535\0" "2\0" "2\0" "0\0" "4060\0" "452\0" "null";
 static const char jeita_hot[]=
 	"-65535\0" "0\0" "0\0" "0\0" "0\0" "4500\0" "452\0" "null\0"
 	"0\0" "45\0" "1\0" "2\0" "5000\0" "4480\0" "452\0" "null\0"
@@ -167,15 +172,22 @@ static bool generate_charging(const charge_case*c,aml_bytes*scope){
 	return built;
 }
 
-static bool has_bands(const aml_bytes*scope){
-	static const int32_t bands[]={
-		-100,0,0,0,4500,0,0,0,0,0,
-		0,45,1,2,4470,4800,4150,4000,0,0,
-		45,200,2,2,4060,0,0,0,0,0,
-	};
+static const int32_t bands_good[]={
+	-100,0,0,0,4470,0,0,0,0,0,
+	0,45,1,2,4470,4800,4150,4000,0,0,
+	45,200,2,2,4060,0,0,0,0,0,
+};
+static const int32_t bands_cold[]={
+	-100,-5,0,0,4470,0,0,0,0,0,
+	-5,0,1,2,4470,900,0,0,0,0,
+	0,45,1,2,4470,4800,4150,4000,0,0,
+	45,200,2,2,4060,0,0,0,0,0,
+};
+
+static bool has_bands(const aml_bytes*scope,const int32_t*bands,size_t count){
 	aml_bytes values;
 	aml_bytes_init(&values);
-	for(size_t i=0;i<ARRAY_SIZE(bands);i++)aml_gen_integer(&values,(uint32_t)bands[i]);
+	for(size_t i=0;i<count;i++)aml_gen_integer(&values,(uint32_t)bands[i]);
 	bool found=contains(scope,values.data,values.size);
 	aml_bytes_free(&values);
 	return found;
@@ -190,8 +202,8 @@ static void check_charging(void){
 	aml_bytes scope;
 	charge_case c=good;
 	bool built=generate_charging(&c,&scope);
-	check(built&&has(&scope,"qcom,mca-charge-bands")&&has_bands(&scope)&&has(&scope,"Cell-1#")&&has(&scope,"Cell-2#")&&
-		has(&scope,"Maker"),"a known table gives its cell and the lowest of the vendor's limits");
+	check(built&&has(&scope,"qcom,mca-charge-bands")&&has_bands(&scope,bands_good,ARRAY_SIZE(bands_good))&&
+		has(&scope,"Cell-1#")&&has(&scope,"Cell-2#")&&has(&scope,"Maker"),"a known table gives its cell and the lowest of the vendor's limits");
 	check(built&&has(&scope,"qcom,mca-conn-sensors")&&has(&scope,"first_therm")&&has(&scope,"second_therm"),
 		"both connector sensors go out under their ADC channel names");
 	aml_bytes_free(&scope);
@@ -202,6 +214,13 @@ static void check_charging(void){
 	c.jeita=jeita_gap;
 	built=generate_charging(&c,&scope);
 	check(built&&no_cell(&scope),"a known table with a gap between its bands is dropped as a whole");
+	aml_bytes_free(&scope);
+	c=good;
+	c.jeita=c.tree_jeita=jeita_cold;
+	c.jeita_size=sizeof(jeita_cold);
+	built=generate_charging(&c,&scope);
+	check(built&&has_bands(&scope,bands_cold,ARRAY_SIZE(bands_cold)),
+		"a cold band the vendor floats higher is brought down to room temperature's voltage");
 	aml_bytes_free(&scope);
 	c=good;
 	c.jeita=c.tree_jeita=jeita_hot;
@@ -222,7 +241,7 @@ static void check_charging(void){
 	c=good;
 	c.second_channel=false;
 	built=generate_charging(&c,&scope);
-	check(built&&has_bands(&scope)&&!has(&scope,"qcom,mca-conn-sensors"),"one connector sensor out of two is as good as none");
+	check(built&&has_bands(&scope,bands_good,ARRAY_SIZE(bands_good))&&!has(&scope,"qcom,mca-conn-sensors"),"one connector sensor out of two is as good as none");
 	aml_bytes_free(&scope);
 	c=good;
 	c.pump="sc8585_master";

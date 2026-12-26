@@ -33,10 +33,15 @@ All limits come from the device tree, none from the description:
 | First current | The lowest of `jeita_para` column 5, `batt_para_*` column 5 and the first current in `normal_volt_para*` |
 | Further steps | The remaining rows of `normal_volt_para*` |
 
+No band's float voltage exceeds that of the band with the highest current, the
+one at room temperature. This is stricter than the vendor's tables, which float a
+cold cell higher; the values in the device tree are left as they are.
+
 The faster `*_ffc` tables are not used. `qcom,mca-conn-sensors` names the ADC
 channels behind the thermal zones of `xiaomi,connector_antiburn`.
 
 The table is dropped as a whole, with a warning, when no description matches,
 when a value cannot be read, when bands leave a gap, when a row's current rises
 with its voltage, when a hotter band takes back what a cooler one gave up, when
-a limit is out of the driver's range, or when either end still charges. Without it the driver stays at 5 V and 500 mA.
+a limit is out of the driver's range, or when either end still charges. Without
+it the driver stays at 5 V and 500 mA.
