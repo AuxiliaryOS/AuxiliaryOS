@@ -6,8 +6,9 @@
 /*
  * What one window wants of the input method, kept until its manager has done
  * it. A manager that is not there, starts again or refuses is asked again when
- * something changes: it is back, or the owner says that the window is. Nothing
- * waits for an answer, and nothing is asked while all is as wanted.
+ * something changes: it is back, or the owner says that the window is. Wanting
+ * the same once more is no change, so an owner may say it in every turn of its
+ * loop. Nothing waits for an answer, and nothing is asked while all is as wanted.
  */
 
 #include<gui/window-client.h>
@@ -27,6 +28,8 @@ typedef struct gui_ime_request{
 	bool shown;
 	/* What the call under way asks for. */
 	bool asked;
+	/* The last call came to nothing: the next one waits for a change. */
+	bool refused;
 	/* The manager went, and with it all it was told. */
 	bool gone;
 }gui_ime_request;
@@ -37,8 +40,10 @@ extern void gui_ime_request_init(gui_ime_request*request);
 extern void gui_ime_request_set(
 	gui_ime_request*request,const char*path,uint32_t window,bool shown,bool again
 );
-/* Asks again for what is wanted and was not done. */
+/* Asks again for what is wanted and was not done, or could not be watched. */
 extern void gui_ime_request_retry(gui_ime_request*request);
+/* What the watch of the manager says, an ipcbus_msg_type. */
+extern void gui_ime_request_heard(gui_ime_request*request,uint32_t type);
 /* The window is gone, and its input method with it; what was wanted is still known. */
 extern void gui_ime_request_forget(gui_ime_request*request);
 /* Hides what may be shown and ends all of it. */

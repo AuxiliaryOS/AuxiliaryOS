@@ -3306,11 +3306,35 @@ static __attribute__((noinline)) void test_ime_request(void){
 	gui_ime_request_retry(&request);
 	ime_settle(&manager);
 	check(manager.shows==3&&!request.known,"it is asked again when the window has the keys");
-	manager.refusal=0;
-	gui_ime_request_set(&request,IME_TEST_PATH,7,true,false);
+	/* As the terminal does, whose every turn says what it wants. */
+	for(unsigned turn=0;turn<100U;turn++){
+		gui_ime_request_set(&request,IME_TEST_PATH,7,true,false);
+		(void)ipcbus_poll(manager.bus,0);
+		(void)gui_bus_dispatch();
+	}
 	ime_settle(&manager);
-	check(manager.shows==4&&request.known&&request.shown,"and when it is wanted again");
+	check(manager.shows==3&&request.refused,"but not for being wanted all the time");
+	manager.refusal=0;
+	gui_ime_request_set(&request,IME_TEST_PATH,7,true,true);
+	ime_settle(&manager);
+	check(manager.shows==4&&request.known&&request.shown&&!request.refused,"a tap asks again");
 
+	/* The manager starts again with nobody to hear it. */
+	(void)ipcbus_close(request.watch);
+	request.watch=-1;
+	(void)ipcbus_destroy(manager.bus);
+	ime_manager_start(&manager);
+	ime_settle(&manager);
+	check(!manager.shows,"a manager that is not watched comes unheard");
+	gui_ime_request_retry(&request);
+	ime_settle(&manager);
+	check(manager.shows==1&&request.known&&request.watch>=0,"which the next change makes good, watch and all");
+	gui_ime_request_heard(&request,IPCBUS_MSG_LOST);
+	check(!request.known,"what was missed may have changed everything");
+	ime_settle(&manager);
+	check(manager.shows==2&&request.known&&request.shown,"so it is asked once");
+
+	manager.hides=1,manager.shows=4;
 	gui_ime_request_set(&request,IME_TEST_PATH,8,true,false);
 	ime_settle(&manager);
 	check(manager.hides==2&&manager.shows==5&&manager.window==8,"another window takes it over");

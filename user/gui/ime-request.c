@@ -37,6 +37,7 @@ static void gui_ime_request_end(int*handle){
 
 static void gui_ime_request_failed(gui_ime_request*request,int error){
 	request->known=false;
+	request->refused=true;
 	/* Without a manager there is nothing to say; its return is heard. */
 	if(error!=ENOENT&&error!=ECANCELED)fprintf(stderr,"gui: input method for window %u at %s: %s\n",
 		request->window,request->path,strerror(error));
@@ -57,28 +58,43 @@ static void gui_ime_request_done(int bus,int call,const ipcbus_message*message,v
 	request->shown=request->asked;
 }
 
-static void gui_ime_request_manager(int bus,int watch,const ipcbus_message*message,void*opaque){
-	gui_ime_request*request=opaque;
-	(void)bus,(void)watch;
-	if(message->type==IPCBUS_MSG_HANGUP){
+void gui_ime_request_heard(gui_ime_request*request,uint32_t type){
+	switch(type){
+	case IPCBUS_MSG_HANGUP:
 		request->gone=true;
 		request->known=request->shown=false;
+		return;
+	case IPCBUS_MSG_LOST:
+		/* It may have been another manager since, or none: asking tells. */
+		request->known=false;
+		break;
+	case IPCBUS_MSG_UP:
+		/* The first word is of a manager that was there all the time, which may have been asked already. */
+		if(!request->gone&&(request->known||request->call>=0))return;
+		break;
+	default:return;
 	}
-	/* The first word is of a manager that was there all the time, which may have been asked already. */
-	if(message->type!=IPCBUS_MSG_UP||(!request->gone&&(request->known||request->call>=0)))return;
-	request->gone=false;
+	request->gone=request->refused=false;
 	if(request->wanted)gui_ime_request_send(request);
+}
+
+static void gui_ime_request_manager(int bus,int watch,const ipcbus_message*message,void*opaque){
+	(void)bus,(void)watch;
+	gui_ime_request_heard(opaque,message->type);
 }
 
 /* The later of two calls is the one that counts, so an earlier one is not waited for any more. */
 static void gui_ime_request_send(gui_ime_request*request){
 	int bus=gui_bus(),call;
 	gui_ime_request_end(&request->call);
-	request->known=false;
-	if(bus<0)return;
-	if(request->watch<0)request->watch=ipcbus_watch_method(
+	request->known=request->refused=false;
+	if(bus<0){
+		gui_ime_request_failed(request,errno);
+		return;
+	}
+	if(request->watch<0&&(request->watch=ipcbus_watch_method(
 		bus,request->path,"ImeShow",gui_ime_request_manager,request
-	);
+	))<0)fprintf(stderr,"gui: watch the manager at %s: %s\n",request->path,strerror(errno));
 	request->asked=request->wanted;
 	if((call=gui_ime_request_call(request,bus,request->wanted,gui_ime_request_done,request))<0)
 		gui_ime_request_failed(request,errno);
@@ -98,13 +114,17 @@ void gui_ime_request_set(
 		(void)snprintf(request->path,sizeof(request->path),"%s",path);
 		request->window=window;
 	}
+	if(request->wanted!=shown)request->refused=false;
 	request->wanted=shown;
-	if(!again&&(request->call>=0?request->asked==shown:request->known&&request->shown==shown))return;
+	if(!again&&(request->refused||
+		(request->call>=0?request->asked==shown:request->known&&request->shown==shown)))return;
 	gui_ime_request_send(request);
 }
 
 void gui_ime_request_retry(gui_ime_request*request){
-	if(request->path[0]&&!request->known&&request->call<0)gui_ime_request_send(request);
+	/* Without a watch a manager that started again would not have been heard. */
+	if(request->path[0]&&request->call<0&&(!request->known||(request->wanted&&request->watch<0)))
+		gui_ime_request_send(request);
 }
 
 void gui_ime_request_forget(gui_ime_request*request){
