@@ -583,8 +583,11 @@ int blk_crypto_evict_key_sync(blk_crypto_profile*profile,const blk_crypto_key*ke
 			if(slot->refs){
 				slot->evict_on_idle=true;
 				/* Hardware still uses it: a wait might never end. */
-				if(slot->pinned)r=EBUSY;
-				else wait=true;
+				if(slot->pinned){
+					r=EBUSY;
+					goto out;
+				}
+				wait=true;
 				break;
 			}
 			if(!profile->ll_ops.keyslot_evict){
