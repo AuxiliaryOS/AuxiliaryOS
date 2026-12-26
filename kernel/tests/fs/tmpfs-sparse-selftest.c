@@ -96,6 +96,49 @@ static void sparse_reclaim(file *fo)
 	}
 }
 
+static bool zeroed(const volatile uint8_t *data)
+{
+	for (size_t i = 0; i < PAGE_SIZE; i++)
+		if (data[i])
+			return false;
+	return true;
+}
+
+static void map_put(page *held)
+{
+	if (held && page_ref_dec(held) == 0)
+		free_page(held);
+}
+
+/* What a fault of a shared read-only mapping gets for a hole. */
+static void sparse_map(file *fo)
+{
+	const uint64_t offset = SPARSE_SIZE / 2;
+	uintptr_t address = 0, again = 0, full = 0;
+	page *held = NULL, *second = NULL, *none = NULL;
+
+	check(!file_truncate(fo, SPARSE_SIZE) && takes(fo, 0), "a file that is all hole");
+	if (check(!file_map_ref(fo, &address, (off_t)offset, PAGE_SIZE, FILE_READ, &held) &&
+			  held && address,
+		  "map a hole to read it")) {
+		const volatile uint8_t *data = (const volatile uint8_t *)address;
+
+		check(zeroed(data) && takes(fo, 1), "it reads as zeroes and takes a page");
+		check(!file_pwrite(fo, (off_t)offset, "m", 1) && data[0] == 'm' && takes(fo, 1),
+		      "a later write shows in it");
+		check(!file_map_ref(fo, &again, (off_t)offset, PAGE_SIZE, FILE_READ, &second) &&
+			      again == address && takes(fo, 1),
+		      "mapping it again takes nothing more");
+	}
+	check(!file_pwrite(fo, 0, "f", 1) && takes(fo, 2), "fill the filesystem");
+	check(file_map_ref(fo, &full, PAGE_SIZE, PAGE_SIZE, FILE_READ, &none) == ENOSPC && !none &&
+		      takes(fo, 2),
+	      "a hole is not mapped without room");
+	map_put(second);
+	map_put(held);
+	check(!file_truncate(fo, 0) && takes(fo, 0), "empty the mapped file");
+}
+
 static void sparse_links(file *root)
 {
 	static char target[TMPFS_LINK_PAGED + 1];
@@ -150,6 +193,7 @@ static int tmpfs_sparse_selftest(void)
 		goto out;
 	sparse_limit(root, fo);
 	sparse_reclaim(fo);
+	sparse_map(fo);
 	check(!file_truncate(fo, 0), "empty the file");
 	sparse_links(root);
 	check(!file_pwrite(fo, (off_t)SPARSE_SIZE, "z", 1), "leave a page behind");

@@ -5151,6 +5151,23 @@ out:
 	free(pattern);
 }
 
+/* In a child, as a fault that fails ends it. */
+static bool shared_hole_reads(int fd){
+	int status=0;
+	pid_t pid,waited;
+	if(ftruncate(fd,3*PAGE))return false;
+	pid=fork();
+	if(!pid){
+		volatile char*map=mmap(NULL,2*PAGE,PROT_READ,MAP_SHARED,fd,PAGE);
+		if(map==MAP_FAILED)_exit(1);
+		if(map[0]||map[2*PAGE-1])_exit(2);
+		if(pwrite(fd,"h",1,PAGE)!=1||map[0]!='h')_exit(3);
+		_exit(0);
+	}
+	do waited=waitpid(pid,&status,0);while(waited<0&&errno==EINTR);
+	return pid>0&&waited==pid&&WIFEXITED(status)&&!WEXITSTATUS(status);
+}
+
 static void test_positional_io(void){
 	const char*path="/tmp/positional-io";
 	struct iovec read_vec[2]={{.iov_base=NULL,.iov_len=0}},write_vec[2];
@@ -5227,6 +5244,8 @@ static void test_positional_io(void){
 			"pwritev writes tmpfs vectors at an explicit offset");
 		check(lseek(fd,0,SEEK_CUR)==0,
 			"pwritev preserves the tmpfs descriptor offset");
+		check(shared_hole_reads(fd),
+			"a shared read-only mapping reads a tmpfs hole as zeroes");
 		close(fd);
 	}
 	unlink(path);

@@ -523,10 +523,11 @@ static int tmpfs_move(file*fo,file*folder){
 /*
  * A mapping is just the address of the page holding the offset, so it can
  * only cover one page and cannot straddle a boundary. That is enough for the
- * loader, and it means no copy is made.
+ * loader, and it means no copy is made. A hole gets its page here even to be
+ * read, as what is written to the file later has to show in the mapping.
  */
 static int tmpfs_map_common(
-	file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag,page**held
+	file*fo,uintptr_t*addr,off_t off,size_t len,page**held
 ){
 	page*p;
 	tmpfs_node*n;
@@ -546,7 +547,7 @@ static int tmpfs_map_common(
 		spinlock_unlock(&sb->lock);
 		RET(EINVAL);
 	}
-	p=tmpfs_node_page(n,mapped,has_bit(flag,FILE_WRITE));
+	p=tmpfs_node_page(n,mapped,true);
 	if(p&&held){
 		if(unlikely(page_ref_inc(p)<=1)){
 			spinlock_unlock(&sb->lock);
@@ -555,21 +556,23 @@ static int tmpfs_map_common(
 		*held=p;
 	}
 	spinlock_unlock(&sb->lock);
-	if(unlikely(!p))RET(has_bit(flag,FILE_WRITE)?ENOSPC:ENOENT);
+	if(unlikely(!p))RET(ENOSPC);
 	*addr=(uintptr_t)page_to_virt(p)+(mapped%PAGE_SIZE);
 	return 0;
 }
 
 static int tmpfs_map(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag){
-	return tmpfs_map_common(fo,addr,off,len,flag,NULL);
+	(void)flag;
+	return tmpfs_map_common(fo,addr,off,len,NULL);
 }
 
 static int tmpfs_map_ref(
 	file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag,page**held
 ){
+	(void)flag;
 	if(unlikely(!held))RET(EINVAL);
 	*held=NULL;
-	return tmpfs_map_common(fo,addr,off,len,flag,held);
+	return tmpfs_map_common(fo,addr,off,len,held);
 }
 
 static int tmpfs_statfs(filesystem*fs,struct statfs*st){
