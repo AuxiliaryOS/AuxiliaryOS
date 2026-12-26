@@ -2915,9 +2915,17 @@ typedef struct launch_child{
 	bool adopted;
 	/* The session of the package that launched it, which has it in a group of its own. */
 	char session[24];
-	/* The display it was opened on, where it stays. */
+	/* The display it was opened on, or that esysmgr moved it to. */
 	uint32_t display;
+	/* The group that esysmgr is moving it to, or NULL. */
+	struct launch_move*move;
 }launch_child;
+
+typedef struct launch_move{
+	uint64_t scope;
+	uint32_t display;
+	char cgroup[PKGD_PATH_MAX];
+}launch_move;
 
 /* What a restarted pkgd needs to find an application in its launcher's group. */
 typedef struct launch_record{
@@ -3443,6 +3451,32 @@ static int launch_scope(const char*cgroup,uint64_t*scope){
 	return 0;
 }
 
+/* Whether all of it is in the group it is moved to, which needs no word of esysmgr. */
+static bool launch_moved(const launch_child*child){
+	return child->move&&!app_cgroup_populated(child->cgroup)&&app_cgroup_populated(child->move->cgroup);
+}
+
+static const char*launch_group(const launch_child*child){
+	return launch_moved(child)?child->move->cgroup:child->cgroup;
+}
+
+static uint32_t launch_shown_on(const launch_child*child){
+	return launch_moved(child)?child->move->display:child->display;
+}
+
+static bool launch_populated(const launch_child*child){
+	return (child->cgroup[0]&&app_cgroup_populated(child->cgroup))||
+		(child->move&&app_cgroup_populated(child->move->cgroup));
+}
+
+static int launch_stop(const launch_child*child,bool force){
+	if(app_cgroup_stop(child->cgroup,force)<0)return -1;
+	if(!child->move)return 0;
+	if(app_cgroup_stop(child->move->cgroup,force)<0)return -1;
+	/* A move that failed meanwhile may have put some of it back. */
+	return app_cgroup_populated(child->cgroup)?app_cgroup_stop(child->cgroup,true):0;
+}
+
 /* Written before the application runs, so that no crash loses track of it. */
 static int launch_record_write(int bus,const launch_child*child){
 	launch_record record={
@@ -3453,7 +3487,7 @@ static int launch_record_write(int bus,const launch_child*child){
 	char path[PKGD_PATH_MAX],temporary[PKGD_PATH_MAX];
 	int fd,saved;
 	if(boot_id_read(bus,record.boot,sizeof(record.boot))<0||
-	   task_lookup_start_bus(bus,child->pid,&record.start_ns)<0||
+	   (child->pid>0&&task_lookup_start_bus(bus,child->pid,&record.start_ns)<0)||
 	   launch_record_path(child->scope,"",path,sizeof(path))<0||
 	   launch_record_path(child->scope,".tmp",temporary,sizeof(temporary))<0)return -1;
 	strlcpy(record.id,child->id,sizeof(record.id));
@@ -3595,7 +3629,8 @@ static void launch_adopt_all(int bus){
 	if(skipped)(void)aux_log(AUX_LOG_WARN,"pkgd","%zu launch records left out",skipped);
 	if(length<0||skipped)unknown_any=true;
 	close(directory);
-	for(size_t i=0;i<count;i++){
+	/* One that moves meanwhile may be in neither group when that is looked at: once more. */
+	for(unsigned pass=0,left;pass<2;pass++,count=left)for(size_t i=left=0;i<count;i++){
 		void*data=NULL;
 		size_t used=0;
 		if(launch_record_path(scopes[i],"",path,sizeof(path))<0||
@@ -3609,7 +3644,10 @@ static void launch_adopt_all(int bus){
 			(void)aux_log(AUX_LOG_WARN,"pkgd","launch record %llu is not valid",
 				(unsigned long long)scopes[i]);
 			launch_unknown(scopes[i]);
-		}else if(!launch_adopt(bus,data))launch_record_remove(scopes[i]);
+		}else if(!launch_adopt(bus,data)){
+			if(pass)launch_record_remove(scopes[i]);
+			else scopes[left++]=scopes[i];
+		}
 		free(data);
 	}
 }
@@ -3626,14 +3664,25 @@ static void child_forget(size_t index){
 	if(children[index].args>=0)close(children[index].args);
 	if(children[index].adopted&&children[index].pidfd>=0)close(children[index].pidfd);
 	launch_record_remove(children[index].scope);
+	if(children[index].move)launch_record_remove(children[index].move->scope);
+	free(children[index].move);
 	children[index]=children[--child_count];
+}
+
+/* Whether it is known a second time, from the group that it has moved to. */
+static bool launch_stale(const launch_child*child){
+	if(!child->adopted||child->pid<=0)return false;
+	for(size_t i=0;i<child_count;i++)
+		if(&children[i]!=child&&children[i].pid==child->pid)return !launch_populated(child);
+	return false;
 }
 
 static void launch_reap(void){
 	for(size_t i=0;i<child_count;){
+		if(launch_stale(&children[i])){child_forget(i);continue;}
 		if(children[i].pid<=0){
-			if(children[i].cgroup[0]&&app_cgroup_populated(children[i].cgroup)){i++;continue;}
-			if(children[i].cgroup[0])(void)app_cgroup_stop(children[i].cgroup,false);
+			if(launch_populated(&children[i])){i++;continue;}
+			(void)launch_stop(&children[i],false);
 			child_forget(i);continue;
 		}
 		pid_t result=child_ended(&children[i]);
@@ -3641,10 +3690,10 @@ static void launch_reap(void){
 		/* The registration cleanup may have collected it already. */
 		if(result==children[i].pid||(result<0&&errno==ECHILD))
 			(void)app_event(&children[i],"exited");
-		if(children[i].cgroup[0]&&app_cgroup_populated(children[i].cgroup)){
+		if(launch_populated(&children[i])){
 			children[i].pid=-1;i++;continue;
 		}
-		if(children[i].cgroup[0])(void)app_cgroup_stop(children[i].cgroup,false);
+		(void)launch_stop(&children[i],false);
 		child_forget(i);
 	}
 }
@@ -3722,7 +3771,7 @@ static int children_stop(const char*id,bool force){
 		int error=0;
 		if(id&&strcmp(children[i].id,id)){i++;continue;}
 		/* The group goes first, so no descendant outlives the application. */
-		if(app_cgroup_stop(children[i].cgroup,force)<0)error=errno;
+		if(launch_stop(&children[i],force)<0)error=errno;
 		/* An adopted one ended with the group; its pid may name another by now. */
 		if(children[i].pid>0&&!children[i].adopted&&child_stop(children[i].pid,force)<0&&!error)error=errno;
 		if(error){failure=failure?:error;i++;continue;}
@@ -4868,8 +4917,8 @@ static void launch_relaunched(int bus,pid_t pid,const char*id){
 }
 
 /*
- * A running activity that is not launched twice takes the arguments itself. A window
- * stays on its display, so on another one a singleTop activity starts once more, and
+ * A running activity that is not launched twice takes the arguments itself. A launch
+ * moves no window, so on another display a singleTop activity starts once more, and
  * a singleTask one is EBUSY.
  */
 static int launch_reuse(
@@ -4883,7 +4932,7 @@ static int launch_reuse(
 		if(child->pid<=0||(child->args<0&&!child->adopted)||child->owner!=record->runtime||
 		   child->package_generation!=(uint64_t)record->manifest.code||
 		   strcmp(child->id,record->manifest.id)||strcmp(child->activity,activity->id))continue;
-		if(child->display!=display){elsewhere=true;continue;}
+		if(launch_shown_on(child)!=display){elsewhere=true;continue;}
 		if(child->args<0){
 			/* The way to its arguments ended with the pkgd that launched it. */
 			launch_relaunched(bus,child->pid,child->id);
@@ -4936,7 +4985,7 @@ int pkgd_test_launch_reuse(const char*mode,uint32_t running,uint32_t display){
 static void launch_session(pid_t pid,char*session,size_t size){
 	session[0]=0;
 	for(size_t i=0;pid>0&&i<child_count;i++)
-		if(children[i].pid==pid&&session_of_cgroup(children[i].cgroup,session,size)<0)
+		if(children[i].pid==pid&&session_of_cgroup(launch_group(&children[i]),session,size)<0)
 			strlcpy(session,children[i].session,size);
 }
 
@@ -5782,6 +5831,107 @@ static int32_t apps_launch_delegated(int bus,ipcbus_call*call,
 	error=ipcbus_reply_writer(call,0,&writer)<0?-errno:0;
 	ipcbus_writer_fini(&writer);
 	return error;
+}
+
+/* The display of an application's group as esysmgr names it, or -1. */
+static int64_t launch_group_display(const char*cgroup){
+	char session[24];
+	const char*id=strrchr(cgroup,'/');
+	size_t length=strlen(PKGD_APP_CGROUP_ROOT "/system/desktop-session/");
+	if(session_of_cgroup(cgroup,session,sizeof(session))<0||
+	   id!=cgroup+length+strlen(session)+strlen("/apps")||!id[1]||id[1+strspn(id+1,"0123456789")])return -1;
+	return launch_display_number(session,strlen(session));
+}
+
+/* A move is over once one of the groups is empty: the application is in the other. */
+static int launch_settle(launch_child*child){
+	bool here,there;
+	if(!child->move)return 0;
+	here=app_cgroup_populated(child->cgroup);
+	there=app_cgroup_populated(child->move->cgroup);
+	if(here&&there){errno=EBUSY;return -1;}
+	launch_record_remove(there?child->scope:child->move->scope);
+	if(there){
+		child->scope=child->move->scope;
+		child->display=child->move->display;
+		strlcpy(child->cgroup,child->move->cgroup,sizeof(child->cgroup));
+	}
+	free(child->move);
+	child->move=NULL;
+	return 0;
+}
+
+static launch_child*launch_in(const char*cgroup){
+	for(size_t i=0;i<child_count;i++)
+		if(children[i].scope&&!strcmp(children[i].cgroup,cgroup))return &children[i];
+	return NULL;
+}
+
+/* The second record is there before the first process moves: a restarted pkgd finds it in either group. */
+static int launch_move_to(int bus,launch_child*child,const char*to){
+	int64_t display=launch_group_display(to);
+	launch_child*moved;
+	launch_move*move;
+	if(display<0){errno=EINVAL;return -1;}
+	if(!(move=calloc(1,sizeof(*move))))return -1;
+	if(!(moved=malloc(sizeof(*moved)))){free(move);return -1;}
+	*moved=*child;
+	move->display=moved->display=(uint32_t)display;
+	strlcpy(move->cgroup,to,sizeof(move->cgroup));
+	strlcpy(moved->cgroup,to,sizeof(moved->cgroup));
+	if(launch_scope(to,&move->scope)<0||(moved->scope=move->scope,launch_record_write(bus,moved)<0)){
+		int saved=errno;
+		free(moved);free(move);
+		errno=saved;
+		return -1;
+	}
+	free(moved);
+	child->move=move;
+	return 0;
+}
+
+/*
+ * esysmgr moves an application that is open to the group of another display: Prepare
+ * before the first of its processes goes, Settle when the last has gone or is back.
+ * Settle says nothing of how it went. The groups do, also to a pkgd that started
+ * between the two, which may have found the application in both and has it twice.
+ */
+static int launch_move_step(int bus,const char*from,const char*to,bool prepare){
+	launch_child*child,*other;
+	/* Also what an earlier move left, its Settle being lost. */
+	for(size_t i=0;i<child_count;i++)(void)launch_settle(&children[i]);
+	child=launch_in(from);
+	other=launch_in(to);
+	if(prepare){
+		if(!child)return ENOENT;
+		if(other||child->move)return EBUSY;
+		return launch_move_to(bus,child,to)<0?errno:0;
+	}
+	if(!child)return other?0:ENOENT;
+	if(other){
+		if(!app_cgroup_populated(from))child_forget((size_t)(child-children));
+		else if(!app_cgroup_populated(to))child_forget((size_t)(other-children));
+		else return EBUSY;
+		return 0;
+	}
+	if(!child->move&&!app_cgroup_populated(from)&&app_cgroup_populated(to)&&
+	   launch_move_to(bus,child,to)<0)return errno;
+	return launch_settle(child)<0?errno:0;
+}
+
+static int32_t apps_move_delegated(int bus,ipcbus_call*call,const ipcbus_message*msg,void*prepare){
+	char from[PKGD_PATH_MAX],to[PKGD_PATH_MAX];
+	int error;
+	(void)call;
+	if(!ipcbus_peer_in_unit(bus,msg,"esysmgr"))return -EACCES;
+	if(ipcbus_view_count(msg->value)!=2||
+	   text(ipcbus_view_get(msg->value,"from"),from,sizeof(from),true)<0||
+	   text(ipcbus_view_get(msg->value,"to"),to,sizeof(to),true)<0||!strcmp(from,to)||
+	   launch_group_display(from)<0||launch_group_display(to)<0)return -EINVAL;
+	if(!admit())return -EBUSY;
+	error=launch_move_step(bus,from,to,prepare!=NULL);
+	release();
+	return -error;
 }
 
 static int32_t apps_prepare_builtin(int bus,ipcbus_call*call,
@@ -7013,6 +7163,8 @@ static int service_run(volatile int*stop,const sigset_t*unblocked){
 	   ipcbus_create_method(bus,PKGD_PATH,"CheckDrivingActivity",method,(void*)(uintptr_t)PKGD_METHOD_CHECK_DRIVING)<0||
 	   ipcbus_create_method(bus,PKGD_PATH,"LaunchDelegated",apps_launch_delegated,NULL)<0||
 	   ipcbus_create_method(bus,PKGD_PATH,"PrepareDelegated",apps_prepare_builtin,NULL)<0||
+	   ipcbus_create_method(bus,PKGD_PATH,"PrepareMove",apps_move_delegated,(void*)(uintptr_t)true)<0||
+	   ipcbus_create_method(bus,PKGD_PATH,"SettleMove",apps_move_delegated,NULL)<0||
 	   ipcbus_create_method(bus,PKGD_PATH,"Stop",method,(void*)(uintptr_t)PKGD_METHOD_STOP)<0||
 	   ipcbus_create_method(bus,PKGD_PATH,"Clear",method,(void*)(uintptr_t)PKGD_METHOD_CLEAR)<0||
 	   ipcbus_create_method(bus, PKGD_PATH, "ResolveIntent", method,
@@ -7044,7 +7196,7 @@ static int service_run(volatile int*stop,const sigset_t*unblocked){
 	}
 	launch_reap();
 	pkgd_snapshot_reap(true);
-	for(size_t i=0;i<child_count;i++)(void)app_cgroup_stop(children[i].cgroup,false);
+	for(size_t i=0;i<child_count;i++)(void)launch_stop(&children[i],false);
 	for(size_t i=0;i<child_count;i++)
 		if(children[i].pid>0&&!children[i].adopted)(void)child_stop(children[i].pid,true);
 	while(child_count)child_forget(child_count-1);
