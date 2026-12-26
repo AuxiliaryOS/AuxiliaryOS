@@ -650,6 +650,7 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 				continue;
 			}
 			if(aux_lv_rehome_run(&rehome,window)<0){result=0;break;}
+			if(aux_lv_window_lost(window))continue;
 			/* Closing the window from its frame ends the app as quitting does. */
 			if(!aux_lv_window_alive(window)){result=0;break;}
 			if(observer.back_commit){

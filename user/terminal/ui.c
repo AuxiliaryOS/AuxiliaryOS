@@ -1632,6 +1632,7 @@ int terminal_ui_step(terminal_ui*ui,int timeout_ms){
 	if(aux_lv_window_lost(ui->window))return terminal_ui_step_lost(ui,timeout_ms);
 	if(!app->running||!aux_lv_window_alive(ui->window))return 0;
 	if(aux_lv_rehome_run(&ui->rehome,ui->window)<0)return 0;
+	if(aux_lv_window_lost(ui->window))return 1;
 	const int moving_ms=aux_lv_rehome_wait_ms(&ui->rehome,ui->window);
 	if(moving_ms>=0&&(timeout_ms<0||moving_ms<timeout_ms))timeout_ms=moving_ms;
 	if(app->input_offset<app->input_length)pty_events|=POLLOUT;

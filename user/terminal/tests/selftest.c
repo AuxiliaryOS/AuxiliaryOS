@@ -1689,8 +1689,13 @@ extern unsigned aux_lv_rehome_retry_ms;
 
 typedef struct terminal_session{
 	int bus;
-	unsigned asks,told;
-	int64_t asked,now;
+	unsigned asks,told,homes;
+	int64_t asked,now,home;
+	/* The output the next window goes to, and whether there is none for it. */
+	unsigned display;
+	bool refuse;
+	/* A window waits to go home, only the first time. */
+	ipcbus_call*waiting;
 }terminal_session;
 
 static bool output_is_gone;
@@ -1702,15 +1707,19 @@ static int gone_hook(window_fake*fake,const char*method,ipcbus_view args,gui_win
 
 /* There is another output, and the window goes there. */
 static int32_t session_rehome(int bus,ipcbus_call*call,const ipcbus_message*message,void*opaque){
-	static const struct{const char*key;int64_t value;}place[]={
-		{"display",1},{"x",30},{"y",40},{"width",800},{"height",400},
-	};
 	terminal_session*session=opaque;
+	const struct{const char*key;int64_t value;}place[]={
+		{"display",session->display},{"x",30},{"y",40},{"width",800},{"height",400},
+	};
 	ipcbus_writer writer;
 	(void)bus;
 	(void)ipcbus_view_int(ipcbus_view_get(message->value,"birth"),&session->asked);
 	session->asks++;
-	output_is_gone=false,mock.window.caps.output_index=1;
+	if(session->refuse){
+		(void)ipcbus_reply_error(call,-ENOENT,"org.auxiliaryos.Session.Error.NotFound","no such window");
+		return 0;
+	}
+	output_is_gone=false,mock.window.caps.output_index=session->display;
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
 	for(size_t i=0;i<sizeof(place)/sizeof(place[0]);i++){
@@ -1731,6 +1740,25 @@ static int32_t session_rehomed(int bus,ipcbus_call*call,const ipcbus_message*mes
 	return 0;
 }
 
+static int32_t session_home(int bus,ipcbus_call*call,const ipcbus_message*message,void*opaque){
+	terminal_session*session=opaque;
+	(void)bus;
+	(void)ipcbus_view_int(ipcbus_view_get(message->value,"birth"),&session->home);
+	if(session->homes++)
+		(void)ipcbus_reply_error(call,-ENOENT,"org.auxiliaryos.Session.Error.NotFound","it is at home");
+	else session->waiting=ipcbus_defer(call);
+	return 0;
+}
+
+static bool session_open(terminal_session*session){
+	aux_lv_rehome_path="/test/terminal/session";
+	*session=(terminal_session){.bus=ipcbus_create(),.display=1};
+	return session->bus>=0&&
+		ipcbus_create_method(session->bus,aux_lv_rehome_path,"Rehome",session_rehome,session)>=0&&
+		ipcbus_create_method(session->bus,aux_lv_rehome_path,"Rehomed",session_rehomed,session)>=0&&
+		ipcbus_create_method(session->bus,aux_lv_rehome_path,"Home",session_home,session)>=0;
+}
+
 /* Has the output go, with the event the window's end comes with: what the step says that finds it. */
 static int test_lose_output(void){
 	output_is_gone=true;
@@ -1747,17 +1775,14 @@ static void test_other_output(void){
 	static char*arguments[]={"/bin/sh",NULL};
 	static const char late[]="late\033]0;Renamed\007";
 	terminal_config config=mock_config(arguments);
-	terminal_session session={.bus=ipcbus_create()};
+	terminal_session session;
 	size_t columns;
 	int step=1;
-	aux_lv_rehome_path="/test/terminal/session";
+	const bool opened=session_open(&session);
 	mock_reset();
 	mock.window.hook=gone_hook,output_is_gone=false;
 	mock.window.caps.features|=WINDOW_FEATURE_TITLE;
-	if(!named_check(session.bus>=0&&
-		ipcbus_create_method(session.bus,aux_lv_rehome_path,"Rehome",session_rehome,&session)>=0&&
-		ipcbus_create_method(session.bus,aux_lv_rehome_path,"Rehomed",session_rehomed,&session)>=0&&
-		test_open(&config),"a terminal opens beside a session to ask"))goto out;
+	if(!named_check(opened&&test_open(&config),"a terminal opens beside a session to ask"))goto out;
 	columns=ui.app.screen.columns;
 	named_check(test_lose_output()==1&&aux_lv_window_lost(ui.window)&&ui.app.running&&!mock.signal_count,
 		"without its output the terminal goes on");
@@ -1779,6 +1804,27 @@ static void test_other_output(void){
 		!strcmp(mock.window.title,"Renamed"),"it is shown where that said, with the title it has by now");
 	for(unsigned i=0;i<TEST_SETTLE_STEPS&&step>0;i++)step=test_step();
 	named_check(step==1&&mock.spawns==1&&ui.app.screen.columns>columns,"its grid fits the new size, its program is the same");
+	for(unsigned i=0;i<20U&&!session.waiting&&step>0;i++){
+		(void)ipcbus_poll(session.bus,5);
+		step=test_step();
+	}
+	named_check(step==1&&session.homes==1&&session.home==1002&&session.waiting&&
+		aux_lv_window_alive(ui.window),"away from home it asks when it may go back, and is used meanwhile");
+	/* Its own output is there again. */
+	session.display=0;
+	if(session.waiting)(void)ipcbus_reply(session.waiting,0,NULL);
+	session.waiting=NULL;
+	for(unsigned i=0;i<200U&&step>0&&session.homes<2U;i++){
+		(void)ipcbus_poll(session.bus,5);
+		step=test_step();
+	}
+	named_check(step==1&&aux_lv_window_alive(ui.window)&&session.asks==2&&session.told==2&&
+		session.asked==1002&&session.now==1003&&!strcmp(mock.window.path,"/kernel/window/0")&&
+		mock.window.closes==1&&mock.spawns==1&&ui.app.running,
+		"then it closes its window and has it at home, with the same program");
+	for(unsigned i=0;i<TEST_SETTLE_STEPS&&step>0;i++)step=test_step();
+	named_check(step==1&&session.asks==2&&session.homes==2,"at home it asks no more");
+	session.display=1;
 	/* The next output has a place for it, but never shows it. */
 	aux_lv_rehome_retry_ms=1;
 	step=test_lose_output();
@@ -1787,7 +1833,7 @@ static void test_other_output(void){
 		(void)ipcbus_poll(session.bus,5);
 		step=test_step();
 	}
-	named_check(step==0&&session.asks==2&&session.told==2&&mock.window.fail_count==UINT_MAX-6U,
+	named_check(step==0&&session.asks==3&&session.told==3&&mock.window.fail_count==UINT_MAX-6U,
 		"a window that is refused again and again is closed in the end");
 	(void)terminal_ui_close(&ui);
 	(void)ipcbus_destroy(session.bus);
@@ -1802,6 +1848,35 @@ out:
 	if(session.bus>=0)(void)ipcbus_destroy(session.bus);
 	output_is_gone=false;
 	aux_lv_rehome_retry_ms=1000;
+}
+
+/* It is let go home, and then there is no place for it: it is back where it was. */
+static void test_no_way_home(void){
+	static char*arguments[]={"/bin/sh",NULL};
+	terminal_config config=mock_config(arguments);
+	terminal_session session;
+	const bool opened=session_open(&session);
+	int step=1;
+	mock_reset();
+	mock.window.hook=gone_hook,output_is_gone=false;
+	if(!named_check(opened&&test_open(&config)&&test_lose_output()==1,"a terminal is away from home"))goto out;
+	for(unsigned i=0;i<200U&&step>0&&!session.waiting;i++){
+		(void)ipcbus_poll(session.bus,5);
+		step=test_step();
+	}
+	session.refuse=true;
+	if(session.waiting)(void)ipcbus_reply(session.waiting,0,NULL);
+	for(unsigned i=0;i<200U&&step>0&&!(session.asks==2U&&aux_lv_window_alive(ui.window));i++){
+		(void)ipcbus_poll(session.bus,5);
+		step=test_step();
+	}
+	named_check(step==1&&session.asks==2&&session.told==1&&aux_lv_window_alive(ui.window)&&
+		!strcmp(mock.window.path,"/kernel/window/1")&&mock.window.info.x==30&&mock.window.info.width==800&&
+		mock.spawns==1&&ui.app.running,"a window that left for nowhere is where it was");
+	(void)terminal_ui_close(&ui);
+out:
+	if(session.bus>=0)(void)ipcbus_destroy(session.bus);
+	output_is_gone=false;
 }
 
 int main(void){
@@ -1834,6 +1909,7 @@ int main(void){
 	test_vt_damage();
 	test_cursor_scrollback();
 	test_other_output();
+	test_no_way_home();
 	if(failures){
 		printf("Terminal selftest: %u failure(s)\n",failures);
 		return 1;

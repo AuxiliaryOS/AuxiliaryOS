@@ -106,6 +106,8 @@ extern void aux_lv_window_destroy(aux_lv_window*window);
  */
 extern int aux_lv_window_set_movable(aux_lv_window*window,bool movable);
 extern bool aux_lv_window_lost(const aux_lv_window*window);
+/* Closes a movable window on its output and has it lost as if that had gone, to be reopened on another. */
+extern int aux_lv_window_leave(aux_lv_window*window);
 /* What no other window ever has: of a lost one that of the window it was, or 0 if it is not known. */
 extern uint64_t aux_lv_window_birth(const aux_lv_window*window);
 /* Also while it is lost, for the window it becomes. */

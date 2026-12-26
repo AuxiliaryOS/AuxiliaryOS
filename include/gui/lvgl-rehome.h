@@ -47,6 +47,13 @@ typedef struct aux_lv_rehome{
 	bool unmanaged;
 	/* How often it could not be shown there. */
 	unsigned show_failures;
+	/*
+	 * A window that is away asks when it may go home. Then it leaves by itself,
+	 * and goes back to where it left if the session has no place for it after all.
+	 */
+	bool home_asking,home_ready,leaving;
+	int home_call;
+	struct aux_lv_window_place left;
 }aux_lv_rehome;
 
 /*
@@ -67,7 +74,8 @@ extern void aux_lv_rehome_show(aux_lv_rehome*rehome,aux_lv_window*window);
 /*
  * To be called now and then while the window is not lost: asks again, and
  * brings its dialogs after it. 0, or -1 once it was refused so often that
- * nobody will see it: it is over then, as if it had been closed.
+ * nobody will see it: it is over then, as if it had been closed. The window is
+ * lost after this when its own output is back, and goes there with the next step.
  */
 extern int aux_lv_rehome_run(aux_lv_rehome*rehome,aux_lv_window*window);
 /* The program is done with the window, lost or not. */

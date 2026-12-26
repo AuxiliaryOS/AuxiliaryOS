@@ -3582,6 +3582,15 @@ bool aux_lv_window_lost(const aux_lv_window*window){
 	return window&&window->lost;
 }
 
+int aux_lv_window_leave(aux_lv_window*window){
+	if(!window||!window->alive||window->destroying||!window->movable||window->transient_parent){
+		errno=EINVAL;
+		return -1;
+	}
+	aux_lv_window_detach(window);
+	return 0;
+}
+
 uint64_t aux_lv_window_birth(const aux_lv_window*window){
 	return !window?0:window->lost?window->lost_birth:window->client.info.birth;
 }

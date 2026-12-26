@@ -122,6 +122,36 @@ static void rehome_ask(aux_lv_rehome*rehome){
 	ipcbus_writer_fini(&writer);
 }
 
+static void rehome_home_answered(int bus,int call,const ipcbus_message*message,void*userdata){
+	aux_lv_rehome*rehome=userdata;
+	(void)bus,(void)call;
+	rehome->home_asking=false;
+	/* With any error it stays where it is: moved by the user, or not known to a session that is new. */
+	if(message->error||message->status<0||ipcbus_error_name(message->value,message->flags,NULL))return;
+	rehome->home_ready=true;
+	gui_window_interrupt();
+}
+
+static void rehome_home_end(aux_lv_rehome*rehome){
+	if(rehome->home_asking)(void)ipcbus_close(rehome->home_call);
+	rehome->home_asking=rehome->home_ready=false;
+}
+
+/* That may be never: there is no time limit, and nothing goes on until then. */
+static void rehome_home_ask(aux_lv_rehome*rehome,uint64_t birth){
+	ipcbus_writer writer;
+	int bus=gui_bus();
+	rehome_home_end(rehome);
+	if(bus<0)return;
+	rehome_args(&writer,birth,0);
+	rehome->home_asking=true;
+	rehome->home_call=writer.error?-1:ipcbus_call_method_async_writer(
+		bus,aux_lv_rehome_path,"Home",&writer,-1,rehome_home_answered,rehome
+	);
+	if(rehome->home_call<0)rehome->home_asking=false;
+	ipcbus_writer_fini(&writer);
+}
+
 static void rehome_show_end(aux_lv_rehome*rehome){
 	if(rehome->showing)(void)ipcbus_close(rehome->call);
 	if(rehome->show_failed)rehome->retry_at_ms=0,rehome->delay_ms=0;
@@ -135,6 +165,7 @@ int aux_lv_rehome_step(aux_lv_rehome*rehome,aux_lv_window*window,uint32_t config
 	if(!rehome||!window||!aux_lv_window_lost(window)){errno=EINVAL;return -1;}
 	/* This output went before it was shown there. */
 	rehome_show_end(rehome);
+	rehome_home_end(rehome);
 	/* One that got lost again before the session was told of it is still the one it knows. */
 	if(!rehome->birth&&!(rehome->birth=aux_lv_window_birth(window)))rehome->refused=true;
 	if(!rehome->refused&&!rehome->asking&&!rehome->placed&&
@@ -142,11 +173,16 @@ int aux_lv_rehome_step(aux_lv_rehome*rehome,aux_lv_window*window,uint32_t config
 	if(rehome->refused){
 		/* The session has no window of that kind, or keeps none. */
 		rehome->birth=0,rehome->refused=false,rehome->unanswered=0;
-		errno=ENODEV;
-		return -1;
+		if(!rehome->leaving){
+			errno=ENODEV;
+			return -1;
+		}
+		/* It was there a moment ago, and only left because it was told to. */
+		rehome->place=rehome->left,rehome->placed=true;
+		strcpy(rehome->placement,"normal");
 	}
 	if(!rehome->placed)return 0;
-	rehome->placed=false;
+	rehome->placed=rehome->leaving=false;
 	old=shell_prefs_ui_dpi();
 	rehome->place.dpi=aux_lv_app_output_dpi(rehome->place.output,configured,&caps);
 	shell_prefs_set_ui_dpi(rehome->place.dpi);
@@ -166,7 +202,7 @@ int aux_lv_rehome_wait_ms(const aux_lv_rehome*rehome,const aux_lv_window*window)
 	uint64_t now;
 	if(!rehome||rehome->asking)return -1;
 	if(!aux_lv_window_lost(window)){
-		if(rehome->shown||rehome->unmanaged||rehome->show_failures>=AUX_LV_REHOME_SHOW_FAILURES)return 0;
+		if(rehome->home_ready||rehome->shown||rehome->unmanaged||rehome->show_failures>=AUX_LV_REHOME_SHOW_FAILURES)return 0;
 		if(!rehome->show_failed)return -1;
 	}else if(rehome->placed||rehome->refused||!rehome->retry_at_ms)return 0;
 	now=rehome_now_ms();
@@ -219,12 +255,30 @@ void aux_lv_rehome_show(aux_lv_rehome*rehome,aux_lv_window*window){
 	if(rehome->birth&&gui_window_client_get_info(aux_lv_window_client(window),&info)==0&&info.birth){
 		rehome_tell("Rehomed",rehome->birth,info.birth);
 		rehome->birth=0;
+		rehome_home_ask(rehome,info.birth);
 	}
 	rehome_show_ask(rehome,window);
 }
 
+/* Its own output is back: off this one first, as the session can move the program only without a window here. */
+static void rehome_leave(aux_lv_rehome*rehome,aux_lv_window*window){
+	gui_window_client*client=aux_lv_window_client(window);
+	gui_window_info info;
+	rehome->home_ready=false;
+	if(gui_window_client_get_info(client,&info)<0)return;
+	rehome->left=(struct aux_lv_window_place){
+		.output=client->caps.output_index,.x=info.x,.y=info.y,.width=info.width,.height=info.height,
+	};
+	rehome_show_end(rehome);
+	rehome->leaving=aux_lv_window_leave(window)==0;
+}
+
 int aux_lv_rehome_run(aux_lv_rehome*rehome,aux_lv_window*window){
 	if(!rehome||!window||!aux_lv_window_alive(window))return 0;
+	if(rehome->home_ready){
+		rehome_leave(rehome,window);
+		return 0;
+	}
 	if(rehome->unmanaged){
 		/* It shows itself, as it does when it starts. The kernel refuses that once there is a manager. */
 		rehome->unmanaged=false;
@@ -246,6 +300,7 @@ int aux_lv_rehome_run(aux_lv_rehome*rehome,aux_lv_window*window){
 void aux_lv_rehome_end(aux_lv_rehome*rehome){
 	if(!rehome)return;
 	rehome_show_end(rehome);
+	rehome_home_end(rehome);
 	if(rehome->asking)(void)ipcbus_close(rehome->call);
 	if(rehome->birth)rehome_tell("Forget",rehome->birth,0);
 	*rehome=(aux_lv_rehome){0};

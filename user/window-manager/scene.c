@@ -34,7 +34,7 @@ typedef struct wm_listed_window{
 	int32_t x,y;
 	uint32_t width,height;
 	wm_frame_snap snap;
-	bool maximized,minimized;
+	bool maximized,minimized,focused;
 }wm_listed_window;
 
 struct wm_window_list{
@@ -210,9 +210,27 @@ static void window_list_insert(wm_window_list*list,const wm_listed_window*window
 	list->count++;
 }
 
+/* The window somebody is at who has id: a titlebar and a dialog are parts of another. */
+static uint32_t window_list_focus(const wm_state*state,uint32_t id){
+	for(size_t i=0;i<state->frame_count;i++){
+		const wm_frame*frame=state->frames[i];
+		if(frame&&frame->alive&&frame->frame_id==id){id=frame->client_id;break;}
+	}
+	/* A dialog may have one of its own. */
+	for(size_t depth=0;depth<state->transient_count;depth++){
+		size_t i=0;
+		while(i<state->transient_count&&state->transients[i].child.id!=id)i++;
+		if(i==state->transient_count)break;
+		id=state->transients[i].parent.id;
+	}
+	return id;
+}
+
 static int window_list_collect(wm_state*state,wm_window_list*list){
 	gui_window_manager_status status;
+	uint32_t focus;
 	if(gui_window_client_manager_status(&state->manager,&status)<0)return -1;
+	focus=window_list_focus(state,status.focused_id);
 	for(uint32_t i=0;i<status.window_count;i++){
 		gui_window_manager_window window;
 		wm_listed_window listed;
@@ -227,6 +245,7 @@ static int window_list_collect(wm_state*state,wm_window_list*list){
 		listed.y=(int32_t)window.y;
 		listed.width=window.width;
 		listed.height=window.height;
+		listed.focused=window.id==focus;
 		for(size_t j=0;j<state->frame_count;j++){
 			const wm_frame*frame=state->frames[j];
 			if(!frame||!frame->alive||frame->client_id!=window.id||frame->client_birth!=window.birth)continue;
@@ -273,6 +292,7 @@ static void window_list_write(ipcbus_writer*w,const wm_window_list*list){
 		scene_rect(w,window->x,window->y,window->width,window->height);
 		scene_string(w,"placement",listed_placement(window));
 		scene_bool(w,"minimized",window->minimized);
+		scene_bool(w,"focused",window->focused);
 		ipcbus_write_map_end(w);
 	}
 	ipcbus_write_array_end(w);

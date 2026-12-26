@@ -8769,6 +8769,23 @@ static void test_keys_of_new_window(void){
 			ipcbus_view_bool(ipcbus_view_get(told.value,"locked"),&locked)&&!locked,
 			"the end of a lock is told with no window changed");
 		ipcbus_result_release(reader,&told);
+		for(unsigned at=0;at<3U;at++){
+			/* Another window has the focus, then a dialog of this one, then this one. */
+			static const uint32_t focus[]={999,77,0};
+			bool focused=!at;
+			memset(&told,0,sizeof(told));
+			state.transient_count=at==1U;
+			state.transients[0]=(struct wm_transient){.child={77,1},.parent={client,1}};
+			wm_test_focused_id=focus[at]?focus[at]:client;
+			state.windows_dirty=true;
+			check_named(wm_windows_publish(&state)==0&&
+				ipcbus_read_property(reader,state.bus_path,"Windows",&told)==0&&
+				ipcbus_view_bool(ipcbus_view_get(ipcbus_view_at(ipcbus_view_get(told.value,"windows"),0),"focused"),
+					&focused)&&focused==(at!=0),
+				"the session is told which window somebody is at");
+			ipcbus_result_release(reader,&told);
+		}
+		state.transient_count=0;
 		if(reader>=0)ipcbus_destroy(reader);
 		wm_test_property_reader(&state,"Windows",1000,1000,0,-EACCES,
 			"an ordinary program reads no list of the windows");
