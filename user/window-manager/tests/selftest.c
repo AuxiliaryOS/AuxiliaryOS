@@ -861,6 +861,39 @@ static void wm_test_input_caller(
 	wm_test_input_caller_as(state,!uid,uid,gid,id,kind,raw_status,key_status,phase);
 }
 
+static void wm_test_watched(int bus,int watch,const ipcbus_message*message,void*userdata){
+	(void)bus,(void)watch,(void)message,(void)userdata;
+}
+
+/* Reads and watches a property of the manager as uid, in group or in none: 0 or the refusal. */
+static void wm_test_property_reader(
+	wm_state*state,const char*name,uid_t uid,gid_t group,int expected,const char*phase
+){
+	pid_t child=fork();
+	int status;
+	if(child==0){
+		ipcbus_result result={.timeout_ms=2000};
+		int bus,watch,got,watched;
+		if(prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_NONE,0,0,0)<0||
+			setgroups(group?1:0,&group)<0||setgid(uid)<0||setuid(uid)<0||
+			(bus=ipcbus_create())<0){
+			printf("FAIL: property reader %u credentials or bus: %s\n",uid,strerror(errno));
+			fflush(stdout);
+			_exit(1);
+		}
+		got=ipcbus_read_property(bus,state->bus_path,name,&result)<0?-errno:result.status;
+		if(got>=0)ipcbus_result_release(bus,&result);
+		watch=ipcbus_watch_property(bus,state->bus_path,name,wm_test_watched,NULL);
+		watched=watch<0?-errno:0;
+		printf("%s: %s %s uid=%u group=%u read=%d watch=%d (want %d)\n",
+			got==expected&&watched==expected?"PASS":"FAIL",name,phase,uid,group,got,watched,expected);
+		fflush(stdout);
+		(void)ipcbus_destroy(bus);
+		_exit(got!=expected||watched!=expected);
+	}
+	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status),phase);
+}
+
 static void wm_test_screenshot_caller(
 	wm_state*state,uid_t uid,gid_t gid,int expected,const char*phase
 ){
@@ -8620,6 +8653,12 @@ static void test_keys_of_new_window(void){
 			"the application's, and not the shell's own");
 		ipcbus_result_release(reader,&told);
 		if(reader>=0)ipcbus_destroy(reader);
+		wm_test_property_reader(&state,"Windows",1000,0,-EACCES,
+			"an ordinary program reads no list of the windows");
+		wm_test_property_reader(&state,"Windows",1000,WINDOW_GUI_CLIENT_GID,-EACCES,
+			"nor does one that may open windows");
+		wm_test_property_reader(&state,"Windows",953,WINDOW_SESSION_GID,0,
+			"the session's own parts do");
 	}
 	close(state.trust.shell_fd);close(state.trust.supervisor_fd);
 	free(state.window_list);
