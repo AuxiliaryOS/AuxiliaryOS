@@ -11,6 +11,7 @@
  */
 
 #include "fs-core-selftest-private.h"
+#include <kernel/fs/dentry.h>
 #include <kernel/ns/mnt.h>
 #include <kernel/ns/nsproxy.h>
 #include <kernel/task/task.h>
@@ -3991,6 +3992,35 @@ static void test_mount_moved_target(file*d){
 	if(to)file_unref(to);
 }
 
+/* A driver which finds another inode under a name every time, as one with made-up numbers. */
+static void test_mounted_name_kept(file*d){
+	file*top=NULL,*point=NULL,*plain=NULL,*again=NULL;
+	filesystem*fs=NULL;
+	if(d->f_inode&&file_create(d,&top,"kept-name",FILE_DIR|FILE_READ,0755)==0&&
+		file_create(d,&plain,"plain-name",FILE_DIR|FILE_READ,0755)==0&&
+		file_create(top,&point,"point",FILE_DIR|FILE_READ,0755)==0&&
+		filesystem_mount(point,"tmpfs","kept",NULL,&fs)==0){
+		if((again=file_new_child(d,"plain-name",FILE_FOLDER))){
+			dentry_set_inode(again,d->f_inode);
+			check(again->dentry!=plain->dentry&&plain->dentry->deleted,
+				"another inode under a name takes the name over");
+			file_unref(again);
+		}else check(false,"a second handle of the plain folder");
+		if((again=file_new_child(d,"kept-name",FILE_FOLDER))){
+			dentry_set_inode(again,d->f_inode);
+			check(again->dentry==top->dentry&&!top->dentry->deleted,
+				"but not one with a mount below");
+			file_unref(again);
+		}else check(false,"a second handle of the folder with a mount below");
+		check(file_rename(top,d,"kept-renamed")==0&&mount_uses_fs("/usr/lib/kept-renamed/point",fs),
+			"so that the mount follows a rename");
+		check(filesystem_umount(point)==0,"unmount it");
+	}else check(false,"set up a mount below a folder");
+	file_unref(point);
+	file_unref(plain);
+	file_unref(top);
+}
+
 void test_mount(void){
 	file*d=NULL,*f=NULL,*again=NULL,*child=NULL,*move_parent=NULL;
 	file*stale_target=NULL,*stale_rename=NULL;
@@ -4072,6 +4102,7 @@ void test_mount(void){
 			"the same handle unmounts it");
 	}else check(false,"create a stale mount target");
 	test_mount_moved_target(d);
+	test_mounted_name_kept(d);
 	if(stale_rename)file_unref(stale_rename),stale_rename=NULL;
 	if(stale_target)file_unref(stale_target),stale_target=NULL;
 	if(file_create(d,&move_parent,"rename-parent",FILE_DIR|FILE_READ,0755)==0){

@@ -253,11 +253,17 @@ extern int file_mount_writer_get(file*fo);
 extern void file_mount_writer_put(file*fo);
 
 typedef struct mount_move_plan mount_move_plan;
-/* *plan is to be released even on failure; commit or cancel only one which succeeded. */
+/*
+ * fo is to be name in folder, or to change places with exchange, which is that,
+ * unless NULL. from and to are its paths. *plan is to be released even on
+ * failure; commit or cancel only one which succeeded.
+ */
 extern int filesystem_mount_move_prepare(
-	file*folder,const char*name,const char*from,const char*to,
-	bool exchange,mount_move_plan**plan
+	file*fo,file*folder,const char*name,const char*from,const char*to,
+	file*exchange,mount_move_plan**plan
 );
+/* Whether anything is mounted, in any namespace, on d or on a name below it. */
+extern bool filesystem_mounted_below(struct fs_dentry*d);
 extern void filesystem_mount_move_commit(mount_move_plan*plan);
 extern void filesystem_mount_move_cancel(mount_move_plan*plan);
 extern void filesystem_mount_move_release(mount_move_plan*plan);

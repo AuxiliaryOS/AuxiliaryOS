@@ -243,6 +243,8 @@ void dentry_set_inode(file*fo,struct inode*node){
 	 * one nobody else holds yet changes over, the others keep what they have.
 	 */
 	if(file_ref_count(fo)!=1)return;
+	// what is mounted below would not follow a rename of the new one
+	if(filesystem_mounted_below(d))return;
 	// others share d and may move it, so its place is read under the lock
 	struct dentry_bucket*b=dentry_lock(d);
 	// a root stays, or its mount points and views would part into two trees
@@ -316,6 +318,14 @@ int dentry_within(
 	}
 	spinlock_unlock(&tree_lock);
 	return r;
+}
+
+bool dentry_below(const struct fs_dentry*d,const struct fs_dentry*folder){
+	unsigned depth=FILE_PATH_MAX;
+	spinlock_lock(&tree_lock);
+	while(d&&d!=folder&&depth--)d=d->parent;
+	spinlock_unlock(&tree_lock);
+	return d==folder;
 }
 
 struct fs_dentry*dentry_ref_parent(struct fs_dentry*d){

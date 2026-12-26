@@ -142,9 +142,8 @@ typedef struct mount_entry{
 	char path[FILE_PATH_MAX];
 	/* The folder of fs which shows at path, "" for its top. */
 	char root[FILE_PATH_MAX];
-	/* For a rename, under mount_lock: the mount above, path's old length. */
-	struct mount_entry*above;
-	size_t unmoved;
+	/* The namespace whose list it is on. */
+	mnt_namespace*ns;
 	/* For a copy of the namespace, under mount_lock: the entry's own copy. */
 	struct mount_entry*copy;
 	filesystem*fs;
@@ -395,6 +394,7 @@ static void mount_point_unlink_locked(mount_entry*entry){
 /* Every entry of a namespace goes on and off its list through these. */
 static void mount_list_add_locked(mnt_namespace*ns,mount_entry*entry){
 	list_obj_add(&ns->mounts,&entry->list);
+	entry->ns=ns;
 	ns->mount_count++;
 	mount_point_link_locked(entry);
 }
@@ -436,6 +436,8 @@ typedef struct mount_move_mark{
 	uint64_t id;
 	/* From path to other; a rename is a MOVE, a PIN stays in its namespace. */
 	mount_remove_guard what;
+	/* What MS_MOVE is about to mount on, until it did. */
+	const struct fs_dentry*point;
 	bool active;
 }mount_move_mark;
 static mount_move_mark*mount_moves;
@@ -975,37 +977,19 @@ static int mount_path_rebase(
 	return 0;
 }
 
-static size_t mount_base_length(const mount_entry*mount){
-	return mount&&mount->path[1]?strlen(mount->path):0;
-}
+/* What a rename takes from its place, and the one it gets. */
+typedef struct mount_rename_side{
+	struct fs_dentry*moved,*folder;
+	char name[FILE_NAME_MAX];
+}mount_rename_side;
 
-/* NULL stands for the root file system, which no entry mounts. */
-static filesystem*mount_filesystem(const mount_entry*mount){
-	return mount?mount->fs:filesystem_get_root()->fs;
-}
-
-/* The name in its file system of what mount shows at path. */
-static int mount_fs_path(const mount_entry*mount,const char*path,char*out){
-	const char*tail=path+mount_base_length(mount);
-	if(!strcmp(tail,"/"))tail="";
-	if(snprintf(out,FILE_PATH_MAX,"%s%s",mount?mount->root:"",tail)>=FILE_PATH_MAX)
-		RET(ENAMETOOLONG);
-	return 0;
-}
-
-static int mount_root_of_locked(mnt_namespace*ns,const char*path,char*out){
-	mount_entry*mount=mount_lookup_locked(ns,path);
-	if(!mount)mount=mount_covering_parent_locked(ns,path);
-	return mount_fs_path(mount,path,out);
-}
-
-/* A rename inside one file system, by the names it has there. */
 typedef struct mount_rename{
 	filesystem*fs;
-	bool exchange;
-	/* The name is over FILE_PATH_MAX and only its beginning is held. */
-	bool from_long,to_long;
-	char from[FILE_PATH_MAX],to[FILE_PATH_MAX];
+	/* An exchange has two. */
+	mount_rename_side side[2];
+	unsigned sides;
+	/* The name taken, whether or not anything has it. */
+	struct fs_dentry*to;
 	/* While what is at to may be replaced, under mount_lock. */
 	struct mount_rename*next;
 	task*owner;
@@ -1013,113 +997,100 @@ typedef struct mount_rename{
 }mount_rename;
 static mount_rename*mount_renames;
 
-/* Whether path, on above, is name in the file system or something below it. */
-static bool mount_point_within(const mount_entry*above,const char*path,const char*name){
-	const char*root=above?above->root:"";
-	const size_t shown=strlen(root);
-	if(strlen(name)<=shown)return mount_path_contains(name,root);
-	return !strncmp(name,root,shown)&&
-		mount_path_contains(name+shown,path+mount_base_length(above));
+bool filesystem_mounted_below(struct fs_dentry*d){
+	bool found=false;
+	spinlock_lock(&mount_lock);
+	for(const mount_entry*entry=d->sb->mount_points;entry&&!found;entry=entry->point_next)
+		found=dentry_below(entry->anchor.point,d);
+	spinlock_unlock(&mount_lock);
+	return found;
 }
 
 /*
- * Whether path in ns is on what a rename by another task may replace. A walk
+ * Whether point is on what a rename by another task may replace. A walk
  * through that file system waits for the rename's namespace lock, so what asks
  * this while one runs walked before it, by a path its pin did not share: a bind
  * of the same folders. MS_MOVE arriving there is checked by the function below.
  */
-static bool mount_replaced_locked(mnt_namespace*ns,const char*path){
-	if(!mount_renames)return false;
-	const mount_entry*above=mount_covering_parent_locked(ns,path);
-	const filesystem*fs=mount_filesystem(above);
+static bool mount_replaced_locked(const struct fs_dentry*point){
+	if(!point)return false;
 	for(const mount_rename*move=mount_renames;move;move=move->next)
-		if(move->fs==fs&&move->owner!=task_current()&&
-			mount_point_within(above,path,move->to))return true;
+		if(move->fs==point->sb&&move->owner!=task_current()&&
+			dentry_below(point,move->to))return true;
 	return false;
 }
 
-/* The same for the path of a mount which MS_MOVE is about to put there. */
+/* The same for a mount which MS_MOVE is about to put there. */
 static bool mount_arrives_within_locked(const mount_rename*move){
-	for(const mount_move_mark*mark=mount_moves;mark;mark=mark->next){
-		if(mark->what.kind!=MOUNT_GUARD_PIN||!mark->what.other)continue;
-		const mount_entry*above=mount_covering_parent_locked(mark->what.ns,mark->what.other);
-		if(mount_filesystem(above)==move->fs&&
-			mount_point_within(above,mark->what.other,move->to))return true;
-	}
+	for(const mount_move_mark*mark=mount_moves;mark;mark=mark->next)
+		if(mark->point&&mark->point->sb==move->fs&&
+			dentry_below(mark->point,move->to))return true;
 	return false;
 }
 
-/* The name which what was at path in the file system has after the rename. */
-static int mount_renamed_fs_path(const mount_rename*move,const char*path,char*out){
-	// path is complete, so nothing is under a name which is too long to be
-	if(!move->from_long&&mount_path_contains(move->from,path)){
-		if(move->to_long)RET(ENAMETOOLONG);
-		return mount_path_rebase(move->from,move->to,path,out,FILE_PATH_MAX);
+/* The side which takes d along. The same before the rename and after it. */
+static const mount_rename_side*mount_rename_takes(const mount_rename*move,const struct fs_dentry*d){
+	if(!d||d->sb!=move->fs)return NULL;
+	for(unsigned i=0;i<move->sides;i++)
+		if(dentry_below(d,move->side[i].moved))return &move->side[i];
+	return NULL;
+}
+
+/* The same for what is mounted at an entry, NULL if the bind it is on goes along. */
+static const mount_rename_side*mount_rename_takes_entry(const mount_rename*move,const mount_entry*entry){
+	const mount_rename_side*side=mount_rename_takes(move,entry->anchor.point);
+	const mount_entry*parent=entry->anchor.parent;
+	return side&&parent&&parent->anchor.top&&dentry_below(parent->anchor.top,side->moved)?NULL:side;
+}
+
+/* Whether the rename changes the path of entry: it, or what it is on, goes along. */
+static bool mount_rename_moves_locked(const mount_rename*move,const mount_entry*entry){
+	for(;entry;entry=entry->anchor.parent)
+		if(mount_rename_takes_entry(move,entry))return true;
+	return false;
+}
+
+/*
+ * Puts the names of d, up to top, before *at in out: those it has now, or those
+ * it gets from side. EBUSY if that takes it from below top.
+ */
+static int mount_names_prepend(
+	struct fs_dentry*d,const struct fs_dentry*top,const mount_rename_side*side,char*out,size_t*at
+){
+	int r;
+	if(!side)return dentry_prepend(d,top,NULL,out,at,0,NULL);
+	if(top&&!dentry_below(side->folder,top))return EBUSY;
+	if((r=dentry_prepend(d,side->moved,NULL,out,at,0,NULL)))return r;
+	const size_t length=strlen(side->name);
+	if(*at<length+1)return ENAMETOOLONG;
+	*at-=length;
+	memcpy(out+*at,side->name,length);
+	out[--*at]='/';
+	return dentry_prepend(side->folder,top,NULL,out,at,0,NULL);
+}
+
+/* The path of entry as move, if given, will leave it, or as it is by the names now. */
+static int mount_path_locked(const mount_entry*entry,const mount_rename*move,char out[FILE_PATH_MAX]){
+	size_t at=FILE_PATH_MAX-1;
+	int r;
+	out[at]=0;
+	for(const mount_entry*item=entry;item&&item->anchor.point;item=item->anchor.parent){
+		const mount_entry*parent=item->anchor.parent;
+		if((r=mount_names_prepend(item->anchor.point,parent?parent->anchor.top:NULL,
+			move?mount_rename_takes_entry(move,item):NULL,out,&at)))
+			// what it is on does not show it, so there is no path to give
+			return r==ENOENT?EBUSY:r;
 	}
-	if(move->exchange&&!move->to_long&&mount_path_contains(move->to,path)){
-		if(move->from_long)RET(ENAMETOOLONG);
-		return mount_path_rebase(move->to,move->from,path,out,FILE_PATH_MAX);
-	}
-	if(strlcpy(out,path,FILE_PATH_MAX)>=FILE_PATH_MAX)RET(ENAMETOOLONG);
+	memmove(out,out+at,FILE_PATH_MAX-at);
 	return 0;
 }
 
-/*
- * Whether what is at a path too long to hold, cut short, may be under name.
- * Under a name which is itself too long, the beginnings are the same.
- */
-static bool mount_cut_under(const char*name,bool too_long,const char*cut){
-	return too_long?!strcmp(name,cut):mount_path_contains(name,cut);
-}
-
-static bool mount_rename_takes_cut(const mount_rename*move,const char*cut){
-	return mount_cut_under(move->from,move->from_long,cut)||
-		(move->exchange&&mount_cut_under(move->to,move->to_long,cut));
-}
-
-/* Finds the mount above each, before a rename changes any of the paths. */
-static void mount_link_above_locked(mnt_namespace*ns){
-	list*l;
-	if((l=list_first(ns->mounts)))do{
-		container_val(entry,l,mount_entry,list);
-		entry->above=entry->path[1]?mount_covering_parent_locked(ns,entry->path):NULL;
-		entry->unmoved=strlen(entry->path);
-	}while((l=list_next(l)));
-}
-
-/*
- * How entry's path reads after the rename: a mount point stays with its folder,
- * through whichever bind it is reached. EBUSY if it would leave the folder a
- * bind shows. out is one path, scratch three.
- */
-static int mount_renamed_path(
-	const mount_rename*move,const mount_entry*entry,char*out,char*scratch
-){
-	char*name=scratch,*moved=name+FILE_PATH_MAX,*root=moved+FILE_PATH_MAX;
-	size_t at=FILE_PATH_MAX-1,length;
+/* The same for the name, in its file system, of the folder a bind shows. */
+static int mount_top_path(struct fs_dentry*top,const mount_rename_side*side,char out[FILE_PATH_MAX]){
+	size_t at=FILE_PATH_MAX-1;
 	int r;
 	out[at]=0;
-	for(const mount_entry*item=entry;item&&item->path[1];item=item->above){
-		const mount_entry*above=item->above;
-		const char*tail=item->path+mount_base_length(above);
-		bool here=mount_filesystem(above)==move->fs;
-		if(here&&(r=mount_fs_path(above,item->path,name))){
-			// too long a name to build matters only if it has to change
-			if(r!=ENAMETOOLONG||mount_rename_takes_cut(move,name))return r;
-			here=false;
-		}
-		if(here){
-			if((r=mount_renamed_fs_path(move,name,moved))||
-				(r=mount_renamed_fs_path(move,above?above->root:"",root)))return r;
-			length=strlen(root);
-			if(length&&!mount_path_contains(root,moved))return EBUSY;
-			tail=moved+length;
-		}
-		length=strlen(tail);
-		if(length>at)RET(ENAMETOOLONG);
-		at-=length;
-		memcpy(out+at,tail,length);
-	}
+	if(top&&(r=mount_names_prepend(top,NULL,side,out,&at)))return r;
 	memmove(out,out+at,FILE_PATH_MAX-at);
 	return 0;
 }
@@ -1129,11 +1100,10 @@ struct mount_move_plan{
 	size_t namespace_count;
 	dev_t target_parent_dev;
 	uint64_t target_parent_ino;
-	char target_name[FILE_NAME_MAX];
 	char from[FILE_PATH_MAX],to[FILE_PATH_MAX];
 	mount_rename rename;
 	/* Under mount_lock only. */
-	char path[FILE_PATH_MAX],scratch[3*FILE_PATH_MAX];
+	char path[FILE_PATH_MAX];
 	mount_move_mark mark;
 };
 
@@ -1155,8 +1125,63 @@ void filesystem_mount_move_release(mount_move_plan*plan){
 	if(!plan)return;
 	for(size_t index=0;index<plan->namespace_count;index++)
 		ns_put(&plan->namespaces[index]->ns);
+	for(unsigned i=0;i<ARRAYLEN(plan->rename.side);i++){
+		dentry_put(plan->rename.side[i].moved);
+		dentry_put(plan->rename.side[i].folder);
+	}
+	dentry_put(plan->rename.to);
 	free(plan->namespaces);
 	free(plan);
+}
+
+/* References of all the names a rename is about, before any lock is taken. */
+static int mount_rename_init(
+	mount_rename*move,file*fo,file*folder,const char*name,file*exchange
+){
+	struct fs_dentry*from=dentry_of(fo),*dir=dentry_of(folder);
+	if(unlikely(!from||!dir))RET(ENOMEM);
+	move->fs=dir->sb;
+	move->to=exchange?dentry_ref(dentry_of(exchange)):dentry_get(dir->sb,dir,name);
+	if(unlikely(!move->to))RET(ENOMEM);
+	move->side[0].moved=dentry_ref(from);
+	move->side[0].folder=dentry_ref(dir);
+	strlcpy(move->side[0].name,name,sizeof(move->side[0].name));
+	move->sides=1;
+	if(!exchange)return 0;
+	move->side[1].moved=dentry_ref(move->to);
+	if(unlikely(!(move->side[1].folder=dentry_ref_parent(from))))RET(EBUSY);
+	dentry_name(from,move->side[1].name);
+	move->sides=2;
+	return 0;
+}
+
+/* What the rename refuses for being mounted on the names it is about itself. */
+static bool mount_rename_busy_locked(const mount_rename*move,mnt_namespace*current){
+	const struct fs_dentry*from=move->side[0].moved;
+	for(const mount_entry*entry=move->fs->mount_points;entry;entry=entry->point_next){
+		const struct fs_dentry*point=entry->anchor.point;
+		// a mount point here by any path, or anywhere for one it changes places with
+		if(point==from&&(move->sides>1||entry->ns==current))return true;
+		if(move->sides>1&&point==move->to)return true;
+		// below what is replaced, where a mount which moves could end up too
+		if(move->replaces&&dentry_below(point,move->to)&&!dentry_below(point,from))return true;
+	}
+	return false;
+}
+
+/* Whether entry can follow; *follows if it has to. */
+static int mount_rename_check_locked(mount_move_plan*plan,mount_entry*entry,bool*follows){
+	const mount_rename*move=&plan->rename;
+	const mount_rename_side*side=mount_rename_takes(move,entry->anchor.top);
+	int r;
+	if(side){
+		if((r=mount_top_path(entry->anchor.top,side,plan->path)))return r;
+		*follows=true;
+	}
+	if(!mount_rename_moves_locked(move,entry))return 0;
+	if(mount_remove_entry_blocked_locked(entry)||entry->mounting||entry->unmounting)return EBUSY;
+	*follows=true;
+	return mount_path_locked(entry,move,plan->path);
 }
 
 void filesystem_mount_move_cancel(mount_move_plan*plan){
@@ -1164,44 +1189,36 @@ void filesystem_mount_move_cancel(mount_move_plan*plan){
 }
 
 int filesystem_mount_move_prepare(
-	file*folder,const char*name,const char*from,const char*to,
-	bool exchange,mount_move_plan**out
+	file*fo,file*folder,const char*name,const char*from,const char*to,
+	file*exchange,mount_move_plan**out
 ){
 	mount_move_plan*plan=NULL;
 	mnt_namespace*current;
 	mount_rename*move;
-	size_t affected=0;
+	bool affected=false;
 	int r=0;
-	if(unlikely(!folder||!name||!from||!to||!out))RET(EINVAL);
+	if(unlikely(!fo||!folder||!name||!from||!to||!out))RET(EINVAL);
 	*out=NULL;
 	if(!strcmp(from,to))return 0;
 	if(unlikely(!(current=mnt_ns_current())))RET(ENOENT);
 	if(unlikely(!(plan=zalloc(sizeof(*plan))))){r=ENOMEM;goto fail;}
 	plan->target_parent_dev=folder->fs?folder->fs->dev:0;
 	plan->target_parent_ino=file_inode_number(folder);
-	strlcpy(plan->target_name,name,sizeof(plan->target_name));
+	move=&plan->rename;
+	if((r=mount_rename_init(move,fo,folder,name,exchange)))goto fail;
 	if(unlikely((r=mnt_ns_snapshot(&plan->namespaces,
 		&plan->namespace_count))!=0))goto fail;
-	move=&plan->rename;
-	move->exchange=exchange;
 	strlcpy(plan->from,from,sizeof(plan->from));
 	strlcpy(plan->to,to,sizeof(plan->to));
 	spinlock_lock(&mount_lock);
-	mount_entry*above=mount_covering_parent_locked(current,from);
-	if(mount_filesystem(above)==folder->fs)move->fs=folder->fs;
-	// too long a name fails the rename only if a mount would have to follow
-	r=mount_fs_path(above,from,move->from);
-	if(r==ENAMETOOLONG)move->from_long=true,r=0;
-	if(!r){
-		r=mount_fs_path(mount_covering_parent_locked(current,to),to,move->to);
-		if(r==ENAMETOOLONG)move->to_long=true,r=0;
-	}
-	// nothing is mounted there from here on, by any path; an exchange replaces nothing
-	if(!r&&move->fs&&!exchange&&!move->to_long){
+	// nothing is mounted there from here on, by any path; an exchange replaces
+	// nothing, nor does a name which only changes its case
+	if(!exchange&&move->to!=move->side[0].moved){
 		move->owner=task_current(),move->replaces=true;
 		move->next=mount_renames,mount_renames=move;
 		if(mount_arrives_within_locked(move))r=EBUSY;
 	}
+	if(!r&&mount_rename_busy_locked(move,current))r=EBUSY;
 	spinlock_unlock(&mount_lock);
 	for(size_t index=0;index<plan->namespace_count&&!r;index++){
 		mnt_namespace*ns=plan->namespaces[index];
@@ -1216,44 +1233,8 @@ int filesystem_mount_move_prepare(
 			r=EBUSY;
 			break;
 		}
-		mount_link_above_locked(ns);
-		if((l=list_first(ns->mounts)))do{
-			mount_entry*entry=container_of(l,mount_entry,list);
-			if(!entry->path[1])continue;
-			if(mount_filesystem(entry->above)==move->fs){
-				// below what is replaced, where a mount which moves could end up too
-				if(move->replaces&&mount_point_within(entry->above,entry->path,move->to)&&
-					(move->from_long||!mount_point_within(entry->above,entry->path,move->from))){
-					r=EBUSY;
-					break;
-				}
-				r=mount_fs_path(entry->above,entry->path,plan->scratch);
-				if(r&&r!=ENAMETOOLONG)break;
-				// this may be on what would be replaced, whose name is too long
-				if(r&&move->to_long&&!strcmp(plan->scratch,move->to))break;
-				// a mount point here by any path, or anywhere for what it would
-				// replace; a name too long to build is compared below
-				if(!r&&((!move->from_long&&!strcmp(plan->scratch,move->from)&&
-						(exchange||ns==current))||
-					(!move->to_long&&!strcmp(plan->scratch,move->to)&&
-						(move->from_long||!mount_path_contains(move->from,move->to))))){
-					r=EBUSY;
-					break;
-				}
-			}
-			if((r=mount_renamed_path(move,entry,plan->path,plan->scratch)))break;
-			if(strcmp(plan->path,entry->path)){
-				if(mount_remove_entry_blocked_locked(entry)||
-					entry->mounting||entry->unmounting){
-					r=EBUSY;
-					break;
-				}
-				affected++;
-			}else if(entry->fs==move->fs){
-				if((r=mount_renamed_fs_path(move,entry->root,plan->scratch)))break;
-				if(strcmp(plan->scratch,entry->root))affected++;
-			}
-		}while((l=list_next(l)));
+		for(l=list_first(ns->mounts);l&&!r;l=list_next(l))
+			r=mount_rename_check_locked(plan,container_of(l,mount_entry,list),&affected);
 		spinlock_unlock(&mount_lock);
 	}
 	if(r)goto fail;
@@ -1279,40 +1260,23 @@ void filesystem_mount_move_commit(mount_move_plan*plan){
 	const mount_rename*move=&plan->rename;
 	spinlock_lock(&mount_lock);
 	// walked again: another path to the folder may have mounted or unmounted
-	for(size_t index=0;index<plan->namespace_count;index++){
-		mnt_namespace*ns=plan->namespaces[index];
-		list*l;
-		mount_link_above_locked(ns);
-		for(;;){
-			mount_entry*entry=NULL;
-			// longest first, so that the mounts above are still as they were
-			if((l=list_first(ns->mounts)))do{
-				container_val(item,l,mount_entry,list);
-				if(item->unmoved&&(!entry||item->unmoved>entry->unmoved))entry=item;
-			}while((l=list_next(l)));
-			if(!entry)break;
-			entry->unmoved=0;
-			if(mount_filesystem(entry->above)==move->fs&&
-				!mount_fs_path(entry->above,entry->path,plan->scratch)&&
-				!move->from_long&&!move->to_long&&
-				!strcmp(plan->scratch,move->from)){
+	for(size_t index=0;index<plan->namespace_count;index++)
+		for(list*l=list_first(plan->namespaces[index]->mounts);l;l=list_next(l)){
+			mount_entry*entry=container_of(l,mount_entry,list);
+			// the names are as the rename left them, so each is read by itself
+			if(mount_rename_takes(move,entry->anchor.top)&&
+				!mount_top_path(entry->anchor.top,NULL,plan->path))
+				strlcpy(entry->root,plan->path,sizeof(entry->root));
+			if(entry->anchor.point==move->side[0].moved){
 				entry->target_parent_dev=plan->target_parent_dev;
 				entry->target_parent_ino=plan->target_parent_ino;
-				strlcpy(entry->target_name,plan->target_name,
-					sizeof(entry->target_name));
+				strlcpy(entry->target_name,move->side[0].name,sizeof(entry->target_name));
 			}
-			if(entry->path[1]&&!mount_renamed_path(move,entry,plan->path,plan->scratch)&&
-				strcmp(plan->path,entry->path)){
-				strlcpy(entry->path,plan->path,sizeof(entry->path));
-				changed=true;
-			}
+			if(!mount_rename_moves_locked(move,entry)||
+				mount_path_locked(entry,NULL,plan->path)||!strcmp(plan->path,entry->path))continue;
+			strlcpy(entry->path,plan->path,sizeof(entry->path));
+			changed=true;
 		}
-		if((l=list_first(ns->mounts)))do{
-			container_val(entry,l,mount_entry,list);
-			if(entry->fs==move->fs&&!mount_renamed_fs_path(move,entry->root,plan->scratch))
-				strlcpy(entry->root,plan->scratch,sizeof(entry->root));
-		}while((l=list_next(l)));
-	}
 	spinlock_unlock(&mount_lock);
 	mount_move_plan_settle(plan);
 	if(changed)filesystem_mount_notify_change();
@@ -1559,7 +1523,7 @@ static bool mount_overlaps_guard_locked(mnt_namespace*ns,const char*path){
 static bool mount_overlaps_unmount_locked(mnt_namespace*ns,const char*path){
 	list*l;
 	if(unlikely(!path))return true;
-	if(mount_overlaps_guard_locked(ns,path)||mount_replaced_locked(ns,path))return true;
+	if(mount_overlaps_guard_locked(ns,path))return true;
 	if(ns&&(l=list_first(ns->mounts)))do{
 		container_val(entry,l,mount_entry,list);
 		if(!entry->unmounting)continue;
@@ -2581,7 +2545,8 @@ static __attribute__((noinline)) int bind_descendant_mounts(
 		spinlock_lock(&mount_lock);
 		if(unlikely(mount_lookup_locked(ns,e->path)||
 			mount_remove_file_blocked_locked(node)||
-			mount_root_of_locked(ns,desc[index].source,e->root)||
+			mount_top_path(e->anchor.top,NULL,e->root)||
+			mount_replaced_locked(e->anchor.point)||
 			mount_overlaps_unmount_locked(ns,e->path))){
 			spinlock_unlock(&mount_lock);
 			mount_anchor_put(&e->anchor);
@@ -2858,7 +2823,8 @@ static int bind_mount(file*source,file*target,bool recursive,const mount_request
 	e->activating_owner=task_current();
 	spinlock_lock(&mount_lock);
 	if(unlikely(mount_lookup_locked(ns,e->path)||mount_remove_file_blocked_locked(target)||
-		mount_root_of_locked(ns,source_path,e->root)||
+		mount_top_path(e->anchor.top,NULL,e->root)||
+		mount_replaced_locked(e->anchor.point)||
 		mount_overlaps_unmount_locked(ns,e->path))){
 		spinlock_unlock(&mount_lock);
 		mount_anchor_put(&e->anchor);
@@ -2987,6 +2953,7 @@ int filesystem_move(file*source,file*target){
 	}
 	spinlock_lock(&mount_lock);
 	if(unlikely(mount_remove_file_blocked_locked(target)||
+		mount_replaced_locked(anchor.point)||
 		mount_overlaps_unmount_locked(ns,target_path))){
 		spinlock_unlock(&mount_lock);
 		r=EBUSY;
@@ -3027,6 +2994,7 @@ int filesystem_move(file*source,file*target){
 		update_count++;
 	}while((l=list_next(l)));
 	mount_move_begin_locked(&mark,MOUNT_GUARD_PIN,ns,NULL,source_path,target_path);
+	mark.point=anchor.point;
 	spinlock_unlock(&mount_lock);
 	if(move_commit_test_hook&&move_commit_test_hook(
 		move_commit_test_context,0)){
@@ -3065,7 +3033,7 @@ int filesystem_move(file*source,file*target){
 	e->anchor.parent=mount_parent_get_locked(ns,target_path);
 	e->anchor.point=anchor.point;
 	mount_point_link_locked(e);
-	anchor=left;
+	anchor=left,mark.point=NULL;
 	mount_generation++;
 	spinlock_unlock(&mount_lock);
 	mount_move_end(&mark);
@@ -3519,6 +3487,7 @@ static int filesystem_mount_ex_ns(
 	mount_entry_set_target(e,at,place);
 	spinlock_lock(&mount_lock);
 	if(unlikely(mount_lookup_locked(ns,e->path)||mount_remove_file_blocked_locked(at)||
+		mount_replaced_locked(e->anchor.point)||
 		mount_overlaps_unmount_locked(ns,e->path))){
 		spinlock_unlock(&mount_lock);
 		mount_unreserve(ns,1);

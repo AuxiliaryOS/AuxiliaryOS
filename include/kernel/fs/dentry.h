@@ -65,6 +65,12 @@ extern int dentry_within(
 	struct fs_dentry*d,const struct fs_dentry*top,
 	const struct fs_dentry*root,const struct inode*node
 );
+/*
+ * Whether d is folder or below it. Looks no further up than FILE_PATH_MAX names,
+ * which no mount point has more of: a bind shows a path of half as many at most,
+ * and the folder it shows has as many above it.
+ */
+extern bool dentry_below(const struct fs_dentry*d,const struct fs_dentry*folder);
 /* A reference of the folder d is in, NULL for a root. */
 extern struct fs_dentry*dentry_ref_parent(struct fs_dentry*d);
 /* Copies the name d has now. */

@@ -546,7 +546,7 @@ static void alias_namespace_case(void){
 
 /*
  * Through a bind of a deep folder, a mount point's path is short but its name in
- * the file system is over PATH_MAX: only a rename of a folder above it cares.
+ * the file system is longer than a path can be: only the paths have to fit.
  */
 static void long_case(void){
 	char name[201],deep[1024],point[240];
@@ -571,9 +571,11 @@ static void long_case(void){
 		return;
 	}
 	check(!rename(A "/other",A "/other2"),"rename what has nothing to do with it");
-	check(rename(A "/top",A "/top2")&&errno==ENAMETOOLONG&&seen(point),
-		"a name too long to record is not moved");
+	check(!rename(A "/top",A "/top2")&&seen(point),"rename the top, far above what is mounted");
 	char other[201],file[240],to[240],folder[240],below[240];
+	snprintf(to,sizeof(to),"%s/%s",A,name);
+	check(rename(A "/top2",to)&&errno==ENAMETOOLONG&&seen(point),
+		"but not to where the path of the bound folder would not fit");
 	memset(other,'f',sizeof(other)-1);
 	other[sizeof(other)-1]=0;
 	snprintf(file,sizeof(file),"%s/%s",S,other);
@@ -589,10 +591,12 @@ static void long_case(void){
 	check(!mkdir(folder,0755)&&!mkdir(below,0755)&&marked(below),"mount below such a folder");
 	memset(other,'e',sizeof(other)-1);
 	snprintf(to,sizeof(to),"%s/%s",S,other);
-	check(rename(folder,to)&&errno==ENAMETOOLONG&&seen(below),"which cannot move to another such name");
-	check(rename(folder,S "/short-folder")&&errno==ENAMETOOLONG&&seen(below),
-		"nor to a short one");
-	check(!umount(below),"unmount it");
+	check(!rename(folder,to)&&!seen(below),"which moves to another such name");
+	strcpy(below,to);
+	strcat(below,"/m");
+	check(seen(below),"with the mount");
+	check(!rename(to,S "/short-folder")&&seen(S "/short-folder/m"),"and to a short one");
+	check(!umount(S "/short-folder/m"),"unmount it");
 	const bool down=!umount(point)&&!umount(S)&&!umount(A);
 	check(down,"take them down");
 	if(!down){(void)umount2(S,MNT_DETACH);(void)umount2(A,MNT_DETACH);}

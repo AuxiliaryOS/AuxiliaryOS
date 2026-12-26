@@ -451,7 +451,7 @@ static int mount_move_path_valid(file*at,const char*path,bool*valid){
 
 static int mount_move_check(
 	file*fo,file*folder,const char*from,const char*folder_path,
-	const char*to,const char*name,bool exchange,mount_move_plan**plan,bool*removing,
+	const char*to,const char*name,file*exchange,mount_move_plan**plan,bool*removing,
 	rename_drop*drop
 ){
 	file*dest=NULL;
@@ -485,7 +485,7 @@ static int mount_move_check(
 	if(!source_valid)return 0;
 	if(fo->type==FILE_FOLDER&&filesystem_mount_path_is_ancestor(from,
 		folder_path))RET(EINVAL);
-	return filesystem_mount_move_prepare(folder,name,from,to,exchange,plan);
+	return filesystem_mount_move_prepare(fo,folder,name,from,to,exchange,plan);
 }
 
 /*
@@ -546,7 +546,7 @@ again:
 	struct fs_dentry*dir=dentry_of(folder),*moved=dentry_of(fo);
 	if(!dir||!moved){r=ENOMEM;goto done;}
 	if((r=mount_move_check(fo,folder,from,folder_path,base,fo->name,
-		false,&plan,&removing,&drop))!=0)goto done;
+		NULL,&plan,&removing,&drop))!=0)goto done;
 	if((r=namespace_add_begin(folder))){filesystem_mount_move_cancel(plan);goto done;}
 	// an unlink and a creation do not take turns with renames; the hook goes by the name
 	if((r=name_left(fo))||(r=security_inode_rename(fo,folder,fo->name))){
@@ -681,7 +681,8 @@ again:
 	struct fs_dentry*dir=dentry_of(folder),*moved=dentry_of(fo);
 	struct fs_dentry*other=exchange?dentry_of(target):NULL;
 	if(!dir||!moved||(exchange&&!other)){r=ENOMEM;goto done;}
-	if((r=mount_move_check(fo,folder,from,folder_path,base,name,exchange,&plan,&removing,&drop))!=0)goto done;
+	if((r=mount_move_check(fo,folder,from,folder_path,base,name,exchange?target:NULL,
+		&plan,&removing,&drop))!=0)goto done;
 	if((r=namespace_add_begin(folder))){filesystem_mount_move_cancel(plan);goto done;}
 	// an unlink and a creation do not take turns with renames
 	if((r=name_left(fo))){
