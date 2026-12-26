@@ -203,29 +203,32 @@ done:
 }
 
 /*
- * A driver which acts on the name a handle remembers, as fuse and 9p do; the
- * one of tmpfs would notice another file there by itself.
+ * A driver which acts on whatever has the name it is given, as fuse and 9p do;
+ * the one of tmpfs would notice another file there by itself.
  */
 static fs_driver *raced_driver;
 
-static int remove_by_name(file *fo)
+static int remove_by_name(file *fo, file *folder, const char *name)
 {
 	file *now = NULL;
-	int r = raced_driver->fs_open(fo->parent, &now, fo->name, FILE_PATH);
+	int r = raced_driver->fs_open(folder, &now, name, FILE_PATH);
 
+	(void)fo;
 	if (!r)
-		r = raced_driver->fs_remove(now);
+		r = raced_driver->fs_remove(now, folder, name);
 	file_unref(now);
 	return r;
 }
 
-static int rename_by_name(file *fo, file *folder, const char *name, file *target, unsigned flags)
+static int rename_by_name(file *fo, file *from, const char *from_name, file *folder,
+			  const char *name, file *target, unsigned flags)
 {
 	file *now = NULL;
-	int r = raced_driver->fs_open(fo->parent, &now, fo->name, FILE_PATH);
+	int r = raced_driver->fs_open(from, &now, from_name, FILE_PATH);
 
+	(void)fo;
 	if (!r)
-		r = raced_driver->fs_rename(now, folder, name, target, flags);
+		r = raced_driver->fs_rename(now, from, from_name, folder, name, target, flags);
 	file_unref(now);
 	return r;
 }

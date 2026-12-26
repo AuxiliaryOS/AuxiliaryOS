@@ -250,7 +250,7 @@ int dcache_lookup(file*parent,file**out,const char*name,file_flag flags){
 		 * Where names move, not between the lookup and the attach: the attach
 		 * may give the handle a dentry of its own, which a move would miss.
 		 */
-		if(sb->drv->fs_rename||sb->drv->fs_move)return lookup_unlocked(parent,out,name,flags);
+		if(sb->drv->fs_rename)return lookup_unlocked(parent,out,name,flags);
 		if(!(r=sb->drv->fs_open(parent,out,name,flags))&&(r=file_attach_inode(*out)))file_unref(*out),*out=NULL;
 		return r;
 	}

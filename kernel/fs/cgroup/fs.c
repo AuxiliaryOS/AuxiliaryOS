@@ -235,8 +235,10 @@ static int cg_create(file*parent,file**out,const char*name,file_flag flag,mode_t
 	return 0;
 }
 
-static int cg_remove(file*fo){
+static int cg_remove(file*fo,file*folder,const char*name){
 	cg_handle*h=handle_of(fo);
+	(void)folder;
+	(void)name;
 	if(!h)return EBADF;
 	if(h->kind!=CG_DIR)return EPERM;
 	perm_cred cred;

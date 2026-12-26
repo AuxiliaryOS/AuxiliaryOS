@@ -694,24 +694,26 @@ static int p9_close(file*fo){
 	return 0;
 }
 
-static int p9_remove(file*fo){
+static int p9_remove(file*fo,file*folder,const char*name){
 	p9_file*state=fo?fo->userdata:NULL;
 	p9_file*parent;
 	int r;
 	if(unlikely(!fo||!state))RET(EINVAL);
 	if(unlikely(state->root))RET(EBUSY);
 	CHKRET(mutex_lock(&state->super->rename_lock));
-	parent=fo->parent?fo->parent->userdata:NULL;
+	parent=folder?folder->userdata:NULL;
 	if(unlikely(!parent))r=EINVAL;
 	else if(unlikely(state->super!=parent->super))r=EXDEV;
-	else r=p9_unlinkat_rpc(parent,fo->name,fo->type==FILE_FOLDER);
+	else r=p9_unlinkat_rpc(parent,name,fo->type==FILE_FOLDER);
 	mutex_unlock(&state->super->rename_lock);
 	return r;
 }
 
-static int p9_rename_file(file*fo,file*folder,const char*name,file*target,unsigned flags){
+static int p9_rename_file(
+	file*fo,file*from,const char*from_name,
+	file*folder,const char*name,file*target,unsigned flags
+){
 	p9_file*state=fo?fo->userdata:NULL,*old_parent,*new_parent;
-	file*old_parent_file=NULL;
 	int r;
 	(void)target;
 	if(flags&FILE_RENAME_NOREPLACE)RET(ENOTSUP);
@@ -720,19 +722,12 @@ static int p9_rename_file(file*fo,file*folder,const char*name,file*target,unsign
 	if(unlikely(state->root))RET(EBUSY);
 	if(target&&(r=file_rename_target_check(folder,target))!=0)RET(r);
 	CHKRET(mutex_lock(&state->super->rename_lock));
-	old_parent=fo->parent?fo->parent->userdata:NULL;
+	old_parent=from?from->userdata:NULL;
 	new_parent=folder->userdata;
 	if(unlikely(!old_parent||!new_parent))r=EINVAL;
 	else if(unlikely(state->super!=old_parent->super||state->super!=new_parent->super))r=EXDEV;
-	else if((r=p9_renameat_rpc(old_parent,fo->name,new_parent,name))==0){
-		if(fo->parent!=folder){
-			old_parent_file=fo->parent;
-			fo->parent=file_ref(folder);
-		}
-		strlcpy(fo->name,name,sizeof(fo->name));
-	}
+	else r=p9_renameat_rpc(old_parent,from_name,new_parent,name);
 	mutex_unlock(&state->super->rename_lock);
-	if(old_parent_file)file_unref(old_parent_file);
 	return r;
 }
 
@@ -741,14 +736,9 @@ int p9_test_rename_flags(unsigned flags){
 	p9_super super={0};
 	p9_file state={.super=&super},parent={.super=&super};
 	file source={.userdata=&state},folder={.userdata=&parent};
-	return p9_rename_file(&source,&folder,"test",NULL,flags);
+	return p9_rename_file(&source,NULL,"",&folder,"test",NULL,flags);
 }
 #endif
-
-static int p9_move_file(file*fo,file*folder){
-	if(unlikely(!fo))RET(EINVAL);
-	return p9_rename_file(fo,folder,fo->name,NULL,0);
-}
 
 static int p9_read_file(
 	file*fo,void*buffer,size_t count,size_t*done,off_t*pos
@@ -937,7 +927,6 @@ static fs_driver p9_driver={
 	.fs_mknod=p9_mknod_file,
 	.fs_close=p9_close,
 	.fs_remove=p9_remove,
-	.fs_move=p9_move_file,
 	.fs_rename=p9_rename_file,
 	.fs_read=p9_read_file,
 	.fs_write=p9_write_file,

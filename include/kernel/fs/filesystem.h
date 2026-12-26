@@ -413,9 +413,13 @@ struct fs_driver{
 	int (*fs_flock)(file *fo, unsigned int operation);
 	int (*fs_record_lock)(file *fo, void *process, struct fd_snapshot *snapshot,
 			      struct record_request *request, unsigned int operation);
-	int(*fs_remove)(file*fo);
-	int(*fs_move)(file*fo,file*folder);
-	int(*fs_rename)(file*fo,file*folder,const char*name,file*target,unsigned flags);
+	/*
+	 * The name to act on is the one given, as fo may have others and keeps
+	 * the one it was opened by. The core moves fo along once it is renamed.
+	 */
+	int(*fs_remove)(file*fo,file*folder,const char*name);
+	int(*fs_rename)(file*fo,file*from,const char*from_name,
+		file*folder,const char*name,file*target,unsigned flags);
 	/* Case-only renames must reach the driver even for the same inode. */
 	bool fs_rename_case;
 	int(*fs_map)(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag);

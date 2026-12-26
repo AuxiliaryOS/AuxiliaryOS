@@ -59,7 +59,7 @@ done:
 	return r;
 }
 
-static int ext_remove_cb(file*fo){
+static int ext_remove_cb(file*fo,file*folder,const char*name){
 	ext_super*sb=ext_file_super(fo);
 	ext_node*node=ext_file_node(fo),*dir;
 	ext_dirloc loc;
@@ -81,7 +81,7 @@ static int ext_remove_cb(file*fo){
 	}
 	if(unlikely((r=ext_txn_begin(sb))!=0))goto out;
 	tx=true;
-	dir=fo->parent?ext_node_ref(ext_file_node(fo->parent)):NULL;
+	dir=folder?ext_node_ref(ext_file_node(folder)):NULL;
 	if(unlikely(!dir||dir->sb!=sb)){
 		r=EIO;
 		goto put_dir;
@@ -91,7 +91,7 @@ static int ext_remove_cb(file*fo){
 		node->projid))!=0))goto put_dir;
 	if(unlikely((r=ext_quota_check_ids(sb,dir->uid,dir->gid,
 		dir->projid))!=0))goto put_dir;
-	r=ext_dir_find(dir,fo->name,&loc);
+	r=ext_dir_find(dir,name,&loc);
 	if(!r&&loc.ino!=node->ino)r=ENOENT;
 	if(!r&&ext_node_is_dir(node))r=ext_dir_empty(node);
 	if(!r&&ext_node_is_dir(node)&&unlikely(!dir->links))r=EIO;
@@ -191,11 +191,13 @@ failed:
 	return r;
 }
 
-static int ext_rename_cb(file*fo,file*folder,const char*name,file*target,unsigned flags){
+static int ext_rename_cb(
+	file*fo,file*from,const char*from_name,
+	file*folder,const char*name,file*target,unsigned flags
+){
 	ext_super*sb=ext_file_super(fo);
 	ext_node*node=ext_file_node(fo),*new_dir=ext_file_node(folder);
 	ext_node*old_dir=NULL,*victim=NULL;
-	file*old_parent_file=NULL;
 	ext_dirloc src,dst;
 	bool published=false,cross;
 	bool invalid;
@@ -218,7 +220,7 @@ static int ext_rename_cb(file*fo,file*folder,const char*name,file*target,unsigne
 	if(unlikely((r=ext_txn_begin(sb))!=0))goto out;
 	tx=true;
 	if(unlikely((r=ext_directory_cycle(node,new_dir))!=0))goto out;
-	old_dir=fo->parent?ext_node_ref(ext_file_node(fo->parent)):NULL;
+	old_dir=from?ext_node_ref(ext_file_node(from)):NULL;
 	if(unlikely(!old_dir||old_dir->sb!=sb)){
 		r=EIO;
 		goto out;
@@ -239,7 +241,7 @@ static int ext_rename_cb(file*fo,file*folder,const char*name,file*target,unsigne
 		goto out;
 	}
 	if((r=ext_crypt_check_child(new_dir,node)))goto out;
-	if(unlikely((r=ext_dir_find(old_dir,fo->name,&src))!=0||src.ino!=node->ino)){
+	if(unlikely((r=ext_dir_find(old_dir,from_name,&src))!=0||src.ino!=node->ino)){
 		if(!r)r=ENOENT;
 		goto out;
 	}
@@ -259,9 +261,8 @@ static int ext_rename_cb(file*fo,file*folder,const char*name,file*target,unsigne
 		if(flags&FILE_RENAME_EXCHANGE){
 			if(cross&&ext_node_is_dir(victim)&&
 				unlikely((r=ext_dir_check_mutable(victim))!=0))goto out;
-			r=ext_exchange(node,victim,old_dir,new_dir,&src,&dst,fo->name,name);
-			if(r)goto out;
-			goto success;
+			r=ext_exchange(node,victim,old_dir,new_dir,&src,&dst,from_name,name);
+			goto out;
 		}
 		if(ext_node_is_dir(victim)!=ext_node_is_dir(node)){
 			r=ext_node_is_dir(victim)?EISDIR:ENOTDIR;
@@ -316,12 +317,6 @@ static int ext_rename_cb(file*fo,file*folder,const char*name,file*target,unsigne
 	}
 	node->parent_ino=new_dir->ino;
 	strlcpy(node->name,name,sizeof(node->name));
-success:
-	if(cross){
-		old_parent_file=fo->parent;
-		fo->parent=file_ref(folder);
-	}
-	strlcpy(fo->name,name,sizeof(fo->name));
 	r=0;goto out;
 corrupt:
 	if(published){
@@ -341,13 +336,7 @@ out:
 		else ext_txn_abort(sb,r);
 	}
 	mutex_unlock(&sb->lock);
-	if(old_parent_file)file_unref(old_parent_file);
 	return r;
-}
-
-static int ext_move_cb(file*fo,file*folder){
-	if(unlikely(!ext_file_node(fo)))RET(EINVAL);
-	return ext_rename_cb(fo,folder,fo->name,NULL,0);
 }
 
 static int ext_link_cb(file*source,file*parent,const char*name){
@@ -577,7 +566,6 @@ static int ext_file_fiemap(file*fo,fiemap_ctx*ctx){
 	.fs_get_nlink=ext_get_nlink, \
 	.fs_symlink_with_perm=ext_symlink_cb, \
 	.fs_readlink=ext_readlink_cb, \
-	.fs_move=ext_move_cb, \
 	.fs_rename=ext_rename_cb, \
 	.fs_read=ext_file_read, \
 	.fs_write=ext_file_write, \

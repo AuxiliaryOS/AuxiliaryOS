@@ -199,10 +199,9 @@ static int name_left(file*fo){
 }
 
 /*
- * After a rename of fo, for the drivers which leave the handle as it was. It
- * stays behind if folder was opened through fo, which would close a circle.
- * The one renaming through a handle must be its only user meanwhile, as
- * drivers which set these already take for granted.
+ * After a rename of fo, which the drivers leave as it was. It stays behind if
+ * folder was opened through fo, which would close a circle. The one renaming
+ * through a handle must be its only user meanwhile.
  * Returns the folder left behind, for the caller to release.
  */
 static file*follow_rename(file*fo,file*folder,const char*name){
@@ -236,6 +235,11 @@ static void drop_all(rename_drop*drop){
 	*drop=(rename_drop){0};
 }
 
+/* Under the mutation lock, once the name fo was opened by is known to be its own still. */
+static int driver_remove(fs_driver*drv,file*fo){
+	return drv->fs_remove(fo,fo->parent,fo->name);
+}
+
 /*
  * What a new file still lacks for others to use it, under the mutation lock:
  * until its label is set they would meet it with the one of its file system.
@@ -246,7 +250,7 @@ int file_create_finish(file*fo,file*parent){
 	if(!(r=security_inode_ensure(fo))&&!(r=security_inode_init_security(fo,parent))&&
 		!(r=file_attach_inode(fo)))return 0;
 	if(drv&&drv->fs_remove){
-		if((error=drv->fs_remove(fo))){
+		if((error=driver_remove(drv,fo))){
 			log_warn("cannot take back %s after %s: %s",fo->name,strerror(r),strerror(error));
 			filesystem_write_failed(fo->fs,error);
 		}else file_dir_removed(fo);
@@ -273,7 +277,7 @@ static int file_remove_created(file*fo,fs_driver*drv){
 	int r;
 	if(!fo||!drv||!drv->fs_remove)return ENOTSUP;
 	if((r=dcache_mutation_begin(fo->fs))!=0)return r;
-	r=drv->fs_remove(fo);
+	r=driver_remove(drv,fo);
 	if(!r)file_dir_removed(fo);
 	dcache_mutation_end(fo->fs);
 	return r;
@@ -327,7 +331,7 @@ again:
 		dcache_mutation_end(fo->fs);
 		goto unguard;
 	}
-	r=drv->fs_remove(fo);
+	r=driver_remove(drv,fo);
 	if(!r)file_dir_removed(fo);
 	dcache_mutation_end(fo->fs);
 	if(r)filesystem_write_failed(fo->fs,r);
@@ -359,7 +363,7 @@ int file_remove_kernel(file*fo){
 		dcache_mutation_end(fo->fs);
 		RET(r);
 	}
-	r=drv->fs_remove(fo);
+	r=driver_remove(drv,fo);
 	if(!r)file_dir_removed(fo);
 	dcache_mutation_end(fo->fs);
 	if(r)filesystem_write_failed(fo->fs,r);
@@ -526,7 +530,7 @@ again:
 	if(file_is_extent_pinned(fo))RET(ETXTBSY);
 	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
 	if(unlikely(file_mount_flags(fo)&MS_RDONLY))RET(EROFS);
-	if(unlikely(!drv->fs_move))RET(ENOTSUP);
+	if(unlikely(!drv->fs_rename))RET(ENOTSUP);
 	if(unlikely(!(paths=malloc(6*FILE_PATH_MAX))))RET(ENOMEM);
 	if((r=rename_lock(fo->fs))){
 		free(paths);
@@ -568,7 +572,7 @@ again:
 	if(!r&&target)r=security_inode_unlink(folder,target);
 	if(!r&&target)r=file_dir_removing(target);
 	if(!r){
-		r=drv->fs_move(fo,folder);
+		r=drv->fs_rename(fo,fo->parent,fo->name,folder,fo->name,NULL,0);
 		if(!r&&target)file_dir_removed(target);
 		if(r)filesystem_write_failed(fo->fs,r);
 	}
@@ -700,7 +704,7 @@ again:
 		filesystem_mount_move_cancel(plan);
 		goto done;
 	}
-	r=drv->fs_rename(fo,folder,name,target,flags&~FILE_RENAME_TARGET_DIR);
+	r=drv->fs_rename(fo,fo->parent,fo->name,folder,name,target,flags&~FILE_RENAME_TARGET_DIR);
 	// a folder renamed over is removed, unless both names were one folder
 	if(!r&&target&&!exchange&&!file_same_inode(fo,target))file_dir_removed(target);
 	if(!r){
@@ -895,7 +899,7 @@ int file_create_owner(
 		if(uid)what|=FILE_PERM_OWNER;
 		if(gid)what|=FILE_PERM_GROUP;
 		if(unlikely(!(change=file_perm_change_begin(fo)))){
-			if(!drv->fs_remove(fo))file_dir_removed(fo);
+			if(!driver_remove(drv,fo))file_dir_removed(fo);
 			dcache_mutation_end(parent->fs);
 			file_unref(fo);
 			RET(ENOMEM);
@@ -903,7 +907,7 @@ int file_create_owner(
 		r=drv->fs_set_perm(fo,what,&perm);
 		file_perm_change_end(change);
 		if(unlikely(r!=0)){
-			if(!drv->fs_remove(fo))file_dir_removed(fo);
+			if(!driver_remove(drv,fo))file_dir_removed(fo);
 			dcache_mutation_end(parent->fs);
 			filesystem_write_failed(parent->fs,r);
 			file_unref(fo);
@@ -911,7 +915,7 @@ int file_create_owner(
 		}
 	}
 	if((r=file_attach_inode(fo))!=0){
-		if(!drv->fs_remove(fo))file_dir_removed(fo);
+		if(!driver_remove(drv,fo))file_dir_removed(fo);
 		dcache_mutation_end(parent->fs);
 		file_unref(fo);
 		RET(r);

@@ -565,25 +565,29 @@ static int fuse_create(file*parent,file**out,const char*name,file_flag flags,mod
 	return fuse_child(parent,out,name,flags,&reply.entry,directory?NULL:&reply.open,version);
 }
 
-static int fuse_remove(file*fo){
-	fuse_file*state=fo->userdata,*parent=fo->parent?fo->parent->userdata:NULL;
+static int fuse_remove(file*fo,file*folder,const char*name){
+	fuse_file*state=fo->userdata,*parent=folder?folder->userdata:NULL;
 	int r;
 	if(!parent)return EBUSY;
-	r=fuse_empty(parent,fo->type==FILE_FOLDER?FUSE_RMDIR:FUSE_UNLINK,fo->name,strlen(fo->name)+1);
+	r=fuse_empty(parent,fo->type==FILE_FOLDER?FUSE_RMDIR:FUSE_UNLINK,name,strlen(name)+1);
 	fuse_inode_invalidate(state->node);fuse_inode_invalidate(parent->node);
 	return r;
 }
 
-static int fuse_rename(file*fo,file*folder,const char*name,file*other,unsigned flags){
-	fuse_file*parent=fo->parent?fo->parent->userdata:NULL,*target=folder->userdata;
+static int fuse_rename(
+	file*fo,file*from,const char*from_name,
+	file*folder,const char*name,file*other,unsigned flags
+){
+	fuse_file*parent=from?from->userdata:NULL,*target=folder->userdata;
 	fuse_rename2_in in={.newdir=target->nodeid,.flags=flags};
 	fuse_out_header out;
 	char names[FILE_NAME_MAX*2];
-	size_t a=strlen(fo->name)+1,b=strlen(name)+1;
+	size_t a=strlen(from_name)+1,b=strlen(name)+1;
 	int r;
+	(void)fo;
 	if(!parent)return EBUSY;
 	if(a+b>sizeof(names))return ENAMETOOLONG;
-	memcpy(names,fo->name,a);
+	memcpy(names,from_name,a);
 	memcpy(names+a,name,b);
 	r=fuse_call(parent->super,flags?FUSE_RENAME2:FUSE_RENAME,parent->nodeid,&in,
 		flags?sizeof(in):sizeof(fuse_rename_in),names,a+b,&out,sizeof(out),NULL);
@@ -592,8 +596,6 @@ static int fuse_rename(file*fo,file*folder,const char*name,file*other,unsigned f
 	if(flags&&r==ENOSYS)r=EINVAL;
 	return r;
 }
-
-static int fuse_move(file*fo,file*folder){return fuse_rename(fo,folder,fo->name,NULL,0);}
 
 static int fuse_read_chunk(
 	file*fo,void*buffer,size_t count,size_t*done,off_t*pos
@@ -936,7 +938,7 @@ static int fuse_statfs(filesystem*fs,struct statfs*st){
 	.sign=FUSE_SUPER_MAGIC,.fs_mount=fuse_mount,.fs_umount=fuse_umount,.fs_abort=fuse_abort_fs,\
 	.fs_open=fuse_open,.fs_open_cached=fuse_open_cached,.fs_open_file=fuse_open_file,\
 	.fs_close=fuse_close,.fs_create=fuse_create,\
-	.fs_remove=fuse_remove,.fs_rename=fuse_rename,.fs_move=fuse_move,\
+	.fs_remove=fuse_remove,.fs_rename=fuse_rename,\
 	.fs_read=fuse_read,.fs_write=fuse_write,.fs_readdir=fuse_readdir,\
 	.fs_truncate=fuse_truncate,.fs_get_size=fuse_get_size,.fs_get_size64=fuse_get_size64,.fs_get_times=fuse_get_times,\
 	.fs_get_perm=fuse_get_perm,.fs_set_perm=fuse_set_perm,.fs_permission=fuse_permission,.fs_perm_mutex=fuse_perm_mutex,\

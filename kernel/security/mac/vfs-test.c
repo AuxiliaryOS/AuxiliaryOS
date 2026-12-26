@@ -447,9 +447,11 @@ static int label_probe(file *fo,const char *name,const void *value,size_t size,i
 	return labelling.error?labelling.error:labelling.tmpfs->fs_setxattr(fo,name,value,size,flags);
 }
 
-static int remove_fails(file *fo)
+static int remove_fails(file *fo, file *folder, const char *name)
 {
 	(void)fo;
+	(void)folder;
+	(void)name;
 	return EIO;
 }
 

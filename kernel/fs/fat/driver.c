@@ -162,11 +162,14 @@ static void fake_parent(fat_node*node,fat_node*parent){
 	if(!node->parent_cluster&&node->sb->kind!=FAT_KIND_32)parent->root=true;
 }
 
-static int fat_remove_cb(file*fo){
+/* A file has one name here, and the node knows the entry. */
+static int fat_remove_cb(file*fo,file*folder,const char*name){
 	fat_super*sb=fat_file_super(fo);
 	fat_node*node=fat_file_node(fo),parent;
 	fat_dirent de;
 	int r;
+	(void)folder;
+	(void)name;
 	if(unlikely(!fo||!sb||!node||node->root))RET(EINVAL);
 	if(unlikely((r=mutex_lock(&sb->lock))!=0))return r;
 	if(unlikely(node->unlinked)){
@@ -223,12 +226,16 @@ static int directory_cycle(fat_node*node,fat_node*target){
 	return 0;
 }
 
-static int fat_rename_cb(file*fo,file*folder,const char*name,file*target,unsigned flags){
+static int fat_rename_cb(
+	file*fo,file*from,const char*from_name,
+	file*folder,const char*name,file*target,unsigned flags
+){
 	fat_super*sb=fat_file_super(fo);
 	fat_node*node=fat_file_node(fo),*dir=fat_file_node(folder),*victim=NULL;
 	fat_dirent existing;
 	bool replace=false;
 	int r;
+	(void)from_name;
 	if(unlikely(!fo||!folder||!name||!name[0]||!sb||!node||!dir||node->root))RET(EINVAL);
 	if(unlikely((r=mutex_lock(&sb->lock))!=0))return r;
 	if(unlikely(sb->crashed)){
@@ -251,7 +258,7 @@ static int fat_rename_cb(file*fo,file*folder,const char*name,file*target,unsigne
 	r=fat_dir_find(dir,name,&existing);
 	if(!r&&(flags&FILE_RENAME_NOREPLACE)){r=EEXIST;goto out;}
 	if(flags&FILE_RENAME_EXCHANGE){
-		fat_node*parent=fo->parent?fat_file_node(fo->parent):NULL;
+		fat_node*parent=from?fat_file_node(from):NULL;
 		if(r)goto out;
 		if(!(victim=open_node_locked(dir,&existing))){r=ENOMEM;goto out;}
 		if(!target||victim!=fat_file_node(target)||!parent){r=ENOENT;goto out;}
@@ -288,7 +295,6 @@ static int fat_rename_cb(file*fo,file*folder,const char*name,file*target,unsigne
 	if(r)goto out;
 	if(victim)victim->unlinked=true;
 success:
-	strlcpy(fo->name,name,sizeof(fo->name));
 	r=0;
 out:
 	if(victim){
@@ -298,11 +304,6 @@ out:
 	if((r==EIO||r==ELOOP)&&sb)fat_io_error(sb,r);
 	mutex_unlock(&sb->lock);
 	return r;
-}
-
-static int fat_move_cb(file*fo,file*folder){
-	if(unlikely(!fo))RET(EINVAL);
-	return fat_rename_cb(fo,folder,fo->name,NULL,0);
 }
 
 static int fat_flush_locked(fat_super*sb){
@@ -439,7 +440,6 @@ static const fs_write_gate fat_write_gate={
 	.fs_create=fat_create_cb, \
 	.fs_close=fat_close_cb, \
 	.fs_remove=fat_remove_cb, \
-	.fs_move=fat_move_cb, \
 	.fs_rename=fat_rename_cb, \
 	.fs_rename_case=true, \
 	.fs_read=fat_file_read, \

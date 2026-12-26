@@ -302,11 +302,13 @@ extern int f2fs_file_create(file*parent,file**out,const char*name,file_flag flag
 extern int f2fs_file_symlink(file*parent,file**out,const char*name,const char*target);
 extern int f2fs_file_close(file*fo);
 extern int f2fs_umount(filesystem*fs);
-extern int f2fs_file_remove(file*fo);
+extern int f2fs_file_remove(file*fo,file*folder,const char*name);
 extern int f2fs_file_link(file*source,file*parent,const char*name);
 extern int f2fs_file_get_nlink(file*fo,unsigned*links);
-extern int f2fs_file_move(file*fo,file*folder);
-extern int f2fs_file_rename(file*fo,file*folder,const char*name,file*target,unsigned flags);
+extern int f2fs_file_rename(
+	file*fo,file*from,const char*from_name,
+	file*folder,const char*name,file*target,unsigned flags
+);
 extern int f2fs_file_truncate(file*fo,uint64_t size);
 extern int f2fs_file_readlink(file*fo,char*target,size_t capacity,size_t*used);
 extern int f2fs_file_read(file*fo,void*data,size_t len,size_t*done,off_t*pos);

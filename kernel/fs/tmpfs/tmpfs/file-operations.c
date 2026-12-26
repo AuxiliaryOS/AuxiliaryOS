@@ -256,14 +256,14 @@ static int tmpfs_readdir(file*fo,size_t index,char*name,size_t len,file_dirent_i
 }
 
 /*
- * The entry a handle was opened by, under the superblock lock. A file can have
- * other names, so one that lost this name is not found through them.
+ * The entry of that name, if it is one of fo, under the superblock lock. A file
+ * can have other names, so one that lost this name is not found through them.
  */
-static int file_dirent(file*fo,tmpfs_node**dir,tmpfs_dirent**entry){
+static int file_dirent(file*fo,file*folder,const char*name,tmpfs_node**dir,tmpfs_dirent**entry){
 	tmpfs_node*n=tmpfs_file_node(fo);
 	if(unlikely(!n->names))return ENOENT;
-	*dir=fo->parent?tmpfs_file_node(fo->parent):NULL;
-	*entry=*dir?tmpfs_dir_lookup(*dir,fo->name):NULL;
+	*dir=folder?tmpfs_file_node(folder):NULL;
+	*entry=*dir?tmpfs_dir_lookup(*dir,name):NULL;
 	return *entry&&(*entry)->inode==n?0:ENOENT;
 }
 
@@ -297,7 +297,7 @@ static int tmpfs_link(file*source,file*parent,const char*name){
 	return 0;
 }
 
-static int tmpfs_remove(file*fo){
+static int tmpfs_remove(file*fo,file*folder,const char*name){
 	int r;
 	tmpfs_node*n,*parent;
 	tmpfs_dirent*entry;
@@ -305,7 +305,7 @@ static int tmpfs_remove(file*fo){
 	if(unlikely(!fo))RET(EINVAL);
 	if(unlikely(!sb||!(n=tmpfs_file_node(fo))))RET(EBADF);
 	spinlock_lock(&sb->lock);
-	if(unlikely((r=file_dirent(fo,&parent,&entry))!=0)){
+	if(unlikely((r=file_dirent(fo,folder,name,&parent,&entry))!=0)){
 		spinlock_unlock(&sb->lock);
 		RET(r);
 	}
@@ -367,7 +367,7 @@ int tmpfs_replace_devices_atomic(file*root,file*const*files,size_t count,
 		tmpfs_node*n,*parent;
 		tmpfs_dirent*entry;
 		if(!fo||fo->fs!=fs||fo->alias_of||!fo->parent||fo->parent->fs!=fs||
-		   !(n=tmpfs_file_node(fo))||file_dirent(fo,&parent,&entry)||
+		   !(n=tmpfs_file_node(fo))||file_dirent(fo,fo->parent,fo->name,&parent,&entry)||
 		   (n->type!=FILE_CHAR&&n->type!=FILE_BLOCK)){
 			r=EBUSY;
 			break;
@@ -389,7 +389,7 @@ int tmpfs_replace_devices_atomic(file*root,file*const*files,size_t count,
 	if(!r)for(size_t i=0;i<count;i++){
 		tmpfs_node*n=tmpfs_file_node(files[i]),*parent;
 		tmpfs_dirent*entry;
-		if(file_dirent(files[i],&parent,&entry))continue;
+		if(file_dirent(files[i],files[i]->parent,files[i]->name,&parent,&entry))continue;
 		tmpfs_dir_del(parent,entry);
 		free(entry);
 		tmpfs_name_uncharge(sb,n);
@@ -421,7 +421,10 @@ int tmpfs_remove_files_atomic(file*const*files,size_t count){
 	return tmpfs_replace_devices_atomic(files[0]->parent,files,count,NULL,0);
 }
 
-static int tmpfs_rename(file*fo,file*folder,const char*name,file*target,unsigned flags){
+static int tmpfs_rename(
+	file*fo,file*source,const char*source_name,
+	file*folder,const char*name,file*target,unsigned flags
+){
 	int r;
 	tmpfs_node*n,*dir,*from,*old=NULL;
 	tmpfs_dirent*entry,*at;
@@ -430,7 +433,7 @@ static int tmpfs_rename(file*fo,file*folder,const char*name,file*target,unsigned
 	if(unlikely(!sb||!(n=tmpfs_file_node(fo))||!(dir=tmpfs_file_node(folder))))RET(EBADF);
 	if(unlikely(dir->type!=FILE_FOLDER))RET(ENOTDIR);
 	spinlock_lock(&sb->lock);
-	if(unlikely((r=file_dirent(fo,&from,&entry))!=0)){
+	if(unlikely((r=file_dirent(fo,source,source_name,&from,&entry))!=0)){
 		spinlock_unlock(&sb->lock);
 		RET(r);
 	}
@@ -503,21 +506,12 @@ static int tmpfs_rename(file*fo,file*folder,const char*name,file*target,unsigned
 		if(from==dir)tmpfs_dir_add_at(dir,entry,offset);
 		else tmpfs_dir_add(dir,entry);
 	}
-	strlcpy(fo->name,name,sizeof(fo->name));
 	spinlock_unlock(&sb->lock);
 	if(old){
 		free(entry);
 		tmpfs_node_unref(old);
 	}
 	return 0;
-}
-
-static int tmpfs_move(file*fo,file*folder){
-	char name[FILE_NAME_MAX];
-	if(unlikely(!fo))RET(EINVAL);
-	// a copy, as the rename writes the name of fo
-	strlcpy(name,fo->name,sizeof(name));
-	return tmpfs_rename(fo,folder,name,NULL,0);
 }
 
 /*
@@ -621,7 +615,6 @@ static fs_driver tmpfs_driver={
 	.fs_truncate=tmpfs_truncate,
 	.fs_readdir=tmpfs_readdir,
 	.fs_remove=tmpfs_remove,
-	.fs_move=tmpfs_move,
 	.fs_rename=tmpfs_rename,
 	.fs_get_size=tmpfs_get_size,.fs_get_size64=tmpfs_get_size64,
 	.fs_get_times=tmpfs_get_times,
@@ -663,7 +656,6 @@ static fs_driver devtmpfs_driver={
 	.fs_truncate=tmpfs_truncate,
 	.fs_readdir=tmpfs_readdir,
 	.fs_remove=tmpfs_remove,
-	.fs_move=tmpfs_move,
 	.fs_rename=tmpfs_rename,
 	.fs_get_size=tmpfs_get_size,.fs_get_size64=tmpfs_get_size64,
 	.fs_get_times=tmpfs_get_times,

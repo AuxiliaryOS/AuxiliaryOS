@@ -230,19 +230,19 @@ int f2fs_file_link(file*source,file*parent,const char*name){
 		(uint32_t)source_node->location);
 }
 
-int f2fs_file_remove(file*fo){
+int f2fs_file_remove(file*fo,file*folder,const char*name){
 	optical_node*parent_node;
 	optical_node*node;
 	f2fs_ns_store store;
 	f2fs_ns_store_ops ops={0};
 	int r;
-	if(!fo||!fo->userdata||!fo->parent||!fo->parent->userdata)return EINVAL;
-	parent_node=fo->parent->userdata;
+	if(!fo||!fo->userdata||!folder||!folder->userdata)return EINVAL;
+	parent_node=folder->userdata;
 	node=fo->userdata;
 	if(node->location>UINT32_MAX||parent_node->location>UINT32_MAX)return EOVERFLOW;
 	if((r=f2fs_file_namespace_bind(node->super,&store,&ops)))return r;
 	return f2fs_ns_unlink_expected(&ops,(uint32_t)parent_node->location,
-		(const uint8_t*)fo->name,strlen(fo->name),(uint32_t)node->location,
+		(const uint8_t*)name,strlen(name),(uint32_t)node->location,
 		fo->type==FILE_FOLDER);
 }
 
@@ -257,7 +257,9 @@ int f2fs_file_get_nlink(file*fo,unsigned*links){
 	return 0;
 }
 
-static int f2fs_file_rename_to(file*fo,file*folder,const char*name,bool no_replace){
+static int f2fs_file_rename_to(
+	file*fo,file*from,const char*from_name,file*folder,const char*name,bool no_replace
+){
 	optical_node*source,*old_parent,*new_parent;
 	file*target=NULL;
 	f2fs_ns_store store;
@@ -265,10 +267,10 @@ static int f2fs_file_rename_to(file*fo,file*folder,const char*name,bool no_repla
 	uint32_t target_ino=0;
 	bool target_present=false;
 	int r;
-	if(!fo||!fo->userdata||!fo->parent||!fo->parent->userdata||
+	if(!fo||!fo->userdata||!from||!from->userdata||
 		!folder||!folder->userdata||!name)return EINVAL;
 	source=fo->userdata;
-	old_parent=fo->parent->userdata;
+	old_parent=from->userdata;
 	new_parent=folder->userdata;
 	if(source->super!=old_parent->super||source->super!=new_parent->super)return EXDEV;
 	if(source->location>UINT32_MAX||old_parent->location>UINT32_MAX||
@@ -285,34 +287,24 @@ static int f2fs_file_rename_to(file*fo,file*folder,const char*name,bool no_repla
 	}else if(r!=ENOENT)goto out;
 	if((r=f2fs_file_namespace_bind(source->super,&store,&ops)))goto out;
 	r=f2fs_ns_rename_expected_target(&ops,(uint32_t)old_parent->location,
-		(const uint8_t*)fo->name,strlen(fo->name),(uint32_t)source->location,
+		(const uint8_t*)from_name,strlen(from_name),(uint32_t)source->location,
 		target_present,target_ino,(uint32_t)new_parent->location,
 		(const uint8_t*)name,strlen(name));
 	/* a replaced name nobody had open sees no close */
 	if(!r&&target_present)(void)f2fs_reclaim_orphan(source->super,target_ino);
-	/* the caller's handle follows its name; renaming onto a hard link moves nothing */
-	if(!r&&(!target_present||target_ino!=(uint32_t)source->location)){
-		if(name!=fo->name)strlcpy(fo->name,name,sizeof(fo->name));
-		if(old_parent!=new_parent){
-			file*previous=fo->parent;
-			fo->parent=file_ref(folder);
-			file_unref(previous);
-		}
-	}
 out:
 	if(target)file_unref(target);
 	return r;
 }
 
-int f2fs_file_move(file*fo,file*folder){
-	return fo?f2fs_file_rename_to(fo,folder,fo->name,false):EINVAL;
-}
-
-int f2fs_file_rename(file*fo,file*folder,const char*name,file*target,unsigned flags){
+int f2fs_file_rename(
+	file*fo,file*from,const char*from_name,
+	file*folder,const char*name,file*target,unsigned flags
+){
 	/* RENAME_EXCHANGE is not supported by F2FS; only NOREPLACE is accepted. */
 	if(flags&~FILE_RENAME_NOREPLACE)return ENOTSUP;
 	if(target&&(flags&FILE_RENAME_NOREPLACE))return EEXIST;
-	return f2fs_file_rename_to(fo,folder,name,flags&FILE_RENAME_NOREPLACE);
+	return f2fs_file_rename_to(fo,from,from_name,folder,name,flags&FILE_RENAME_NOREPLACE);
 }
 
 int f2fs_file_truncate(file*fo,uint64_t size){
