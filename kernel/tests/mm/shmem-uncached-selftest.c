@@ -44,6 +44,8 @@ static void backing_lifetime(void){
 	bool valid=pages&&block&&entry,stable=true,released=true;
 	size_t before=mm_page_free_count();
 	if(block)free_pages(block,10);
+	/* A freed frame must stay free until its count has been read. */
+	mm_page_cache_disable();
 	for(unsigned cycle=0;cycle<4&&valid;cycle++){
 		file*memory=NULL;
 		shmem_kmapping*mapping=NULL;
@@ -64,6 +66,7 @@ static void backing_lifetime(void){
 		shmem_kunmap(mapping);
 		for(size_t i=0;i<count&&valid;i++)released=released&&page_ref_read(pages[i])==0;
 	}
+	mm_page_cache_enable();
 	check(valid&&released,"frame-sized uncached backing releases every page after its last kernel view");
 	check(valid&&stable,"uncached aliases preserve the allocator's direct-map block descriptors");
 	block=alloc_pages_flags(10,0);

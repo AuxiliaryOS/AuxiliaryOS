@@ -1342,7 +1342,7 @@ void test_file_mapping_invalidation(void){
 	if(mapped){
 		check(
 			!file_truncate(fo,0)&&page_ref_read(mapped)==1&&
-				!(mapped->flags&PAGE_FLAG_FREE),
+				!(mapped->flags&(PAGE_FLAG_FREE|PAGE_FLAG_PCP)),
 			"a mapping page stays alive while truncate retires the file reference"
 		);
 		if(page_ref_dec(mapped)==0)free_page(mapped);

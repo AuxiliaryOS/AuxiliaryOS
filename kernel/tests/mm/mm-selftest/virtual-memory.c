@@ -1161,10 +1161,13 @@ void test_page_refcount(void){
 	 * reference drop. Once it is free, stale users may neither resurrect nor
 	 * decrement the frame.
 	 */
+	/* A per-CPU cache would give the frame out again at once. */
+	mm_page_cache_disable();
 	free_page(p);
 	check(page_ref_read(p)==0,"returning a page clears its reference count");
 	check(page_ref_inc(p)==0,"a freed page cannot be resurrected");
 	check(page_ref_dec(p)<0,"a freed page cannot be dropped twice");
+	mm_page_cache_enable();
 }
 
 void test_kmem_cache(void){

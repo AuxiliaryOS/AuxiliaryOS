@@ -170,6 +170,8 @@ static bool test_page_poison_block(page*p,unsigned order,bool isolated){
 /* Keep the owned test block unavailable to unrelated allocations after free. */
 bool test_block_isolate(page *block, unsigned int order)
 {
+	/* A page freed into a per-CPU cache would not show in the free lists. */
+	mm_page_cache_disable();
 	uintn_t flags = spinlock_lock_irqsave(&page_lock);
 	bool isolated = !compact_active && block->flags == PAGE_FLAG_HEAD &&
 			block->order == order && page_ref_read(block) == 1 &&
@@ -181,6 +183,8 @@ bool test_block_isolate(page *block, unsigned int order)
 		compact_active = true;
 	}
 	spinlock_unlock_irqrestore(&page_lock, flags);
+	if (!isolated)
+		mm_page_cache_enable();
 	return isolated;
 }
 
@@ -226,6 +230,8 @@ bool test_block_release(page *block, unsigned int order)
 		compact_end_pfn = 0;
 	}
 	spinlock_unlock_irqrestore(&page_lock, flags);
+	if (owned)
+		mm_page_cache_enable();
 	return owned;
 }
 
