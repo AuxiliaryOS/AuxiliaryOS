@@ -1735,6 +1735,93 @@ done:
 	(void)set_property("DirtyWritebackMillis",WRITEBACK_DEFAULT_INTERVAL_MSECS);
 }
 
+/* Every description hears of a failure once, also of one whose writes were given up. */
+static void error_report_test(void){
+	filesystem*fs=NULL,*each_fs=NULL;
+	file*a=NULL,*b=NULL,*late=NULL,*bad=NULL,*good=NULL;
+	file_fixture fixture={.writeback_error=EIO},each={0};
+	char data='x';
+	size_t written=0;
+	unsigned baseline;
+	check(!writeback_global_sync(),"drain earlier writes before the error report test");
+	baseline=writeback_global_dirty_pages();
+	check(!set_property("DirtyExpireMillis",60000)&&!set_property("DirtyWritebackMillis",60000),
+		"hold the failing write queued until it is synced");
+	check((fs=filesystem_new())!=NULL&&(each_fs=filesystem_new())!=NULL&&(a=file_new())!=NULL&&
+		(b=file_new())!=NULL&&(late=file_new())!=NULL&&(bad=file_new())!=NULL&&(good=file_new())!=NULL,
+		"allocate the error report fixture");
+	if(!fs||!each_fs||!a||!b||!late||!bad||!good)goto done;
+	fs->drv=&file_sync_driver;
+	fs->userdata=&fixture;
+	each_fs->drv=&file_fallback_driver;
+	a->fs=filesystem_ref(fs),b->fs=filesystem_ref(fs),late->fs=filesystem_ref(fs);
+	a->userdata=b->userdata=late->userdata=&fixture;
+	a->flags=b->flags=late->flags=FILE_RW;
+	bad->fs=filesystem_ref(each_fs),good->fs=filesystem_ref(each_fs);
+	bad->userdata=&fixture,good->userdata=&each;
+	check(!file_write(a,&data,1,&written)&&written==1,"admit a write whose flush fails");
+	check(writeback_global_sync_scope(fs)==EIO&&writeback_global_dirty_pages()==baseline,
+		"the write is given up after its retries");
+	fixture.writeback_error=0;
+	check(file_fsync(a,0,INT64_MAX,false)==EIO&&!file_fsync(a,0,INT64_MAX,false),
+		"a later fsync reports the given up write, once");
+	check(file_fsync(b,0,INT64_MAX,false)==EIO&&!file_fsync(b,0,INT64_MAX,false),
+		"another description reports it once too");
+	file_writeback_sample(late);
+	check(!file_fsync(late,0,INT64_MAX,false),"one opened after it was reported does not repeat it");
+	check(file_syncfs(a)==EIO&&!file_syncfs(a)&&file_syncfs(b)==EIO,
+		"syncfs reports it once per description, whatever fsync reported");
+	filesystem_writeback_failed(fs,ENOSPC);
+	file_writeback_sample(late);
+	check(file_fsync(late,0,INT64_MAX,false)==ENOSPC,"one opened before anybody heard of an error reports it");
+	a->flags|=FILE_SYNC;
+	written=0;
+	check(file_write(a,&data,1,&written)==ENOSPC&&written==1&&!file_write(a,&data,1,&written),
+		"a synchronous write reports a pending error once");
+	fixture.writeback_error=EIO;
+	check(file_fsync(bad,0,INT64_MAX,false)==EIO&&!file_fsync(good,0,INT64_MAX,false),
+		"a failed fsync of one file is not reported on another");
+	fixture.writeback_error=0;
+done:
+	if(fs)(void)writeback_global_sync_scope(fs);
+	if(good)file_unref(good);
+	if(bad)file_unref(bad);
+	if(late)file_unref(late);
+	if(b)file_unref(b);
+	if(a)file_unref(a);
+	if(each_fs)filesystem_unref(each_fs);
+	if(fs)filesystem_unref(fs);
+	(void)set_property("DirtyExpireMillis",WRITEBACK_DEFAULT_EXPIRE_MSECS);
+	(void)set_property("DirtyWritebackMillis",WRITEBACK_DEFAULT_INTERVAL_MSECS);
+}
+
+/* Descriptions which were opened apart share what their file has failed to write. */
+static void error_inode_test(void){
+	file*mount=NULL,*a=NULL,*b=NULL,*late=NULL;
+	int result=0;
+	check(file_open(NULL,&mount,"/usr/lib",FILE_READ)==0,"open a mount point for the shared file error fixture");
+	if(!mount)return;
+	if(filesystem_mount(mount,"tmpfs","writeback-inode-error",NULL,NULL)!=0){
+		check(false,"mount the shared file error fixture");
+		file_unref(mount);
+		return;
+	}
+	check(!file_open(NULL,&a,"/usr/lib/error",FILE_RW|FILE_CREATE)&&!file_open(NULL,&b,"/usr/lib/error",FILE_RW),
+		"open one file twice");
+	if(!a||!b)goto done;
+	file_writeback_failed(a,EIO);
+	check(file_fsync(b,0,INT64_MAX,false)==EIO&&file_fsync(a,0,INT64_MAX,false)==EIO&&!file_fsync(a,0,INT64_MAX,false),
+		"both descriptions of a file report its failed write once");
+	check(!file_open(NULL,&late,"/usr/lib/error",FILE_RW)&&!file_fsync(late,0,INT64_MAX,false),
+		"a later open does not repeat a reported error");
+done:
+	if(late)file_unref(late);
+	if(b)file_unref(b);
+	if(a)file_unref(a);
+	check(run_umount_bounded(mount,false,&result)&&!result,"an unreported error does not hold the unmount");
+	file_unref(mount);
+}
+
 static void admission_fallback_test(void){
 	filesystem*fs=NULL;
 	file*fo=NULL;
@@ -1838,6 +1925,8 @@ static int writeback_selftest(void){
 	held_sync_test();
 	file_error_path_test();
 	file_async_error_path_test();
+	error_report_test();
+	error_inode_test();
 	admission_fallback_test();
 #ifdef CONFIG_FULL_SELFTEST
 	reboot_sync_test();
