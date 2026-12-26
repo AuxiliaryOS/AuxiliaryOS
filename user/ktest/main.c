@@ -5151,12 +5151,18 @@ out:
 	free(pattern);
 }
 
-/* In a child, as a fault that fails ends it. */
-static bool shared_hole_reads(int fd){
-	int status=0;
-	pid_t pid,waited;
-	if(ftruncate(fd,3*PAGE))return false;
-	pid=fork();
+/* On tmpfs itself: a memfd is another file system. In a child, as a fault that fails ends it. */
+static bool shared_hole_reads(void){
+	char path[]="/tmp/shared-hole-XXXXXX";
+	struct statfs fs;
+	int status=0,fd;
+	pid_t pid=-1,waited=-1;
+	if((fd=mkstemp(path))<0)return false;
+	(void)unlink(path);
+	if(fstatfs(fd,&fs)||fs.f_type!=0x01021994||ftruncate(fd,3*PAGE)||(pid=fork())<0){
+		close(fd);
+		return false;
+	}
 	if(!pid){
 		volatile char*map=mmap(NULL,2*PAGE,PROT_READ,MAP_SHARED,fd,PAGE);
 		if(map==MAP_FAILED)_exit(1);
@@ -5165,7 +5171,8 @@ static bool shared_hole_reads(int fd){
 		_exit(0);
 	}
 	do waited=waitpid(pid,&status,0);while(waited<0&&errno==EINTR);
-	return pid>0&&waited==pid&&WIFEXITED(status)&&!WEXITSTATUS(status);
+	close(fd);
+	return waited==pid&&WIFEXITED(status)&&!WEXITSTATUS(status);
 }
 
 static void test_positional_io(void){
@@ -5244,11 +5251,11 @@ static void test_positional_io(void){
 			"pwritev writes tmpfs vectors at an explicit offset");
 		check(lseek(fd,0,SEEK_CUR)==0,
 			"pwritev preserves the tmpfs descriptor offset");
-		check(shared_hole_reads(fd),
-			"a shared read-only mapping reads a tmpfs hole as zeroes");
 		close(fd);
 	}
 	unlink(path);
+	check(shared_hole_reads(),
+		"a shared read-only mapping reads a tmpfs hole as zeroes");
 	if(pipe(pipefd)==0){
 		errno=0;
 		check(pread(pipefd[0],data,1,0)<0&&errno==ESPIPE,
