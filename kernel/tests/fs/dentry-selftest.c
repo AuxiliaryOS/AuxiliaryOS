@@ -6,6 +6,7 @@
 #include <kernel/fs/dentry.h>
 #include <kernel/fs/filesystem.h>
 #include <kernel/mm/writeback.h>
+#include <kernel/task/fs.h>
 #include <kernel/task/task-api.h>
 #include <kernel/tests/selftest.h>
 #include "../../fs/core/fs.h"
@@ -172,14 +173,15 @@ done:
 static void tree_jail(file *root)
 {
 	task *current = task_current();
-	file *jail = NULL, *d = NULL, *again = NULL, *up = NULL, *saved = NULL;
-	bool entered = false;
+	fs_context *own = current->fs, *jailed = fs_context_clone(own);
+	file *jail = NULL, *d = NULL, *again = NULL, *up = NULL;
 
-	if (!check(!file_mkdir(root, &jail, "jail", 0700) && !file_mkdir(jail, &d, "d", 0700) &&
-			   (saved = task_get_root(current)) && !task_set_root(current, jail),
+	/* A context of its own: the root of this thread may be none, which cannot be set again. */
+	if (!check(jailed && !file_mkdir(root, &jail, "jail", 0700) &&
+			   !file_mkdir(jail, &d, "d", 0700) && !fs_context_set_root(jailed, jail),
 		   "enter a jail"))
 		goto done;
-	entered = true;
+	current->fs = jailed;
 	check(!file_open(d, &up, "..", FILE_PATH) && up->dentry == jail->dentry,
 	      "\"..\" leads to the root of the jail");
 	file_unref(up), up = NULL;
@@ -188,9 +190,12 @@ static void tree_jail(file *root)
 		check(file_open(d, &up, "..", FILE_PATH) == ENOENT && !up,
 		      "\"..\" does not lead out of the jail");
 done:
-	if (entered)
-		check(!task_set_root(current, saved), "leave the jail");
-	file_unref(saved);
+	current->fs = own;
+	fs_context_put(jailed);
+	if (again)
+		check(!file_remove(again), "remove the folder moved out");
+	if (jail)
+		(void)file_remove(jail);
 	file_unref(up);
 	file_unref(again);
 	file_unref(d);
