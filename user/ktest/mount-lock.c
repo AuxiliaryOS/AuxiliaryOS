@@ -836,7 +836,32 @@ static void held_case(bool folder){
 	check(!rmdir(LOCAL "/held")&&(folder||!rmdir(LOCAL "/hold")),"remove what is left");
 }
 
+/* What was mounted below a folder before that got a mount is not on the latter, and stays. */
+static void covered_case(void){
+	if(mkdir(LOCAL "/low",0755)||mkdir(LOCAL "/low/in",0755)||mkdir(LOCAL "/other",0755)||
+		!marked(LOCAL "/low/in")){
+		check(false,"a mount below a folder");
+		return;
+	}
+	check(marked(LOCAL "/low")&&!umount(LOCAL "/low")&&seen(LOCAL "/low/in"),
+		"a mount on the folder above comes and goes");
+	check(marked(LOCAL "/low")&&!umount2(LOCAL "/low",MNT_DETACH)&&!listed(LOCAL "/low")&&
+		listed(LOCAL "/low/in")&&seen(LOCAL "/low/in"),"a lazy unmount of it takes only that");
+	check(marked(LOCAL "/low")&&!mount(LOCAL "/low",LOCAL "/other",NULL,MS_MOVE,NULL)&&
+		listed(LOCAL "/other")&&!listed(LOCAL "/other/in")&&listed(LOCAL "/low/in")&&
+		seen(LOCAL "/low/in"),"and a move takes only that");
+	check(!umount(LOCAL "/other")&&!umount(LOCAL "/low/in"),"unmount both");
+	// one which is on the mount keeps it, and goes along with it
+	check(marked(LOCAL "/low")&&!mkdir(LOCAL "/low/in",0755)&&marked(LOCAL "/low/in"),"a mount on a mount");
+	check(umount(LOCAL "/low")&&errno==EBUSY,"which keeps that busy");
+	check(!mount(LOCAL "/low",LOCAL "/other",NULL,MS_MOVE,NULL)&&seen(LOCAL "/other/in")&&
+		!listed(LOCAL "/low/in"),"moves with it");
+	check(!umount2(LOCAL "/other",MNT_DETACH)&&!listed(LOCAL "/other/in"),"and is detached with it");
+	check(!rmdir(LOCAL "/low/in")&&!rmdir(LOCAL "/low")&&!rmdir(LOCAL "/other"),"remove the folders");
+}
+
 static void paths_cases(void){
+	covered_case();
 	held_case(false);
 	held_case(true);
 	mkdir(A,0755);mkdir(B,0755);mkdir(S,0755);

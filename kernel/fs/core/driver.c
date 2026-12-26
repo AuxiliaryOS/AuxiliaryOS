@@ -881,19 +881,21 @@ int filesystem_lookup_mount_checked(const char*path,filesystem**out){
 	return r;
 }
 
-bool filesystem_mount_move_path_has_mounts(file*at,const char*from){
+bool filesystem_mount_shows_file(file*at){
 	mnt_namespace**namespaces=NULL;
 	size_t count=0;
 	bool found=false;
-	if(unlikely(!at||!from))return false;
-	if(unlikely(mnt_ns_snapshot(&namespaces,&count)!=0))return true;
+	if(unlikely(!at))return false;
+	const struct fs_dentry*named=dentry_of(at);
+	if(unlikely(!named||mnt_ns_snapshot(&namespaces,&count)!=0))return true;
 	for(size_t index=0;index<count&&!found;index++){
 		mnt_namespace*ns=namespaces[index];
 		list*l;
 		spinlock_lock(&mount_lock);
 		if((l=list_first(ns->mounts)))do{
 			container_val(entry,l,mount_entry,list);
-			if(mount_path_contains(from,entry->path)||
+			// another name of the file may be shown as well
+			if(entry->anchor.point==named||entry->anchor.top==named||
 				file_same_inode(entry->alias,at)){
 				found=true;
 				break;
@@ -1353,13 +1355,19 @@ void filesystem_mount_move_commit(mount_move_plan*plan){
 	if(changed)filesystem_mount_notify_change();
 }
 
+/* Whether entry is top, or on it or on one which is. */
+static bool mount_within_locked(const mount_entry*entry,const mount_entry*top){
+	while(entry&&entry!=top)entry=entry->anchor.parent;
+	return entry;
+}
+
+/* What is on another one has that as its parent, so the nearest are enough. */
 static bool mount_has_descendant_locked(mnt_namespace*ns,mount_entry*entry){
 	list*l;
 	if(unlikely(!entry))return false;
 	if(ns&&(l=list_first(ns->mounts)))do{
 		container_val(child,l,mount_entry,list);
-		if(child!=entry&&mount_path_contains(entry->path,child->path))
-			return true;
+		if(child->anchor.parent==entry)return true;
 	}while((l=list_next(l)));
 	return false;
 }
@@ -1822,21 +1830,11 @@ int filesystem_mount_remove_wait(unsigned ended){
 	return r;
 }
 
-static uint64_t mount_parent_id_locked(mnt_namespace*ns,mount_entry*entry){
-	list*l;
-	mount_entry*best=NULL;
-	size_t bestlen=0,len;
+static uint64_t mount_parent_id_locked(const mount_entry*entry){
 	if(unlikely(!entry||!entry->fs))return 0;
-	if(!strcmp(entry->path,"/"))return entry->id;
-	if(ns&&(l=list_first(ns->mounts)))do{
-		container_val(candidate,l,mount_entry,list);
-		if(candidate==entry||candidate->mounting||!candidate->fs)continue;
-		if(!mount_path_contains(candidate->path,entry->path))continue;
-		len=strlen(candidate->path);
-		if(len<=bestlen)continue;
-		best=candidate,bestlen=len;
-	}while((l=list_next(l)));
-	return best?best->id:entry->id;
+	const mount_entry*parent=entry->anchor.parent;
+	while(parent&&(parent->mounting||!parent->fs))parent=parent->anchor.parent;
+	return parent?parent->id:entry->id;
 }
 
 int filesystem_mount_snapshot_ns(
@@ -1857,7 +1855,7 @@ int filesystem_mount_snapshot_ns(
 			info=&out[copied++];
 			memzero(info,sizeof(*info));
 			info->mount_id=e->id;
-			info->parent_id=mount_parent_id_locked(ns,e);
+			info->parent_id=mount_parent_id_locked(e);
 			info->dev=fs->dev;
 			info->flags=e->flags;
 			info->magic=fs->drv->sign;
@@ -2448,18 +2446,10 @@ void filesystem_mount_namespace_release(mnt_namespace*ns){
 	}
 }
 
-static bool mount_hidden_by_unbindable_locked(
-	mnt_namespace*ns,mount_entry*item,const char*source
-){
-	mount_entry*candidate;
-	list*l;
+static bool mount_hidden_by_unbindable_locked(const mount_entry*item,const char*source){
 	if(item->propagation==MS_UNBINDABLE)return true;
-	if(ns&&(l=list_first(ns->mounts)))do{
-		candidate=container_of(l,mount_entry,list);
-		if(candidate->propagation!=MS_UNBINDABLE)continue;
-		if(!strcmp(candidate->path,source))continue;
-		if(mount_path_contains(candidate->path,item->path))return true;
-	}while((l=list_next(l)));
+	while((item=item->anchor.parent))
+		if(item->propagation==MS_UNBINDABLE&&strcmp(item->path,source))return true;
 	return false;
 }
 
@@ -2498,7 +2488,7 @@ static __attribute__((noinline)) int bind_collect_descendants(
 		char path[FILE_PATH_MAX];
 		if(item->mounting||!mount_path_contains(source,item->path)||
 			!strcmp(source,item->path))continue;
-		if(mount_hidden_by_unbindable_locked(ns,item,source))continue;
+		if(mount_hidden_by_unbindable_locked(item,source))continue;
 		if(bind_descendant_target(source,target,item->path,path)){
 			overflow=true;
 			continue;
@@ -2516,7 +2506,7 @@ static __attribute__((noinline)) int bind_collect_descendants(
 		size_t at;
 		if(item->mounting||!mount_path_contains(source,item->path)||
 			!strcmp(source,item->path))continue;
-		if(mount_hidden_by_unbindable_locked(ns,item,source))continue;
+		if(mount_hidden_by_unbindable_locked(item,source))continue;
 		if(bind_descendant_target(source,target,item->path,entry.target)){
 			spinlock_unlock(&mount_lock);
 			free(desc);
@@ -3035,7 +3025,7 @@ int filesystem_move(file*source,file*target){
 		mount_entry*item=container_of(l,mount_entry,list);
 		if(item==e)continue;
 		if(mount_path_contains(target_path,item->path)||
-			(mount_path_contains(source_path,item->path)&&item->alias)){
+			(item->alias&&mount_within_locked(item,e))){
 			spinlock_unlock(&mount_lock);
 			r=EBUSY;
 			goto done;
@@ -3043,7 +3033,7 @@ int filesystem_move(file*source,file*target){
 	}while((l=list_next(l)));
 	if((l=list_first(ns->mounts)))do{
 		mount_entry*item=container_of(l,mount_entry,list);
-		if(!mount_path_contains(source_path,item->path))continue;
+		if(!mount_within_locked(item,e))continue;
 		if(unlikely((r=mount_path_rebase(source_path,target_path,
 			item->path,rebase_path,sizeof(rebase_path)))!=0))goto unlock;
 		if(unlikely(item!=e&&mount_lookup_locked(ns,rebase_path))){
@@ -3454,9 +3444,7 @@ int filesystem_set_propagation(file*at,uint64_t flags,bool recursive){
 	}
 	if((l=list_first(ns->mounts)))do{
 		mount_entry*item=container_of(l,mount_entry,list);
-		if(item==e||(recursive&&mount_path_contains(e->path,item->path))){
-			item->propagation=kind;
-		}
+		if(recursive?mount_within_locked(item,e):item==e)item->propagation=kind;
 	}while((l=list_next(l)));
 	mount_generation++;
 unlock:
@@ -4077,7 +4065,7 @@ int filesystem_umount2(file*at,unsigned flags){
 	}
 	if((l=list_first(ns->mounts)))do{
 		mount_entry*item=container_of(l,mount_entry,list);
-		if(!mount_path_contains(e->path,item->path))continue;
+		if(!mount_within_locked(item,e))continue;
 		if(item->mounting||item->unmounting||removed_count>=removed_capacity){
 			skipped=true;
 			break;

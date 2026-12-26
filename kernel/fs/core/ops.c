@@ -471,14 +471,13 @@ static int mount_move_check(
 	if(exchange&&!source_valid)RET(EBUSY);
 	if(!source_valid){
 		if(fo->type==FILE_FOLDER)RET(EBUSY);
-		if(filesystem_mount_move_path_has_mounts(fo,from))RET(EBUSY);
+		if(filesystem_mount_shows_file(fo))RET(EBUSY);
 	}
 	if((r=mount_move_path_valid(folder,folder_path,&folder_valid)))return r;
 	if(exchange&&!folder_valid)RET(EBUSY);
 	if(!folder_valid){
 		if(fo->type==FILE_FOLDER)RET(EBUSY);
-		if(source_valid&&filesystem_mount_move_path_has_mounts(fo,from))
-			RET(EBUSY);
+		if(source_valid&&filesystem_mount_shows_file(fo))RET(EBUSY);
 		if(dest_exists)RET(EBUSY);
 		return 0;
 	}

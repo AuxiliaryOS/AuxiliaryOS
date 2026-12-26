@@ -162,7 +162,8 @@ extern int file_open_from_root(
 );
 extern int filesystem_mount_path_still_valid(file*at,const char*path,bool nofollow);
 extern bool filesystem_mount_path_is_ancestor(const char*parent,const char*path);
-extern bool filesystem_mount_move_path_has_mounts(file*at,const char*from);
+/* Whether any namespace has a mount on at, or a bind which shows it. */
+extern bool filesystem_mount_shows_file(file*at);
 extern int filesystem_mount_path_trybegin(void);
 /* Sets the mounts a namespace may have and returns what it was. */
 extern uint64_t filesystem_mount_limit_swap(uint64_t limit);
