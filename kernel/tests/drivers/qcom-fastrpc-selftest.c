@@ -71,6 +71,7 @@ extern int fastrpc_test_late_response_callback(void);
 extern int fastrpc_test_parallel_calls(void);
 extern int fastrpc_test_user_limit(void);
 extern int fastrpc_test_banks(void);
+extern int fastrpc_test_program_calls(void);
 
 /* The session of the bank that the sensors of a DSP get, or the error, negative. */
 static int fastrpc_test_sensor_bank(const of_node *node, fastrpc_domain domain)
@@ -369,6 +370,8 @@ static int qcom_fastrpc_selftest(void)
 	      "route a late DSP response after a context slot is reused");
 	check(!fastrpc_test_parallel_calls(),
 	      "a call the DSP does not answer holds up no other and no removal");
+	check(!fastrpc_test_program_calls(),
+	      "a program's call takes as long as the DSP does, or until a signal");
 	check(!fastrpc_test_banks(),
 	      "give each file a bank, for as long as the DSP may use it");
 	check(!fastrpc_test_user_limit(),

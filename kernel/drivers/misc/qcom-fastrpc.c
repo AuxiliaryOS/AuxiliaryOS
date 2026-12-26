@@ -39,6 +39,7 @@
 #include <kernel/soc/qcom/fastrpc.h>
 #include <kernel/soc/qcom/scm.h>
 #include <kernel/task/fd.h>
+#include <kernel/task/signal.h>
 #include <kernel/task/sync.h>
 #include <kernel/task/task.h>
 #include <kernel/task/workqueue.h>
@@ -52,6 +53,7 @@
 #define FASTRPC_MAX_DMA_BUFFS 64U
 #define FASTRPC_MAX_TIMED_OUT_CONTEXTS 32U
 #define FASTRPC_MAX_USER_CONTEXTS 32U
+#define FASTRPC_MAX_USER_LOST_CONTEXTS 8U
 typedef struct fastrpc_channel fastrpc_channel;
 typedef struct fastrpc_user fastrpc_user;
 typedef struct fastrpc_context fastrpc_context;
@@ -2019,7 +2021,7 @@ static int fastrpc_context_add(fastrpc_context *context)
 {
 	fastrpc_channel *channel = context->channel;
 	uint64_t flags;
-	unsigned int slot = ARRAY_SIZE(channel->contexts), own = 0;
+	unsigned int slot = ARRAY_SIZE(channel->contexts), own = 0, lost = 0;
 
 	flags = spinlock_lock_irqsave(&channel->lock);
 	if (channel->removing || !channel->rpdev) {
@@ -2037,12 +2039,18 @@ static int fastrpc_context_add(fastrpc_context *context)
 		else if (channel->contexts[i]->user == context->user)
 			own++;
 	}
-	/* One user is not to have all of them. Those the DSP never answered keep their memory, and count. */
+	/*
+	 * One user is not to have all of them. Those the DSP never answered keep
+	 * their memory, and count. There are few of these for all, and a program
+	 * can leave them behind as fast as it gets signals.
+	 */
 	for (const fastrpc_context *at = channel->quarantine; at;
 	     at = at->next_quarantine)
 		if (at->user == context->user)
-			own++;
+			lost++;
+	own += lost;
 	if (slot == ARRAY_SIZE(channel->contexts) ||
+	    lost >= FASTRPC_MAX_USER_LOST_CONTEXTS ||
 	    own >= FASTRPC_MAX_USER_CONTEXTS) {
 		spinlock_unlock_irqrestore(&channel->lock, flags);
 		return EBUSY;
@@ -2662,6 +2670,26 @@ int fastrpc_test_user_limit(void)
 	spinlock_unlock_irqrestore(&channel->lock, flags);
 	if (fastrpc_context_add(&all[FASTRPC_MAX_USER_CONTEXTS]))
 		r = EIO;
+	/* With eight that were never answered it gets no more, though it has few; others do. */
+	memzero(channel->contexts, sizeof(channel->contexts));
+	channel->quarantine = NULL;
+	channel->timed_out = 0;
+	memzero(all, (FASTRPC_MAX_USER_CONTEXTS + 1U) * sizeof(*all));
+	memzero(&another, sizeof(another));
+	for (unsigned int i = 0; i <= FASTRPC_MAX_USER_LOST_CONTEXTS; i++) {
+		int expected = i < FASTRPC_MAX_USER_LOST_CONTEXTS ? 0 : EBUSY;
+
+		all[i].channel = channel;
+		all[i].user = &user;
+		if (fastrpc_context_add(&all[i]) != expected)
+			r = EIO;
+		if (!expected)
+			fastrpc_context_timeout(&all[i]);
+	}
+	another.channel = channel;
+	another.user = &other;
+	if (fastrpc_context_add(&another))
+		r = EIO;
 	free(all);
 	free(channel);
 	return r;
@@ -2710,11 +2738,11 @@ static int fastrpc_prepare_context(fastrpc_user *user,
 	fastrpc_protocol_buffer *buffers = NULL;
 	int r = ENOMEM;
 
-	if (unlikely(!nscalars || nscalars > FASTRPC_MAX_ARGS ||
+	if (unlikely(nscalars > FASTRPC_MAX_ARGS ||
 		     FASTRPC_SCALARS_INHANDLES(scalars) ||
 		     FASTRPC_SCALARS_OUTHANDLES(scalars)))
 		return EINVAL;
-	if (!kernel) {
+	if (!kernel && nscalars) {
 		if (!task_current())
 			return ENOMEM;
 		mm = task_current()->mm;
@@ -2735,6 +2763,9 @@ static int fastrpc_prepare_context(fastrpc_user *user,
 	r = fastrpc_user_take_bank(user, user->process_domain);
 	if (r)
 		goto fail;
+	/* The number of the method says it all: there is no memory to tell of. */
+	if (!nscalars)
+		goto ready;
 	r = ENOMEM;
 	context->nscalars = nscalars;
 	context->buffers = calloc(nscalars, sizeof(*context->buffers));
@@ -2765,10 +2796,6 @@ static int fastrpc_prepare_context(fastrpc_user *user,
 		}
 		pages += count;
 		data_size += round_up(args[i].length, PAGE_SIZE);
-	}
-	if (!pages) {
-		r = EINVAL;
-		goto fail;
 	}
 	context->pages = calloc(nscalars, sizeof(*context->pages));
 	if (!context->pages)
@@ -2860,6 +2887,7 @@ static int fastrpc_prepare_context(fastrpc_user *user,
 	cache_wb_data(context->payload, context->payload_allocation);
 	free(buffers);
 	buffers = NULL;
+ready:
 	completion_init(&context->done, "qcom-fastrpc");
 	context->waiting = true;
 	r = fastrpc_context_add(context);
@@ -2876,7 +2904,8 @@ fail:
 static int fastrpc_copy_outputs(fastrpc_context *context, bool kernel,
 				mm_struct *mm)
 {
-	cache_inv_data(context->payload, context->payload_allocation);
+	if (context->payload)
+		cache_inv_data(context->payload, context->payload_allocation);
 	for (size_t i = 0; i < context->nscalars; i++) {
 		fastrpc_buffer_map *buffer = &context->buffers[i];
 
@@ -2925,12 +2954,19 @@ static int fastrpc_send_context(fastrpc_context *context,
 	return r;
 }
 
-/* Whether the context is still the caller's after this: with ETIMEDOUT it is not. */
-static int fastrpc_await_context(fastrpc_context *context)
+/*
+ * A call of ours ends some time. That of a program may be one that the DSP
+ * answers when something happens there, so it takes as long as that, or until
+ * the program gets a signal. With ETIMEDOUT and EINTR the context is not the
+ * caller's any more.
+ */
+static int fastrpc_await_context(fastrpc_context *context, bool kernel)
 {
 	fastrpc_channel *channel = context->channel;
 	uint64_t flags;
-	int r = wait_for_completion_timeout(&context->done, FASTRPC_TIMEOUT_MS);
+	int r = kernel ? wait_for_completion_timeout(&context->done,
+						     FASTRPC_TIMEOUT_MS) :
+			 wait_for_completion_interruptible(&context->done);
 
 	flags = spinlock_lock_irqsave(&channel->lock);
 	context->waiting = false;
@@ -2943,7 +2979,7 @@ static int fastrpc_await_context(fastrpc_context *context)
 		 * The DSP may still access the payload. A late answer has the
 		 * reaper free it, which may be as soon as the lock is given back.
 		 */
-		r = ETIMEDOUT;
+		r = kernel ? ETIMEDOUT : EINTR;
 		context->timed_out = true;
 		fastrpc_context_quarantine_locked(context);
 		schedule_delayed_work(&context->reaper, FASTRPC_REAP_GRACE_MS);
@@ -3015,8 +3051,8 @@ static int fastrpc_invoke(fastrpc_user *user,
 		mem_barrier();
 		r = fastrpc_send_context(context, handle, scalars, kernel);
 		if (!r) {
-			r = fastrpc_await_context(context);
-			if (r == ETIMEDOUT)
+			r = fastrpc_await_context(context, kernel);
+			if (r == ETIMEDOUT || r == EINTR)
 				context = NULL;
 		}
 		mem_barrier();
@@ -3362,20 +3398,23 @@ static int fastrpc_user_invoke(fastrpc_user *user, mm_struct *mm,
 	if (r)
 		return r;
 	nscalars = FASTRPC_SCALARS_LENGTH(request.sc);
-	if (!nscalars || nscalars > FASTRPC_MAX_ARGS ||
+	if (nscalars > FASTRPC_MAX_ARGS ||
 	    FASTRPC_SCALARS_INHANDLES(request.sc) ||
 	    FASTRPC_SCALARS_OUTHANDLES(request.sc))
 		return EINVAL;
-	if (!fastrpc_user_array_size((uint32_t)nscalars, sizeof(*args),
-				      &args_size) ||
-	    !fastrpc_user_range_valid(request.args, args_size))
-		return EFAULT;
-	args = calloc(1, args_size);
-	if (!args)
-		return ENOMEM;
-	if (mm_copy_from_user(mm, args, (uintn_t)request.args, args_size)) {
-		free(args);
-		return EFAULT;
+	if (nscalars) {
+		if (!fastrpc_user_array_size((uint32_t)nscalars, sizeof(*args),
+					      &args_size) ||
+		    !fastrpc_user_range_valid(request.args, args_size))
+			return EFAULT;
+		args = calloc(1, args_size);
+		if (!args)
+			return ENOMEM;
+		if (mm_copy_from_user(mm, args, (uintn_t)request.args,
+				      args_size)) {
+			free(args);
+			return EFAULT;
+		}
 	}
 	r = fastrpc_invoke(user, false, request.handle, request.sc, args, &status);
 	free(args);
@@ -3789,6 +3828,109 @@ static int fastrpc_test_dsp_send(rpmsg_endpoint *endpoint, const void *data,
 	fastrpc_test_dsp.sent[fastrpc_test_dsp.count++] = request->ctx;
 	complete(&fastrpc_test_dsp.got);
 	return 0;
+}
+
+/* As a program does it, with nothing to give. */
+static int fastrpc_test_program(void *arg)
+{
+	struct fastrpc_test_call *call = arg;
+
+	call->result = fastrpc_invoke(fastrpc_test_dsp.user, false, 16,
+				      FASTRPC_SCALARS(3, 0, 0), NULL,
+				      &call->status);
+	complete(&call->done);
+	return 0;
+}
+
+/*
+ * A call without buffers, which the DSP answers later than any call of ours
+ * would wait; and one that a signal ends, whose answer finds nobody.
+ */
+int fastrpc_test_program_calls(void)
+{
+	static const rpmsg_endpoint_ops ops = {.send = fastrpc_test_dsp_send};
+	static rpmsg_endpoint endpoint = {.ops = &ops};
+	static rpmsg_device rpdev = {.endpoint = &endpoint};
+	static struct fastrpc_test_call calls[2];
+	static device parent;
+	fastrpc_channel *channel = zalloc(sizeof(*channel));
+	fastrpc_user *user = zalloc(sizeof(*user));
+	fastrpc_wire_response response = {0};
+	int r = 0;
+
+	if (!channel || !user) {
+		free(user);
+		free(channel);
+		return ENOMEM;
+	}
+	memzero(&fastrpc_test_dsp, sizeof(fastrpc_test_dsp));
+	completion_init(&fastrpc_test_dsp.got, "qcom-fastrpc-program-got");
+	strlcpy(parent.id, "qcom-fastrpc-program", sizeof(parent.id));
+	channel->lock = (spinlock)spinlock_initiator;
+	mutex_init(&channel->tx_lock, "qcom-fastrpc-program");
+	completion_init(&channel->idle, "qcom-fastrpc-program-idle");
+	mutex_init(&user->dma_lock, "qcom-fastrpc-program-dma");
+	channel->dev = &parent;
+	channel->rpdev = &rpdev;
+	channel->refs = 2;
+	user->channel = channel;
+	user->refs = 1;
+	user->attached = true;
+	fastrpc_test_dsp.user = user;
+	spinlock_lock(&fastrpc_lock);
+	channel->next = fastrpc_channels;
+	fastrpc_channels = channel;
+	spinlock_unlock(&fastrpc_lock);
+	for (unsigned int i = 0; i < ARRAY_SIZE(calls) && !r; i++) {
+		task *t;
+
+		calls[i] = (struct fastrpc_test_call){0};
+		completion_init(&calls[i].done, "qcom-fastrpc-program-call");
+		t = task_create_kernel_ex("fastrpc-program", fastrpc_test_program,
+					  &calls[i], TASK_PRIORITY_DEFAULT, false);
+		if (!t || !(t->signals = signal_state_new()) || task_start(t)) {
+			if (t)
+				task_free(t);
+			r = ENOMEM;
+			break;
+		}
+		if (wait_for_completion_timeout(&fastrpc_test_dsp.got, 3000U))
+			r = EIO;
+		response.ctx = fastrpc_test_dsp.sent[i];
+		if (i) {
+			if (signal_send(t, SIGUSR1, SI_KERNEL, 0))
+				r = EIO;
+		} else {
+			if (wait_for_completion_timeout(&calls[i].done,
+							FASTRPC_TIMEOUT_MS +
+							    1000U) != ETIMEDOUT ||
+			    fastrpc_response_callback(&rpdev, &response,
+						      sizeof(response), NULL, 0))
+				r = EIO;
+		}
+		/* If it does not end by itself the removal ends it. */
+		if (wait_for_completion_timeout(&calls[i].done, 3000U)) {
+			fastrpc_rpmsg_remove(&rpdev);
+			(void)task_join(t, NULL);
+			fastrpc_user_put(user);
+			return EIO;
+		}
+		(void)task_join(t, NULL);
+	}
+	if (!r && (calls[0].result || calls[1].result != EINTR ||
+		   channel->timed_out != 1U || user->refs != 2U))
+		r = EIO;
+	/* The late answer frees what was kept for it. */
+	if (!r && fastrpc_response_callback(&rpdev, &response, sizeof(response),
+					    NULL, 0))
+		r = EIO;
+	for (unsigned int i = 0; i < 300U && user->refs != 1U; i++)
+		task_msleep(10);
+	if (channel->timed_out || channel->quarantine || user->refs != 1U)
+		r = EIO;
+	fastrpc_rpmsg_remove(&rpdev);
+	fastrpc_user_put(user);
+	return r;
 }
 
 static int fastrpc_test_caller(void *arg)
