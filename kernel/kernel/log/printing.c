@@ -104,7 +104,7 @@ void log_printf(log_level level,const char*fmt,...){
 	va_end(va);
 }
 
-void log_printf_buffered_for_test(log_level level,const char*fmt,...){
+void log_printf_buffered(log_level level,const char*fmt,...){
 	va_list va;
 	if(unlikely(!fmt))return;
 	va_start(va,fmt);

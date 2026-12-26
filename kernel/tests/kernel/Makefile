@@ -20,6 +20,9 @@ target-kernel-tests-kernel += $(O)/kernel/tests/kernel/arm-arch-timer-selftest.c
 target-kernel-tests-kernel += $(O)/kernel/tests/kernel/atomic-sleep-selftest.c.o
 target-kernel-tests-kernel += $(O)/kernel/tests/kernel/debug-yield-selftest.c.o
 target-kernel-tests-kernel += $(O)/kernel/tests/kernel/crc32c-selftest.c.o
+ifeq ($(CONFIG_FULL_SELFTEST),y)
+target-kernel-tests-kernel += $(O)/kernel/tests/kernel/audit-drain-selftest.c.o
+endif
 target-kernel-tests-kernel += $(O)/kernel/tests/kernel/lzo-selftest.c.o
 target-kernel-tests-kernel += $(O)/kernel/tests/kernel/xxhash-selftest.c.o
 ifeq ($(CONFIG_DEBUG_LOCKCHECK),y)

@@ -166,8 +166,8 @@ extern void log_print(log_level level,const char*str);
 }while(0)
 #if defined(cdecl_attr_printf)
 extern void log_printf(log_level level,const char*fmt,...) cdecl_attr_printf(2,3);
-/* Bypass backend flush only while deliberately exercising ring eviction. */
-extern void log_printf_buffered_for_test(log_level level,const char*fmt,...) cdecl_attr_printf(2,3);
+/* Into the buffer only, without waiting for any console: whoever flushes next emits it. */
+extern void log_printf_buffered(log_level level,const char*fmt,...) cdecl_attr_printf(2,3);
 #define r_log_printf(r,level,fmt...) do{\
 	log_printf(level,fmt);\
 	return r;\

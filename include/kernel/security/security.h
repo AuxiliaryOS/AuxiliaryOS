@@ -94,8 +94,12 @@ extern struct security_hook_heads security_hook_table __attribute__((visibility(
 
 extern void security_audit_capable(const struct task *task,unsigned cap,int result);
 extern void security_audit_flush(void);
-/* Write out what is queued, waiting for it no longer than this. */
+/* Put what is queued in the log's buffer and send it on, waiting no longer than this. */
 extern void security_audit_drain(uint64_t ms);
+#if defined(CONFIG_FULL_SELFTEST) && CONFIG_FULL_SELFTEST
+/* Called by the audit worker: at 0 before it takes a record, at 1 with one not yet in the log. */
+extern void security_audit_test_hook(void (*hook)(unsigned point));
+#endif
 #define SECURITY_AUDIT_DRAIN_MS 1000U
 
 /*

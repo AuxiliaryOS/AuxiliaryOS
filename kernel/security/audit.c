@@ -42,6 +42,12 @@ struct audit_record_rate {
 static struct security_audit_record audit_ring[AUDIT_SLOTS];
 static uint64_t audit_seq, audit_delivery, audit_dropped, audit_unreported;
 static uint64_t audit_suppressed;
+/*
+ * Records before audit_logged have their log line, but for audit_writing of
+ * them, which the worker still has; audit_unlogged were overwritten first.
+ */
+static uint64_t audit_logged, audit_unlogged;
+static unsigned audit_writing;
 static struct audit_rate audit_rates[AUDIT_RATE_DOMAINS], audit_overflow_rate;
 static struct audit_record_rate audit_record_rates[AUDIT_RATE_DOMAINS], audit_record_overflow;
 static spinlock audit_lock = spinlock_initiator;
@@ -64,7 +70,12 @@ static uint64_t audit_time(void)
 static void audit_enqueue(struct security_audit_record *record)
 {
 	record->seq = ++audit_seq;
-	audit_ring[(record->seq - 1) % AUDIT_SLOTS] = *record;
+	struct security_audit_record *slot = &audit_ring[(record->seq - 1) % AUDIT_SLOTS];
+	if (record->seq > AUDIT_SLOTS && audit_logged < record->seq - AUDIT_SLOTS) {
+		audit_unlogged += slot->kmsg;
+		audit_logged = record->seq - AUDIT_SLOTS;
+	}
+	*slot = *record;
 }
 
 static bool audit_record_summary(struct audit_record_rate *rate)
@@ -382,12 +393,44 @@ static int audit_send(const struct security_audit_record *record, uint64_t lost)
 	return error;
 }
 
+#if defined(CONFIG_FULL_SELFTEST) && CONFIG_FULL_SELFTEST
+static void (*audit_test_hook)(unsigned point);
+
+void security_audit_test_hook(void (*hook)(unsigned point))
+{
+	__atomic_store_n(&audit_test_hook, hook, __ATOMIC_RELEASE);
+}
+
+static void audit_test_point(unsigned point)
+{
+	void (*hook)(unsigned point) = __atomic_load_n(&audit_test_hook, __ATOMIC_ACQUIRE);
+	if (hook)
+		hook(point);
+}
+#else
+static inline void audit_test_point(unsigned point)
+{
+	(void)point;
+}
+#endif
+
+/* Only into the log's buffer: no console may hold this up. */
+static void audit_log(const struct security_audit_record *record)
+{
+	if (record->kmsg)
+		log_printf_buffered(LOG_WARNING,
+			LOG_PREFIX"avc: denied { %s } for pid=%u uid=%u scontext=%s tcontext=%s tclass=%s permissive=%u result=%d",
+			record->perms,record->pid,record->euid,record->scontext,record->tcontext,
+			record->tclass,record->permissive,record->result);
+}
+
 static void audit_publish(work_struct *work)
 {
 	(void)work;
 	for (;;) {
 		struct security_audit_record record;
 		uint64_t lost;
+		audit_test_point(0);
 		uintn_t flags = spinlock_lock_irqsave(&audit_lock);
 		if (audit_delivery == audit_seq) {
 			bool drained = audit_draining;
@@ -405,17 +448,26 @@ static void audit_publish(work_struct *work)
 		}
 		lost = audit_unreported;
 		audit_unreported = 0;
+		bool unlogged = audit_delivery >= audit_logged;
+		if (unlogged)
+			audit_logged = audit_delivery + 1;
 		record = audit_ring[audit_delivery++ % AUDIT_SLOTS];
+		unlogged = unlogged && record.kmsg;
+		audit_writing += unlogged;
 		spinlock_unlock_irqrestore(&audit_lock,flags);
+		if (unlogged) {
+			audit_test_point(1);
+			audit_log(&record);
+			flags=spinlock_lock_irqsave(&audit_lock);
+			audit_writing--;
+			spinlock_unlock_irqrestore(&audit_lock,flags);
+			log_flush_try();
+		}
 		if (lost && (record.replay_only || audit_send(NULL,lost))) {
 			flags=spinlock_lock_irqsave(&audit_lock);
 			audit_unreported += lost;
 			spinlock_unlock_irqrestore(&audit_lock,flags);
 		}
-		if (record.kmsg)
-			log_warn("avc: denied { %s } for pid=%u uid=%u scontext=%s tcontext=%s tclass=%s permissive=%u result=%d",
-				record.perms,record.pid,record.euid,record.scontext,record.tcontext,
-				record.tclass,record.permissive,record.result);
 		if (record.replay_only || audit_send(&record,0)) {
 			flags=spinlock_lock_irqsave(&audit_lock);
 			audit_dropped++;
@@ -433,10 +485,39 @@ static uint64_t audit_delivered(void)
 	return delivered;
 }
 
+/* The worker may be held up elsewhere, and then the machine stops. */
+static void audit_log_pending(uint64_t deadline)
+{
+	while (timer_read_milliseconds() < deadline) {
+		struct security_audit_record record;
+		uintn_t flags = spinlock_lock_irqsave(&audit_lock);
+		bool pending = audit_logged != audit_seq;
+		if (pending)
+			record = audit_ring[audit_logged++ % AUDIT_SLOTS];
+		spinlock_unlock_irqrestore(&audit_lock, flags);
+		if (!pending)
+			break;
+		audit_log(&record);
+	}
+}
+
+/* How many log lines the last records still lack, and those overwritten since last asked. */
+static uint64_t audit_missing(void)
+{
+	uintn_t flags = spinlock_lock_irqsave(&audit_lock);
+	uint64_t missing = audit_unlogged + audit_writing;
+	audit_unlogged = 0;
+	for (uint64_t index = audit_logged; index != audit_seq; index++)
+		missing += audit_ring[index % AUDIT_SLOTS].kmsg;
+	spinlock_unlock_irqrestore(&audit_lock, flags);
+	return missing;
+}
+
 /*
  * Before the machine stops, as nothing polls for the last records after that.
- * A slow console takes its time for each of them, so wait while they go out,
- * but not once nothing moves, and no longer than ms.
+ * Their log lines are put in the log's buffer here, for the caller to flush.
+ * Sending them on is the worker's: wait while it moves. No longer than ms for
+ * all of it.
  */
 void security_audit_drain(uint64_t ms)
 {
@@ -445,30 +526,38 @@ void security_audit_drain(uint64_t ms)
 	/* Whoever reads the summaries may be gone by now, but the log is kept. */
 	uint64_t limited = audit_record_flush(audit_time(), true);
 	if (limited)
-		log_warn("%llu more records were rate limited", (unsigned long long)limited);
-	/*
-	 * Else the worker has to print what others left in the log before its first
-	 * record. As any line logged does: do not wait for a CPU stuck in a console.
-	 */
-	log_flush_try();
+		log_printf_buffered(LOG_WARNING, LOG_PREFIX"%llu more records were rate limited",
+			(unsigned long long)limited);
+	const uint64_t deadline = timer_read_milliseconds() + ms;
+	audit_log_pending(deadline);
 	completion_reinit(&audit_drained);
 	uintn_t flags = spinlock_lock_irqsave(&audit_lock);
 	audit_draining = true;
 	spinlock_unlock_irqrestore(&audit_lock, flags);
 	schedule_work(&audit_work);
-	uint64_t start = timer_read_milliseconds(), delivered;
-	int error;
+	uint64_t delivered, now;
+	int error = ETIMEDOUT;
 	do {
 		delivered = audit_delivered();
-		error = wait_for_completion_uninterruptible_timeout(&audit_drained, AUDIT_STALL_MS);
-	} while (error == ETIMEDOUT && audit_delivered() != delivered &&
-		timer_read_milliseconds() - start < ms);
-	if (error) {
-		flags = spinlock_lock_irqsave(&audit_lock);
-		uint64_t left = audit_seq - audit_delivery;
-		spinlock_unlock_irqrestore(&audit_lock, flags);
-		log_warn("%llu records are left behind: %s", (unsigned long long)left, strerror(error));
-	}
+		if ((now = timer_read_milliseconds()) >= deadline)
+			break;
+		error = wait_for_completion_uninterruptible_timeout(&audit_drained,
+			MIN((uint64_t)AUDIT_STALL_MS, deadline - now));
+	} while (error == ETIMEDOUT && audit_delivered() != delivered);
+	/* One the worker has taken is its own to write. */
+	while (__atomic_load_n(&audit_writing, __ATOMIC_ACQUIRE) && timer_read_milliseconds() < deadline)
+		task_msleep(1);
+	audit_log_pending(deadline);
+	uint64_t missing = audit_missing();
+	if (missing)
+		log_printf_buffered(LOG_WARNING, LOG_PREFIX"%llu records did not reach the log",
+			(unsigned long long)missing);
+	flags = spinlock_lock_irqsave(&audit_lock);
+	uint64_t left = audit_seq - audit_delivery;
+	spinlock_unlock_irqrestore(&audit_lock, flags);
+	if (error && left)
+		log_printf_buffered(LOG_WARNING, LOG_PREFIX"%llu records are not sent on: %s",
+			(unsigned long long)left, strerror(error));
 }
 
 static void audit_poll(work_struct *work)

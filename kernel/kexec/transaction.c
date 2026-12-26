@@ -96,6 +96,7 @@ int kexec_plan_quiesce(kexec_plan*plan){
 	__atomic_store_n(&plan->state,KEXEC_PLAN_QUIESCING,__ATOMIC_RELEASE);
 	mutex_unlock(&plan->lock);
 	security_audit_drain(SECURITY_AUDIT_DRAIN_MS);
+	log_flush_try();
 	/* Nothing is left in a cache of a CPU about to be stopped. */
 	mm_page_cache_disable();
 	plan->caches_off=true;

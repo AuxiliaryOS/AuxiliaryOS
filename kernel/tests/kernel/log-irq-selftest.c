@@ -165,7 +165,7 @@ static int span_test(void){
 	if(!frequency||!irq_enabled())return ENOTSUP;
 	backend=log_register_flush_cb("log-irq-slow",LOG_INFO,slow_backend,&t);
 	if(!backend)return errno?:ENOMEM;
-	for(unsigned i=0;i<6;i++)log_printf_buffered_for_test(LOG_INFO,"log-slow-test-record %u",i);
+	for(unsigned i=0;i<6;i++)log_printf_buffered(LOG_INFO,"log-slow-test-record %u",i);
 	log_test_set_irq_hook(LOG_TEST_RECORD_BEGIN,record_begin,&t);
 	log_flush_sync();
 	log_test_set_irq_hook(LOG_TEST_BUFFER,NULL,NULL);
@@ -479,7 +479,7 @@ static int serial_replay_backpressure_test(void){
 	history[sizeof(history)-1]=0;
 	for(unsigned i=0;i<SERIAL_REPLAY_RECORDS;i++){
 		snprintf(markers[i],sizeof(markers[i]),"bounded-replay-record-%03u",i);
-		log_printf_buffered_for_test(LOG_INFO,"%s %s",markers[i],history);
+		log_printf_buffered(LOG_INFO,"%s %s",markers[i],history);
 	}
 	dev=device_create_by_driver(&serial_replay_bounded_driver.driver);
 	if(!check(&result,dev!=NULL,"create bounded display serial model"))return EIO;
@@ -508,11 +508,11 @@ static int serial_replay_backpressure_test(void){
 	q.queued=SERIAL_REPLAY_QUEUE_SIZE;
 	log_state_get(&before);
 	for(unsigned i=0;i<400;i++)
-		log_printf_buffered_for_test(LOG_INFO,"overflow-replay-record-%03u %s",i,history);
+		log_printf_buffered(LOG_INFO,"overflow-replay-record-%03u %s",i,history);
 	check(&result,log_backend_replay_one(&q.backend)==-EAGAIN,
 		"keep the ring-overrun marker pending when the bounded writer refuses it");
 	for(unsigned i=0;i<80;i++)
-		log_printf_buffered_for_test(LOG_INFO,"overflow-retry-record-%03u %s",i,history);
+		log_printf_buffered(LOG_INFO,"overflow-retry-record-%03u %s",i,history);
 	log_state_get(&overwritten);
 	q.queued=0;
 	check(&result,log_backend_replay_one(&q.backend)==1&&q.lost_markers==1&&

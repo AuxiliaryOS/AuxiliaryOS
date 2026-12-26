@@ -543,7 +543,7 @@ static void screen_replay_hook(unsigned stage,const char*line,int result,void*ar
 	if(stage==LOG_TEST_REPLAY_WAIT){
 		t->wait_atomic=!irq_enabled()||cpu_get_current()->atomic_depth;
 		if(__atomic_exchange_n(&t->append_wait,false,__ATOMIC_ACQ_REL))
-			log_printf_buffered_for_test(LOG_INFO,"%s",t->second);
+			log_printf_buffered(LOG_INFO,"%s",t->second);
 		complete(&t->waiting);
 		return;
 	}
@@ -754,7 +754,7 @@ static int screen_replay_selftest(void){
 	log_test_set_replay_hook(t.slot,screen_replay_hook,&t);
 
 	log_clear();
-	log_printf_buffered_for_test(LOG_INFO,"%s",t.first);
+	log_printf_buffered(LOG_INFO,"%s",t.first);
 	t.contend=true;
 	if((r=serial_logger_register(console,LOG_INFO)))goto out;
 	await(t.refused,"real worker encounters console lock contention");
@@ -780,7 +780,7 @@ static int screen_replay_selftest(void){
 
 	screen_replay_reinit(&t);
 	t.pause_get=true;
-	log_printf_buffered_for_test(LOG_INFO,"replay-worker-life");
+	log_printf_buffered(LOG_INFO,"replay-worker-life");
 	serial->log_replay_wake(console);
 	await(t.paused,"worker pauses between a published pointer snapshot and acquisition");
 	check(t.loaded&&!log_unregister_flush_cb(t.loaded),"unregister frees the unacquired snapshot");
@@ -795,7 +795,7 @@ static int screen_replay_selftest(void){
 		t.first="replay-worker-life",t.second=NULL,t.pause_callback=true;
 		t.finished=false,t.reset=reset!=0;
 		log_clear();
-		log_printf_buffered_for_test(LOG_INFO,"%s",t.first);
+		log_printf_buffered(LOG_INFO,"%s",t.first);
 		if((r=serial_logger_register(console,LOG_INFO)))goto out;
 		await(t.paused,"real worker holds a reference across its callback");
 		check(log_backend_replay_one(t.slot)==-EBUSY,"serialize concurrent replay consumers");
@@ -841,7 +841,7 @@ static int screen_replay_selftest(void){
 		t.first="replay-sync-marker",t.second=NULL,t.accepted=0,t.pause_get=true;
 		t.finished=false,t.operation=operation,t.wait_atomic=false;
 		log_clear();
-		log_printf_buffered_for_test(LOG_INFO,"%s",t.first);
+		log_printf_buffered(LOG_INFO,"%s",t.first);
 		if((r=serial_logger_register(console,LOG_INFO)))goto out;
 		await(t.paused,"pause real worker before the synchronous marker");
 		if(operation==2){
@@ -874,7 +874,7 @@ static int screen_replay_selftest(void){
 	t.first="replay-drain-A",t.second="replay-drain-B",t.accepted=0;
 	t.pause_get=t.pause_after_first=t.append_wait=true,t.finished=false,t.operation=1;
 	log_clear();
-	log_printf_buffered_for_test(LOG_INFO,"%s",t.first);
+	log_printf_buffered(LOG_INFO,"%s",t.first);
 	if((r=serial_logger_register(console,LOG_INFO)))goto out;
 	await(t.paused,"pause before unregister snapshots its first marker");
 	remover=task_create_kernel_ex("replay-head-change",screen_replay_sync,&t,TASK_PRIORITY_DEFAULT,false);
@@ -902,7 +902,7 @@ static int screen_replay_selftest(void){
 	check(serial_print(console,"stalled drain")==13,"queue output to stall the renderer");
 	await(f->stalled,"renderer is held until bounded flush returns");
 	log_clear();
-	log_printf_buffered_for_test(LOG_INFO,"%s",t.first);
+	log_printf_buffered(LOG_INFO,"%s",t.first);
 	if((r=serial_logger_register(console,LOG_INFO)))goto out;
 	remover=task_create_kernel_ex("replay-timeout",screen_replay_sync,&t,TASK_PRIORITY_DEFAULT,false);
 	if(!remover){r=ENOMEM;goto out;}
@@ -976,7 +976,7 @@ static int screen_replay_selftest(void){
 	t.first="replay-device-lifetime",t.accepted=0,t.pause_get=true,t.operation=2,t.finished=false;
 	t.drain_device=console;
 	log_clear();
-	log_printf_buffered_for_test(LOG_INFO,"%s",t.first);
+	log_printf_buffered(LOG_INFO,"%s",t.first);
 	if((r=serial_logger_register(console,LOG_INFO)))goto out;
 	await(t.paused,"hold the listed screen worker before shutdown drain");
 	device_bus_test_pause_publisher(true);

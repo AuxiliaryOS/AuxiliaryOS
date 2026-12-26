@@ -4369,6 +4369,11 @@ run_case "security-core" 1 no \
 	"loglevel=6 driver_selftest=security-core security_test=yes security_blob_test=yes kernel_only_test" none
 expect_in "security-core" "$LOGDIR/security-core.log" \
 	'security core: blob and denial propagation passed' "security hook denial reaches the caller"
+run_case "security-audit-drain" 2 no \
+	"loglevel=6 driver_selftest=audit-drain kernel_only_test" none
+expect_in "security-audit-drain" "$LOGDIR/security-audit-drain.log" \
+	'audit drain self test done: [1-9][0-9]* passed, 0 failed' \
+	"the last audit records reach the log in bounded time"
 run_case "mac-services" 1 no \
 	"loglevel=6 driver_selftest=mac-services kernel_only_test" none
 expect_in "mac-services" "$LOGDIR/mac-services.log" \
