@@ -168,6 +168,8 @@
 /* Subscribed, the manager says when to look again; this only covers a notice that went astray. */
 #define SHELL_WM_FALLBACK_MS 2000U
 #define SHELL_WM_SUBSCRIBE_RETRY_MS 1000U
+/* How long after a turn, and after the last input, a keyboard that is not shown gets its new size. */
+#define SHELL_IME_SETTLE_MS 600U
 /* Until a keyboard that is wanted and could not be opened is tried again: twice as long each time, up to this. */
 #define SHELL_IME_OPEN_RETRY_MS 1000U
 #define SHELL_IME_OPEN_RETRY_MAX_MS 30000U
@@ -665,6 +667,8 @@ typedef struct shell_state{
 	uint64_t ime_poll_after_ms;
 	/* The wait after the last failure to open the keyboard, 0 after none. */
 	uint32_t ime_open_delay_ms;
+	/* When the keyboard, which is not shown, gets the size it lacks since a turn, 0 if it lacks none. */
+	uint64_t ime_settle_due_ms;
 	uint64_t navigation_epoch_seen;
 	uint64_t navigation_revision_seen;
 	bool navigation_state_valid;
@@ -1043,6 +1047,7 @@ static void shell_rotation_lock_changed(shell_state*state);
 static int shell_build_ui(shell_state*state);
 static void shell_refresh_mobile_workspace(shell_state*state);
 static void shell_place_ime(shell_state*state);
+static void shell_turn_ime(shell_state*state);
 static int shell_present_blit(aux_lv_window*window);
 static void shell_apply_pointer_scale(shell_state*state);
 static int shell_resolve_mode(shell_state*state);
@@ -1654,6 +1659,8 @@ static bool shell_set_display_on(shell_state*state,bool on){
 	/* Nobody types in the dark, see shell_follow_ime(): what was missed there is looked up at once with the light. */
 	if(lit||!on)state->ime_open_delay_ms=0,state->ime_poll_after_ms=0;
 	if(lit)state->wm_watch_pending|=SHELL_WM_WATCH_IME;
+	/* The light comes on without waiting for that. */
+	if(lit&&state->ime_settle_due_ms)state->ime_settle_due_ms=shell_now_ms()+SHELL_IME_SETTLE_MS;
 	return lit;
 }
 
@@ -4268,7 +4275,7 @@ static int shell_refresh_output_caps(shell_state*state){
 	state->output_shade_due=shade_open;
 	shell_turn_mark(SHELL_TURN_HIDE);
 	/* First what has little to draw: the desktop shows where the keyboard was meant to be. */
-	shell_place_ime(state);
+	shell_turn_ime(state);
 	shell_turn_mark(SHELL_TURN_IME_SIZE);
 	shell_ime_draw(&state->ime);
 	shell_turn_mark(SHELL_TURN_IME_DRAW);
@@ -4291,7 +4298,7 @@ static int shell_refresh_output_caps(shell_state*state){
 		return -1;
 	}
 	if(state->locked)shell_lock_set_backdrop(&state->lock,shell_lock_backdrop(state));
-	shell_place_ime(state);
+	shell_turn_ime(state);
 	shell_apply_pointer_scale(state);
 	shell_publish_workarea(state,true);
 	shell_turn_mark(SHELL_TURN_WORKAREA);
@@ -4332,11 +4339,36 @@ static uint32_t shell_ime_height(const shell_state*state){
 static void shell_place_ime(shell_state*state){
 	uint32_t ime_h=shell_ime_height(state);
 	uint32_t y;
+	state->ime_settle_due_ms=0;
 	if(!state->ime.window)return;
 	if(ime_h>=state->height)ime_h=state->height/2?:1;
 	y=state->height>ime_h+state->nav_h?
 		state->height-state->nav_h-ime_h:0;
 	shell_ime_set_geometry(&state->ime,state->width,ime_h,y);
+}
+
+/*
+ * The output has another size. A keyboard that is not shown takes on its own
+ * after the turn, which a new buffer for it would hold up; whoever shows it
+ * before that places it first.
+ */
+static void shell_turn_ime(shell_state*state){
+	if(state->ime.window&&!state->ime.visible)
+		state->ime_settle_due_ms=shell_now_ms()+SHELL_IME_SETTLE_MS;
+	else shell_place_ime(state);
+}
+
+/* The time for that has come, unless somebody is using the screen, or nobody can see it. */
+static void shell_settle_ime(shell_state*state,uint64_t now){
+	uint64_t quiet=state->last_input_ms+SHELL_IME_SETTLE_MS;
+	if(!state->ime_settle_due_ms||now<state->ime_settle_due_ms||!state->display_on)return;
+	if(now<quiet){
+		state->ime_settle_due_ms=quiet;
+		return;
+	}
+	shell_place_ime(state);
+	/* Drawn as well, it is there at once when it is wanted. */
+	shell_ime_prewarm(&state->ime);
 }
 
 static int shell_ensure_lock(shell_state*state){
@@ -15960,7 +15992,7 @@ static void shell_observe_window_event(
 		state->width=event->width;
 		state->height=event->height;
 		shell_update_safe_area(state);
-		if(state->ime.window)shell_place_ime(state);
+		if(state->ime.window)shell_turn_ime(state);
 	}
 	shell_note_window_activity(state,event);
 	if(event->type==WINDOW_EVENT_TOUCH_CANCEL||event->type==WINDOW_EVENT_POINTER_CANCEL||
@@ -16907,6 +16939,7 @@ static int shell_wait(shell_state*state,uint64_t clock_due){
 		    state->launch_overlay_cleanup_due_ms > now)
 			shell_limit_wait(&timeout, now, state->launch_overlay_cleanup_due_ms);
 		shell_limit_wait(&timeout,now,state->ime_poll_after_ms);
+		if(state->display_on)shell_limit_wait(&timeout,now,state->ime_settle_due_ms);
 		shell_limit_wait(&timeout,now,state->keyboard_focus_retry_ms);
 		if(state->display_on&&state->prefs.show_fps&&state->fps_poll_after_ms)
 			shell_limit_wait(&timeout,now,state->fps_poll_after_ms);
@@ -17681,6 +17714,7 @@ int desktop_shell_main(int argc,char**argv){
 		if(shell_main.relaunch_pid)shell_raise_relaunched(&shell_main);
 		shell_poll_wallpaper_power(&shell_main,ms);
 		if(shell_main.fold_dirty)shell_check_fold(&shell_main);
+		shell_settle_ime(&shell_main,ms);
 		if(!shell_main.session_menu_prewarmed&&!shell_main.session_menu.window&&
 			shell_main.session_menu_prewarm_at&&ms>=shell_main.session_menu_prewarm_at){
 			shell_main.session_menu_prewarmed=true;
@@ -17942,6 +17976,34 @@ static bool shell_ime_retry_selftest(shell_state*state){
 	return good&&asked==expected+1U&&state->ime_poll_after_ms==now+1000U;
 }
 
+/* A keyboard that is not shown gets the size of a turned output later: not under a finger, nor in the dark. */
+static bool shell_ime_settle_selftest(shell_state*state){
+	uint64_t due,now=shell_now_ms();
+	bool good;
+	(void)shell_set_display_on(state,true);
+	/* Never looked into, as long as it is not placed. */
+	state->ime.window=(aux_lv_window*)state,state->ime.visible=false;
+	state->last_input_ms=0;
+	shell_turn_ime(state);
+	due=state->ime_settle_due_ms;
+	good=due>=now+SHELL_IME_SETTLE_MS;
+	shell_settle_ime(state,due-1U);
+	good&=state->ime_settle_due_ms==due;
+	state->last_input_ms=due-100U;
+	shell_settle_ime(state,due);
+	good&=state->ime_settle_due_ms==due+SHELL_IME_SETTLE_MS-100U;
+	(void)shell_set_display_on(state,false);
+	shell_settle_ime(state,due+60000U);
+	good&=state->ime_settle_due_ms==due+SHELL_IME_SETTLE_MS-100U;
+	good&=shell_set_display_on(state,true)&&state->ime_settle_due_ms>=now+SHELL_IME_SETTLE_MS;
+	/* Without a window there is nothing left to do. */
+	state->ime.window=NULL;
+	shell_settle_ime(state,due+60000U);
+	good&=!state->ime_settle_due_ms;
+	shell_turn_ime(state);
+	return good&&!state->ime_settle_due_ms;
+}
+
 unsigned desktop_shell_dark_display_selftest(void){
 	shell_state*state=calloc(1,sizeof(*state));
 	unsigned failed=0;
@@ -17962,6 +18024,7 @@ unsigned desktop_shell_dark_display_selftest(void){
 	shell_poll_wallpaper_power(state,1200);
 	if(state->wallpaper_power_poll_ms!=1200U+SHELL_WALLPAPER_POWER_POLL_MS)failed|=8U;
 	if(!shell_ime_retry_selftest(state))failed|=16U;
+	if(!shell_ime_settle_selftest(state))failed|=32U;
 	free(state);
 	return failed;
 }

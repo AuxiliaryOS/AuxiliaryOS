@@ -112,6 +112,7 @@ static void test_dark_display(void){
 	check_named(!(failed&4U),"no frame rate is read under a dark display");
 	check_named(!(failed&8U),"what stopped runs again once the display is lit");
 	check_named(!(failed&16U),"a keyboard that cannot be opened is tried ever less often, and not in the dark");
+	check_named(!(failed&32U),"one that is not shown follows a turned output later, not under a finger nor in the dark");
 }
 
 static void test_closed_shade(void){
