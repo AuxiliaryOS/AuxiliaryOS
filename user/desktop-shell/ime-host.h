@@ -77,6 +77,8 @@ extern void shell_ime_prewarm(shell_ime*ime);
 extern void shell_ime_show(shell_ime*ime,uint32_t target_window,uint64_t birth);
 extern void shell_ime_hide(shell_ime*ime);
 extern int shell_ime_poll(shell_ime*ime,int timeout_ms);
+/* Draws one that is up at once, as after it was given another place. */
+extern void shell_ime_draw(shell_ime*ime);
 extern void shell_ime_set_geometry(
 	shell_ime*ime,uint32_t width,uint32_t height,uint32_t y
 );

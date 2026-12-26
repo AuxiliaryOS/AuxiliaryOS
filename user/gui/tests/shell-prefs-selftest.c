@@ -282,6 +282,14 @@ static void test_output_rebuild_view(shell_mobile_view view,bool shade){
 	check_output_view(&state,view,shade,"after a failed rebuild");
 	check(shell_refresh_output_caps(&state)==0&&!state.output_rebuild_due,"the next try rebuilds the shell");
 	check_output_view(&state,view,shade,"after the next try");
+	fake.caps.width=2400,fake.caps.height=1080,fake.caps.rotation=90;
+	check(shell_refresh_output_caps(&state)==0&&!state.output_rebuild_due&&
+		fake.info.width==2400&&fake.info.height==1080,"a turned output rebuilds the shell in its new size");
+	check_output_view(&state,view,shade,"after a turn");
+	lv_obj_update_layout(aux_lv_window_screen(state.window));
+	check(!shade||(!lv_obj_get_y(state.mobile_shade)&&
+		!lv_anim_get(state.mobile_shade,shell_anim_shade_y)),"an open shade is there at once");
+	check(lv_display_is_invalidation_enabled(aux_lv_window_display(state.window)),"the shell goes on drawing");
 	aux_lv_window_destroy(state.window);
 out:
 	(void)gui_window_output_set_transport(NULL,NULL);

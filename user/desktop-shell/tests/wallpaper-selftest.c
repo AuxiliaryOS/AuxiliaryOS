@@ -124,6 +124,43 @@ static void fake_stop(fake_renderer*fake){
 	if(fake->bus>=0)ipcbus_destroy(fake->bus);
 }
 
+static uint32_t slow_glow(uint32_t x,uint32_t y,uint32_t cx,uint32_t cy,uint32_t radius){
+	int64_t dx=(int64_t)x-cx,dy=(int64_t)y-cy;
+	uint64_t distance=(uint64_t)(dx*dx+dy*dy),squared=(uint64_t)radius*radius;
+	return !radius||distance>=squared?0:(uint32_t)(((squared-distance)<<8)/squared);
+}
+
+static uint32_t slow_mix(uint32_t a,uint32_t b,uint32_t t){
+	return (a*(256U-t)+b*t)>>8;
+}
+
+/* Aurora as it is defined, one pixel at a time. */
+static bool wallpaper_exact(uint32_t width,uint32_t height){
+	static const uint32_t top[]={33,24,18},bottom[]={56,40,29},glow_a[]={125,100,24},glow_b[]={126,53,65};
+	const lv_image_dsc_t*image=shell_wallpaper_image(
+		SHELL_PREFS_WALLPAPER_AURORA,SHELL_PREFS_THEME_DARK,width,height
+	);
+	uint32_t radius=(width>height?width:height)/2U;
+	if(!image)return false;
+	for(uint32_t y=0;y<height;y++)for(uint32_t x=0;x<width;x++){
+		const uint8_t*pixel=image->data+(size_t)y*image->header.stride+(size_t)x*4U;
+		uint32_t across=width>1?(x<<8)/(width-1U):0,down=height>1?(y<<8)/(height-1U):0;
+		uint32_t first=slow_glow(x,y,width/5U,height/3U,radius);
+		uint32_t second=slow_glow(x,y,width*4U/5U,height*2U/3U,radius);
+		for(unsigned channel=0;channel<3;channel++){
+			uint32_t color=slow_mix(top[channel],bottom[channel],down);
+			color=slow_mix(color,glow_b[channel],across/12U);
+			color=slow_mix(color,glow_a[channel],first/3U);
+			if(pixel[channel]!=slow_mix(color,glow_b[channel],second/4U)){
+				printf("  %ux%u differs at %u,%u\n",width,height,x,y);
+				return false;
+			}
+		}
+		if(pixel[3]!=UINT8_MAX)return false;
+	}
+	return true;
+}
+
 int main(void){
 	shell_prefs service_prefs;
 	ipcbus_message message={0};
@@ -182,6 +219,9 @@ int main(void){
 		),
 		"wallpaper heights outside the LVGL ABI are rejected"
 	);
+	check(wallpaper_exact(1,1)&&wallpaper_exact(2,300)&&wallpaper_exact(200,3)&&
+		wallpaper_exact(257,256)&&wallpaper_exact(1080,2400)&&wallpaper_exact(2560,1600),
+		"the wallpaper is drawn as it is defined, whatever way it is worked out");
 	check(!shell_wallpaper_power_save(false,false,1)&&
 		!shell_wallpaper_power_save(true,true,1)&&
 		!shell_wallpaper_power_save(true,false,21)&&

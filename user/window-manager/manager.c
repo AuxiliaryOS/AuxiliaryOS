@@ -2137,6 +2137,11 @@ int wm_refresh_output(wm_state*state){
 	}
 	if(wm_sync_all(state)<0)return -1;
 	state->output_reflow_pending=false;
+	if(old_width&&(old_width!=state->output_width||old_height!=state->output_height||
+		old_rotation!=state->rotation))
+		fprintf(stderr,"window-manager: output %ux%u at %u degrees laid out in %llu ms\n",
+			state->output_width,state->output_height,state->rotation,
+			(unsigned long long)(wm_now_ms()-now));
 	return wm_transient_recenter_all(state);
 restore_output:
 	state->output_width=old_width;

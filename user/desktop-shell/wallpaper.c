@@ -299,15 +299,30 @@ static wallpaper_rgb wallpaper_lerp(
 	return out;
 }
 
-static uint32_t wallpaper_blob(
-	uint32_t x,uint32_t y,uint32_t cx,uint32_t cy,uint32_t radius
-){
-	int64_t dx=(int64_t)x-cx;
-	int64_t dy=(int64_t)y-cy;
-	uint64_t distance=(uint64_t)(dx*dx+dy*dy);
-	uint64_t radius_squared=(uint64_t)radius*radius;
-	if(!radius||distance>=radius_squared)return 0;
-	return (uint32_t)(((radius_squared-distance)<<8)/radius_squared);
+/* A glow, brightest at its centre and gone at its radius. */
+typedef struct wallpaper_blob{
+	int64_t x,y;
+	uint64_t radius_squared;
+	/* Of 2^40, so that the millions of pixels of a screen need no division. */
+	uint64_t inverse;
+}wallpaper_blob;
+
+static wallpaper_blob wallpaper_blob_at(uint32_t x,uint32_t y,uint32_t radius){
+	wallpaper_blob blob={.x=x,.y=y,.radius_squared=(uint64_t)radius*radius};
+	if(radius)blob.inverse=(UINT64_C(1)<<40)/blob.radius_squared;
+	return blob;
+}
+
+/* 0 to 256; row_squared is the square of how far the row is from the centre. */
+static uint32_t wallpaper_blob_glow(const wallpaper_blob*blob,uint32_t x,uint64_t row_squared){
+	int64_t dx=(int64_t)x-blob->x;
+	uint64_t distance=(uint64_t)(dx*dx)+row_squared,left,glow;
+	if(distance>=blob->radius_squared)return 0;
+	left=(blob->radius_squared-distance)<<8;
+	glow=(left*blob->inverse)>>40;
+	/* The inverse is rounded down, which makes one less at most. */
+	if((glow+1U)*blob->radius_squared<=left)glow++;
+	return (uint32_t)glow;
 }
 
 static shell_prefs_wallpaper wallpaper_resolve(
@@ -344,21 +359,14 @@ static void wallpaper_palette(
 	*glow_b=(wallpaper_rgb){65,53,126};
 }
 
-static void wallpaper_put(uint32_t x,uint32_t y,wallpaper_rgb color){
-	uint8_t *p;
-	p=wallpaper_pixels+((size_t)y*wallpaper_w+x)*4U;
-	p[0]=color.b;
-	p[1]=color.g;
-	p[2]=color.r;
-	p[3]=UINT8_MAX;
-}
 
 static int wallpaper_render(
 	shell_prefs_wallpaper kind,uint32_t width,uint32_t height
 ){
 	wallpaper_rgb top,bottom,glow_a,glow_b;
+	wallpaper_blob first,second;
 	size_t stride,bytes;
-	uint32_t x,y;
+	uint32_t x,y,radius,last;
 	if(!width||!height)return -1;
 	/* Live pixels are produced by live-wallpaperd, never on the shell thread. */
 	if(kind==SHELL_PREFS_WALLPAPER_LIVE)return -1;
@@ -374,22 +382,30 @@ static int wallpaper_render(
 	}
 	wallpaper_w=width;
 	wallpaper_palette(kind,&top,&bottom,&glow_a,&glow_b);
+	radius=(width>height?width:height)/2U;
+	first=wallpaper_blob_at(width/5U,height/3U,radius);
+	second=wallpaper_blob_at(width*4U/5U,height*2U/3U,radius);
+	last=width>1U?width-1U:1U;
 	for(y=0;y<height;y++){
-		uint32_t vt=height>1?(y<<8)/(height-1):0;
-		wallpaper_rgb row=wallpaper_lerp(top,bottom,vt);
-		for(x=0;x<width;x++){
-			uint32_t ht=width>1?(x<<8)/(width-1):0;
-			uint32_t radius=width>height?width/2U:height/2U;
-			uint32_t first_x=width/5U,first_y=height/3U;
-			uint32_t second_x=width*4U/5U,second_y=height*2U/3U;
-			uint32_t first=wallpaper_blob(x,y,first_x,first_y,radius);
-			uint32_t second=wallpaper_blob(x,y,second_x,second_y,radius);
-			wallpaper_rgb color=wallpaper_lerp(row,glow_b,
-					ht/12U
-			);
-			color=wallpaper_lerp(color,glow_a,first/3U);
-			color=wallpaper_lerp(color,glow_b,second/4U);
-			wallpaper_put(x,y,color);
+		uint32_t vt=height>1?(y<<8)/(height-1):0,step=0,rest=0,tint=0;
+		uint64_t first_row=(uint64_t)(((int64_t)y-first.y)*((int64_t)y-first.y));
+		uint64_t second_row=(uint64_t)(((int64_t)y-second.y)*((int64_t)y-second.y));
+		wallpaper_rgb row=wallpaper_lerp(top,bottom,vt),ground=row;
+		uint8_t*pixel=wallpaper_pixels+(size_t)y*stride;
+		for(x=0;x<width;x++,pixel+=4){
+			uint32_t glow;
+			wallpaper_rgb color=ground;
+			if((glow=wallpaper_blob_glow(&first,x,first_row)/3U))
+				color=wallpaper_lerp(color,glow_a,glow);
+			if((glow=wallpaper_blob_glow(&second,x,second_row)/4U))
+				color=wallpaper_lerp(color,glow_b,glow);
+			pixel[0]=color.b,pixel[1]=color.g,pixel[2]=color.r,pixel[3]=UINT8_MAX;
+			/* step is how far the next column is along the row, of 256. */
+			for(rest+=256U;rest>=last;rest-=last)step++;
+			if(step/12U!=tint){
+				tint=step/12U;
+				ground=wallpaper_lerp(row,glow_b,tint);
+			}
 		}
 	}
 	wallpaper_dsc.header.magic=LV_IMAGE_HEADER_MAGIC;

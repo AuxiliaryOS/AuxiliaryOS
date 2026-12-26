@@ -4076,20 +4076,39 @@ static lv_image_dsc_t*shell_lock_backdrop(const shell_state*state);
 
 /* The windows made for the size of the output: those not needed now are made again when they are. */
 static int shell_fit_windows(shell_state*state){
+	lv_display_t*display=aux_lv_window_display(state->window);
+	bool tracked=lv_display_is_invalidation_enabled(display);
+	int result;
 	shell_destroy_fps_overlay(state);
 	if(state->session_menu.window){
 		shell_session_menu_close(&state->session_menu);
 		state->session_menu_prewarmed=false;
 		state->session_menu_prewarm_at=shell_now_ms()+1500U;
 	}
-	return aux_lv_window_resize(state->window,state->width,state->height,SHELL_OUTPUT_FIT_COOKIE);
+	/* What is in it was made for the old size and is about to go: it is not drawn once more. */
+	if(tracked)lv_display_enable_invalidation(display,false);
+	result=aux_lv_window_resize(state->window,state->width,state->height,SHELL_OUTPUT_FIT_COOKIE);
+	if(tracked){
+		lv_display_enable_invalidation(display,true);
+		lv_obj_invalidate(lv_display_get_screen_active(display));
+	}
+	return result;
+}
+
+static void shell_anim_shade_y(void*object,int32_t value);
+
+/* A shade that was open is there again at once: it does not slide in for an output that turned. */
+static void shell_settle_shade(shell_state*state){
+	if(!state->shade_open||!state->mobile_shade)return;
+	(void)lv_anim_delete(state->mobile_shade,shell_anim_shade_y);
+	shell_shade_apply_progress(state,0);
 }
 
 static int shell_refresh_output_caps(shell_state*state){
 	gui_window_caps caps;
 	shell_mobile_view view;
 	size_t depth;
-	uint64_t bars_due_ms;
+	uint64_t bars_due_ms,started=shell_now_ms(),placed,built;
 	bool shade_open,old_mobile;
 	int result,saved;
 	if(gui_window_output_caps(state->output,&caps)<0)return -1;
@@ -4115,10 +4134,15 @@ static int shell_refresh_output_caps(shell_state*state){
 	}
 	state->output_rebuild_due=state->window!=NULL;
 	if(!state->window)return 0;
+	/* First what has little to draw: the desktop shows where the keyboard was meant to be. */
+	shell_place_ime(state);
+	shell_ime_draw(&state->ime);
+	placed=shell_now_ms();
 	aux_lv_window_set_dpi(state->window,state->prefs.dpi);
 	if(shell_fit_windows(state)<0)return -1;
 	result=shell_build_ui(state);
 	saved=errno;
+	built=shell_now_ms();
 	/* The build starts at home, also when it fails late: show the view again, which the next try then keeps. */
 	if(old_mobile&&state->ui_mode==SHELL_MODE_MOBILE){
 		state->mobile_view=view;
@@ -4126,6 +4150,7 @@ static int shell_refresh_output_caps(shell_state*state){
 		state->mobile_app_bars_due_ms=bars_due_ms;
 		if(state->mobile_workspace)shell_refresh_mobile_workspace(state);
 		shell_set_shade_open(state,shade_open);
+		shell_settle_shade(state);
 	}
 	if(result<0){
 		errno=saved;
@@ -4137,6 +4162,11 @@ static int shell_refresh_output_caps(shell_state*state){
 	shell_publish_workarea(state,true);
 	if(shell_present_blit(state->window)<0)return -1;
 	state->output_rebuild_due=false;
+	fprintf(stderr,"desktop-shell: output %ux%u at %u degrees laid out in %llu ms: "
+		"keyboard %llu, desktop %llu, rest %llu%s\n",state->width,state->height,state->rotation,
+		(unsigned long long)(shell_now_ms()-started),(unsigned long long)(placed-started),
+		(unsigned long long)(built-placed),(unsigned long long)(shell_now_ms()-built),
+		shade_open?" with the shade":"");
 	return 0;
 }
 
@@ -4144,6 +4174,9 @@ static int shell_refresh_output_caps(shell_state*state){
 static void shell_try_output_caps(shell_state*state,uint64_t now){
 	if(shell_refresh_output_caps(state)<0){
 		int error=errno;
+		/* Said once: every further try takes its time from the picture. */
+		if(!state->output_backoff.delay_ms&&!state->output_backoff.stopped)
+			fprintf(stderr,"desktop-shell: output not laid out yet: %s\n",strerror(error));
 		if(desktop_shell_backoff_turn_failed(&state->output_backoff,now))
 			fprintf(stderr,"desktop-shell: output capabilities: %s\n",strerror(error));
 		return;

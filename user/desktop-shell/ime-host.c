@@ -939,6 +939,12 @@ void shell_ime_hide(shell_ime*ime){
 	aux_lv_window_set_refresh(ime->window,false);
 }
 
+void shell_ime_draw(shell_ime*ime){
+	if(!ime||!ime->window||!ime->visible||ime->rendered)return;
+	lv_refr_now(aux_lv_window_display(ime->window));
+	if(aux_lv_window_present(ime->window)==0)ime->rendered=true;
+}
+
 int shell_ime_poll(shell_ime*ime,int timeout_ms){
 	if(!ime||!ime->window||!ime->visible)return 0;
 	return aux_lv_window_poll(ime->window,timeout_ms);
