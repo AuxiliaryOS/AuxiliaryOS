@@ -8,7 +8,10 @@
 
 struct display_frame_clock{
 	spinlock lock;
+	display_device*display;
 	display_frame_state state;
+	/* The power_generation the display bus was last told. */
+	uint64_t power_announced;
 	uint64_t done_times[DISPLAY_FRAME_STATS_SAMPLES];
 	unsigned done_head;
 	unsigned done_samples;
@@ -31,5 +34,7 @@ extern void display_frame_composed(display_device*display,uint64_t pixels,uint64
 extern void display_frame_bus_remove(device*dev);
 /* Publish a changed output rotation to watchers of its Rotation property. */
 extern void display_frame_bus_rotation_changed(device*dev);
+/* Likewise the Power property; may sleep. */
+extern void display_frame_bus_power_changed(device*dev);
 
 #endif

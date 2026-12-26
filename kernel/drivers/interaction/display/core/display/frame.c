@@ -104,6 +104,7 @@ static void frame_fallback_arm_locked(struct display_frame_clock*clock,
 
 static void frame_work(work_struct*work){
 	struct display_frame_clock*clock=container_of_work(work,struct display_frame_clock,work);
+	bool power_changed;
 	for(;;){
 		display_frame_listener*listener;
 		display_frame_state state;
@@ -134,6 +135,11 @@ static void frame_work(work_struct*work){
 		assert(!cpu_get_current()->irq_frame&&!cpu_get_current()->atomic_depth);
 		listener->notify(listener,event,&state,cookie);
 	}
+	uintn_t flags=spinlock_lock_irqsave(&clock->lock);
+	power_changed=clock->power_announced!=clock->state.power_generation;
+	clock->power_announced=clock->state.power_generation;
+	spinlock_unlock_irqrestore(&clock->lock,flags);
+	if(power_changed)display_frame_bus_power_changed(clock->display->dev);
 }
 
 static void frame_fallback(work_struct*work){
@@ -173,6 +179,7 @@ int display_frame_init(display_device*display){
 	struct display_frame_clock*clock=zalloc(sizeof(*clock));
 	if(!clock)return ENOMEM;
 	spinlock_init(&clock->lock);
+	clock->display=display,clock->power_announced=1;
 	clock->state.generation=1,clock->state.power_generation=1;
 	clock->state.connected=true,clock->state.power_on=true;
 	clock->state.rate_millihz=display->modes[display->current_mode].refresh_millihz;

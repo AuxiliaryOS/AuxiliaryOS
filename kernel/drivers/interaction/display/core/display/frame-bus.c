@@ -49,6 +49,8 @@ struct frame_bus{
 	ipcbus_kproperty*state_property;
 	/* Clockwise output rotation in degrees, watched for layout changes. */
 	ipcbus_kproperty*rotation_property;
+	/* Whether the panel is on, watched by what has no use for the time while it is off. */
+	ipcbus_kproperty*power_property;
 	ipcbus_kproperty*stats_property;
 	frame_bus_property*properties;
 	frame_present_method*present_methods;
@@ -254,23 +256,36 @@ static int frame_bus_property_read(ipcbus_writer*w,
 	return r;
 }
 
-/* Encode the output's current rotation and publish it, creating the property on first use. */
-static int frame_bus_rotation_publish(frame_bus*output){
-	ipcbus_writer w;
+/* Publish what w holds, if it is new, creating the property on first use. */
+static int frame_bus_value_publish(frame_bus*output,const char*name,ipcbus_kproperty**property,
+	ipcbus_writer*w){
 	const void*data;
 	size_t length;
+	int r=w->error?w->error:ipcbus_writer_finish(w,&data,&length);
+	if(!r&&!*property)r=ipcbus_kproperty_create(output->path,name,IPCBUS_PROP_READONLY,
+		data,length,NULL,NULL,property);
+	else if(!r&&!ipcbus_kproperty_same(*property,data,length))
+		r=ipcbus_kproperty_set(*property,data,length);
+	ipcbus_writer_fini(w);
+	return r;
+}
+
+static int frame_bus_rotation_publish(frame_bus*output){
+	ipcbus_writer w;
 	uint32_t rotation=0;
-	int r;
 	(void)display_get_rotation(output->dev,&rotation);
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_int(&w,rotation);
-	r=w.error?w.error:ipcbus_writer_finish(&w,&data,&length);
-	if(!r)r=output->rotation_property?
-		ipcbus_kproperty_set(output->rotation_property,data,length):
-		ipcbus_kproperty_create(output->path,"Rotation",IPCBUS_PROP_READONLY,data,length,
-			NULL,NULL,&output->rotation_property);
-	ipcbus_writer_fini(&w);
-	return r;
+	return frame_bus_value_publish(output,"Rotation",&output->rotation_property,&w);
+}
+
+static int frame_bus_power_publish(frame_bus*output){
+	display_frame_state state={.power_on=true};
+	ipcbus_writer w;
+	(void)display_frame_get(output->dev,&state);
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_bool(&w,state.power_on);
+	return frame_bus_value_publish(output,"Power",&output->power_property,&w);
 }
 
 void display_frame_bus_rotation_changed(device*dev){
@@ -279,6 +294,17 @@ void display_frame_bus_rotation_changed(device*dev){
 		if(output->dev==dev){
 			int r=frame_bus_rotation_publish(output);
 			if(r)log_warn("display rotation property: %s",strerror(r));
+			break;
+		}
+	mutex_unlock(&frame_bus_lock);
+}
+
+void display_frame_bus_power_changed(device*dev){
+	mutex_lock_uninterruptible(&frame_bus_lock);
+	for(frame_bus*output=frame_outputs;output;output=output->next)
+		if(output->dev==dev){
+			int r=frame_bus_power_publish(output);
+			if(r)log_warn("display power property: %s",strerror(r));
 			break;
 		}
 	mutex_unlock(&frame_bus_lock);
@@ -593,6 +619,7 @@ static void frame_bus_release(frame_bus*output){
 	ipcbus_kmethod_destroy(output->rate);
 	ipcbus_kproperty_destroy(output->state_property);
 	ipcbus_kproperty_destroy(output->rotation_property);
+	ipcbus_kproperty_destroy(output->power_property);
 	ipcbus_kproperty_destroy(output->stats_property);
 	while(output->properties){
 		frame_bus_property*property=output->properties;
@@ -654,6 +681,7 @@ static int frame_bus_add(device*dev){
 	if(!r)r=ipcbus_kproperty_create_lazy(output->path,"State",IPCBUS_PROP_READONLY,0444,
 		NULL,frame_bus_state_write,output,&output->state_property);
 	if(!r)r=frame_bus_rotation_publish(output);
+	if(!r)r=frame_bus_power_publish(output);
 	if(!r)r=ipcbus_kproperty_create_lazy(output->path,"FrameStats",IPCBUS_PROP_READONLY,0444,
 		NULL,frame_bus_stats_write,output,&output->stats_property);
 #define PROPERTY(_name,_key) do{if(!r)r=frame_bus_property_add(output,_name,_key);}while(0)
@@ -672,12 +700,14 @@ static int frame_bus_add(device*dev){
 	PROPERTY("VrrCapable","vrr_capable");
 	PROPERTY("VrrMinRate","vrr_min_millihz");
 	PROPERTY("VrrMaxRate","vrr_max_millihz");
-	PROPERTY("Power","power_on");
 #undef PROPERTY
 	if(r){frame_bus_release(output);return r;}
 	mutex_lock_uninterruptible(&frame_bus_lock);
 	output->next=frame_outputs,frame_outputs=output;
+	/* A change from before it was listed was told to nobody. */
+	r=frame_bus_power_publish(output);
 	mutex_unlock(&frame_bus_lock);
+	if(r)log_warn("display power property: %s",strerror(r));
 	return 0;
 }
 

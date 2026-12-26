@@ -19,6 +19,7 @@
 #include<kernel/video/window-present.h>
 #include<kernel/task/task-api.h>
 #include<kernel/interaction/display/display-endpoint.h>
+#include<kernel/interaction/display/display-frame.h>
 
 #define DISPLAY_OUTPUT_INITIAL_MODE_CAPACITY 16U
 
@@ -443,6 +444,7 @@ static int display_output_panel_power(display_device*display,bool on){
 	else for(bridge=output->connector->bridge;bridge;bridge=bridge->next){
 		if(!bridge->ops||!bridge->ops->panel_power)continue;
 		r=bridge->ops->panel_power(bridge,on);
+		if(!r)(void)display_frame_power_set(display->dev,on);
 		break;
 	}
 	mutex_unlock(&output->commit_lock);

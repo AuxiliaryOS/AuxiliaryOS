@@ -593,6 +593,39 @@ cleanup:
 	check(completed==24,"repeated hot-unplug drains every client and callback before freeing output");
 }
 
+/* The next value of a watched Power, -1 when none came. */
+static int frame_test_power_next(ipcbus_kconn*conn,uint64_t cookie){
+	struct ipcbus_recv_ent ent;
+	size_t count;
+	int power=-1;
+	for(unsigned i=0;i<16&&power<0;i++){
+		bool on;
+		count=0;
+		if(selftest_wait_recv(conn,NULL,0,&ent,1,&count)||!count)break;
+		if(ent.cookie==cookie&&ent.type==IPCBUS_MSG_CHANGED&&
+			ipcbus_view_bool(ipcbus_kconn_value(conn,&ent),&on))power=on;
+		uint32_t release=ent.handle;
+		if(release)(void)ipcbus_kconn_recv(conn,&release,1,NULL,0,0,&count);
+	}
+	return power;
+}
+
+static void frame_test_power(frame_fixture*f,ipcbus_kconn*conn,const char*path){
+	enum{POWER_COOKIE=0x706f};
+	work_struct*work=&f->display.display.frame_clock->work;
+	ipcbus_ksub*watch=NULL;
+	check(!ipcbus_kconn_watch(conn,path,"Power",POWER_COOKIE,&watch),"watch a display's power");
+	if(!watch)return;
+	check(frame_test_power_next(conn,POWER_COOKIE)==1,"a display that is on says so to a new watcher");
+	check(!display_frame_power_set(&f->dev,false),"the display goes dark");
+	flush_work(work);
+	check(frame_test_power_next(conn,POWER_COOKIE)==0,"a display that goes dark tells its watchers");
+	check(!display_frame_power_set(&f->dev,true),"the display lights up again");
+	flush_work(work);
+	check(frame_test_power_next(conn,POWER_COOKIE)==1,"a display that lights up again tells them too");
+	ipcbus_ksub_destroy(watch);
+}
+
 void test_display_frame_bus(void){
 	frame_fixture*f=zalloc(sizeof(*f));
 	ipcbus_kconn*conn=NULL,*foreign=NULL;
@@ -761,6 +794,7 @@ void test_display_frame_bus(void){
 			stats.compose_pixels==120&&stats.compose_queue_us==35&&stats.compose_draw_us==460,
 			"frame stats adds up the profiled compose times");
 	}
+	frame_test_power(f,conn,path);
 	frame_test_irq_delivery(f,conn);
 out:
 	ipcbus_ksub_destroy(subscription);
