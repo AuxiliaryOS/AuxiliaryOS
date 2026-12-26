@@ -2,6 +2,8 @@
 #include<defines.h>
 #include<errno.h>
 #include<kernel/core/log.h>
+#include<kernel/soc/dma.h>
+#include<kernel/soc/iommu.h>
 #include<kernel/task/task.h>
 #include<kernel/time/timer.h>
 #include"pci.h"
@@ -54,9 +56,52 @@ static int target_power_on(struct ath12k_pci*ar){
 	return 0;
 }
 
+#ifdef CONFIG_FULL_SELFTEST
+bool ath12k_pci_test_isolated;
+#endif
+
+/*
+ * Whether there is no memory left which the chip could reach: the IOMMU
+ * translates for it alone, and has nothing. The page of the MSI doorbell stays
+ * mapped, and that is fine: the vectors are free by now, so a write to it
+ * raises no interrupt anyone has, and there is only the doorbell in it.
+ */
+static bool reaches_nothing(struct ath12k_pci*ar){
+	device*dev=pci_dma_device(ar->pdev);
+	bool nothing=iommu_device_reaches_nothing(dev);
+#ifdef CONFIG_FULL_SELFTEST
+	nothing|=__atomic_load_n(&ath12k_pci_test_isolated,__ATOMIC_ACQUIRE);
+#endif
+	return nothing&&!ar->pdev->irq_mode&&!dma_device_has_mappings(dev);
+}
+
+/*
+ * The one of a shutdown, after which nothing is started. The chip does not end
+ * it, and stays in SYS_ERR, without bus mastering, which is off by now. Linux
+ * has it on there. So turn it on for this, for as long as Linux gives it and
+ * only if there is nothing to be reached; the caller looks at the state after.
+ */
+static int last_mhi_reset(struct ath12k_pci*ar){
+	bool master=reaches_nothing(ar);
+	uint64_t start=timer_read_milliseconds();
+	uint32_t value=2;
+	int r=master?pci_set_master_checked(ar->pdev):0,off=0;
+	if(!r)r=write_target(ar,0x38,2);
+	while(!r&&(value&2)&&timer_read_milliseconds()-start<10){
+		task_msleep(1);
+		r=read_mhi(ar,0x38,&value);
+	}
+	/* Also if it could not be turned on: a write may work and say that it did not. The second one looks again. */
+	if(master&&(off=pci_clear_master_checked(ar->pdev))&&(off=pci_clear_master_checked(ar->pdev)))
+		dev_warn(ar->mhi.cntrl_dev,"ath12k may be a bus master still: %s",strerror(off));
+	dev_debug(ar->mhi.cntrl_dev,"ath12k last MHI reset%s: control 0x%x after %"FMT_U64" ms",
+		master?"":" without bus mastering",value,timer_read_milliseconds()-start);
+	return r?:off;
+}
+
 /* Linux ath12k_pci_sw_reset, common half: MHI vectors, debug registers, SoC
  * global reset and MHICTRL reset. It leaves the chip in PBL, also from RDDM. */
-static int target_sw_reset(struct ath12k_pci*ar){
+static int target_sw_reset(struct ath12k_pci*ar,bool power_on){
 	static const unsigned vectors[]={0x360,0x368,0x394,0x39c};
 	uint32_t value,warm,cause;
 	int r;
@@ -82,12 +127,12 @@ static int target_sw_reset(struct ath12k_pci*ar){
 	if((r=read_mhi(ar,0x3008,&value)))return r;
 	if(value&BIT(0))return ath12k_pci_record_error(ar,0x3008,value,EIO);
 	ar->stage="MHI controller reset";
-	return ar->mhi.reset(&ar->mhi);
+	return power_on?ar->mhi.reset(&ar->mhi):last_mhi_reset(ar);
 }
 
 static int target_reset(struct ath12k_pci*ar){
 	int r=target_power_on(ar);
-	return r?:target_sw_reset(ar);
+	return r?:target_sw_reset(ar,true);
 }
 
 int ath12k_pci_target_state(struct ath12k_pci*ar,uint32_t*ee,uint32_t*status){
@@ -107,7 +152,7 @@ int ath12k_pci_power_down(struct ath12k_pci*ar){
 	int r;
 	if(!ar||!ar->hw||!ar->mhi.reset)return EINVAL;
 	ar->mmio_error=0;
-	if((r=target_sw_reset(ar)))return r;
+	if((r=target_sw_reset(ar,false)))return r;
 	ar->stage="power down state";
 	if((r=ath12k_pci_target_state(ar,&ee,&status)))return r;
 	dev_debug(ar->mhi.cntrl_dev,"ath12k power down: EE %u status 0x%08x",ee,status);

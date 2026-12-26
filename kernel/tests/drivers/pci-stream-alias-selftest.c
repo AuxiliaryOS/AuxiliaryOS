@@ -1168,10 +1168,14 @@ static int alias_run(alias_fixture*t,bool masked){
 	a=pci_dma_device(t->endpoints[0]),b=pci_dma_device(t->endpoints[1]),c=pci_dma_device(t->endpoints[2]);
 	check(t,!pci_iommu_attach_device(t->endpoints[0]),"attach first alias");
 	domain=iommu_device_domain(a);
+	check(t,iommu_device_reaches_nothing(a)&&!iommu_device_reaches_nothing(b),
+		"alone with nothing mapped a requester reaches nothing, without an IOMMU it may");
 	check(t,domain&&!domain->dma_direct&&!((arm_smmu_domain*)domain->private)->shared,
 		"PCI default domain is translated and initially private");
 	check(t,!pci_iommu_attach_device(t->endpoints[1])&&iommu_device_domain(b)==domain,
 		"second PCI requester shares its stream owner's default domain");
+	check(t,!iommu_device_reaches_nothing(a)&&!iommu_device_reaches_nothing(b),
+		"a requester which shares its domain may reach what the other maps");
 	check(t,!pci_iommu_attach_device(t->endpoints[2])&&iommu_device_domain(c)!=domain,
 		"unaliased requester keeps a separate default domain");
 	check(t,pci_iommu_attach_device(t->endpoints[3])==EBUSY&&
@@ -1233,6 +1237,10 @@ static int alias_run(alias_fixture*t,bool masked){
 		"detach recovers an untracked pending unmap");
 	check(t,!iommu_detach_device(b)&&iommu_iova_to_phys_device(a,msi)==0x400040,
 		"reverse detach order retains MSI until the last alias");
+	check(t,iommu_device_reaches_nothing(a),"an MSI doorbell is not memory");
+	check(t,!iommu_map_device(a,0x200000,0x300000,PAGE_SIZE,IOMMU_READ|IOMMU_WRITE)&&
+		!iommu_device_reaches_nothing(a)&&iommu_unmap_device(a,0x200000,PAGE_SIZE)==PAGE_SIZE&&
+		iommu_device_reaches_nothing(a),"what is mapped can be reached until it is unmapped");
 	unsigned bank=((arm_smmu_domain*)domain->private)->context_bank;
 	check(t,!iommu_detach_device(a)&&!t->hw.context_owned[bank],"last alias releases context and page table");
 out:

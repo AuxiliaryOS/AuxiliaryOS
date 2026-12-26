@@ -522,6 +522,22 @@ bool iommu_device_dma_direct(device*consumer){
 	return found&&direct;
 }
 
+bool iommu_device_reaches_nothing(device*consumer){
+	bool found=false,nothing=true;
+	if(!consumer||mutex_lock_uninterruptible(&iommu_lifecycle_lock))return false;
+	for(iommu_attachment*a=iommu_attachments;a&&nothing;a=a->next){
+		if(a->consumer!=consumer)continue;
+		found=true;
+		/* The table is shared with an alias, or with another domain of the provider. */
+		if(a->domain->dma_direct||a->detaching||a->rollback_failed||a->group->refs!=1||
+			mutex_lock_uninterruptible(&a->group->ownership_lock)){nothing=false;break;}
+		nothing=iommu_owned_empty(a->group)&&!a->group->retiring_size&&!a->direct;
+		mutex_unlock(&a->group->ownership_lock);
+	}
+	mutex_unlock(&iommu_lifecycle_lock);
+	return found&&nothing;
+}
+
 static bool iommu_device_has_rollback_failure(device*consumer){
 	iommu_attachment*attachment;
 	uintn_t flags;

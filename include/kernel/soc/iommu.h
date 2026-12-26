@@ -161,6 +161,13 @@ extern int iommu_remap_guarded(iommu_domain_pin*pin,uint64_t iova,uint64_t paddr
 extern int iommu_owned_get_guarded(iommu_domain_pin*pin,uint64_t iova,uint64_t paddr);
 extern bool iommu_device_dma_direct(device*consumer);
 /*
+ * Whether the consumer has translations to itself and none of them leads to
+ * memory: no other consumer shares them, and nothing is mapped or still being
+ * unmapped. Pages of iommu_map_msi() do not count: those last as long as the
+ * domain, and have MSI doorbells only.
+ */
+extern bool iommu_device_reaches_nothing(device*consumer);
+/*
  * 0 when the consumer's domain maps [iova, iova + size) to paddr with exactly
  * the attributes prot gives; ENOENT for an unmapped page, EEXIST for another
  * translation or other attributes, ENOTSUP when this cannot be confirmed,

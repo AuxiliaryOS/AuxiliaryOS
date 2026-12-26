@@ -23,7 +23,10 @@
  * while .quiesce shuts the device down and fails (BAD_EE); the handoff must
  * still find the device and take it offline. QRESTART: the handoff is
  * abandoned while .quiesce waits for the hook; online must not restart it. */
-enum handoff_case{RUNNING,RDDM,FAILED,IDLE,BAD_EE,RACE,QFAIL,QRESTART};
+/* SHARED: the chip could reach what others have mapped, so it stays no bus
+ * master and in SYS_ERR. MASTER_EIO: turning that on works, but says that it did
+ * not. STUCK: it cannot be turned off again. GONE: the chip is, by then. */
+enum handoff_case{RUNNING,RDDM,FAILED,IDLE,BAD_EE,RACE,QFAIL,QRESTART,SHARED,MASTER_EIO,STUCK,GONE};
 enum hw_event{EV_MHI_RESET=1,EV_MASTER_OFF,EV_MSI_OFF,EV_SOC_RESET};
 
 #define BHI 0x100U
@@ -42,7 +45,7 @@ struct handoff_test{
 	/* Hardware effects and shutdown steps, each in the order seen. */
 	unsigned events[16],event_count,steps[8],step_count;
 	unsigned resets_before_soc;
-	bool soc_reset,bad_step,bad_ee;
+	bool soc_reset,bad_step,bad_ee,fault;
 	/* RACE: the quiesce started from inside the handoff's shutdown; QFAIL: the reverse. */
 	completion raced;
 	int race_result;
@@ -72,6 +75,13 @@ static int config_read(pci_host_bridge*host,uint8_t bus,uint8_t devfn,unsigned o
 static int config_write(pci_host_bridge*host,uint8_t bus,uint8_t devfn,unsigned off,unsigned size,uint32_t value){
 	struct handoff_test*t=host->sysdata;
 	if(bus||devfn||off+size>sizeof(t->config))return EINVAL;
+	if(off==PCI_COMMAND&&t->soc_reset&&t->fault){
+		if(t->mode==STUCK&&!(value&PCI_COMMAND_MASTER))return 0;
+		if(t->mode==MASTER_EIO&&(value&PCI_COMMAND_MASTER)){
+			memcpy(t->config+off,&value,size);
+			return EIO;
+		}
+	}
 	if(off==PCI_COMMAND&&(get16(t->config+PCI_COMMAND)&PCI_COMMAND_MASTER)&&!(value&PCI_COMMAND_MASTER))
 		record(t,EV_MASTER_OFF);
 	if(off==0x52&&(t->config[0x52]&1)&&!(value&1))record(t,EV_MSI_OFF);
@@ -105,6 +115,14 @@ static int write_reg(mhi_controller*c,uint32_t off,uint32_t value){
 		t->regs[(BHI+BHI_EXECENV)/4]=t->bad_ee?MHI_EE_AMSS:MHI_EE_PBL;
 		t->bad_ee=false;
 		t->regs[MHISTATUS/4]=4;
+	}
+	/* The PBL of a WCN7860 which is no bus master does not end this one. */
+	if(off==MHICTRL&&(value&2)&&t->soc_reset&&(get16(t->config+PCI_COMMAND)&PCI_COMMAND_MASTER)){
+		record(t,EV_MHI_RESET);
+		/* It may only be one with nothing left to reach. */
+		if(dma_device_has_mappings(&t->dev))t->bad_step=true;
+		t->regs[MHICTRL/4]=t->mode==GONE&&t->fault?UINT32_MAX:0;
+		t->regs[MHISTATUS/4]=0;
 	}
 	return 0;
 }
@@ -185,12 +203,13 @@ static int run_case(enum handoff_case mode){
 		.num_events=1,.event_cfg=events};
 	static const uint32_t offsets[]={0x1f80504,0x1f8060c,0x3008,0x1e081b0};
 	struct handoff_test*t=zalloc(sizeof(*t));
-	enum ath12k_pci_run_state expected=mode==RUNNING||mode==BAD_EE||mode==QFAIL||mode==QRESTART?ATH12K_PCI_RUNNING:
+	enum ath12k_pci_run_state expected=mode==RUNNING||mode>=SHARED||mode==BAD_EE||mode==QFAIL||mode==QRESTART?ATH12K_PCI_RUNNING:
 		mode==IDLE?ATH12K_PCI_IDLE:ATH12K_PCI_CRASHED;
 	int r=ENOMEM,cleanup;
 	if(!t)return r;
 	t->mode=mode;
 	t->bad_ee=mode==BAD_EE||mode==QFAIL;
+	t->fault=mode>=SHARED;
 	completion_init(&t->raced,"ath12k-handoff-race");
 	strcpy(t->dev.id,"ath12k-handoff-test");
 	t->host=(pci_host_bridge){.sysdata=t,.ops={.read=config_read,.write=config_write}};
@@ -223,7 +242,7 @@ static int run_case(enum handoff_case mode){
 		t->ar.started=true;
 		t->ar.mhi.fw_data=NULL,t->ar.mhi.fw_size=0;
 	}
-	if(mode==RUNNING||mode==BAD_EE||mode==QFAIL||mode==QRESTART){
+	if(expected==ATH12K_PCI_RUNNING){
 		t->regs[(BHI+BHI_EXECENV)/4]=MHI_EE_AMSS;
 		t->regs[MHISTATUS/4]=MHI_STATE_M0<<8;
 	}else if(mode==RDDM||mode==FAILED||mode==RACE){
@@ -244,6 +263,8 @@ static int run_case(enum handoff_case mode){
 		CHECK(!ath12k_pci_reboot_attach(&t->ar)&&t->ar.reboot_registered);
 	}
 	active=t;
+	/* There is no IOMMU here; pci-stream-alias has the test of what that says. */
+	ath12k_pci_test_isolated=mode!=SHARED;
 	ath12k_pci_shutdown_trace=trace;
 	/* RACE goes through the handoff itself, which marks the hook offline. */
 	r=mode==RACE||mode==QRESTART?device_handoff_take_offline():mode==QFAIL?ath12k_pci_quiesce(&t->pci):
@@ -289,13 +310,30 @@ static int run_case(enum handoff_case mode){
 		/* Not PBL: no success claimed, no restart, and the next shutdown tries again. */
 		CHECK(!r&&!t->ar.down&&!t->ar.handoff_resume&&t->ar.mmio_error==EIO&&t->ar.error_offset==0x48);
 		CHECK(t->regs[(BHI+BHI_EXECENV)/4]==MHI_EE_AMSS);
-		static const unsigned order[]={EV_MHI_RESET,EV_MASTER_OFF,EV_MSI_OFF,EV_SOC_RESET,EV_MHI_RESET};
+		static const unsigned order[]={EV_MHI_RESET,EV_MASTER_OFF,EV_MSI_OFF,EV_SOC_RESET,EV_MHI_RESET,EV_MASTER_OFF};
 		CHECK(events_are(t,order,ARRAY_SIZE(order)));
 		t->event_count=0;
 		CHECK(!t->ar.handoff.offline(&t->ar.handoff)&&t->ar.down&&t->ar.handoff_resume);
 		t->ar.handoff_resume=false;
-		static const unsigned again[]={EV_SOC_RESET,EV_MHI_RESET};
+		static const unsigned again[]={EV_SOC_RESET,EV_MHI_RESET,EV_MASTER_OFF};
 		CHECK(events_are(t,again,ARRAY_SIZE(again))&&t->regs[(BHI+BHI_EXECENV)/4]==MHI_EE_PBL);
+		r=0;
+		goto out;
+	}
+	if(mode>=SHARED){
+		const bool master=get16(t->config+PCI_COMMAND)&PCI_COMMAND_MASTER;
+		/* No success is claimed, and bus mastering is off if it can be. */
+		CHECK(!r&&!t->ar.down&&!t->ar.handoff_resume&&t->soc_reset&&master==(mode==STUCK));
+		unsigned resets=0;
+		for(unsigned i=0;i<t->event_count;i++)resets+=t->events[i]==EV_MHI_RESET;
+		CHECK(resets==(mode==STUCK||mode==GONE?2U:1U));
+		CHECK(mode!=SHARED||(t->ar.mmio_error==EIO&&t->ar.error_offset==0x48));
+		CHECK(mode!=GONE||(t->ar.mmio_error==ENODEV&&t->ar.error_offset==0x38));
+		/* The next shutdown tries again. */
+		t->fault=false,ath12k_pci_test_isolated=true;
+		CHECK(!t->ar.handoff.offline(&t->ar.handoff)&&t->ar.down&&t->ar.handoff_resume);
+		CHECK(!(get16(t->config+PCI_COMMAND)&PCI_COMMAND_MASTER)&&!t->bad_step);
+		t->ar.handoff_resume=false;
 		r=0;
 		goto out;
 	}
@@ -329,14 +367,15 @@ static int run_case(enum handoff_case mode){
 			t->steps[3]==ATH12K_PCI_SHUTDOWN_POWER_DOWN);
 		if(mode==RUNNING){
 			/* Graceful: MHI reset ends DMA, and only then MSI and the SoC go. */
-			static const unsigned order[]={EV_MHI_RESET,EV_MASTER_OFF,EV_MSI_OFF,EV_SOC_RESET,EV_MHI_RESET};
+			static const unsigned order[]={EV_MHI_RESET,EV_MASTER_OFF,EV_MSI_OFF,
+				EV_SOC_RESET,EV_MHI_RESET,EV_MASTER_OFF};
 			CHECK(events_are(t,order,ARRAY_SIZE(order))&&t->resets_before_soc==1);
 		}else if(mode==RDDM||mode==RACE){
 			/* Forced: no MHI reset in RDDM; bus mastering off ends DMA instead. */
-			static const unsigned order[]={EV_MASTER_OFF,EV_MSI_OFF,EV_SOC_RESET,EV_MHI_RESET};
+			static const unsigned order[]={EV_MASTER_OFF,EV_MSI_OFF,EV_SOC_RESET,EV_MHI_RESET,EV_MASTER_OFF};
 			CHECK(events_are(t,order,ARRAY_SIZE(order))&&!t->resets_before_soc);
 		}else{
-			static const unsigned order[]={EV_MSI_OFF,EV_SOC_RESET,EV_MHI_RESET};
+			static const unsigned order[]={EV_MSI_OFF,EV_SOC_RESET,EV_MHI_RESET,EV_MASTER_OFF};
 			CHECK(events_are(t,order,ARRAY_SIZE(order))&&!t->resets_before_soc);
 		}
 		/* PBL, SYS_ERR cleared and MHI out of reset: what the next driver starts from. */
@@ -355,6 +394,7 @@ out:
 	ath12k_pci_shutdown_trace=NULL;
 	active=NULL;
 	if(t->race_started&&wait_for_completion_timeout(&t->raced,2000))return ETIMEDOUT;
+	ath12k_pci_test_isolated=false;
 	if(t->ar.reboot_registered&&(cleanup=ath12k_pci_reboot_detach(&t->ar))&&!r)r=cleanup;
 	if(t->ar.handoff_registered&&(cleanup=ath12k_pci_handoff_detach(&t->ar))&&!r)r=cleanup;
 	pci_set_drvdata(&t->pci,NULL);
@@ -370,7 +410,7 @@ out:
 
 static int ath12k_handoff_selftest(void){
 	int r;
-	for(unsigned i=RUNNING;i<=QRESTART;i++)if((r=run_case(i)))return r;
+	for(unsigned i=RUNNING;i<=GONE;i++)if((r=run_case(i)))return r;
 	log_info("ath12k handoff self-test: %u checks passed",checks);
 	return 0;
 }
