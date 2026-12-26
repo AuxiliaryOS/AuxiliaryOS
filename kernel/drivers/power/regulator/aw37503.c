@@ -4,9 +4,10 @@
  * Linux drivers/regulator/aw37503-regulator.c.
  *
  * Besides "awinic,aw37503", the chip binds to the downstream "bias" node,
- * which names no chip: the vendor display driver tells its candidates apart
- * by an id field and powers the panel through it by name, so no consumer
- * references the outputs. There each output is switched by the node's
+ * which names no chip: the vendor display driver tells its candidates, this
+ * one and the AS9702 with the same voltage registers, apart by an id field
+ * and powers the panel through it by name, so no consumer references the
+ * outputs. There each output is switched by the node's
  * enp/enn pin states, the vendor's voltage table is written first, and both
  * outputs stay on as the vendor leaves them while the panel is in use.
  */
@@ -51,14 +52,33 @@
 #define AW37503_REGULATOR_ID_VNEG  1
 #define AW37503_MAX_REGULATORS     2
 
-/* The vendor's id field and voltage table for the downstream binding. */
-#define AW37503_DOWNSTREAM_ID_MASK 0x03U
-#define AW37503_DOWNSTREAM_ID      0x01U
+#define AS9702_REG_ID              0x02U
+
+/* The vendor's id fields and voltage tables for the downstream binding, in its order. */
 static const uint8_t aw37503_downstream_tbl[][2]={
 	{AW37503_REG_VPOS,0x15},
 	{AW37503_REG_VNEG,0x12},
 	{AW37503_REG_APPS,0x43},
 	{AW37503_REG_CONTROL,0x09},
+};
+static const uint8_t as9702_downstream_tbl[][2]={
+	{AW37503_REG_VPOS,0x15},
+	{AW37503_REG_VNEG,0x12},
+	{AW37503_REG_APPS,0x73},
+};
+
+typedef struct aw37503_downstream_chip{
+	const char*name;
+	uint8_t id_reg;
+	uint8_t id_mask;
+	uint8_t id;
+	uint8_t count;
+	const uint8_t(*table)[2];
+}aw37503_downstream_chip;
+
+static const aw37503_downstream_chip aw37503_downstream_chips[]={
+	{"AW37503",AW37503_REG_CONTROL,0x03,0x01,ARRAY_SIZE(aw37503_downstream_tbl),aw37503_downstream_tbl},
+	{"AS9702",AS9702_REG_ID,0xff,0xf1,ARRAY_SIZE(as9702_downstream_tbl),as9702_downstream_tbl},
 };
 
 /* The vendor waits this long between the positive and the negative enable. */
@@ -83,6 +103,9 @@ struct aw37503_regulator{
 	i2c_client*client;
 	device dev;
 	aw37503_reg_pdata reg_pdata[AW37503_MAX_REGULATORS];
+	const aw37503_downstream_chip*variant;
+	/* The chip took its table only once an output is on. */
+	bool table_pending;
 	bool downstream;
 };
 
@@ -197,18 +220,54 @@ static int aw37503_of_parse_cb(aw37503_regulator*chip,aw37503_reg_pdata*rpdata,i
 	return gpiod_direction_output(rpdata->en_gpiod,false);
 }
 
+/* ENODEV: a chip answers and is none of these. Any other error: none answers. */
+static int aw37503_downstream_identify(aw37503_regulator*chip,uint8_t ids[ARRAY_SIZE(aw37503_downstream_chips)]){
+	bool answered=false;
+	int r=0;
+	for(size_t i=0;i<ARRAY_SIZE(aw37503_downstream_chips);i++){
+		const aw37503_downstream_chip*variant=&aw37503_downstream_chips[i];
+		ids[i]=0;
+		if((r=i2c_smbus_read_byte_data(chip->client,variant->id_reg,&ids[i])))continue;
+		answered=true;
+		if((ids[i]&variant->id_mask)!=variant->id)continue;
+		chip->variant=variant;
+		return 0;
+	}
+	return answered?ENODEV:r;
+}
+
+static int aw37503_downstream_program(aw37503_regulator*chip){
+	int r=0;
+	for(size_t i=0;!r&&i<chip->variant->count;i++)
+		r=i2c_smbus_write_byte_data(chip->client,chip->variant->table[i][0],chip->variant->table[i][1]);
+	return r;
+}
+
 static int aw37503_downstream_setup(aw37503_regulator*chip){
-	uint8_t id;
-	int r;
-	r=i2c_smbus_read_byte_data(chip->client,AW37503_REG_CONTROL,&id);
-	if(r||(id&AW37503_DOWNSTREAM_ID_MASK)!=AW37503_DOWNSTREAM_ID){
-		if(!r)dev_dbg(&chip->dev,"Unknown bias id 0x%02x",id);
+	uint8_t ids[ARRAY_SIZE(aw37503_downstream_chips)];
+	int r=aw37503_downstream_identify(chip,ids);
+	if(r==EPROBE_DEFER)return r;
+	if(r&&r!=ENODEV){
+		/* The previous system may have left both outputs off, and a chip may only answer with one on. */
+		int state=pinctrl_select_state(&chip->dev,aw37503_active_states[AW37503_REGULATOR_ID_VPOS]);
+		if(state==EPROBE_DEFER)return state;
+		if(!state){
+			msleep(AW37503_DOWNSTREAM_ENABLE_MS);
+			r=aw37503_downstream_identify(chip,ids);
+			if(r)(void)pinctrl_select_state(&chip->dev,aw37503_sleep_states[AW37503_REGULATOR_ID_VPOS]);
+		}
+	}
+	if(r==EPROBE_DEFER)return r;
+	if(r==ENODEV){
+		dev_warn(&chip->dev,"unknown LCD bias chip (ids 0x%02x 0x%02x); the panel stays without power",ids[0],ids[1]);
+		return r;
+	}
+	if(r){
+		dev_warn(&chip->dev,"no LCD bias chip answers: %s; the panel stays without power",strerror(r));
 		return ENODEV;
 	}
-	for(size_t i=0;i<ARRAY_SIZE(aw37503_downstream_tbl);i++){
-		r=i2c_smbus_write_byte_data(chip->client,aw37503_downstream_tbl[i][0],aw37503_downstream_tbl[i][1]);
-		if(r)return r;
-	}
+	/* As the vendor does, a table refused now is written once the positive output is on. */
+	chip->table_pending=aw37503_downstream_program(chip)!=0;
 	return 0;
 }
 
@@ -224,8 +283,17 @@ static int aw37503_downstream_switch_on(aw37503_regulator*chip){
 		r=pinctrl_select_state(&chip->dev,aw37503_active_states[id]);
 		if(r)return r;
 		msleep(AW37503_DOWNSTREAM_ENABLE_MS);
+		if(!chip->table_pending)continue;
+		if((r=aw37503_downstream_program(chip)))return r;
+		chip->table_pending=false;
 	}
 	return 0;
+}
+
+/* A probe that gives up leaves neither output on behind it, the negative one off first. */
+static void aw37503_downstream_switch_off(aw37503_regulator*chip){
+	for(int id=AW37503_MAX_REGULATORS-1;id>=0;id--)
+		(void)pinctrl_select_state(&chip->dev,aw37503_sleep_states[id]);
 }
 
 /*
@@ -303,11 +371,14 @@ static int aw37503_probe(i2c_client*client,const i2c_device_id*id_entry){
 		}
 	}
 	client->data=chip;
-	dev_info(&chip->dev,"AW37503 LCD bias%s",chip->downstream?", outputs on":"");
+	dev_info(&chip->dev,"%s LCD bias%s",chip->variant?chip->variant->name:"AW37503",chip->downstream?", outputs on":"");
 	return 0;
 fail:
 	/* a rail left registered still points into the chip: keep it */
-	if(!aw37503_release(chip))free(chip);
+	if(!aw37503_release(chip)){
+		if(chip->variant)aw37503_downstream_switch_off(chip);
+		free(chip);
+	}
 	return r;
 }
 

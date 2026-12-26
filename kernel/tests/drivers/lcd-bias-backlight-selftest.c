@@ -29,16 +29,17 @@
 #include<kernel/firmware/acpi-dt.h>
 #include<kernel/tests/selftest.h>
 
-#define CHIPS 5U
+#define CHIPS 6U
 #define BIAS 0U
-#define OTHER_BIAS 1U
+#define SECOND_BIAS 1U
 #define BACKLIGHT 2U
 #define OTHER_BACKLIGHT 3U
 #define WAITING_BIAS 4U
+#define UNKNOWN_BIAS 5U
 
-static const uint16_t chip_addrs[CHIPS]={0x3e,0x3f,0x76,0x11,0x41};
-static const char*const chip_names[CHIPS]={"bias@3e","bias@3f","bl@76","bl@11","bias@41"};
-static const char*const chip_compatibles[CHIPS]={"bias","bias","i2c-backlight","i2c-backlight","bias"};
+static const uint16_t chip_addrs[CHIPS]={0x3e,0x3f,0x76,0x11,0x41,0x43};
+static const char*const chip_names[CHIPS]={"bias@3e","bias@3f","bl@76","bl@11","bias@41","bias@43"};
+static const char*const chip_compatibles[CHIPS]={"bias","bias","i2c-backlight","i2c-backlight","bias","bias"};
 
 /* Pin state events share the write log under this chip number. */
 #define PINS 0xffU
@@ -57,7 +58,7 @@ typedef struct write_entry{
 }write_entry;
 
 typedef struct bias_fixture{
-	uint32_t storage[1024];
+	uint32_t storage[1280];
 	fdt tree;
 	i2c_adapter adapter;
 	i2c_adapter empty_adapter;
@@ -324,8 +325,10 @@ static int fixture_init(bias_fixture*f){
 	r=dsi_fixture_build(f->tree);
 	if(r)return r;
 	f->regs[BIAS][0x04]=0x01;
-	f->regs[OTHER_BIAS][0x04]=0x02;
-	f->regs[OTHER_BIAS][0x02]=0xf1;
+	f->regs[SECOND_BIAS][0x04]=0x02;
+	f->regs[SECOND_BIAS][0x02]=0xf1;
+	f->regs[UNKNOWN_BIAS][0x04]=0x02;
+	f->regs[UNKNOWN_BIAS][0x02]=0x0f;
 	f->regs[WAITING_BIAS][0x04]=0x01;
 	f->regs[BACKLIGHT][0x11]=0x07;
 	f->regs[OTHER_BACKLIGHT][0x11]=0x20;
@@ -368,11 +371,11 @@ static int fixture_init(bias_fixture*f){
 	return 0;
 }
 
-static bool output_on(bias_fixture*f,const char*output){
+static bool output_on(bias_fixture*f,unsigned chip,const char*output){
 	char name[48];
 	regulator*rail;
 	bool on;
-	snprintf(name,sizeof(name),"aw37503-%d-3e-%s",f->adapter.nr,output);
+	snprintf(name,sizeof(name),"aw37503-%d-%02x-%s",f->adapter.nr,chip_addrs[chip],output);
 	rail=regulator_get(NULL,name);
 	if(!rail)return false;
 	on=regulator_is_enabled(rail)>0;
@@ -380,19 +383,22 @@ static bool output_on(bias_fixture*f,const char*output){
 	return on;
 }
 
-static void bias_cases(bias_fixture*f){
-	static const write_entry table[]={
-		{BIAS,0x00,0x15},{BIAS,0x01,0x12},{BIAS,0x03,0x43},{BIAS,0x04,0x09},
-	};
+static bool wrote_table(bias_fixture*f,unsigned chip,const uint8_t(*table)[2],unsigned count){
 	unsigned at=0;
-	bool ordered=true;
-	check(f->clients[BIAS].driver!=NULL,"a downstream bias whose id field matches binds");
-	for(unsigned i=0;i<f->logged&&at<ARRAY_SIZE(table);i++){
-		if(f->log[i].chip!=BIAS)continue;
-		if(f->log[i].reg!=table[at].reg||f->log[i].val!=table[at].val)ordered=false;
+	if(writes_to(f,chip)!=count)return false;
+	for(unsigned i=0;i<f->logged;i++){
+		if(f->log[i].chip!=chip)continue;
+		if(f->log[i].reg!=table[at][0]||f->log[i].val!=table[at][1])return false;
 		at++;
 	}
-	check(ordered&&at==ARRAY_SIZE(table)&&writes_to(f,BIAS)==ARRAY_SIZE(table),"the bias gets the vendor voltage table, in order");
+	return true;
+}
+
+static void bias_cases(bias_fixture*f){
+	static const uint8_t table[][2]={{0x00,0x15},{0x01,0x12},{0x03,0x43},{0x04,0x09}};
+	static const uint8_t second_table[][2]={{0x00,0x15},{0x01,0x12},{0x03,0x73}};
+	check(f->clients[BIAS].driver!=NULL,"a downstream bias whose id field matches binds");
+	check(wrote_table(f,BIAS,table,ARRAY_SIZE(table)),"the bias gets the vendor voltage table, in order");
 	{
 		unsigned table_end=0;
 		unsigned enp=UINT_MAX;
@@ -404,8 +410,11 @@ static void bias_cases(bias_fixture*f){
 		}
 		check(enp!=UINT_MAX&&enn!=UINT_MAX&&table_end<enp&&enp<enn,"the outputs turn on after the table, positive before negative");
 	}
-	check(output_on(f,"outp")&&output_on(f,"outn"),"both bias outputs are registered and on");
-	check(f->clients[OTHER_BIAS].driver==NULL&&!writes_to(f,OTHER_BIAS),"another chip at a bias node is left unbound and unwritten");
+	check(output_on(f,BIAS,"outp")&&output_on(f,BIAS,"outn"),"both bias outputs are registered and on");
+	check(f->clients[SECOND_BIAS].driver!=NULL&&wrote_table(f,SECOND_BIAS,second_table,ARRAY_SIZE(second_table)),
+		"the vendor's second bias chip binds and gets its own table");
+	check(output_on(f,SECOND_BIAS,"outp")&&output_on(f,SECOND_BIAS,"outn"),"the second chip's outputs are registered and on");
+	check(f->clients[UNKNOWN_BIAS].driver==NULL&&!writes_to(f,UNKNOWN_BIAS),"an unknown chip at a bias node is left unbound and unwritten");
 }
 
 static bool test_i2c_node_absent(void*ctx,int node){
@@ -591,7 +600,7 @@ static void settled_cases(bias_fixture*f){
 	check(!r&&!i2c_client_probe_settled(&f->probing.of_node),"after its bind attempt the client has settled");
 	check(i2c_client_probe_settled(&node)==EPROBE_DEFER,"a node without a client has not settled");
 	check(!i2c_client_probe_settled(&f->clients[BIAS].of_node),"a bound client has settled");
-	check(!i2c_client_probe_settled(&f->clients[OTHER_BIAS].of_node),"a client its driver declined has settled");
+	check(!i2c_client_probe_settled(&f->clients[UNKNOWN_BIAS].of_node),"a client its driver declined has settled");
 }
 
 static bool rail_registered(bias_fixture*f,uint16_t addr,const char*output){
@@ -700,7 +709,7 @@ static int fixture_cleanup(bias_fixture*f){
 	}
 	for(unsigned i=CHIPS;i;i--){
 		if(!f->clients[i-1].registered)continue;
-		r=unregister_or_keep(f,&f->clients[i-1],i-1==BIAS);
+		r=unregister_or_keep(f,&f->clients[i-1],i-1==BIAS||i-1==SECOND_BIAS);
 		if(r)return r;
 	}
 	if(f->kept)return 0;
