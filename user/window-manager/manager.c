@@ -7260,6 +7260,56 @@ static int32_t wm_on_lock(int bus,ipcbus_call*call,const ipcbus_message*message,
 	return 0;
 }
 
+/* Whether both windows are of the same launch. */
+static bool wm_same_instance(
+	wm_state*state,const gui_window_manager_window*window,const gui_window_manager_window*other
+){
+	uint64_t instance[2];
+	return window->owner_tgid>0&&other->owner_tgid>0&&
+		!wm_app_instance(state,window->owner_tgid,&instance[0])&&
+		!wm_app_instance(state,other->owner_tgid,&instance[1])&&
+		instance[0]&&instance[0]==instance[1];
+}
+
+/*
+ * A window that had the focus is back with its output. Unlike Activate this
+ * takes it from no other program, and changes no desktop. One that is not shown
+ * yet gets it when it is, as the first window of a launch does.
+ */
+static int32_t wm_on_restore_focus(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	wm_state*state=userdata;
+	gui_window_manager_window window,focused;
+	gui_window_manager_status status;
+	gui_window_desktop desktop;
+	wm_window_ref target;
+	wm_frame*frame;
+	uint32_t id;
+	if(!wm_supervisor_caller(bus,state,message))return wm_bus_error(call,EACCES);
+	if(wm_bus_known_window(message,&target)<0||wm_manager_query_ref(state,target,&window)<0)
+		return wm_bus_error(call,errno);
+	if(!wm_scene_task_window(state,&window))return wm_bus_error(call,EPERM);
+	if(state->kiosk.active||wm_frame_activation_blocked(state))return wm_bus_error(call,EBUSY);
+	if(gui_window_client_manager_status(&state->manager,&status)<0||
+		gui_window_client_desktop_get(&state->manager,WINDOW_UAPI_DESKTOP_ACTIVE,&desktop)<0)
+		return wm_bus_error(call,errno);
+	if(window.desktop_id!=desktop.id)return wm_bus_error(call,EBUSY);
+	id=status.focused_id;
+	if((frame=wm_find_frame(state,id)))id=frame->client_id;
+	if(id==target.id)return 0;
+	if(id&&id!=WINDOW_UAPI_ID_AUTO&&id!=state->shell_window_id&&id!=state->apps_launcher_id&&
+		(wm_manager_query_ref(state,(wm_window_ref){id,0},&focused)<0||
+			!wm_same_instance(state,&window,&focused)))return wm_bus_error(call,EBUSY);
+	/* Nor from one that was launched just now, and has yet to show. */
+	if(state->launch_focus.window.id&&state->launch_focus.window.id!=target.id&&
+		wm_now_ms()-state->launch_focus.window_seen_ms<=WM_LAUNCH_FOCUS_MS)return wm_bus_error(call,EBUSY);
+	if(!(window.flags&WINDOW_STATE_VISIBLE)){
+		state->launch_focus.window=target;
+		state->launch_focus.window_seen_ms=wm_now_ms();
+		return 0;
+	}
+	return wm_bring_window(state,window,false)<0?wm_bus_error(call,errno):0;
+}
+
 int32_t wm_on_hide_modal(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	wm_state*state=userdata;
 	gui_window_manager_window window;
@@ -8642,6 +8692,7 @@ int wm_bus_open(wm_state*state){
 		{"ShowModal",wm_on_show_modal,false,false,1},
 		{"HideModal",wm_on_hide_modal,false,false,1},
 		{"Lock",wm_on_lock,false,false,0},
+		{"RestoreFocus",wm_on_restore_focus,false,false,2},
 		{"LockSurface",wm_on_lock_surface,false,false,2},
 		{"Minimize",wm_on_minimize,true,false,1},
 		{"ToggleMaximize",wm_on_toggle_maximize,false,true,2},
