@@ -539,11 +539,24 @@ int writeback_destroy(writeback_domain*wb){
 	return 0;
 }
 
+/*
+ * A queued entry stays in its domain until it leaves the queue: lock that one, else wb. The caller serializes
+ * the marks of an entry, so only its leaving a queue can happen meanwhile.
+ */
+static writeback_domain*writeback_lock_entry(writeback_domain*wb,writeback_entry*entry){
+	for(;;){
+		writeback_domain*at=__atomic_load_n(&entry->queued,__ATOMIC_ACQUIRE)?entry->domain:wb;
+		mutex_lock_uninterruptible(&at->lock);
+		if(entry->queued?entry->domain==at:at==wb)return at;
+		mutex_unlock(&at->lock);
+	}
+}
+
 static int writeback_mark_dirty_scope(writeback_domain*wb,writeback_entry*entry,unsigned pages,
 	writeback_fn write,void*private,void*scope){
 	bool rearm=false;
 	if(!wb||!entry||!pages||!write)return EINVAL;
-	mutex_lock_uninterruptible(&wb->lock);
+	wb=writeback_lock_entry(wb,entry);
 	if(entry->queued){
 		bool writing=entry->writing;
 		if(writing){

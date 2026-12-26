@@ -1396,6 +1396,15 @@ static void device_domain_test(void){
 		"the full device admits no more");
 	__atomic_store_n(&fixture.release,true,__ATOMIC_RELEASE);
 	check(!writeback_global_sync()&&!writeback_global_dirty_pages(),"all is written once the write ends");
+	/* Queued in one domain and dirtied again for another, as after its domain could first not be made. */
+	beside_writes=0;
+	check(!set_property("DirtyExpireMillis",60000)&&!set_property("DirtyWritebackMillis",60000)&&
+		!writeback_domain_mark_dirty_scope(a,&more,1,write_entry,&beside_writes,a)&&
+		!writeback_domain_mark_dirty_scope(b,&more,1,write_entry,&beside_writes,a)&&
+		more.domain==a&&writeback_dirty_pages(a)==2&&!writeback_dirty_pages(b),
+		"a queued entry stays in its domain");
+	check(!writeback_global_sync()&&beside_writes==1&&!writeback_dirty_pages(a)&&!writeback_global_dirty_pages(),
+		"and leaves it with every page accounted for");
 done:
 	__atomic_store_n(&fixture.release,true,__ATOMIC_RELEASE);
 	if(a||b)(void)writeback_global_sync();
