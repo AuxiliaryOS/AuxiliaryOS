@@ -332,8 +332,9 @@ static void writeback_work(work_struct*work){
 		if(writeback_is_cut(wb))return;
 		uint64_t now=timer_read_milliseconds();
 		mutex_lock_uninterruptible(&wb->lock);
-		writeback_entry*entry=pick_entry_locked(wb,now,false,
-			writeback_match_all,NULL);
+		/* A pass under way when periodic writeback is disabled takes nothing more on. */
+		writeback_entry*entry=dirty_writeback_msecs()?pick_entry_locked(wb,now,false,
+			writeback_match_all,NULL):NULL;
 		if(entry){
 			entry->writing=true;
 			entry->writing_pages=entry->pages;
