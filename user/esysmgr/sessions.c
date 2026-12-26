@@ -345,6 +345,15 @@ void sessions_service_stopped(const char*service){
 	}
 }
 
+/* The scope of the application whose control group is at path; 0 for none. */
+uint64_t sessions_app_at(const char*path){
+	for(list*l=scopes.head;l;l=list_next(l)){
+		session_scope*scope=container_of(l,session_scope,node);
+		if(scope->app&&scope->cg&&!strcmp(cgroup_path(scope->cg),path))return scope->id;
+	}
+	return 0;
+}
+
 /*
  * The application of scope id from the group of one display to that of another: 0, or
  * an errno with all of it where it was. After ENOTRECOVERABLE it has been killed.

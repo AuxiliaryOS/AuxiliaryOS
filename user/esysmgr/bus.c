@@ -41,7 +41,9 @@
 #include<stdlib.h>
 #include<string.h>
 #include<unistd.h>
+#include<linux/pidfd.h>
 #include<sys/epoll.h>
+#include<sys/ioctl.h>
 #include<sys/prctl.h>
 #include<sys/resource.h>
 #include<sys/stat.h>
@@ -520,26 +522,58 @@ static int32_t on_signal_delegated(int bus,ipcbus_call*call,
 }
 
 /*
- * MoveApp {from, to, handle or scope}: an open application goes to another display, whose
- * windows alone it may open from then on. That neither display is locked or a kiosk is for
- * the session to see to, and as root that the other has a window manager.
+ * The control group, and the display, of the application a pidfd's process is of, as the
+ * kernel has them: 0, or an errno, ESRCH for one that is of none.
+ */
+static int app_of_process(int process,char*path,size_t len,char*display,size_t display_len){
+	static const char root[]="/sys/fs/cgroup",session[]="/system/desktop-session/",apps[]="/apps/";
+	struct pidfd_info info={.mask=PIDFD_INFO_PID};
+	char where[512],*shown=where+sizeof(session)-1,*app,*end;
+	int error;
+	if(ioctl(process,PIDFD_GET_INFO,&info)<0)return errno==ENOTTY?EINVAL:errno;
+	if((error=process_cgroup((pid_t)info.tgid,where,sizeof(where))))return error==ENOENT?ESRCH:error;
+	/* The number was its own all along if the process still has it. */
+	if(ioctl(process,PIDFD_GET_INFO,&info)<0)return errno;
+	if(strncmp(where,session,sizeof(session)-1)||!(app=strchr(shown,'/'))||
+		strncmp(app,apps,sizeof(apps)-1))return ESRCH;
+	/* It may be in a group its application made. */
+	if((end=strchr(app+sizeof(apps)-1,'/')))*end=0;
+	if((size_t)snprintf(display,display_len,"%.*s",(int)(app-shown),shown)>=display_len||
+		(size_t)snprintf(path,len,"%s%s",root,where)>=len)return ENAMETOOLONG;
+	return 0;
+}
+
+/*
+ * MoveApp {from, to, handle or scope or process}: an open application goes to another
+ * display, whose windows alone it may open from then on. process is a pidfd of any of its
+ * processes, and one that is there already has been moved. That neither display is locked or
+ * a kiosk is for the session to see to, and as root that the other has a window manager.
  */
 static int32_t on_move_app(int bus,ipcbus_call*call,
 	const ipcbus_message*msg,void*userdata){
-	ipcbus_view scope=ipcbus_view_get(msg->value,"scope");
+	ipcbus_view scope=ipcbus_view_get(msg->value,"scope"),process=ipcbus_view_get(msg->value,"process");
 	const char*from,*to;
-	int64_t id;
-	int error;
+	char path[192],display[24]="";
+	bool scoped=scope.at;
+	int64_t id=0;
+	int error,fd=process.at?ipcbus_view_fd(process):-1;
 	(void)userdata;
 	if(!from_desktop_session(bus,call,msg))return 0;
 	from=ipcbus_view_string(ipcbus_view_get(msg->value,"from"),NULL);
 	to=ipcbus_view_string(ipcbus_view_get(msg->value,"to"),NULL);
-	if(!from||!to||ipcbus_view_count(msg->value)!=3||
-		!ipcbus_view_int(scope.at?scope:ipcbus_view_get(msg->value,"handle"),&id)||id<=0)
-		return reply_error(call,EINVAL,"from, to and one of handle and scope are required");
+	if(!from||!to||ipcbus_view_count(msg->value)!=3||(process.at?fd<0:
+		!ipcbus_view_int(scoped?scope:ipcbus_view_get(msg->value,"handle"),&id)||id<=0))
+		return reply_error(call,EINVAL,"from, to and one of handle, scope and process are required");
+	if(process.at){
+		if((error=app_of_process(fd,path,sizeof(path),display,sizeof(display))))
+			return reply_error(call,error,NULL);
+		if((id=(int64_t)sessions_app_at(path)))scoped=true;
+		else if(!(id=(int64_t)service_app_at(path)))return reply_error(call,ESRCH,NULL);
+	}
 	/* As CreateScope, which places it. */
-	if(scope.at&&msg->uid)return reply_error(call,EACCES,"only root may move a scope");
-	error=scope.at?sessions_move((uint64_t)id,from,to):
+	if(scoped&&msg->uid)return reply_error(call,EACCES,"only root may move a scope");
+	if(process.at&&!strcmp(display,to)&&strcmp(from,to))return 0;
+	error=scoped?sessions_move((uint64_t)id,from,to):
 		service_move_delegated((uint64_t)id,from,to,!msg->uid);
 	return error?reply_error(call,error,NULL):0;
 }

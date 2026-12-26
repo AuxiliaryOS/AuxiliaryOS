@@ -1975,6 +1975,15 @@ static int delegated_move(delegated_process*process,cgroup_watch*cg,const char*t
 	return error&&killed?ENOTRECOVERABLE:error;
 }
 
+/* The handle of the app whose control group is at path; 0 for none. */
+uint64_t service_app_at(const char*path){
+	for(list*l=delegated_processes.head;l;l=list_next(l)){
+		delegated_process*process=container_of(l,delegated_process,node);
+		if(process->app&&process->cg&&!strcmp(cgroup_path(process->cg),path))return process->handle;
+	}
+	return 0;
+}
+
 /*
  * The app of handle from the group of one display to that of another, as sessions_move.
  * The session vouches for a manager it runs as root; a delegated one must be there.

@@ -15,6 +15,7 @@
 #include<string.h>
 #include<time.h>
 #include<unistd.h>
+#include<sys/pidfd.h>
 #include<sys/stat.h>
 #include<sys/wait.h>
 
@@ -560,6 +561,27 @@ static int move_app(const char*key,int64_t id,const char*from,const char*to){
 	return result;
 }
 
+/* As move_app, naming the app by one of its processes. */
+static int move_process(pid_t pid,const char*from,const char*to){
+	ipcbus_writer writer;
+	ipcbus_result reply={0};
+	int result,process=pidfd_open(pid,0);
+	if(process<0)return errno;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"from");ipcbus_write_string(&writer,from);
+	ipcbus_write_key(&writer,"to");ipcbus_write_string(&writer,to);
+	ipcbus_write_key(&writer,"process");ipcbus_write_fd(&writer,process);
+	ipcbus_write_map_end(&writer);
+	if(writer.error)result=writer.error;
+	else if(ipcbus_call_method_writer(bus,"/system/esysmgr","MoveApp",&writer,&reply)<0)result=errno;
+	else result=reply.status<0?-reply.status:0;
+	ipcbus_writer_fini(&writer);
+	ipcbus_result_release(bus,&reply);
+	close(process);
+	return result;
+}
+
 static bool flag(const char*path){
 	int fd=open(path,O_WRONLY|O_CREAT|O_CLOEXEC,0644);
 	if(fd>=0)close(fd);
@@ -642,6 +664,14 @@ static int move_session(void){
 	expect(flag(MOVE_LOST)&&!move_app("handle",handle,"62","61")&&app_of(leader,"61")==app,
 		"a move is done when the package daemon does not hear of its end");
 	unlink(MOVE_LOST);
+	expect(!move_process(helper,"61","62")&&app_of(leader,"62")==app&&app_of(helper,"62")==app&&
+		group_gone("61",app),"any of its processes names an app to move");
+	expect(!move_process(leader,"61","62"),"one that is there already has moved");
+	expect(move_process(leader,"62","62")==EINVAL&&move_process(leader,"63","61")==ESTALE,
+		"but is not moved to where it is, nor from where it is not");
+	expect(move_process((pid_t)shell,"61","62")==ESRCH&&move_process(getpid(),"61","62")==ESRCH,
+		"a process of no app names none");
+	expect(!move_process(leader,"62","61")&&app_of(leader,"61")==app,"it moves back");
 	stop(handle);
 	expect(group_gone("61",app),"a moved app still ends by its handle");
 	move_forking();
@@ -737,6 +767,10 @@ static int move_root_session(void){
 	expect(move_app("scope",other,"61","62")==EPERM,"nor is one that is no application's");
 	expect(!move_app("scope",scope,"61","62")&&app_of(placed,"62")==(unsigned long long)scope&&
 		group_gone("61",(unsigned long long)scope),"an application's is moved");
+	expect(!move_process(placed,"62","61")&&app_of(placed,"61")==(unsigned long long)scope&&
+		!move_process(placed,"61","62")&&app_of(placed,"62")==(unsigned long long)scope,
+		"and so by its process");
+	expect(move_process(plain,"61","62")==ESRCH,"which one of no application's scope does not name");
 	if(placed>0){
 		(void)kill(placed,SIGKILL);
 		(void)waitpid(placed,NULL,0);
