@@ -1691,8 +1691,8 @@ typedef struct told_window{
 	pid_t owner;
 }told_window;
 
-static int tell_windows(
-	desktop_session_windows*windows,uint32_t display,const told_window*told,size_t count
+static int tell_windows_of(
+	desktop_session_windows*windows,uint32_t display,const told_window*told,size_t count,bool truncated
 ){
 	ipcbus_writer writer;
 	const void*data;
@@ -1700,6 +1700,7 @@ static int tell_windows(
 	int result=-1;
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"truncated");ipcbus_write_bool(&writer,truncated);
 	ipcbus_write_key(&writer,"windows");
 	ipcbus_write_array_begin(&writer);
 	for(size_t index=0;index<count;index++){
@@ -1727,6 +1728,12 @@ static int tell_windows(
 	return result;
 }
 
+static int tell_windows(
+	desktop_session_windows*windows,uint32_t display,const told_window*told,size_t count
+){
+	return tell_windows_of(windows,display,told,count,false);
+}
+
 /* A window that is closed is forgotten, one that went with its output is not while its program runs. */
 static void test_windows_remembered(void){
 	static desktop_session_windows windows;
@@ -1744,6 +1751,8 @@ static void test_windows_remembered(void){
 		"what a manager tells of is remembered");
 	check(tell_windows(&windows,1,&(told_window){.birth=0,.owner=child},1)<0&&errno==EPROTO&&
 		windows.count==2&&!windows.items[0].missing,"what makes no sense changes nothing");
+	check(tell_windows_of(&windows,1,&told[1],1,true)==0&&windows.count==2,
+		"none is missing in a list with no room for all");
 	check(tell_windows(&windows,1,&told[1],1)==1&&windows.count==2,"a missing window is not closed yet");
 	desktop_session_windows_settle(&windows,1,true);
 	check(windows.count==1&&!desktop_session_windows_find(&windows,10),

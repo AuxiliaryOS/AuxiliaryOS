@@ -39,6 +39,8 @@ typedef struct wm_listed_window{
 
 struct wm_window_list{
 	size_t count;
+	/* There are more than it has room for. */
+	bool truncated;
 	wm_listed_window windows[WM_SCENE_TASK_MAX];
 };
 
@@ -193,7 +195,10 @@ static const char*scene_placement(const wm_scene_task*task){
 /* The oldest first, so that a new order on the screen is no change. */
 static void window_list_insert(wm_window_list*list,const wm_listed_window*window){
 	size_t i=0;
-	if(list->count==WM_SCENE_TASK_MAX)return;
+	if(list->count==WM_SCENE_TASK_MAX){
+		list->truncated=true;
+		return;
+	}
 	while(i<list->count&&list->windows[i].birth<window->birth)i++;
 	memmove(&list->windows[i+1],&list->windows[i],(list->count-i)*sizeof(*window));
 	list->windows[i]=*window;
@@ -246,6 +251,7 @@ static const char*listed_placement(const wm_listed_window*window){
 static void window_list_write(ipcbus_writer*w,const wm_window_list*list){
 	ipcbus_writer_init(w,NULL,0);
 	ipcbus_write_map_begin(w);
+	scene_bool(w,"truncated",list->truncated);
 	ipcbus_write_key(w,"windows");
 	ipcbus_write_array_begin(w);
 	for(size_t i=0;i<list->count;i++){

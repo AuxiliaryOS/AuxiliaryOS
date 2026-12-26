@@ -39,7 +39,10 @@ typedef struct desktop_session_windows{
 	size_t count;
 }desktop_session_windows;
 
-/* What the manager of display says there is now: 1 if windows are missing in it, 0, or -1 and errno. */
+/*
+ * What the manager of display says there is now: 1 if windows are missing in
+ * it, 0, or -1 and errno. None is in a list that says it was truncated.
+ */
 extern int desktop_session_windows_told(
 	desktop_session_windows*windows,uint32_t display,ipcbus_view value
 );

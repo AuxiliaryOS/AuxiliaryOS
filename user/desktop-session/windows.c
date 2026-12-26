@@ -63,13 +63,15 @@ int desktop_session_windows_told(
 	ipcbus_view list=ipcbus_view_get(value,"windows");
 	desktop_session_window told,*known;
 	size_t count;
+	bool truncated=false;
 	int missing=0;
 	if(ipcbus_view_type(list)!=IPCBUS_TYPE_ARRAY){errno=EPROTO;return -1;}
 	count=ipcbus_view_count(list);
 	/* All of it is believed, or none. */
 	for(size_t index=0;index<count;index++)
 		if(!session_window_read(ipcbus_view_at(list,index),display,&told)){errno=EPROTO;return -1;}
-	for(size_t index=0;index<windows->count;index++)
+	(void)ipcbus_view_bool(ipcbus_view_get(value,"truncated"),&truncated);
+	for(size_t index=0;index<windows->count&&!truncated;index++)
 		if(windows->items[index].display==display&&!windows->items[index].away)
 			windows->items[index].missing=true;
 	for(size_t index=0;index<count;index++){

@@ -380,7 +380,9 @@ static void desktop_session_watch_managers(desktop_session*session){
 
 /*
  * A display that is unplugged first loses its windows, one after the other,
- * and its manager may tell of that before anybody tells of the output.
+ * and its manager may tell of that before anybody tells of the output. The
+ * kernel does not list the output any more by then, and lists it as another
+ * attachment when it is back: one still listed has had its window closed.
  */
 static void desktop_session_settle_windows(desktop_session*session,uint64_t now){
 	for(size_t index=0;index<desktop_session_manager_count;index++){

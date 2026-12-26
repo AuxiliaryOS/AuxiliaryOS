@@ -1603,6 +1603,10 @@ void window_device_revoke(window_device*windowdev){
 		mutex_unlock(&windowdev->lock);
 		return;
 	}
+	/*
+	 * Before any window goes: whoever hears of one that is gone and then finds
+	 * its output listed still knows that it did not go with that.
+	 */
 	window_device_registry_disable(windowdev);
 	window_input_remove_output(windowdev);
 	mutex_unlock(&windowdev->lock);

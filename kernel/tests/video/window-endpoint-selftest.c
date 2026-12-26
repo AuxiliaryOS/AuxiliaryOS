@@ -366,6 +366,66 @@ static void window_endpoint_owner_exit_test(window_device*windowdev){
 	else ipcbus_kconn_destroy(gone.bus);
 }
 
+typedef struct window_endpoint_unplug_task{
+	display_device*display;
+	int result;
+}window_endpoint_unplug_task;
+
+static int window_endpoint_unplug_worker(void*private){
+	window_endpoint_unplug_task*unplug=private;
+	unplug->result=display_device_unregister(unplug->display);
+	return 0;
+}
+
+static bool window_endpoint_output_listed(const device*display){
+	window_device*window;
+	size_t cursor=0;
+	bool listed=false;
+	while((window=window_device_acquire_next_output(&cursor))){
+		if(window->display==display)listed=true;
+		window_device_release_output(window);
+	}
+	return listed;
+}
+
+/*
+ * The desktop session takes a window for closed when its output is still listed
+ * after it went, so an output that goes leaves the list before its windows do.
+ * Returns whether the display was unregistered.
+ */
+static bool window_endpoint_unplug_order_test(
+	display_device*display,const device*dev,window_device*window,int*result
+){
+	window_endpoint_unplug_task unplug={.display=display};
+	window_client*client=NULL,*held=NULL;
+	task*worker=NULL;
+	if(!window_client_create(window,44,44,44,0,0,AUX_ROLE_NONE,NULL,&client))
+		held=window_client_find(window,client->id,44);
+	window_endpoint_check(held&&window_endpoint_output_listed(dev),"an output with a client is listed");
+	if(held){
+		worker=task_create_kernel_ex("window-endpoint-unplug",window_endpoint_unplug_worker,
+			&unplug,TASK_PRIORITY_DEFAULT,false);
+		if(worker&&task_start(worker)){task_free(worker);worker=NULL;}
+	}
+	window_endpoint_check(worker!=NULL,"start unplugging it");
+	if(!worker){
+		window_client_put(held);
+		if(client)window_client_close_held(client);
+		return false;
+	}
+	/* The client stays in closing for as long as it is held. */
+	selftest_wait_loop("the unplugged output closes its client"){
+		if(!window_endpoint_client_listed(window,client))break;
+		task_yield();
+	}
+	window_endpoint_check(!window_endpoint_output_listed(dev),
+		"an output is not listed any more when the first of its windows goes");
+	window_client_put(held);
+	window_endpoint_check(!selftest_task_join(worker,NULL)&&!unplug.result,"and is unplugged then");
+	*result=unplug.result;
+	return true;
+}
+
 void test_window_endpoint_property(void){
 	display_test_state*states=endpoint_states;
 	device*devices=endpoint_devices;
@@ -810,6 +870,8 @@ void test_window_endpoint_property(void){
 			"reusing a window slot publishes the new endpoint identity"
 		);
 		if(replacement)window_device_release_output(replacement);
+		if(registered[0]&&replacement&&window_endpoint_unplug_order_test(
+			&states[0].display,&devices[0],replacement,&result))registered[0]=false;
 		if(registered[0]){
 			int r=display_device_unregister(&states[0].display);
 			registered[0]=false;
