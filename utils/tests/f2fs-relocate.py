@@ -175,6 +175,18 @@ def verify_contents(build, work):
         print(line)
 
 
+def verify_cleaning(build, work):
+    """More is written over than the volume holds, so segments must be emptied."""
+    work.mkdir()
+    image, _ = seed_image(work)
+    output = boot(build, work, image, "f2fs-clean")
+    match = re.search(r"F2FS cleaning verified after \d+ writes in \d+ segments", output)
+    if not match:
+        raise RuntimeError(f"guest failed to clean segments, see {work / 'guest.log'}")
+    check_fs(image, work / "guest-fsck.log")
+    print(match[0])
+
+
 def verify(build, work):
     image, ino = seed_image(work)
     output = boot(build, work, image, "f2fs-namespace,f2fs-relocation")
@@ -207,6 +219,7 @@ def verify(build, work):
     check_fs(image, work / "guest-fsck.log")
     print(f"{match[0]}, host ciphertext verified, fsck clean")
     verify_contents(build, work / "contents")
+    verify_cleaning(build, work / "cleaning")
 
 
 if __name__ == "__main__":

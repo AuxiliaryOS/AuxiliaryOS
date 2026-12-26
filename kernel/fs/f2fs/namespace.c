@@ -1645,7 +1645,9 @@ static int ns_store_commit_hook(void*ctx,uint32_t flags){
 	if(flags&~F2FS_NS_COMMIT_CHECKPOINT)return EINVAL;
 	tx=store->tx;
 	store->tx=NULL;
-	return f2fs_tx_commit(tx);
+	int r=f2fs_tx_commit(tx);
+	if(!r)f2fs_make_room(store->super,0);
+	return r;
 }
 
 int f2fs_ns_store_bind(f2fs_ns_store*store,optical_super*super,

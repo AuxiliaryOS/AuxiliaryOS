@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
+#define TAG "f2fs"
 #include "resize.h"
 #include "writer-private.h"
+#include <kernel/core/log.h>
 
 int f2fs_shrink_replay(optical_super*super,const uint8_t*old,
 	const uint8_t*primary,const uint8_t*secondary,uint8_t*result){
@@ -53,27 +55,11 @@ out:
 }
 
 static int evacuate_section(optical_super*super,f2fs_tx*tx,uint32_t first){
-	f2fs_volume*volume=f2fs_volume_of(super);
-	uint32_t end=first+volume->segs_per_sec;
+	uint32_t end=first+f2fs_volume_of(super)->segs_per_sec;
 	for(uint32_t seg=first;seg<end;seg++){
-		f2fs_sit_entry entry;
-		int error=f2fs_sit_lookup(super,seg,&entry);
+		int error=f2fs_tx_evacuate(tx,seg);
+		if(error==ETXTBSY)log_error("cannot shrink: a pinned file has blocks in segment %u, past the new end",(unsigned)seg);
 		if(error)return error;
-		if(!(entry.vblocks&F2FS_SIT_VBLOCKS_MASK))continue;
-		uint32_t base=volume->main_blkaddr+seg*F2FS_BLOCKS_PER_SEG;
-		for(unsigned offset=0;offset<F2FS_BLOCKS_PER_SEG;offset++){
-			f2fs_block_owner owner;
-			if(!f2fs_test_bit(offset,entry.valid))continue;
-			uint32_t block=base+offset;
-			error=f2fs_tx_owner(tx,block,&owner);
-			/* Moving data can already have moved a node in this section. */
-			if(error==ENOENT)continue;
-			if(error)return error;
-			if((unsigned)owner.log>=F2FS_LOG_COUNT)return EUCLEAN;
-			/* Preserve ciphertext without requiring the file key. */
-			error=f2fs_tx_relocate_raw(tx,block,&owner);
-			if(error)return error;
-		}
 	}
 	return 0;
 }

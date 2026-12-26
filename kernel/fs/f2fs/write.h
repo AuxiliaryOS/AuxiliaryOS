@@ -41,6 +41,7 @@ typedef struct f2fs_block_owner {
 	uint32_t ino;           /* owning inode, verified against the NAT/footer */
 	uint32_t logical;       /* file-relative 4096-byte page, data logs only */
 	bool encrypted_data;    /* file contents requiring a file crypto context */
+	bool pinned;            /* data that another system finds by its address */
 } f2fs_block_owner;
 
 /* Filesystem geometry in filesystem blocks and main-area segments/sections.

@@ -89,6 +89,7 @@ int f2fs_tx_owner(f2fs_tx*tx,uint32_t block,f2fs_block_owner*owner){
 		if((r=f2fs_tx_check_parent(tx,nat.ino,found.logical,found.nid,found.slot,block)))return r;
 		found.encrypted_data=(S_ISREG(optical_le16(inode))||S_ISLNK(optical_le16(inode)))&&
 			(inode[2]&4U)!=0;
+		found.pinned=(inode[3]&F2FS_PIN_FILE)||f2fs_tx_pinned(tx,found.ino);
 	}
 	*owner=found;
 	return 0;
@@ -102,7 +103,7 @@ static int check_owner(f2fs_tx*tx,uint32_t block,const f2fs_block_owner*expected
 	if(owner.ino!=expected->ino||owner.nid!=expected->nid||owner.log!=expected->log||
 		owner.slot!=expected->slot||owner.version!=expected->version||
 		owner.logical!=expected->logical||owner.encrypted_data!=expected->encrypted_data)return ESTALE;
-	return 0;
+	return owner.pinned?ETXTBSY:0;
 }
 
 bool f2fs_tx_pinned(const f2fs_tx*tx,uint32_t ino){

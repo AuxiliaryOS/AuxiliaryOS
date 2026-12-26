@@ -441,7 +441,128 @@ out:
 	return r;
 }
 
+/* Runs of a file written over in a scattered order, until every segment has been used more than once. */
+#define CHURN_RUNS 512U
+#define CHURN_WRITES 6000U
+#define CHURN_RUN_BLOCKS 8U
+#define CHURN_BYTES (CHURN_RUN_BLOCKS*F2FS_BLOCK_SIZE)
+
+typedef struct churn_fixture{
+	uint16_t version[CHURN_RUNS];
+	uint8_t bytes[CHURN_BYTES],wanted[CHURN_BYTES];
+	uint32_t pinned_ino,pinned[CHURN_RUNS];
+}churn_fixture;
+
+static void churn_fill(uint8_t*bytes,uint32_t run,uint16_t version){
+	for(size_t i=0;i<CHURN_BYTES;i++)
+		bytes[i]=(uint8_t)(run*29U+version*113U+i*7U+i/F2FS_BLOCK_SIZE*3U+1U);
+}
+
+/* What F2FS_IOC_SET_PIN_FILE leaves behind on Linux. */
+static int pin_file(optical_super*super,uint32_t ino){
+	f2fs_tx*tx;
+	uint8_t*raw;
+	int r=f2fs_tx_begin(super,0,&tx);
+	if(r)return r;
+	if(!(r=f2fs_tx_node(tx,ino,&raw))){
+		raw[3]|=F2FS_PIN_FILE;
+		return f2fs_tx_commit(tx);
+	}
+	f2fs_tx_abort(tx);
+	return r;
+}
+
+/* The file whose blocks lie between those written over is where it was, and holds what it did. */
+static int pinned_check(churn_fixture*fixture,optical_super*super,file*pinned){
+	for(uint32_t at=0;at<CHURN_RUNS;at++){
+		uint32_t block;
+		int r=page_address(super,fixture->pinned_ino,at,&block);
+		if(!r)r=file_pread(pinned,(uint64_t)at*F2FS_BLOCK_SIZE,fixture->bytes,F2FS_BLOCK_SIZE);
+		if(r)return r;
+		churn_fill(fixture->wanted,at,1);
+		if(block!=fixture->pinned[at]||memcmp(fixture->bytes,fixture->wanted,F2FS_BLOCK_SIZE)){
+			log_error("F2FS pinned block %u moved from %u to %u",at,fixture->pinned[at],block);
+			return EIO;
+		}
+	}
+	return 0;
+}
+
+static int churn_check(const churn_fixture*fixture,file*churn,uint8_t*bytes,uint8_t*wanted){
+	for(uint32_t run=0;run<CHURN_RUNS;run++){
+		int r=file_pread(churn,(uint64_t)run*CHURN_BYTES,bytes,CHURN_BYTES);
+		if(r)return r;
+		churn_fill(wanted,run,fixture->version[run]);
+		if(memcmp(bytes,wanted,CHURN_BYTES)){
+			log_error("F2FS churned run %u differs",run);
+			return EIO;
+		}
+	}
+	return 0;
+}
+
+static int clean_fixture(void){
+	int r=ENODEV;
+	filesystem*fs=NULL;
+	file*root=NULL,*child=NULL,*churn=NULL,*pinned=NULL;
+	uint8_t key[64],id[16];
+	churn_fixture*fixture=zalloc(sizeof(*fixture));
+	if(!fixture)return ENOMEM;
+	gendisk*disk=fixture_disk(fixture->bytes);
+	if(!disk)goto out;
+	for(unsigned i=0;i<sizeof(key);i++)key[i]=i;
+	if((r=open_fixture(disk,false,&fs,&root,&child))||
+		(r=file_create(root,&churn,"churn",FILE_RW,0600))||
+		(r=file_create(root,&pinned,"pinned",FILE_RW,0600)))goto out;
+	fixture->pinned_ino=((optical_node*)pinned->userdata)->location;
+	/* No key is added: the encrypted file has to be moved without one. */
+	uint32_t segments=f2fs_volume_of(fs->userdata)->segment_count_main,writes=0,run=0;
+	for(;!r&&writes<CHURN_WRITES;writes++){
+		run=writes<CHURN_RUNS?writes:(run*5U+writes%7U+3U)%CHURN_RUNS;
+		churn_fill(fixture->bytes,run,++fixture->version[run]);
+		r=file_pwrite(churn,(uint64_t)run*CHURN_BYTES,fixture->bytes,CHURN_BYTES);
+		if(!r&&writes<CHURN_RUNS)r=file_pwrite(pinned,(uint64_t)run*F2FS_BLOCK_SIZE,fixture->bytes,F2FS_BLOCK_SIZE);
+		if(!r&&writes+1U==CHURN_RUNS){
+			r=pin_file(fs->userdata,fixture->pinned_ino);
+			for(uint32_t at=0;!r&&at<CHURN_RUNS;at++)
+				r=page_address(fs->userdata,fixture->pinned_ino,at,&fixture->pinned[at]);
+		}
+	}
+	if(r){
+		log_error("F2FS write %u of %u bytes errno=%d",writes,(unsigned)CHURN_BYTES,r);
+		goto out;
+	}
+	if((uint64_t)writes*CHURN_RUN_BLOCKS<(uint64_t)segments*F2FS_BLOCKS_PER_SEG){r=EINVAL;goto out;}
+	if(file_pwrite(pinned,F2FS_BLOCK_SIZE,fixture->bytes,F2FS_BLOCK_SIZE)!=ETXTBSY){
+		log_error("F2FS pinned file could be written over");
+		r=EIO;goto out;
+	}
+	if((r=churn_check(fixture,churn,fixture->bytes,fixture->wanted))||
+		(r=pinned_check(fixture,fs->userdata,pinned))||(r=file_sync(churn)))goto out;
+	file_unref(churn);churn=NULL;
+	file_unref(pinned);pinned=NULL;
+	close_fixture(&fs,&root,&child);
+	if((r=open_fixture(disk,true,&fs,&root,&child))||
+		(r=f2fs_fscrypt_key_add(fs->userdata,key,sizeof(key),NULL,id))||
+		(r=file_open(root,&churn,"churn",FILE_READ))||(r=file_open(root,&pinned,"pinned",FILE_READ))||
+		(r=churn_check(fixture,churn,fixture->bytes,fixture->wanted))||
+		(r=pinned_check(fixture,fs->userdata,pinned))||
+		(r=file_pread(child,F2FS_BLOCK_SIZE,fixture->bytes,F2FS_BLOCK_SIZE)))goto out;
+	for(unsigned i=0;i<F2FS_BLOCK_SIZE;i++)if(fixture->bytes[i]!=(uint8_t)(17*i+23)){r=EIO;goto out;}
+	log_info("F2FS cleaning verified after %u writes in %u segments",writes,segments);
+out:
+	if(r)log_error("F2FS cleaning fixture failed errno=%d",r);
+	if(churn)file_unref(churn);
+	if(pinned)file_unref(pinned);
+	close_fixture(&fs,&root,&child);
+	if(disk)blk_disk_put(disk);
+	f2fs_wipe(key,sizeof(key));f2fs_free(fixture,sizeof(*fixture));
+	return r;
+}
+
 REGISTER_DRIVER_SELFTEST(f2fs_relocation,"f2fs-relocation","Encrypted F2FS relocation",
 	relocate_fixture,SELFTEST_EXPLICIT);
+REGISTER_DRIVER_SELFTEST(f2fs_clean,"f2fs-clean","F2FS cleaning of partly used segments",
+	clean_fixture,SELFTEST_EXPLICIT);
 REGISTER_DRIVER_SELFTEST(f2fs_contents,"f2fs-contents","Encrypted F2FS reads across node blocks",
 	contents_fixture_run,SELFTEST_EXPLICIT);

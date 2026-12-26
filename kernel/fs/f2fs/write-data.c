@@ -178,6 +178,8 @@ static int change_data(f2fs_tx*tx,uint32_t ino,uint32_t logical,
 			if((r=f2fs_tx_owner(tx,old,&owner)))return r;
 			if(owner.log>=F2FS_HOT_NODE||owner.ino!=ino||owner.nid!=slot.nid||
 				owner.slot!=slot.slot||owner.logical!=logical)return EUCLEAN;
+			/* Writing over it would put it elsewhere; recovery replays what the file's owner did. */
+			if(page&&owner.pinned&&!tx->recovery)return ETXTBSY;
 		}
 		if((r=f2fs_tx_invalidate(tx,old)))return r;
 		if(p)p->removed=true;

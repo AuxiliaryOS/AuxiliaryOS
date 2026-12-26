@@ -11,6 +11,7 @@ target-kernel-fs-f2fs += $(O)/kernel/fs/f2fs/write-node.c.o
 target-kernel-fs-f2fs += $(O)/kernel/fs/f2fs/write-data.c.o
 target-kernel-fs-f2fs += $(O)/kernel/fs/f2fs/write-pack.c.o
 target-kernel-fs-f2fs += $(O)/kernel/fs/f2fs/write-owner.c.o
+target-kernel-fs-f2fs += $(O)/kernel/fs/f2fs/clean.c.o
 target-kernel-fs-f2fs += $(O)/kernel/fs/f2fs/write-geometry.c.o
 target-kernel-fs-f2fs += $(O)/kernel/fs/f2fs/write-vfs.c.o
 target-kernel-fs-f2fs += $(O)/kernel/fs/f2fs/namespace.c.o

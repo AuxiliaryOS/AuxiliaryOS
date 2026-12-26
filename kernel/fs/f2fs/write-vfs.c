@@ -481,6 +481,7 @@ int f2fs_file_write(file*fo,const void*data,size_t len,size_t*done,off_t*pos){
 	optical_node*n=fo->userdata;
 	off_t start=file_io_offset(fo,pos);
 	if(start<0||len>INT64_MAX-(uint64_t)start)return EFBIG;
+	f2fs_make_room(n->super,len);
 	f2fs_tx*tx;
 	int r=f2fs_tx_begin(n->super,0,&tx);
 	if(r)return r;
