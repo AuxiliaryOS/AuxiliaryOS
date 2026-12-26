@@ -73,7 +73,15 @@ extern bool mm_vmalloc_fault(fault_info*fi);
  */
 extern void*vmalloc(size_t size);
 extern void*vzalloc(size_t size);
+/*
+ * May be called from an interrupt, with interrupts off or under a spinlock: a
+ * worker releases the range then, later.
+ */
 extern void vfree(void*addr);
+// release what waits, where the caller may block: the pages given back
+extern size_t vfree_flush(void);
+// wake the worker, for sched_lock_release()
+extern void vfree_run_deferred(void);
 #if defined(HAVE_uintn_t)
 /* A range for good, for what the caller maps itself before there are pages to give out. */
 extern uintn_t vmalloc_reserve_boot(size_t size);

@@ -19,6 +19,7 @@
 
 #include"sched-private.h"
 #include<kernel/core/rcupdate.h>
+#include<kernel/mm/fault.h>
 #include<kernel/mm/lmk.h>
 #include<kernel/mm/numa.h>
 
@@ -87,6 +88,7 @@ static void(*const sched_unlock_run[SCHED_UNLOCK_COUNT])(void)={
 	[SCHED_UNLOCK_RCU]=rcu_run_deferred,
 	[SCHED_UNLOCK_LMK]=mm_lmk_run_deferred,
 	[SCHED_UNLOCK_LOG]=log_state_run_deferred,
+	[SCHED_UNLOCK_VFREE]=vfree_run_deferred,
 };
 
 // wake every timed sleeper whose deadline has passed, cheap when there are none

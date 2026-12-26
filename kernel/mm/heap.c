@@ -302,12 +302,8 @@ void*kvrealloc(void*buffer,size_t old_size,size_t size){
 
 void kvfree(void*buffer){
 	uintn_t at=(uintn_t)buffer;
-	if(at>=VIRT_VMALLOC_START&&at<VIRT_VMALLOC_END){
-		cpu*c=cpu_get_current();
-		/* The interrupt may have stopped who holds the lock this takes. */
-		WARN_WITH(c&&c->irq_frame,"unmapping %p in an interrupt",buffer);
-		vfree(buffer);
-	}else mm_mem_free(buffer);
+	if(at>=VIRT_VMALLOC_START&&at<VIRT_VMALLOC_END)vfree(buffer);
+	else mm_mem_free(buffer);
 }
 
 #if defined(CONFIG_MM_SELFTEST)&&defined(ARCH_VMAP_SHARED)

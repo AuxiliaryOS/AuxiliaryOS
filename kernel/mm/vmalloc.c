@@ -36,10 +36,14 @@
 #include<kernel/mm/memory.h>
 #include<kernel/mm/tlb.h>
 #include<kernel/core/spinlock.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/irq.h>
+#include<kernel/soc/cpu.h>
 #include<kernel/task/context.h>
+#include<kernel/task/task-api.h>
+#include<kernel/task/workqueue.h>
 #ifdef CONFIG_MM_SELFTEST
 #include<kernel/task/task.h>
-#include<kernel/task/task-api.h>
 #endif
 #include<kernel/mm/page.h>
 #include<kernel/mm/fault.h>
@@ -63,11 +67,22 @@ struct vm_struct{
 	memory_map_flags flags;
 	// exact duplicate physical-zero aliases share the reservation
 	size_t refs;
+	// on vfree_pending while deferred frees of it wait
+	list pending;
+	size_t deferred;
 };
 
 // reservations, kept sorted by address so a free gap is easy to find
 static list*vmalloc_areas=NULL;
 static spinlock vmalloc_lock=spinlock_initiator;
+/*
+ * Also held, irqsave, by whatever changes vmalloc_areas, so that a free which
+ * may not wait for vmalloc_lock can still find its reservation. Nothing is
+ * taken inside it.
+ */
+static spinlock vmalloc_list_lock=spinlock_initiator;
+// reservations a worker is to release, under vmalloc_list_lock
+static list*vfree_pending=NULL;
 static size_t vmalloc_bytes=0;
 static size_t vmalloc_pages=0;
 #ifdef CONFIG_MODULE_SELFTEST
@@ -76,6 +91,8 @@ bool vmalloc_test_fail_unmap;
 #ifdef CONFIG_MM_SELFTEST
 bool vmalloc_test_fault_alloc_can_block;
 bool vmalloc_test_fault_alloc_fail;
+// leave deferred frees waiting
+bool vfree_test_hold;
 #endif
 
 size_t vmalloc_reserved(void){
@@ -132,14 +149,17 @@ static uintn_t find_gap(size_t size){
 // keep the list sorted, vmalloc_lock must be held
 static void insert_area(vm_struct*n){
 	list*l;
+	uintn_t flags=spinlock_lock_irqsave(&vmalloc_list_lock);
 	if((l=list_first(vmalloc_areas)))do{
 		container_val(a,l,vm_struct,node);
 		if(a->addr<n->addr)continue;
 		list_insert(&a->node,&n->node);
 		if(vmalloc_areas==&a->node)vmalloc_areas=&n->node;
-		return;
+		goto done;
 	}while((l=list_next(l)));
 	list_obj_add(&vmalloc_areas,&n->node);
+	done:
+	spinlock_unlock_irqrestore(&vmalloc_list_lock,flags);
 }
 
 void*vmalloc(size_t size){
@@ -150,6 +170,8 @@ void*vmalloc(size_t size){
 		EPRET(ENOMEM);
 	size=round_up(size,PAGE_SIZE);
 	if(unlikely(size>=VIRT_VMALLOC_SIZE))EPRET(ENOMEM);
+	// what waits to be freed goes first, here and before every other reservation
+	(void)vfree_flush();
 	if(unlikely(!(a=zalloc(sizeof(vm_struct)))))EPRET(ENOMEM);
 	spinlock_lock(&vmalloc_lock);
 	if(unlikely((addr=find_gap(size))==0)){
@@ -242,6 +264,7 @@ void*vmap_phys(uintn_t phys,size_t len,mem_type type,memory_map_flags flags){
 	if(unlikely(!len||phys%PAGE_SIZE||len%PAGE_SIZE))EPRET(EINVAL);
 	if(unlikely(phys>PHY_ADDR_MAX||len-1>PHY_ADDR_MAX-phys))EPRET(ERANGE);
 	if(unlikely(len>=VIRT_VMALLOC_SIZE))EPRET(ENOMEM);
+	(void)vfree_flush();
 	memory_map request={
 		.base=phys,.size=len,.type=type,.flags=flags
 	};
@@ -277,6 +300,7 @@ void*vmap_pages(page*const*pages,size_t n,memory_map_flags flags){
 	if(unlikely(!pages||!n))EPRET(EINVAL);
 	if(unlikely(n>=VIRT_VMALLOC_SIZE/PAGE_SIZE))EPRET(ENOMEM);
 	len=n*PAGE_SIZE;
+	(void)vfree_flush();
 	if(unlikely(!(a=zalloc(sizeof(*a)))))EPRET(ENOMEM);
 	spinlock_lock(&vmalloc_lock);
 	if(unlikely((addr=find_gap(len))==0)){
@@ -312,6 +336,7 @@ void*vmap_phys_zero(size_t len,mem_type type,memory_map_flags flags){
 	if(unlikely(!len||len%PAGE_SIZE))EPRET(EINVAL);
 	if(unlikely((uint64_t)len>(uint64_t)PHY_ADDR_MAX+1))EPRET(ERANGE);
 	if(unlikely(len>=VIRT_VMALLOC_SIZE))EPRET(ENOMEM);
+	(void)vfree_flush();
 	if(unlikely(!(a=zalloc(sizeof(*a)))))EPRET(ENOMEM);
 	spinlock_lock(&vmalloc_lock);
 	if((l=list_first(vmalloc_areas)))do{
@@ -467,7 +492,7 @@ static int unmap_area(vm_struct*a){
 	return status;
 }
 
-#ifdef CONFIG_MODULES
+// unmap and give back now, where vmalloc_lock may be waited for
 static int vfree_internal(void*addr){
 	vm_struct*a;
 	int r;
@@ -496,7 +521,11 @@ static int vfree_internal(void*addr){
 		spinlock_unlock(&vmalloc_lock);
 		return r;
 	}
+	uintn_t flags=spinlock_lock_irqsave(&vmalloc_list_lock);
 	list_obj_strip(&vmalloc_areas,&a->node);
+	// only a second free of the same pointer leaves one still waiting
+	if(WARN_ON(a->deferred))list_obj_strip(&vfree_pending,&a->pending);
+	spinlock_unlock_irqrestore(&vmalloc_list_lock,flags);
 	if(vmalloc_bytes>=a->size)vmalloc_bytes-=a->size;
 	spinlock_unlock(&vmalloc_lock);
 	log_verbose("released 0x%"FMT_HN" - 0x%"FMT_HN,a->addr,a->addr+a->size);
@@ -504,49 +533,123 @@ static int vfree_internal(void*addr){
 	return 0;
 }
 
-void vfree(void*addr){
+static void vfree_now(void*addr){
 	int r=vfree_internal(addr);
 	if(r)log_error("release 0x%"FMT_HN" failed: %s",(uintn_t)addr,strerror(r));
 }
 
-int vfree_checked(void*addr){return vfree_internal(addr);}
-#else
-void vfree(void*addr){
-	vm_struct*a;
-	int r;
-	uintn_t va=(uintn_t)addr;
-	if(unlikely(!addr))return;
-	if(WARN_ON(va<VIRT_VMALLOC_START||va>=VIRT_VMALLOC_END))return;
-	spinlock_lock(&vmalloc_lock);
-	if(unlikely(!(a=find_area(va)))){
-		spinlock_unlock(&vmalloc_lock);
-		WARN_ON(true);
-		return;
+// release one waiting free and count its pages: false when none waits
+static bool vfree_pending_one(size_t*pages){
+	uintn_t va=0;
+	uintn_t flags=spinlock_lock_irqsave(&vmalloc_list_lock);
+	list*l=list_first(vfree_pending);
+	if(l){
+		container_val(a,l,vm_struct,pending);
+		va=a->addr;
+		if(!--a->deferred){
+			list_obj_strip(&vfree_pending,l);
+			if(!a->external_physical)*pages+=a->populated/PAGE_SIZE;
+		}
 	}
-	if(unlikely(a->addr!=va)){
-		// only the pointer vmalloc() returned may be freed
-		spinlock_unlock(&vmalloc_lock);
-		WARN_ON(true);
-		return;
-	}
-	if(a->physical_zero&&a->refs>1){
-		a->refs--;
-		spinlock_unlock(&vmalloc_lock);
-		return;
-	}
-	/* Keep the reservation visible until all of its old PTEs are gone. */
-	if(unlikely((r=unmap_area(a))!=0)){
-		spinlock_unlock(&vmalloc_lock);
-		log_error("release 0x%"FMT_HN" failed: %s",va,strerror(r));
-		return;
-	}
-	list_obj_strip(&vmalloc_areas,&a->node);
-	if(vmalloc_bytes>=a->size)vmalloc_bytes-=a->size;
-	spinlock_unlock(&vmalloc_lock);
-	log_verbose("released 0x%"FMT_HN" - 0x%"FMT_HN,a->addr,a->addr+a->size);
-	free(a);
+	spinlock_unlock_irqrestore(&vmalloc_list_lock,flags);
+	if(!va)return false;
+	vfree_now((void*)va);
+	return true;
 }
+
+size_t vfree_flush(void){
+	size_t pages=0;
+	if(!__atomic_load_n(&vfree_pending,__ATOMIC_RELAXED)||!sched_can_block())return 0;
+#ifdef CONFIG_MM_SELFTEST
+	if(__atomic_load_n(&vfree_test_hold,__ATOMIC_ACQUIRE))return 0;
 #endif
+	while(vfree_pending_one(&pages));
+	return pages;
+}
+
+static void vfree_work_fn(work_struct*work){
+	(void)work;
+	(void)vfree_flush();
+}
+static DECLARE_WORK(vfree_work,vfree_work_fn);
+
+void vfree_run_deferred(void){
+	(void)schedule_work(&vfree_work);
+}
+
+/*
+ * Where vmalloc_lock may not be waited for, as its holder may be what was
+ * interrupted here, or may be waiting for what this CPU holds.
+ */
+static bool vfree_must_defer(void){
+	cpu*c=cpu_get_current();
+	if(!c)return false;
+	if(c->irq_frame)return true;
+	// before the scheduler there is neither another holder nor a worker
+	if(!sched_is_enabled())return false;
+	return !irq_enabled()||c->spinlock_depth||sched_lock_held();
+}
+
+/*
+ * The reservation stays, mapped, until a worker releases it, so neither its
+ * addresses nor its pages are given out again meanwhile. Nothing is allocated
+ * and nothing is written to the memory itself, which may be a device's.
+ */
+static void vfree_defer(uintn_t va){
+	uintn_t flags=spinlock_lock_irqsave(&vmalloc_list_lock);
+	vm_struct*a=find_area(va);
+	bool found=a&&a->addr==va;
+	if(found&&!a->deferred++){
+		a->pending.prev=a->pending.next=NULL;
+		list_obj_add(&vfree_pending,&a->pending);
+	}
+	spinlock_unlock_irqrestore(&vmalloc_list_lock,flags);
+	if(WARN_ON(!found))return;
+	// waking the worker takes sched_lock
+	if(!sched_unlock_defer(SCHED_UNLOCK_VFREE))vfree_run_deferred();
+}
+
+void vfree(void*addr){
+	uintn_t va=(uintn_t)addr;
+	if(va>=VIRT_VMALLOC_START&&va<VIRT_VMALLOC_END&&vfree_must_defer())vfree_defer(va);
+	else vfree_now(addr);
+}
+
+#ifdef CONFIG_MODULES
+// for who needs the result, and may wait: not to be called where vfree() defers
+int vfree_checked(void*addr){return vfree_internal(addr);}
+#endif
+
+// memory short of pages: what waits to be freed is the cheapest to get back
+static size_t vfree_shrink_count(void*private){
+	list*l;
+	size_t pages=0;
+	(void)private;
+	uintn_t flags=spinlock_lock_irqsave(&vmalloc_list_lock);
+	if((l=list_first(vfree_pending)))do{
+		container_val(a,l,vm_struct,pending);
+		if(!a->external_physical)pages+=a->populated/PAGE_SIZE;
+	}while((l=list_next(l)));
+	spinlock_unlock_irqrestore(&vmalloc_list_lock,flags);
+	return pages;
+}
+
+static size_t vfree_shrink_scan(void*private,size_t target){
+	(void)private,(void)target;
+	return vfree_flush();
+}
+
+static mm_shrinker vfree_shrinker={
+	.name="vfree-deferred",
+	.count=vfree_shrink_count,
+	.scan=vfree_shrink_scan,
+};
+
+static void vfree_shrinker_init(void){
+	int r=mm_shrinker_register(&vfree_shrinker);
+	if(r)log_error("cannot register the vfree shrinker: %s",strerror(r));
+}
+KERNEL_CONSTRUCTOR(vfree_shrinker_init);
 
 void vmalloc_dump(void){
 	char b1[32],b2[32];

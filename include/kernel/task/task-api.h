@@ -221,6 +221,7 @@ typedef enum sched_unlock_work{
 	SCHED_UNLOCK_RCU,
 	SCHED_UNLOCK_LMK,
 	SCHED_UNLOCK_LOG,
+	SCHED_UNLOCK_VFREE,
 	SCHED_UNLOCK_COUNT,
 }sched_unlock_work;
 // false when this CPU does not hold sched_lock: the caller does the work now

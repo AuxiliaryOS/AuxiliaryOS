@@ -123,6 +123,7 @@ static int mm_self_test(void){
 	test_page_align();
 	test_vmalloc();
 	test_vzalloc();
+	test_vfree_deferred();
 	test_dma_apart();
 	test_stack_pages();
 	test_vmalloc_many();

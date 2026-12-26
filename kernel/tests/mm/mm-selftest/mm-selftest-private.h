@@ -34,6 +34,7 @@
 #include <kernel/task/fd.h>
 #include <kernel/task/syscall.h>
 #include <kernel/task/task.h>
+#include <kernel/task/workqueue.h>
 #include <kernel/mm/oom.h>
 #include <kernel/mm/swap.h>
 #include <kernel/mm/memtest.h>
@@ -143,6 +144,7 @@ extern void test_vmalloc(void);
 extern void test_vmalloc_many(void);
 extern void test_vmap_phys_zero(void);
 extern void test_vzalloc(void);
+extern void test_vfree_deferred(void);
 extern void test_workingset(void);
 #ifdef CONFIG_MM_SELFTEST
 extern bool vmalloc_test_fault_alloc_can_block;

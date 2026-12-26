@@ -120,6 +120,33 @@ void test_vzalloc(void){
 	vfree(p);
 }
 
+/* Under an irqsave lock the other CPUs' TLBs may not be waited for. */
+void test_vfree_deferred(void){
+#ifdef CONFIG_MM_SELFTEST
+	extern bool vfree_test_hold;
+	static spinlock lock=spinlock_initiator;
+	size_t len=2*PAGE_SIZE;
+	table_desc*d;
+	u8 level;
+	void*p=vzalloc(len);
+	if(!p){
+		check(false,"a page-backed block to free with interrupts off");
+		return;
+	}
+	size_t populated=vmalloc_populated();
+	__atomic_store_n(&vfree_test_hold,true,__ATOMIC_RELEASE);
+	uintn_t flags=spinlock_lock_irqsave(&lock);
+	kvfree(p);
+	spinlock_unlock_irqrestore(&lock,flags);
+	d=mmu_lookup_map((uintn_t)p,&level);
+	check(d&&d->valid,"kvfree() with interrupts off leaves the block mapped when it returns");
+	__atomic_store_n(&vfree_test_hold,false,__ATOMIC_RELEASE);
+	vfree_run_deferred();
+	flush_workqueue(system_wq);
+	check(vmalloc_populated()+len<=populated,"a worker gives its pages back afterwards");
+#endif
+}
+
 void test_vmalloc_many(void){
 	void*p[8]={0};
 	task*owner=task_current();
