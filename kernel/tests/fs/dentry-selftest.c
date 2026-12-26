@@ -397,12 +397,36 @@ static int rename_meanwhile(void *data)
 	return r;
 }
 
+/* Handles the driver gave which it has not been asked to close, as f2fs counts its opens. */
+static file *unclosed[8];
+static unsigned int handles_given;
+
+static int counted_close(file *fo)
+{
+	for (unsigned i = 0; i < 8; i++)
+		if (unclosed[i] == fo)
+			unclosed[i] = NULL;
+	return closing_driver->fs_close(fo);
+}
+
+static void count_open(file *fo)
+{
+	handles_given++;
+	for (unsigned i = 0; i < 8; i++)
+		if (!unclosed[i]) {
+			unclosed[i] = fo;
+			return;
+		}
+}
+
 /* The driver has its answer, and the file is renamed before the lookup returns. */
 static int raced_open(file *parent, file **out, const char *name, file_flag flags)
 {
 	int r = closing_driver->fs_open(parent, out, name, flags);
 	struct lookup_race *race = racing;
 
+	if (!r && race)
+		count_open(*out);
 	if (!race || race->renamer || strcmp(name, race->name))
 		return r;
 	task *renamer = task_create_kernel_ex("dentry-renamer", rename_meanwhile, race,
@@ -420,7 +444,7 @@ static int raced_open(file *parent, file **out, const char *name, file_flag flag
 	return r;
 }
 
-/* Looks up name, the old or the new one, while "before" is renamed to "after". */
+/* Looks up name, the old one, the new one or neither, while "before" is renamed to "after". */
 static void lookup_during_rename(filesystem *fs, file *root, const char *name)
 {
 	fs_driver *driver = fs->drv, raced = *fs->drv;
@@ -435,20 +459,28 @@ static void lookup_during_rename(filesystem *fs, file *root, const char *name)
 	closing_driver = driver;
 	raced.fs_open_inode = NULL;
 	raced.fs_open = raced_open;
+	raced.fs_close = counted_close;
+	memset(unclosed, 0, sizeof(unclosed));
+	handles_given = 0;
 	fs->drv = &raced;
 	racing = &race;
 	int r = file_lookup(root, &found_file, name, FILE_READ);
-	racing = NULL;
 	bool joined = race.renamer && !task_join(race.renamer, &code);
-	fs->drv = driver;
+	racing = NULL;
 	check(joined && !code && race.during, "a rename does not wait for the driver of a lookup");
 	if (!strcmp(name, "after"))
 		check(!r && found_file->dentry == race.moving->dentry &&
 			      !strcmp(found_file->dentry->name, "after"),
 		      "a name renamed to meanwhile is not reported missing");
 	else
-		check(r == ENOENT && !found_file, "a name renamed away meanwhile is not found");
+		check(r == ENOENT && !found_file, "a name which is not there after the rename is not found");
 	file_unref(found_file);
+	unsigned left = 0;
+	for (unsigned i = 0; i < 8; i++)
+		left += !!unclosed[i];
+	/* none is given for a name which never was there */
+	check(!left && (handles_given || !strcmp(name, "gone")), "every handle of a retried lookup is closed");
+	fs->drv = driver;
 	dcache_invalidate(fs);
 	check(dentry_count(fs) == count, "the answer thrown away leaves no dentry");
 	(void)file_remove(race.moving);
@@ -478,6 +510,7 @@ static void tree_lookup_race(filesystem *fs, file *root)
 
 	lookup_during_rename(fs, root, "before");
 	lookup_during_rename(fs, root, "after");
+	lookup_during_rename(fs, root, "gone");
 	if (!check(!file_create(root, &made, "busy", FILE_RW, 0600), "make a file to look up"))
 		return;
 	closing_driver = driver;
