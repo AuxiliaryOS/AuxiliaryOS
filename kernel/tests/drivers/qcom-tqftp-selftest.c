@@ -4,6 +4,7 @@
 #include<errno.h>
 #include<string.h>
 #include<kernel/core/log.h>
+#include<kernel/fs/filesystem.h>
 #include<kernel/tests/selftest.h>
 #include"../../drivers/soc/qcom/tqftp.h"
 
@@ -60,9 +61,41 @@ static const tqftp_case cases[]={
 	{UINT32_MAX,"/shared/a",TQFTP_REFUSED,NULL},
 };
 
+/* Whether the last of these names, each in the one before it and the first in the root, counts as firmware. */
+static bool tqftp_place(const char*const*names,size_t count){
+	static file chain[5];
+	memset(chain,0,sizeof(chain));
+	for(size_t i=0;i<count;i++){
+		chain[i+1U].parent=&chain[i];
+		strlcpy(chain[i+1U].name,names[i],sizeof(chain[i+1U].name));
+	}
+	return tqftp_is_firmware(&chain[count]);
+}
+
+static unsigned tqftp_places(void){
+	static const struct{const char*names[4];size_t count;bool firmware;}places[]={
+		{{"image","a.mbn"},2,true},
+		{{"image","modem_pr","a.mbn"},3,true},
+		{{"firmware","a.mbn"},2,true},
+		{{"usr","lib","firmware","a.mbn"},4,true},
+		{{"lib","firmware","a.mbn"},3,true},
+		{{"a.mbn"},1,false},
+		{{"image"},1,false},
+		{{"etc","a.mbn"},2,false},
+		{{"etc","firmware","a.mbn"},3,false},
+		{{"etc","image","a.mbn"},3,false},
+		{{"lib","a.mbn"},2,false},
+	};
+	unsigned failed=0;
+	for(size_t i=0;i<ARRAY_SIZE(places);i++)if(tqftp_place(places[i].names,places[i].count)!=places[i].firmware)
+		failed++,log_error("place %zu",i);
+	if(tqftp_is_firmware(NULL))failed++,log_error("no file");
+	return failed;
+}
+
 static int qcom_tqftp_selftest(void){
 	char path[TQFTP_PATH_MAX+8U],name[TQFTP_PATH_MAX];
-	unsigned failed=0;
+	unsigned failed=tqftp_places();
 	for(size_t i=0;i<ARRAY_SIZE(cases);i++){
 		const tqftp_case*c=&cases[i];
 		tqftp_access access;

@@ -22,6 +22,7 @@
 #include<kernel/core/log.h>
 #include<kernel/core/sections.h>
 #include<kernel/firmware/firmware.h>
+#include<kernel/fs/filesystem.h>
 #include<kernel/net/qrtr.h>
 #include<kernel/soc/qcom/firmware.h>
 #include<kernel/task/sync.h>
@@ -229,9 +230,28 @@ static void tqftp_refuse(const qrtr_address*peer,const char*path,bool write){
 		lines==TQFTP_MAX_REFUSED_LINES?"; no more of this is told":"");
 }
 
+/*
+ * Whether a file that was opened is where firmware is, wherever a link led:
+ * in /image of the firmware partition, /firmware of the vendor's, or our own
+ * lib/firmware.
+ */
+bool tqftp_is_firmware(const file*fo){
+	for(const file*dir=fo?fo->parent:NULL;dir&&dir->parent;dir=dir->parent){
+		bool firmware=!strcmp(dir->name,"firmware");
+		if(!dir->parent->parent&&(firmware||!strcmp(dir->name,"image")))return true;
+		if(firmware&&!strcmp(dir->parent->name,"lib"))return true;
+	}
+	return false;
+}
+
 static int tqftp_open_firmware(const char*name,const firmware**fw_out){
 	int r=qcom_request_firmware_partitions(fw_out,name,NULL);
-	return r?request_firmware(fw_out,name,NULL):0;
+	if(r)r=request_firmware(fw_out,name,NULL);
+	if(r||tqftp_is_firmware((*fw_out)->source))return r;
+	log_warn("%s leads out of the firmware directories",name);
+	release_firmware(*fw_out);
+	*fw_out=NULL;
+	return EACCES;
 }
 
 static void tqftp_session_destroy(struct tqftp_session*s){

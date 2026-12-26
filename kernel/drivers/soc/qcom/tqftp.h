@@ -2,6 +2,7 @@
 #ifndef KERNEL_QCOM_TQFTP_H
 #define KERNEL_QCOM_TQFTP_H
 
+#include<stdbool.h>
 #include<stddef.h>
 #include<stdint.h>
 
@@ -17,5 +18,7 @@ typedef enum tqftp_access{
 
 /* What the processor on a QRTR node gets for a path it asks for. Everything not named here is refused. */
 extern tqftp_access tqftp_judge(uint32_t node,const char*path,char name[TQFTP_PATH_MAX]);
+struct file;
+extern bool tqftp_is_firmware(const struct file*fo);
 
 #endif
