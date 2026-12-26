@@ -19,9 +19,10 @@ static window_fake window_mock;
 static image_viewer_test_backend window_backend;
 
 static bool window_press(aux_lv_window*window,const char*name){
-	const struct window_accessibility_node*node=window_fake_accessibility_find(
-		&window_mock,name,WINDOW_ACCESSIBILITY_ROLE_BUTTON
-	);
+	const struct window_accessibility_node*node;
+	/* An action holds only for the tree as it was last read. */
+	if(aux_lv_window_poll(window,WINDOW_TEST_SETTLE_MS)<0)return false;
+	node=window_fake_accessibility_find(&window_mock,name,WINDOW_ACCESSIBILITY_ROLE_BUTTON);
 	if(!node)return false;
 	window_fake_accessibility_action(&window_mock,node->id,WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
 	return aux_lv_window_dispatch_input(window)==0&&aux_lv_window_poll(window,WINDOW_TEST_SETTLE_MS)==0;
@@ -59,11 +60,13 @@ void image_viewer_window_selftest(void){
 	gui_image_viewer*viewer=viewer_model();
 	aux_lv_window*window;
 	lv_obj_t*screen;
-	bool named=true;
+	bool named=true,zoomed;
 	memset(&window_backend,0,sizeof(window_backend));
 	window_backend.data=window_image,window_backend.length=sizeof(window_image)-1U;
 	window_fake_init(&window_mock,640,480);
 	window_mock.caps.features|=WINDOW_FEATURE_ACCESSIBILITY;
+	/* On a narrow output the title bar keeps its buttons in a menu. */
+	window_mock.caps.width=1280,window_mock.caps.height=800;
 	image_viewer_test_check(
 		viewer_ui_init(&image_viewer_test_backend_ops,&window_backend,0)==0&&
 		gui_image_viewer_set_files(viewer,paths,2,0)==0&&gui_image_viewer_load_current(viewer)>=0&&
@@ -95,7 +98,9 @@ void image_viewer_window_selftest(void){
 		"the zoom button leaves fit for a custom zoom");
 	image_viewer_test_check(window_key(KEY_0)==AUX_LV_APP_EVENT_NONE&&viewer->zoom_mode==GUI_IMAGE_VIEWER_ZOOM_FIT,
 		"0 fits the picture again");
-	if(window_press(window,"Zoom in")){
+	zoomed=window_press(window,"Zoom in");
+	image_viewer_test_check(zoomed,"the zoom button works again after a fit");
+	if(zoomed){
 		uint32_t before=viewer->zoom_milli;
 		/* The tiny picture is already at the largest zoom: pinch it smaller. */
 		window_touch(WINDOW_EVENT_TOUCH_DOWN,0,200,200),window_touch(WINDOW_EVENT_TOUCH_DOWN,1,400,200);
