@@ -570,7 +570,9 @@ static void give_up_retained_tests(void){
 	if(!open_harness(&h,WIDTH,HEIGHT)){CHECK(false,"open a session for give-up drain");close_harness(&h);return;}
 	CHECK(!configure(&h),"configure for give-up drain");
 	for(unsigned i=0;i<3U;i++){
+		/* The interrupt only queues the HFI worker, which queues the failure. */
 		vcodec_fakefw_irq(h.fw,VCODEC_IRQ_WATCHDOG);
+		flush_work(&h.core->hfi.work);
 		flush_work(&h.core->fail_work);
 		flush_delayed_work(&h.core->recover_work);
 	}
@@ -589,6 +591,7 @@ static void give_up_retained_tests(void){
 	CHECK(n==1&&(e=by_user(c,n,frame))&&e->result==-ECANCELED,"flushed job completes with retained mapping");
 	CHECK(!retained_empty(&h,0)&&slot_refs(&h,FRAME(0))==refs+1U,"retained mapping pins slot pages before give-up");
 	vcodec_fakefw_irq(h.fw,VCODEC_IRQ_WATCHDOG);
+	flush_work(&h.core->hfi.work);
 	flush_work(&h.core->fail_work);
 	CHECK(h.core->state==VCODEC_CORE_FAILED&&h.core->given_up,"fourth rapid crash enters give_up FAILED");
 	CHECK(wait_until(retained_empty,&h,0)&&wait_until(first_frame_refs,&h,refs),
