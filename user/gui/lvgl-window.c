@@ -3550,7 +3550,13 @@ static bool aux_lv_window_lose(aux_lv_window*window){
 	if(window->lost||window->destroying)return window->lost;
 	while(root->transient_parent)root=root->transient_parent;
 	/* One that was closed before is not brought back. */
-	if(!root->movable||!root->alive||root->destroying||!gui_window_client_gone(&root->client))return false;
+	if(!root->movable||!root->alive||root->destroying)return false;
+	/* The output asked may hang: it gets as long as any call for a buffer, not as long as one of the bus. */
+	const int timeout_ms=root->client.call_timeout_ms;
+	root->client.call_timeout_ms=timeout_ms>0&&timeout_ms<AUX_LV_BUFFER_CALL_MS?timeout_ms:AUX_LV_BUFFER_CALL_MS;
+	const bool gone=gui_window_client_gone(&root->client);
+	root->client.call_timeout_ms=timeout_ms;
+	if(!gone){errno=saved;return false;}
 	aux_lv_window_detach(root);
 	errno=saved;
 	return window->lost;
