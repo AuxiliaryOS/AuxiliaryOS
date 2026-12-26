@@ -27,6 +27,7 @@
 #define F2FS_QUOTA_DB_HEADER 16U
 #define F2FS_QUOTA_ENTRY_SIZE 72U
 #define F2FS_QUOTA_ENTRIES_PER_BLK ((F2FS_QUOTA_BLKSIZE-F2FS_QUOTA_DB_HEADER)/F2FS_QUOTA_ENTRY_SIZE)
+#define F2FS_QUOTA_XATTR_NODE_OFFSET (UINT32_MAX>>3)
 
 #define F2FS_QBLK_ROLE_MASK 0x0fU
 #define F2FS_QBLK_UNSEEN 0U
@@ -112,9 +113,13 @@ static int f2fs_quota_check_super(optical_super*super,bool*enabled_out,bool log_
 		if(v->qf_ino[i])any_ino=true;
 
 	if(!has_quota){
-		if(any_ino||has_prj){
-			if(log_reject)f2fs_quota_reject(0,0,"qf_ino_or_prjquota_without_quota_ino");
+		if(any_ino){
+			if(log_reject)f2fs_quota_reject(0,0,"qf_ino_without_quota_ino");
 			return EUCLEAN;
+		}
+		if(has_prj){
+			if(log_reject)f2fs_quota_reject(F2FS_QUOTA_PRJ,0,"external_prjquota_unsupported");
+			return ENOTSUP;
 		}
 		return 0;
 	}
@@ -270,7 +275,9 @@ static int f2fs_quota_reader_init(optical_super*super,f2fs_quota_type type,
 	if(xattr_nid){
 		if(!(xattr_node=malloc(F2FS_BLOCK_SIZE))){r=ENOMEM;goto fail;}
 		if((r=f2fs_node_read(super,xattr_nid,xattr_node))||
-			optical_le32(xattr_node+F2FS_NODE_FOOTER_OFFSET+4U)!=ino){
+			optical_le32(xattr_node+F2FS_NODE_FOOTER_OFFSET)!=xattr_nid||
+			optical_le32(xattr_node+F2FS_NODE_FOOTER_OFFSET+4U)!=ino||
+			(optical_le32(xattr_node+F2FS_NODE_FOOTER_OFFSET+8U)>>3)!=F2FS_QUOTA_XATTR_NODE_OFFSET){
 			f2fs_quota_reject(type,ino,"bad_xattr_node");
 			r=(r==ENOMEM)?ENOMEM:EUCLEAN;
 			goto fail;
@@ -286,7 +293,7 @@ static int f2fs_quota_reader_init(optical_super*super,f2fs_quota_type type,
 		}
 	}
 
-	if(!blocks||blocks-1U>UINT64_MAX/F2FS_BLOCK_SIZE){
+	if(!blocks||blocks-1U>UINT64_MAX/F2FS_BLOCK_SIZE||blocks-1U>v->block_count){
 		f2fs_quota_reject(type,ino,"bad_i_blocks");
 		r=EUCLEAN;
 		goto fail;
@@ -366,6 +373,11 @@ static int f2fs_quota_parse_header(f2fs_quota_reader*rd,f2fs_quota_type type,
 	}
 	if(dqi_blocks<2U||dqi_blocks>F2FS_QUOTA_MAX_BLOCKS||dqi_blocks>rd->max_qblks){
 		f2fs_quota_reject(type,rd->inode.ino,"dqi_blocks_out_of_range");
+		return EUCLEAN;
+	}
+	uint64_t need_f2fs_blks=((uint64_t)dqi_blocks+3ULL)/4ULL;
+	if(rd->inode.allocated/F2FS_BLOCK_SIZE<need_f2fs_blks){
+		f2fs_quota_reject(type,rd->inode.ino,"i_blocks_lt_dqi_blocks");
 		return EUCLEAN;
 	}
 	if((free_blk&&(free_blk<2U||free_blk>=dqi_blocks))||
@@ -590,9 +602,9 @@ static int f2fs_quota_verify_file_internal(optical_super*super,f2fs_quota_type t
 		uint32_t next_free=optical_le32(data_buf+0U);
 		uint32_t prev_free=optical_le32(data_buf+4U);
 		uint16_t entries=optical_le16(data_buf+8U);
-		if(prev_free!=prev||entries!=0||!f2fs_quota_zero_range(data_buf+10U,6U)||
-			!f2fs_quota_zero_range(data_buf+F2FS_QUOTA_DB_HEADER,
-				F2FS_QUOTA_BLKSIZE-F2FS_QUOTA_DB_HEADER)){
+		/* Linux put_free_dqblk() only rewrites the header; stale entry bytes
+		 * past offset 16 are legal and must not be rejected. */
+		if(prev_free!=prev||entries!=0||!f2fs_quota_zero_range(data_buf+10U,6U)){
 			f2fs_quota_reject(type,ino,"free_blk_corrupt");
 			r=EUCLEAN;
 			goto out;
@@ -682,25 +694,37 @@ out:
 
 int f2fs_quota_verify_file(optical_super*super,f2fs_quota_type type,
 	f2fs_quota_file_info*out){
-	return f2fs_quota_verify_file_internal(super,type,out,NULL);
+	f2fs_volume*v=f2fs_volume_of(super);
+	int r;
+	if(!super||!v||(unsigned)type>=F2FS_MAX_QUOTAS)return EINVAL;
+	if((r=mutex_lock(&v->write_lock)))return r;
+	r=v->write_poisoned?EUCLEAN:f2fs_quota_verify_file_internal(super,type,out,NULL);
+	mutex_unlock(&v->write_lock);
+	return r;
 }
 
 int f2fs_quota_verify_volume(optical_super*super,f2fs_quota_state*out){
+	f2fs_volume*v=f2fs_volume_of(super);
 	f2fs_quota_state state={0};
 	bool enabled=false;
 	int r;
-	if(!super||!f2fs_volume_of(super))return EINVAL;
-	if((r=f2fs_quota_check_super(super,&enabled,true)))return r;
+	if(!super||!v)return EINVAL;
+	if((r=mutex_lock(&v->write_lock)))return r;
+	if(v->write_poisoned){r=EUCLEAN;goto out;}
+	if((r=f2fs_quota_check_super(super,&enabled,true)))goto out;
 	state.enabled=enabled;
 	if(enabled){
 		for(unsigned t=0;t<F2FS_MAX_QUOTAS;t++){
 			if((r=f2fs_quota_verify_file_internal(super,(f2fs_quota_type)t,
-				&state.files[t],NULL)))return r;
+				&state.files[t],NULL)))goto out;
 		}
 	}
 	state.verified=true;
 	if(out)*out=state;
-	return 0;
+	r=0;
+out:
+	mutex_unlock(&v->write_lock);
+	return r;
 }
 
 int f2fs_quota_lookup(optical_super*super,f2fs_quota_type type,
@@ -713,10 +737,12 @@ int f2fs_quota_lookup(optical_super*super,f2fs_quota_type type,
 	int r;
 	if(!super||!v||!out||(unsigned)type>=F2FS_MAX_QUOTAS)return EINVAL;
 	memzero(out,sizeof(*out));
-	if((r=f2fs_quota_check_super(super,&enabled,true)))return r;
-	if(!enabled||!v->qf_ino[type])return ENOENT;
+	if((r=mutex_lock(&v->write_lock)))return r;
+	if(v->write_poisoned){r=EUCLEAN;goto unlock;}
+	if((r=f2fs_quota_check_super(super,&enabled,true)))goto unlock;
+	if(!enabled||!v->qf_ino[type]){r=ENOENT;goto unlock;}
 
-	if((r=f2fs_quota_reader_init(super,type,v->qf_ino[type],&rd)))return r;
+	if((r=f2fs_quota_reader_init(super,type,v->qf_ino[type],&rd)))goto unlock;
 	if(!(buf=malloc(F2FS_QUOTA_BLKSIZE))){r=ENOMEM;goto out;}
 	if((r=f2fs_quota_parse_header(&rd,type,buf,&info)))goto out;
 
@@ -737,6 +763,8 @@ int f2fs_quota_lookup(optical_super*super,f2fs_quota_type type,
 out:
 	f2fs_free(buf,F2FS_QUOTA_BLKSIZE);
 	f2fs_quota_reader_fini(&rd);
+unlock:
+	mutex_unlock(&v->write_lock);
 	return r;
 }
 
@@ -780,8 +808,10 @@ int f2fs_quota_verify_accounting(optical_super*super){
 	int r;
 
 	if(!super||!v)return EINVAL;
-	if((r=f2fs_quota_check_super(super,&enabled,true)))return r;
-	if(!enabled)return 0;
+	if((r=mutex_lock(&v->write_lock)))return r;
+	if(v->write_poisoned){r=EUCLEAN;goto out;}
+	if((r=f2fs_quota_check_super(super,&enabled,true)))goto out;
+	if(!enabled){r=0;goto out;}
 
 	for(unsigned t=0;t<F2FS_MAX_QUOTAS;t++){
 		if((r=f2fs_quota_verify_file_internal(super,(f2fs_quota_type)t,
@@ -840,7 +870,8 @@ int f2fs_quota_verify_accounting(optical_super*super){
 			}
 			if((r=f2fs_inode_verify_checksum(super,node_buf)))goto out;
 			uint64_t i_blocks=optical_le64(node_buf+24U);
-			if(!i_blocks||i_blocks-1U>UINT64_MAX/F2FS_BLOCK_SIZE){
+			if(!i_blocks||i_blocks-1U>UINT64_MAX/F2FS_BLOCK_SIZE||
+				i_blocks-1U>v->block_count){
 				r=EUCLEAN;
 				goto out;
 			}
@@ -883,5 +914,6 @@ out:
 	f2fs_free(node_buf,F2FS_BLOCK_SIZE);
 	f2fs_free(nat_buf,F2FS_BLOCK_SIZE);
 	for(unsigned t=0;t<F2FS_MAX_QUOTAS;t++)free(tables[t].recs);
+	mutex_unlock(&v->write_lock);
 	return r;
 }

@@ -543,13 +543,16 @@ static void qt_test_complex_valid(unsigned*passed,unsigned*failed){
 	qt_le16(q10+8U,1U);
 	qt_put_entry(q10,2U,0x01020305U,1U,4096U,0U,0U);
 
-	/* Free blks 11 <-> 12 (empty) */
+	/* Free blks 11 <-> 12 (entries=0, with legal non-zero stale record payload
+	 * left behind by Linux put_free_dqblk()). */
 	uint8_t*q11=qt_qblk_ptr(g,u_base,11U);
 	qt_le32(q11+0U,12U);
 	qt_le32(q11+4U,0U);
+	qt_put_entry(q11,0U,7777U,3U,12288U,0U,0U);
 	uint8_t*q12=qt_qblk_ptr(g,u_base,12U);
 	qt_le32(q12+0U,0U);
 	qt_le32(q12+4U,11U);
+	memset(q12+16U,0xa5,72U);
 
 	(void)qt_setup_inode(g,QT_INO_USR,QT_NODE_BASE+1U,S_IFREG|0600U,0,0,0,
 		13U*F2FS_QUOTA_BLKSIZE,5U,0x90U,F2FS_EXTRA_ATTR,u_blks,4U);
@@ -670,10 +673,15 @@ typedef enum qt_fault_id{
 	QF_INODE_BAD_CHKSUM,
 	QF_INODE_SPARSE_HOLE,
 	QF_INODE_COMPRESS_ADDR,
+	QF_INODE_IBLOCKS_TOO_SMALL,
+	QF_INODE_IBLOCKS_GT_VOLUME,
+	QF_INODE_BAD_XATTR_NOFFSET,
+	QF_EXT_PRJQUOTA_NO_QUOTA_INO,
 	QF_ACCT_INODE_DRIFT,
 	QF_ACCT_SPACE_DRIFT,
 	QF_ACCT_MISSING_ID,
 	QF_ACCT_PROJID_DRIFT,
+	QF_ACCT_IBLOCKS_GT_VOLUME,
 }qt_fault_id;
 
 static void qt_apply_fault(qt_disk*g,void*ctx){
@@ -853,6 +861,36 @@ static void qt_apply_fault(qt_disk*g,void*ctx){
 		qt_le32(ino_usr+F2FS_INODE_ADDR_OFFSET+12U+4U,F2FS_COMPRESS_ADDR);
 		qt_inode_stamp_checksum(ino_usr);
 		break;
+	case QF_INODE_IBLOCKS_TOO_SMALL:
+		/* i_blocks=1 => 0 data blocks < ceil(dqi_blocks=6 / 4) = 2. */
+		qt_le64(ino_usr+24U,1U);
+		qt_inode_stamp_checksum(ino_usr);
+		break;
+	case QF_INODE_IBLOCKS_GT_VOLUME:
+		qt_le64(ino_usr+24U,(uint64_t)QT_BLOCKS+2U);
+		qt_inode_stamp_checksum(ino_usr);
+		break;
+	case QF_INODE_BAD_XATTR_NOFFSET:{
+		/* Point i_xattr_nid to a valid node owned by QT_INO_USR with direct-node
+		 * noffset=1 instead of F2FS_XATTR_NODE_OFFSET (UINT32_MAX >> 3). */
+		uint32_t fake_nid=9U;
+		uint32_t fake_blk=QT_NODE_BASE+6U;
+		uint8_t*xn=qt_page_get(g,fake_blk,true);
+		qt_le32(xn+F2FS_NODE_FOOTER_OFFSET,fake_nid);
+		qt_le32(xn+F2FS_NODE_FOOTER_OFFSET+4U,QT_INO_USR);
+		qt_le32(xn+F2FS_NODE_FOOTER_OFFSET+8U,1U<<3);
+		qt_nat_set(g,fake_nid,QT_INO_USR,fake_blk);
+		qt_sit_mark(g,fake_blk,3U);
+		qt_le32(ino_usr+76U,fake_nid);
+		qt_inode_stamp_checksum(ino_usr);
+		break;
+	}
+	case QF_EXT_PRJQUOTA_NO_QUOTA_INO:{
+		uint32_t qf[F2FS_MAX_QUOTAS]={0,0,0};
+		qt_write_super(g,F2FS_FEATURE_EXTRA_ATTR|F2FS_FEATURE_PRJQUOTA|
+			F2FS_FEATURE_INODE_CHKSUM|F2FS_FEATURE_SB_CHKSUM,qf);
+		break;
+	}
 	case QF_ACCT_INODE_DRIFT:
 		qt_le64(q5+16U+24U,3U); /* expected 2, stored 3 */
 		break;
@@ -867,6 +905,18 @@ static void qt_apply_fault(qt_disk*g,void*ctx){
 		qt_le32(ino_lf+364U,77U); /* projid=77 absent from PRJ quota */
 		qt_inode_stamp_checksum(ino_lf);
 		break;
+	case QF_ACCT_IBLOCKS_GT_VOLUME:{
+		/* Impossible i_blocks > block_count even if quota curspace matches it. */
+		uint64_t bad_blks=(uint64_t)QT_BLOCKS+2U;
+		uint64_t total_space=((bad_blks-1U)+1U)*F2FS_BLOCK_SIZE;
+		qt_le64(ino_lf+24U,bad_blks);
+		qt_inode_stamp_checksum(ino_lf);
+		for(unsigned t=0;t<F2FS_MAX_QUOTAS;t++){
+			uint8_t*dq=qt_qblk_ptr(g,QT_DATA_BASE+2U+t*2U,5U);
+			qt_le64(dq+16U+48U,total_space);
+		}
+		break;
+	}
 	}
 }
 
@@ -916,10 +966,15 @@ static void qt_test_negative_matrix(unsigned*passed,unsigned*failed){
 		{"quota inode bad checksum",QF_INODE_BAD_CHKSUM,EUCLEAN,false},
 		{"quota inode sparse hole",QF_INODE_SPARSE_HOLE,EUCLEAN,false},
 		{"quota inode compress placeholder addr",QF_INODE_COMPRESS_ADDR,EUCLEAN,false},
+		{"quota inode i_blocks smaller than dqi_blocks",QF_INODE_IBLOCKS_TOO_SMALL,EUCLEAN,false},
+		{"quota inode i_blocks exceeds volume block_count",QF_INODE_IBLOCKS_GT_VOLUME,EUCLEAN,false},
+		{"quota inode xattr node bad footer noffset",QF_INODE_BAD_XATTR_NOFFSET,EUCLEAN,false},
+		{"external PRJQUOTA without QUOTA_INO returns ENOTSUP",QF_EXT_PRJQUOTA_NO_QUOTA_INO,ENOTSUP,false},
 		{"Tier B 1-inode accounting drift",QF_ACCT_INODE_DRIFT,EUCLEAN,true},
 		{"Tier B 1-block accounting drift",QF_ACCT_SPACE_DRIFT,EUCLEAN,true},
 		{"Tier B missing UID quota record",QF_ACCT_MISSING_ID,EUCLEAN,true},
 		{"Tier B i_projid accounting mismatch",QF_ACCT_PROJID_DRIFT,EUCLEAN,true},
+		{"Tier B live inode i_blocks exceeds volume block_count",QF_ACCT_IBLOCKS_GT_VOLUME,EUCLEAN,true},
 	};
 	for(size_t i=0;i<sizeof(cases)/sizeof(cases[0]);i++){
 		qt_fault_id f=cases[i].fault;
