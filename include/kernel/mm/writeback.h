@@ -3,6 +3,7 @@
 #define _KERNEL_MM_WRITEBACK_H
 #include<stdbool.h>
 #include<stdint.h>
+#include<sys/types.h>
 #include<list.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/workqueue.h>
@@ -62,6 +63,8 @@ typedef struct writeback_domain{
 	/* Of a device's domain: what it is found by, its holders, and its end. */
 	list device;
 	uint64_t key;
+	/* The whole disk's number, 0 without a disk: where its progress shows. */
+	dev_t dev;
 	unsigned refs;
 	work_struct destroy;
 }writeback_domain;
@@ -97,8 +100,13 @@ extern int writeback_retry(writeback_domain*wb,writeback_entry*entry);
  * background writeback. Made at the first call for a key and kept while referenced. Making it never reclaims,
  * and a task which is reclaiming makes none: NULL then, or without memory, and the caller uses the shared one.
  */
-extern writeback_domain*writeback_bdi_get(uint64_t key,const char*name);
+extern writeback_domain*writeback_bdi_get(uint64_t key,dev_t dev,const char*name);
+extern void writeback_bdi_hold(writeback_domain*wb);
 extern void writeback_bdi_put(writeback_domain*wb);
+/* The device domain after previous, or the first, holding it and letting previous go. */
+extern writeback_domain*writeback_bdi_next(writeback_domain*previous);
+/* The domain of what belongs to no device; NULL when it cannot be made. */
+extern writeback_domain*writeback_shared_domain(void);
 /* Dirty an entry in a device's domain, or in the shared one when wb is NULL. */
 extern int writeback_domain_mark_dirty_scope(writeback_domain*wb,writeback_entry*entry,
 	unsigned pages,writeback_fn write,void*private,void*scope);

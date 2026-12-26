@@ -67,7 +67,10 @@ int mark_buffer_dirty(struct mbuf*b,struct buffer_writeback*wb){
 	update_dirty(b->page,buffer_bit(b),true);
 	wb->pending=true;
 	/* The first dirty block; wb->lock is held. A failure leaves the shared queue, and the next one asks again. */
-	if(!wb->domain)wb->domain=writeback_bdi_get(wb->diskseq,whole_disk(wb->disk)->name);
+	if(!wb->domain){
+		const gendisk*root=whole_disk(wb->disk);
+		wb->domain=writeback_bdi_get(wb->diskseq,root->dev,root->name);
+	}
 	queue_delayed_work(wb->domain?wb->domain->queue:writeback_wq,&wb->work,dirty_expire_msecs());
 	return 0;
 }

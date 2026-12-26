@@ -11,6 +11,7 @@
 #include"fs.h"
 #include<limits.h>
 #include<kernel/core/cmdline.h>
+#include<kernel/fs/buffer.h>
 #include<kernel/fs/inode.h>
 #include<kernel/fs/mount-generation.h>
 #include<kernel/ns/mnt.h>
@@ -1977,13 +1978,150 @@ static bool filesystem_on_disk(const filesystem*fs,const gendisk*disk){
 	return false;
 }
 
+/* Flush one mounted filesystem as a whole, and record and tell what fails. */
+static int filesystem_sync_one(filesystem*fs){
+	int r;
+#ifdef CONFIG_FULL_SELFTEST
+	/* An injected error is not left on live file systems for others to find. */
+	if(sync_test_hook)r=sync_test_hook(fs);
+	else
+#endif
+	{
+		r=fs->drv&&fs->drv->fs_sync?fs->drv->fs_sync(fs):0;
+		filesystem_writeback_failed(fs,r);
+	}
+	if(r){
+		filesystem_write_failed(fs,r);
+		log_warn("filesystem sync failed for %s: %s",fs->name,strerror(r));
+	}
+	return r;
+}
+
+#define SYNC_STALL_CHECK_MS 5000U
+#define REBOOT_SYNC_STALL_MS 30000U
+
+/* A device's dirty entries, or one filesystem on it, synced by the device's worker for sync(2) and reboot. */
+typedef struct mount_sync{
+	struct mount_sync*next;
+	work_struct work;
+	completion done;
+	writeback_domain*domain;
+	/* NULL for the entries of the domain, which this then holds. */
+	filesystem*fs;
+	int result;
+	unsigned refs;
+	bool skipped;
+}mount_sync;
+
+static void mount_sync_put(mount_sync*item){
+	if(__atomic_sub_fetch(&item->refs,1,__ATOMIC_ACQ_REL))return;
+	if(item->fs)filesystem_unref(item->fs);
+	else writeback_bdi_put(item->domain);
+	free(item);
+}
+
+static void mount_sync_work(work_struct*work){
+	mount_sync*item=container_of(work,mount_sync,work);
+	item->result=item->fs?filesystem_sync_one(item->fs):writeback_sync(item->domain);
+	complete(&item->done);
+	mount_sync_put(item);
+}
+
+/* Queue on domain's worker, appending to the caller's list; false without memory. */
+static bool mount_sync_queue(mount_sync***tail,writeback_domain*domain,filesystem*fs){
+	mount_sync*item=zalloc(sizeof(*item));
+	if(!item)return false;
+	item->domain=domain;
+	if(fs)item->fs=filesystem_ref(fs);
+	else writeback_bdi_hold(domain);
+	item->refs=2;
+	completion_init(&item->done,"mount-sync");
+	INIT_WORK(&item->work,mount_sync_work);
+	**tail=item,*tail=&item->next;
+	(void)queue_work(domain->queue,&item->work);
+	return true;
+}
+
+/* What shows that a device is still being written: entries finished, and the writes its disk has completed. */
+static uint64_t writeback_progress(writeback_domain*wb){
+	uint64_t done=__atomic_load_n(&wb->finished,__ATOMIC_ACQUIRE);
+	gendisk*disk=wb->dev?blk_disk_get_by_dev(wb->dev):NULL;
+	if(disk){
+		blk_stat_summary stats;
+		blk_disk_stats_get(disk,&stats);
+		done+=stats.writes+stats.write_sectors+stats.flushes+stats.discards;
+		blk_disk_put(disk);
+	}
+	return done;
+}
+
+/*
+ * False once nothing has been written on the item's device for stall_ms; a slow device which still writes is
+ * waited for. Zero waits as long as it takes.
+ */
+static bool mount_sync_wait(mount_sync*item,uint32_t stall_ms){
+	if(!stall_ms){
+		(void)wait_for_completion_uninterruptible(&item->done);
+		return true;
+	}
+	uint64_t last=writeback_progress(item->domain);
+	uint32_t idle=0;
+	while(wait_for_completion_uninterruptible_timeout(&item->done,SYNC_STALL_CHECK_MS)==ETIMEDOUT){
+		const uint64_t now=writeback_progress(item->domain);
+		if(now!=last)last=now,idle=0;
+		else if((idle+=SYNC_STALL_CHECK_MS)>=stall_ms)return false;
+	}
+	return true;
+}
+
+static void mount_sync_report_skip(const mount_sync*item,uint32_t stall_ms){
+	gendisk*disk=item->domain->dev?blk_disk_get_by_dev(item->domain->dev):NULL;
+	log_error("sync: nothing written on %s for %u seconds, leaving %u dirty pages and %u metadata blocks unwritten",
+		disk?disk->name:item->fs?item->fs->name:"?",stall_ms/1000,
+		writeback_dirty_pages(item->domain),disk?buffer_dirty_count(disk):0);
+	if(disk)blk_disk_put(disk);
+}
+
+/*
+ * Sync the entries of every device, then every mounted filesystem, each on its device's worker so that they all
+ * proceed at once and one which hangs holds up no other. Takes no reference of the caller's.
+ */
+static int filesystem_sync_devices(filesystem**mounted,size_t used,uint32_t stall_ms){
+	mount_sync*head=NULL,**tail=&head,*next;
+	writeback_domain*shared=writeback_shared_domain();
+	int first=shared?writeback_sync(shared):ENOMEM,r;
+	for(writeback_domain*wb=NULL;(wb=writeback_bdi_next(wb));){
+		if(mount_sync_queue(&tail,wb,NULL))continue;
+		if((r=writeback_sync(wb))&&!first)first=r;
+	}
+	for(size_t i=0;i<used;i++){
+		filesystem*fs=mounted[i];
+		writeback_domain*wb=fs->drv&&fs->drv->fs_sync?filesystem_writeback_domain(fs):NULL;
+		if(wb&&mount_sync_queue(&tail,wb,fs))continue;
+		if((r=filesystem_sync_one(fs))&&!first)first=r;
+	}
+	for(mount_sync*item=head;item;item=next){
+		next=item->next;
+		if(!item->skipped&&!mount_sync_wait(item,stall_ms)){
+			mount_sync_report_skip(item,stall_ms);
+			/* The rest of its device waits behind it. */
+			for(mount_sync*same=item;same;same=same->next)
+				if(same->domain==item->domain)same->skipped=true;
+		}
+		r=item->skipped?ETIMEDOUT:item->result;
+		if(r&&!first)first=r;
+		mount_sync_put(item);
+	}
+	return first;
+}
+
 /* Every mounted filesystem, or only those on disk. */
-static int filesystem_sync_mounted(const gendisk*disk){
+static int filesystem_sync_mounted(const gendisk*disk,uint32_t stall_ms){
 	mnt_namespace*ns;
 	filesystem**mounted=NULL;
 	list*l;
 	size_t count=0,used=0,i;
-	int first=disk?0:writeback_global_sync(),r;
+	int first=0,r;
 	if(unlikely(!(ns=mnt_ns_current())))RET(ENOENT);
 	spinlock_lock(&mount_lock);
 	if((l=list_first(ns->mounts)))do{
@@ -2002,27 +2140,12 @@ static int filesystem_sync_mounted(const gendisk*disk){
 		mounted[used++]=filesystem_ref(e->fs);
 	}while((l=list_next(l)));
 	spinlock_unlock(&mount_lock);
+	if(!disk)first=filesystem_sync_devices(mounted,used,stall_ms);
 	for(i=0;i<used;i++){
-		if(disk&&!filesystem_on_disk(mounted[i],disk)){
-			filesystem_unref(mounted[i]);
-			continue;
-		}
-		r=disk?writeback_global_sync_scope(mounted[i]):0;
-		if(r&&!first)first=r;
-#ifdef CONFIG_FULL_SELFTEST
-		/* An injected error is not left on live file systems for others to find. */
-		if(sync_test_hook)r=sync_test_hook(mounted[i]);
-		else
-#endif
-		{
-			r=mounted[i]->drv&&mounted[i]->drv->fs_sync?mounted[i]->drv->fs_sync(mounted[i]):0;
-			filesystem_writeback_failed(mounted[i],r);
-		}
-		if(r){
-			filesystem_write_failed(mounted[i],r);
-			log_warn("filesystem sync failed for %s: %s",
-				mounted[i]->name,strerror(r));
-			if(!first)first=r;
+		if(disk&&filesystem_on_disk(mounted[i],disk)){
+			r=writeback_global_sync_scope(mounted[i]);
+			if(r&&!first)first=r;
+			if((r=filesystem_sync_one(mounted[i]))&&!first)first=r;
 		}
 		filesystem_unref(mounted[i]);
 	}
@@ -2032,12 +2155,16 @@ static int filesystem_sync_mounted(const gendisk*disk){
 }
 
 int filesystem_sync_all(void){
-	return filesystem_sync_mounted(NULL);
+	return filesystem_sync_mounted(NULL,0);
+}
+
+int filesystem_sync_reboot(void){
+	return filesystem_sync_mounted(NULL,REBOOT_SYNC_STALL_MS);
 }
 
 int filesystem_sync_disk(gendisk*disk){
 	if(unlikely(!disk))RET(EINVAL);
-	return filesystem_sync_mounted(disk);
+	return filesystem_sync_mounted(disk,0);
 }
 
 uint32_t filesystem_mount_namespace_count(mnt_namespace*ns){

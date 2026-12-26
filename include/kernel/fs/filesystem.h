@@ -804,6 +804,8 @@ extern void filesystem_dump_mounts(void);
 
 /* Flush every currently mounted filesystem, continuing after an error. */
 extern int filesystem_sync_all(void);
+/* The same for a reboot: a device on which nothing gets written any more is left out. */
+extern int filesystem_sync_reboot(void);
 
 /*
  * Take a coherent, read-only snapshot of the mount table.  The first cap

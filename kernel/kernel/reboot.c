@@ -61,7 +61,7 @@ void kern_reboot_suspend_result(int error){
 static bool reboot_busy_test;
 
 int kern_reboot_sync_filesystems(void){
-	return filesystem_sync_all();
+	return filesystem_sync_reboot();
 }
 
 REGISTER_EARLY_CMDLINE(reboot_no_action_test){

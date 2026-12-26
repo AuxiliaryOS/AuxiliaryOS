@@ -209,6 +209,7 @@ static void file_writeback_release(void*private){
 static writeback_domain*writeback_domain_cached(writeback_domain**slot,gendisk*disk,filesystem*fs){
 	writeback_domain*wb=__atomic_load_n(slot,__ATOMIC_ACQUIRE),*expected=NULL;
 	uint64_t key;
+	dev_t dev=0;
 	const char*name;
 	if(wb)return wb;
 	if(disk){
@@ -216,11 +217,12 @@ static writeback_domain*writeback_domain_cached(writeback_domain**slot,gendisk*d
 		key=blk_disk_sequence(disk);
 		while(disk->parent)disk=disk->parent;
 		name=disk->name;
+		dev=disk->dev;
 	}else if(fs&&fs->drv&&fs->drv->fs_sync){
 		key=(uint64_t)fs->dev|(UINT64_C(1)<<63);
 		name=fs->drv->name;
 	}else return NULL;
-	if(!(wb=writeback_bdi_get(key,name)))return NULL;
+	if(!(wb=writeback_bdi_get(key,dev,name)))return NULL;
 	if(__atomic_compare_exchange_n(slot,&expected,wb,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))return wb;
 	writeback_bdi_put(wb);
 	return expected;

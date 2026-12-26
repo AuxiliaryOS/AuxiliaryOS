@@ -391,7 +391,7 @@ static void writeback_bdi_destroy(work_struct*work){
 	free(wb);
 }
 
-static writeback_domain*writeback_bdi_create(uint64_t key,const char*name){
+static writeback_domain*writeback_bdi_create(uint64_t key,dev_t dev,const char*name){
 	char queue[24];
 	writeback_domain*wb=zalloc(sizeof(*wb));
 	if(!wb)return NULL;
@@ -404,6 +404,7 @@ static writeback_domain*writeback_bdi_create(uint64_t key,const char*name){
 	}
 	wb->queue=own;
 	wb->key=key;
+	wb->dev=dev;
 	wb->refs=1;
 	INIT_WORK(&wb->destroy,writeback_bdi_destroy);
 	writeback_share(wb);
@@ -411,7 +412,7 @@ static writeback_domain*writeback_bdi_create(uint64_t key,const char*name){
 	return wb;
 }
 
-writeback_domain*writeback_bdi_get(uint64_t key,const char*name){
+writeback_domain*writeback_bdi_get(uint64_t key,dev_t dev,const char*name){
 	task*current=task_current();
 	writeback_domain*found=NULL;
 	if(!current)return NULL;
@@ -426,7 +427,7 @@ writeback_domain*writeback_bdi_get(uint64_t key,const char*name){
 	 */
 	if(!found&&!current->memalloc){
 		current->memalloc=true;
-		if(!writeback_global_ensure())found=writeback_bdi_create(key,name);
+		if(!writeback_global_ensure())found=writeback_bdi_create(key,dev,name);
 		current->memalloc=false;
 	}
 	mutex_unlock(&devices_lock);
@@ -442,8 +443,17 @@ void writeback_bdi_put(writeback_domain*wb){
 	if(last)(void)schedule_work(&wb->destroy);
 }
 
-/* The device domain after previous, or the first, holding it and letting previous go. */
-static writeback_domain*writeback_bdi_next(writeback_domain*previous){
+void writeback_bdi_hold(writeback_domain*wb){
+	mutex_lock_uninterruptible(&devices_lock);
+	wb->refs++;
+	mutex_unlock(&devices_lock);
+}
+
+writeback_domain*writeback_shared_domain(void){
+	return writeback_global_ensure()?NULL:&global_domain;
+}
+
+writeback_domain*writeback_bdi_next(writeback_domain*previous){
 	mutex_lock_uninterruptible(&devices_lock);
 	list*node=previous?list_next(&previous->device):list_first(devices);
 	writeback_domain*wb=node?container_of(node,writeback_domain,device):NULL;
