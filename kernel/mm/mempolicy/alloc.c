@@ -65,10 +65,11 @@ page*mempolicy_alloc_page(
 		policy=owned=mempolicy_task_ref(task_current());
 	}
 	if(!policy){
-		nodemask_t memory;
-		task_memory_mask(&memory);
+		/* the accounted allocation narrows any mask to what the task may use */
+		nodemask_t all;
+		nodemask_fill(&all);
 		p=mempolicy_alloc_accounted(
-			NULL,&memory,mempolicy_local_node(),false,offset,by_offset,flags
+			NULL,&all,mempolicy_local_node(),false,offset,by_offset,flags
 		);
 	}else p=policy->ops->alloc(policy,offset,by_offset,flags);
 	mempolicy_put(owned);

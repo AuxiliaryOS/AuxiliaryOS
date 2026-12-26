@@ -279,6 +279,11 @@ size_t mm_swap_used(void){
 bool mm_swap_contains(mm_struct*mm,uintn_t va){
 	bool found;
 	if(unlikely(!mm))return false;
+	/*
+	 * Every page fault asks, mostly with nothing swapped at all. A page is
+	 * stored and unmapped under mm->lock, so who holds that sees the count.
+	 */
+	if(!__atomic_load_n(&swap_used,__ATOMIC_ACQUIRE))return false;
 	va=round_down(va,PAGE_SIZE);
 	spinlock_lock(&swap_lock);
 	found=find_slot_locked(mm,va)>=0;

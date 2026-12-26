@@ -170,7 +170,8 @@ int mempolicy_next_node(mempolicy_t*policy){
 
 mempolicy_t*mempolicy_task_ref(task*t){
 	mempolicy_t*policy;
-	if(!t)return NULL;
+	/* most tasks have none, and every page allocation asks: no lock for that */
+	if(!t||!__atomic_load_n(&t->mempolicy,__ATOMIC_ACQUIRE))return NULL;
 	spinlock_lock(&t->mempolicy_lock);
 	policy=mempolicy_ref(t->mempolicy);
 	spinlock_unlock(&t->mempolicy_lock);
