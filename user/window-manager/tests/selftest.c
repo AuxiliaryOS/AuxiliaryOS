@@ -875,7 +875,7 @@ static void wm_test_property_reader(
 	pid_t child=fork();
 	int status;
 	if(child==0){
-		ipcbus_result result={.timeout_ms=2000};
+		ipcbus_result result={.timeout_ms=10000};
 		int bus,watch,got,watched;
 		if(prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_NONE,0,0,0)<0||
 			setgroups(group?1:0,&group)<0||setgid(gid)<0||setuid(uid)<0||

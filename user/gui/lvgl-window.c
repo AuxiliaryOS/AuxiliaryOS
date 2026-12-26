@@ -32,6 +32,8 @@
 #define AUX_LV_PRESENT_LOG_MS 1000U
 /* How long a dialog that is made again may take for its first frame, and how often it is tried. */
 #define AUX_LV_REVEAL_LIMIT_MS 2000U
+/* Fewer say little of the output, however long they took: it is this program that did not run. */
+#define AUX_LV_REVEAL_TRIES 10U
 #define AUX_LV_REVEAL_MS 16
 /* Defer accessibility tree republish while rapid input is still streaming. */
 #define AUX_LV_ACCESSIBILITY_INPUT_QUIET_MS 80U
@@ -94,6 +96,7 @@ struct aux_lv_window{
 	bool covers_parent;
 	/* Made again and not shown yet, as its first frame is not out: until when that may take. */
 	uint64_t reveal_until;
+	unsigned reveal_tries;
 	bool keyboard_focused;
 	lv_display_t*display;
 	lv_draw_buf_t direct;
@@ -3103,7 +3106,9 @@ static int aux_lv_present_transients(aux_lv_window*parent,unsigned depth){
 		if(!entry->alive||entry->transient_parent!=parent)continue;
 		if(entry->reveal_until){
 			/* All of it, as nothing is there yet; one that fails for good is not the program's end. */
-			if(aux_lv_window_present_full(entry)<0)entry->reveal_until=1;
+			entry->reveal_tries++;
+			if(aux_lv_window_present_full(entry)<0)
+				entry->reveal_until=1,entry->reveal_tries=AUX_LV_REVEAL_TRIES;
 			continue;
 		}
 		if(aux_lv_window_present(entry)<0||
@@ -3538,7 +3543,7 @@ static bool aux_lv_window_reveal_transients(aux_lv_window*parent){
 		}
 		if(aux_lv_window_reveal(window)<0)aux_lv_window_cancel_transient(window,parent);
 		else if(window->reveal_until){
-			if(aux_lv_now_ms()<window->reveal_until)continue;
+			if(window->reveal_tries<AUX_LV_REVEAL_TRIES||aux_lv_now_ms()<window->reveal_until)continue;
 			errno=ETIMEDOUT;
 			aux_lv_window_cancel_transient(window,parent);
 		}
@@ -3568,6 +3573,7 @@ static int aux_lv_window_reopen_transient(aux_lv_window*window,aux_lv_window*par
 	if((r=aux_lv_window_present_full(window)))return r;
 	if(window->lost){errno=ENODEV;return -1;}
 	window->reveal_until=aux_lv_now_ms()+AUX_LV_REVEAL_LIMIT_MS;
+	window->reveal_tries=0;
 	return aux_lv_window_reveal(window);
 }
 

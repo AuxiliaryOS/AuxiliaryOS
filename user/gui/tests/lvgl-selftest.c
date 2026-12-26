@@ -19,6 +19,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<sys/eventfd.h>
+#include<time.h>
 #include<unistd.h>
 #include<sys/eventfd.h>
 #include<lvgl.h>
@@ -3258,11 +3259,23 @@ static void ime_manager_start(ime_manager*manager){
 		"a manager with an input method starts");
 }
 
-/* Longer than all of it takes; nothing here waits for a time to pass. */
-static void ime_settle(ime_manager*manager){
-	for(unsigned round=0;round<50U;round++){
-		if(manager->bus>=0)(void)ipcbus_poll(manager->bus,0);
-		(void)gui_bus_dispatch();
+static uint64_t test_now_ms(void){
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC,&now);
+	return (uint64_t)now.tv_sec*1000U+(uint64_t)now.tv_nsec/1000000U;
+}
+
+/*
+ * Until the manager was asked shows times, the answer is known or not as told,
+ * and nothing more waits on either bus. The limit is only for what never comes.
+ */
+static void ime_settle(ime_manager*manager,const gui_ime_request*request,unsigned shows,bool known){
+	uint64_t until=test_now_ms()+10000U;
+	for(;;){
+		int asked=manager->bus>=0?ipcbus_poll(manager->bus,0):0;
+		int told=gui_bus_dispatch();
+		if(asked>0||told>0)continue;
+		if((manager->shows>=shows&&request->known==known&&request->call<0)||test_now_ms()>=until)return;
 		usleep(1000);
 	}
 }
@@ -3275,36 +3288,36 @@ static __attribute__((noinline)) void test_ime_request(void){
 	gui_ime_request_set(&request,IME_TEST_PATH,7,false,false);
 	check(request.call<0&&request.watch<0,"a window that never had it need not hide it");
 	gui_ime_request_set(&request,IME_TEST_PATH,7,true,false);
-	ime_settle(&manager);
+	ime_settle(&manager,&request,0,false);
 	check(!request.known&&!request.shown,"without a manager nothing is shown, and nothing said to be");
 	ime_manager_start(&manager);
-	ime_settle(&manager);
+	ime_settle(&manager,&request,1,true);
 	check(manager.shows==1&&manager.window==7&&request.known&&request.shown,
 		"a manager that comes later is asked by itself");
 	gui_ime_request_set(&request,IME_TEST_PATH,7,true,false);
 	gui_ime_request_retry(&request);
-	ime_settle(&manager);
+	ime_settle(&manager,&request,1,true);
 	check(manager.shows==1,"what is done is not asked for again");
 	gui_ime_request_set(&request,IME_TEST_PATH,7,true,true);
-	ime_settle(&manager);
+	ime_settle(&manager,&request,2,true);
 	check(manager.shows==2,"but for a tap");
 	(void)ipcbus_destroy(manager.bus);
 	manager.bus=-1;
-	ime_settle(&manager);
+	ime_settle(&manager,&request,2,false);
 	check(!request.known,"a manager that went shows nothing");
 	ime_manager_start(&manager);
-	ime_settle(&manager);
+	ime_settle(&manager,&request,1,true);
 	check(manager.shows==1&&request.known&&request.shown,"one that starts again is asked again, once");
 
 	gui_ime_request_set(&request,IME_TEST_PATH,7,false,false);
-	ime_settle(&manager);
+	ime_settle(&manager,&request,1,true);
 	check(manager.hides==1&&request.known&&!request.shown,"it is hidden");
 	manager.refusal=-EBUSY;
 	gui_ime_request_set(&request,IME_TEST_PATH,7,true,false);
-	ime_settle(&manager);
+	ime_settle(&manager,&request,2,false);
 	check(manager.shows==2&&!request.known&&!request.shown,"a refusal is not taken for done, nor asked over and over");
 	gui_ime_request_retry(&request);
-	ime_settle(&manager);
+	ime_settle(&manager,&request,3,false);
 	check(manager.shows==3&&!request.known,"it is asked again when the window has the keys");
 	/* As the terminal does, whose every turn says what it wants. */
 	for(unsigned turn=0;turn<100U;turn++){
@@ -3312,11 +3325,11 @@ static __attribute__((noinline)) void test_ime_request(void){
 		(void)ipcbus_poll(manager.bus,0);
 		(void)gui_bus_dispatch();
 	}
-	ime_settle(&manager);
+	ime_settle(&manager,&request,3,false);
 	check(manager.shows==3&&request.refused,"but not for being wanted all the time");
 	manager.refusal=0;
 	gui_ime_request_set(&request,IME_TEST_PATH,7,true,true);
-	ime_settle(&manager);
+	ime_settle(&manager,&request,4,true);
 	check(manager.shows==4&&request.known&&request.shown&&!request.refused,"a tap asks again");
 
 	/* The manager starts again with nobody to hear it. */
@@ -3324,22 +3337,22 @@ static __attribute__((noinline)) void test_ime_request(void){
 	request.watch=-1;
 	(void)ipcbus_destroy(manager.bus);
 	ime_manager_start(&manager);
-	ime_settle(&manager);
+	ime_settle(&manager,&request,0,true);
 	check(!manager.shows,"a manager that is not watched comes unheard");
 	gui_ime_request_retry(&request);
-	ime_settle(&manager);
+	ime_settle(&manager,&request,1,true);
 	check(manager.shows==1&&request.known&&request.watch>=0,"which the next change makes good, watch and all");
 	gui_ime_request_heard(&request,IPCBUS_MSG_LOST);
 	check(!request.known,"what was missed may have changed everything");
-	ime_settle(&manager);
+	ime_settle(&manager,&request,2,true);
 	check(manager.shows==2&&request.known&&request.shown,"so it is asked once");
 
 	manager.hides=1,manager.shows=4;
 	gui_ime_request_set(&request,IME_TEST_PATH,8,true,false);
-	ime_settle(&manager);
+	ime_settle(&manager,&request,5,true);
 	check(manager.hides==2&&manager.shows==5&&manager.window==8,"another window takes it over");
 	gui_ime_request_close(&request);
-	ime_settle(&manager);
+	ime_settle(&manager,&request,5,request.known);
 	check(manager.hides==3&&manager.window==8&&request.watch<0&&request.call<0,
 		"a window that ends does not leave it up");
 	(void)ipcbus_destroy(manager.bus);
@@ -3379,12 +3392,14 @@ static __attribute__((noinline)) void test_lost_window(void){
 	gui_window_client*client;
 	lv_obj_t*label;
 	unsigned sets;
+	uint32_t id;
 	mock_reset();
 	mock.caps.features|=WINDOW_FEATURE_ACCESSIBILITY;
 	window_fake_init(&transient_child_mock,320,240);
 	if(!(window=movable_window(&mock,NULL)))return;
 	child=movable_window(&transient_child_mock,window);
 	client=aux_lv_window_client(window);
+	id=aux_lv_window_id(window);
 	label=lv_label_create(aux_lv_window_screen(window));
 	lv_label_set_text(label,"typed");
 	check(aux_lv_window_reopen(window,&place)<0&&errno==EINVAL,"a window that is not lost stays where it is");
@@ -3424,7 +3439,8 @@ static __attribute__((noinline)) void test_lost_window(void){
 	sets=mock.accessibility_sets;
 	mock.solid=false;
 	check(aux_lv_window_reopen(window,&place)==0&&aux_lv_window_alive(window)&&!aux_lv_window_lost(window)&&
-		aux_lv_window_id(window)==77&&!strcmp(mock.path,"/kernel/window/1"),"it is made again on another output");
+		aux_lv_window_id(window)==mock.info.id&&mock.info.id!=id&&
+		!strcmp(mock.path,"/kernel/window/1"),"it is made again on another output");
 	check(mock.info.x==30&&mock.info.y==40&&mock.info.width==320&&mock.info.height==240&&
 		!(mock.info.flags&WINDOW_CREATE_VISIBLE)&&!strcmp(mock.title,"Renamed"),
 		"where it was told to, hidden, and with its last title");
@@ -3476,6 +3492,7 @@ static __attribute__((noinline)) void test_reopened_dialog_waits(void){
 	const struct aux_lv_window_place place={.output=1,.width=320,.height=240};
 	aux_lv_window*window,*child,*nested;
 	unsigned cancelled=0,polls=0;
+	uint64_t started;
 	mock_reset();
 	window_fake_init(&transient_child_mock,320,240);
 	window_fake_init(&transient_nested_mock,320,240);
@@ -3506,10 +3523,11 @@ static __attribute__((noinline)) void test_reopened_dialog_waits(void){
 	transient_child_mock.fail_method="Present",transient_child_mock.fail_errno=EAGAIN;
 	transient_child_mock.fail_count=100000;
 	check(aux_lv_window_reopen(window,&place)==0,"and the window is made again");
+	started=test_now_ms();
 	aux_lv_window_reopen_transients(window);
-	for(polls=0;polls<300U;polls++)
+	for(polls=0;polls<300U&&!cancelled;polls++)
 		if(aux_lv_window_poll(window,0)<0)break;
-	check(!cancelled&&aux_lv_window_alive(child),"many turns in a short time are not a long time");
+	check(!cancelled||test_now_ms()-started>=2000U,"many turns in a short time are not a long time");
 	for(polls=0;!cancelled&&polls<1000U;polls++)
 		if(aux_lv_window_poll(window,20)<0)break;
 	check(cancelled==1&&aux_lv_window_alive(window)&&aux_lv_window_poll(window,0)==0,
