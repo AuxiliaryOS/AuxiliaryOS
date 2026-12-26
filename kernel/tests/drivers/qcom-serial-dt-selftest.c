@@ -2,6 +2,7 @@
 #include<kernel/core/cmdline.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/fdt.h>
+#include<kernel/core/of-tree.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/tests/selftest.h>
 #include<errno.h>
@@ -27,7 +28,10 @@ typedef struct serial_stats{
 
 typedef struct serial_seen{
 	int node;
-	const char*path;
+	int parent;
+	serial_kind kind;
+	uint64_t base;
+	bool has_reg;
 }serial_seen;
 
 static char fixture_path[128];
@@ -99,9 +103,25 @@ static bool classify(fdt tree,int node,serial_kind*kind){
 }
 
 static bool node_enabled(fdt tree,int node){
-	for(int at=node;at>=0;at=fdt_parent_offset(tree,at))
+	for(int at=node;at>=0;at=of_parent_offset(tree,at))
 		if(!fdt_is_enabled(tree,at))return false;
 	return true;
+}
+
+static void node_path(of_tree*indexed,fdt tree,int node,char*path,size_t size){
+	of_node from={0};
+	if(indexed&&!of_tree_get_node(indexed,node,&from)&&!of_node_full_name(&from,path,size))return;
+	if(!fdt_get_path(tree,node,path,(int)size))return;
+	strlcpy(path,"<path unavailable>",size);
+}
+
+static __attribute__((noinline)) void log_duplicate_protocol(
+	of_tree*indexed,fdt tree,int a,int b
+){
+	char path_a[256],path_b[256];
+	node_path(indexed,tree,a,path_a,sizeof(path_a));
+	node_path(indexed,tree,b,path_b,sizeof(path_b));
+	log_error("%s and %s enable two protocols in one serial engine",path_a,path_b);
 }
 
 static int property_count(fdt tree,int node,const char*name){
@@ -110,39 +130,60 @@ static int property_count(fdt tree,int node,const char*name){
 }
 
 static int check_phandles(
-	fdt tree,int node,const char*name,const char*cells,bool required,
+	of_node*from,const char*name,const char*cells,bool required,
 	unsigned*count,const char**problem
 ){
-	int index=0,r;
-	of_node from={.fdt=&tree,.node=node};
-	of_phandle_args args;
-	if(!fdt_getprop(tree,node,name,NULL)){
+	const fdt32_t*list;
+	int length=0,pos=0;
+	unsigned index=0;
+	list=of_get_property(from,name,&length);
+	if(!list){
 		if(required){if(problem)*problem="missing named supplier list";return EINVAL;}
 		*count=0;
 		return 0;
 	}
-	while(index<64){
-		r=cells?of_parse_phandle_with_args(&from,name,cells,index,&args):
-			of_parse_phandle_with_fixed_args(&from,name,0,index,&args);
-		if(r==ENOENT)break;
-		if(r){if(problem)*problem="malformed supplier phandle";return EINVAL;}
-		if(args.node.node<0){
+	if(length<0||length%(int)sizeof(*list)){
+		if(problem)*problem="malformed supplier phandle";
+		return EINVAL;
+	}
+	length/=(int)sizeof(*list);
+	while(pos<length){
+		uint32_t phandle=fdt32_to_cpu(list[pos++]),nargs=0;
+		of_node provider={0};
+		if(!phandle)break;
+		if(of_find_node_by_phandle(from,phandle,&provider)){
+			if(problem)*problem="malformed supplier phandle";
+			return EINVAL;
+		}
+		if(cells){
+			if(of_read_u32(&provider,cells,&nargs)<0||nargs>OF_MAX_PHANDLE_ARGS){
+				if(problem)*problem="malformed supplier phandle";
+				return EINVAL;
+			}
+		}
+		if((int)nargs>length-pos){
+			if(problem)*problem="malformed supplier phandle";
+			return EINVAL;
+		}
+		if(provider.node<0){
 			if(problem)*problem="supplier node is outside the tree";
 			return EINVAL;
 		}
+		pos+=(int)nargs;
 		index++;
+		if(index==64U){if(problem)*problem="supplier list is unbounded";return EINVAL;}
 	}
-	if(index==64){if(problem)*problem="supplier list is unbounded";return EINVAL;}
-	*count=(unsigned)index;
+	*count=index;
 	return 0;
 }
 
 static int check_named_phandles(
-	fdt tree,int node,const char*property,const char*names,const char*cells,
+	fdt tree,of_node*from,int node,const char*property,const char*names,const char*cells,
 	bool required,const char**problem
 ){
-	unsigned suppliers=0,labels=property_count(tree,node,names);
-	int r=check_phandles(tree,node,property,cells,required,&suppliers,problem);
+	unsigned suppliers=0;
+	int labels=property_count(tree,node,names);
+	int r=check_phandles(from,property,cells,required,&suppliers,problem);
 	if(r)return r;
 	if(labels<0){if(problem)*problem="malformed supplier name list";return EINVAL;}
 	if(suppliers!=(unsigned)labels){
@@ -152,8 +193,8 @@ static int check_named_phandles(
 	return 0;
 }
 
-static int check_reg(fdt tree,int node,const char**problem){
-	int parent=fdt_parent_offset(tree,node),length,ac,sc;
+static int check_reg(fdt tree,int node,int parent,const char**problem){
+	int length,ac,sc;
 	const void*reg=fdt_getprop(tree,node,"reg",&length);
 	if(!reg||length<=0){*problem="missing reg";return EINVAL;}
 	ac=fdt_address_cells(tree,parent),sc=fdt_size_cells(tree,parent);
@@ -174,7 +215,7 @@ static int check_interrupts(fdt tree,int node,const char**problem){
 	return 0;
 }
 
-static int check_gpi(fdt tree,int node,const char**problem){
+static int check_gpi(fdt tree,int node,int parent,const char**problem){
 	const fdt32_t*cells=fdt_getprop(tree,node,"#dma-cells",NULL);
 	const fdt32_t*channels=fdt_getprop(tree,node,"dma-channels",NULL);
 	const fdt32_t*mask=fdt_getprop(tree,node,"dma-channel-mask",NULL);
@@ -225,8 +266,8 @@ static int check_gpi(fdt tree,int node,const char**problem){
 		}
 	}
 	for(unsigned bit=0;bit<32;bit++)if(enabled&BIT(bit))highest=bit+1U;
-	if(check_reg(tree,node,problem))return EINVAL;
-	if(!fdt_get_reg(tree,node,0,&base,&size)||size<0x4000ULL*highest){
+	if(check_reg(tree,node,parent,problem))return EINVAL;
+	if(!fdt_get_reg_with_parent(tree,node,parent,0,&base,&size)||size<0x4000ULL*highest){
 		*problem="register window does not cover every enabled instance";
 		return EINVAL;
 	}
@@ -239,7 +280,7 @@ static int check_gpi(fdt tree,int node,const char**problem){
 	return 0;
 }
 
-static int check_bam(fdt tree,int node,const char**problem){
+static int check_bam(fdt tree,int node,int parent,const char**problem){
 	const fdt32_t*cells=fdt_getprop(tree,node,"#dma-cells",NULL);
 	const fdt32_t*channels=fdt_getprop(tree,node,"num-channels",NULL);
 	const fdt32_t*ees=fdt_getprop(tree,node,"qcom,num-ees",NULL);
@@ -249,32 +290,26 @@ static int check_bam(fdt tree,int node,const char**problem){
 		*problem="missing BAM channel or execution-environment count";
 		return EINVAL;
 	}
-	return check_reg(tree,node,problem);
+	return check_reg(tree,node,parent,problem);
 }
 
 static int check_node(
-	fdt tree,int node,serial_kind kind,const char**problem
+	fdt tree,of_node*from,int node,int parent,serial_kind kind,const char**problem
 ){
-	if(kind!=SERIAL_BAM&&kind!=SERIAL_GPI)if(check_reg(tree,node,problem))return EINVAL;
-	if(kind==SERIAL_GPI)return check_gpi(tree,node,problem);
-	if(kind==SERIAL_BAM)return check_bam(tree,node,problem);
+	if(kind!=SERIAL_BAM&&kind!=SERIAL_GPI)if(check_reg(tree,node,parent,problem))return EINVAL;
+	if(kind==SERIAL_GPI)return check_gpi(tree,node,parent,problem);
+	if(kind==SERIAL_BAM)return check_bam(tree,node,parent,problem);
 	if(kind!=SERIAL_WRAPPER&&check_interrupts(tree,node,problem))return EINVAL;
-	if(kind!=SERIAL_UART&&kind!=SERIAL_I2C&&kind!=SERIAL_SPI){
-		if(check_named_phandles(tree,node,"clocks","clock-names","#clock-cells",true,problem))
-			return EINVAL;
-	}
-	if(kind==SERIAL_I2C||kind==SERIAL_SPI||kind==SERIAL_UART){
-		if(check_named_phandles(tree,node,"clocks","clock-names","#clock-cells",true,problem))
-			return EINVAL;
-	}
+	if(check_named_phandles(tree,from,node,"clocks","clock-names","#clock-cells",true,problem))
+		return EINVAL;
 	if(fdt_getprop(tree,node,"dmas",NULL)){
-		if(check_named_phandles(tree,node,"dmas","dma-names","#dma-cells",false,problem))
+		if(check_named_phandles(tree,from,node,"dmas","dma-names","#dma-cells",false,problem))
 			return EINVAL;
 	}
 	if(fdt_getprop(tree,node,"interconnects",NULL)){
 		unsigned count=0;
 		int names=property_count(tree,node,"interconnect-names");
-		if(check_phandles(tree,node,"interconnects","#interconnect-cells",false,&count,problem))
+		if(check_phandles(from,"interconnects","#interconnect-cells",false,&count,problem))
 			return EINVAL;
 		if(names<0||count!=2U*(unsigned)names){
 			if(problem)*problem="interconnect paths do not match their names";
@@ -283,11 +318,11 @@ static int check_node(
 	}
 	if(fdt_getprop(tree,node,"iommus",NULL)){
 		unsigned count=0;
-		if(check_phandles(tree,node,"iommus","#iommu-cells",false,&count,problem))return EINVAL;
+		if(check_phandles(from,"iommus","#iommu-cells",false,&count,problem))return EINVAL;
 	}
 	if(fdt_getprop(tree,node,"pinctrl-0",NULL)){
 		unsigned count=0;
-		if(check_phandles(tree,node,"pinctrl-0",NULL,false,&count,problem))return EINVAL;
+		if(check_phandles(from,"pinctrl-0",NULL,false,&count,problem))return EINVAL;
 	}
 	return 0;
 }
@@ -299,7 +334,7 @@ static const char*node_compatible(fdt tree,int node){
 }
 
 static void report_kind(serial_kind kind,serial_stats*stats){
-	log_info("  %-9s seen %u enabled %u parsed %u matched %u missing %u dependency %u errors %u",
+	log_debug("  %-9s seen %u enabled %u parsed %u matched %u missing %u dependency %u errors %u",
 		serial_kind_name(kind),stats->seen,stats->enabled,stats->parsed,stats->matched,
 		stats->missing,stats->dependencies,stats->errors);
 }
@@ -310,9 +345,9 @@ static unsigned property_words(fdt tree,int node,const char*name){
 	return (unsigned)length/4U;
 }
 
-static void report_node(fdt tree,int node,serial_kind kind,const char*path){
+static void report_node(fdt tree,int node,int parent,serial_kind kind,const char*path){
 	uint64_t base=0,size=0;
-	if(!fdt_get_reg(tree,node,0,&base,&size))base=size=0;
+	if(!fdt_get_reg_with_parent(tree,node,parent,0,&base,&size))base=size=0;
 	if(kind==SERIAL_GPI){
 		const fdt32_t*channels=fdt_getprop(tree,node,"dma-channels",NULL);
 		const fdt32_t*mask=fdt_getprop(tree,node,"dma-channel-mask",NULL);
@@ -321,7 +356,7 @@ static void report_node(fdt tree,int node,serial_kind kind,const char*path){
 			channels=fdt_getprop(tree,node,"qcom,max-num-gpii",NULL);
 			mask=fdt_getprop(tree,node,"qcom,gpii-mask",NULL);
 		}
-		log_info("%s: %s %s reg=%#llx+%#llx irq=%u clocks=%u icc=%u dmas=%u channels=%u mask=%#x static=%#x",
+		log_debug("%s: %s %s reg=%#llx+%#llx irq=%u clocks=%u icc=%u dmas=%u channels=%u mask=%#x static=%#x",
 			path,serial_kind_name(kind),node_compatible(tree,node),
 			(unsigned long long)base,(unsigned long long)size,
 			property_words(tree,node,"interrupts"),property_words(tree,node,"clock-names"),
@@ -330,12 +365,12 @@ static void report_node(fdt tree,int node,serial_kind kind,const char*path){
 			statics?fdt32_to_cpu(*statics):0U);
 	}else if(kind==SERIAL_BAM){
 		const fdt32_t*ee=fdt_getprop(tree,node,"qcom,ee",NULL);
-		log_info("%s: %s %s reg=%#llx+%#llx irq=%u clocks=%u dmas=%u ee=%u",
+		log_debug("%s: %s %s reg=%#llx+%#llx irq=%u clocks=%u dmas=%u ee=%u",
 			path,serial_kind_name(kind),node_compatible(tree,node),
 			(unsigned long long)base,(unsigned long long)size,
 			property_words(tree,node,"interrupts"),property_words(tree,node,"clock-names"),
 			property_words(tree,node,"dmas"),ee?fdt32_to_cpu(*ee):0U);
-	}else log_info("%s: %s %s reg=%#llx+%#llx irq=%u clocks=%u icc=%u dmas=%u",
+	}else log_debug("%s: %s %s reg=%#llx+%#llx irq=%u clocks=%u icc=%u dmas=%u",
 		path,serial_kind_name(kind),node_compatible(tree,node),
 		(unsigned long long)base,(unsigned long long)size,
 		property_words(tree,node,"interrupts"),property_words(tree,node,"clock-names"),
@@ -343,29 +378,46 @@ static void report_node(fdt tree,int node,serial_kind kind,const char*path){
 }
 
 static int verify_tree(fdt tree,bool quiet,unsigned*all_parsed,unsigned*all_missing,unsigned*all_errors){
+	enum{SERIAL_SEEN_MAX=128};
 	serial_stats stats[9]={0};
-	serial_seen enabled[128];
+	serial_seen*enabled=malloc(SERIAL_SEEN_MAX*sizeof(*enabled));
+	of_tree*indexed=of_tree_create(tree,OF_BACKEND_BLOB);
+	int parent_stack[64];
+	bool enabled_stack[64];
 	unsigned enabled_count=0;
 	int depth=0,r=0;
+	if(!enabled){of_tree_destroy(indexed);return ENOMEM;}
 	for(int node=fdt_next_node(tree,-1,&depth);node>=0;node=fdt_next_node(tree,node,&depth)){
 		serial_kind kind;
 		const char*problem=NULL;
 		char path[256];
+		of_node from={.fdt=&tree,.node=node};
 		of_match*match=NULL;
 		const driver*driver;
-		bool on=node_enabled(tree,node);
+		int parent;
+		bool on;
+		if(depth>=0&&depth<(int)ARRAY_SIZE(parent_stack)){
+			parent=depth>0?parent_stack[depth-1]:-FDT_ERR_NOTFOUND;
+			on=(depth==0||enabled_stack[depth-1])&&fdt_is_enabled(tree,node);
+			parent_stack[depth]=node;
+			enabled_stack[depth]=on;
+		}else{
+			parent=of_parent_offset(tree,node);
+			on=node_enabled(tree,node);
+		}
 		if(!classify(tree,node,&kind))continue;
 		stats[kind].seen++;
 		if(on)stats[kind].enabled++;
-		if(fdt_get_path(tree,node,path,sizeof(path)))strlcpy(path,"<path unavailable>",sizeof(path));
-		if(check_node(tree,node,kind,&problem)){
+		if(indexed)(void)of_tree_get_node(indexed,node,&from);
+		node_path(indexed,tree,node,path,sizeof(path));
+		if(check_node(tree,&from,node,parent,kind,&problem)){
 			stats[kind].errors++;
 			if(!quiet)log_error("%s: %s (%s)",path,problem,node_compatible(tree,node));
 			r=EINVAL;
 			continue;
 		}
 		stats[kind].parsed++;
-		if(!quiet)report_node(tree,node,kind,path);
+		if(!quiet)report_node(tree,node,parent,kind,path);
 		driver=driver_find_by_node(tree,node,&match);
 		if(!driver)for(int i=0;;i++){
 			int length;
@@ -381,9 +433,13 @@ static int verify_tree(fdt tree,bool quiet,unsigned*all_parsed,unsigned*all_miss
 		if(on){
 			if(kind==SERIAL_I2C||kind==SERIAL_SPI||kind==SERIAL_UART||kind==SERIAL_QUP_I2C||
 				kind==SERIAL_QUP_SPI||kind==SERIAL_UARTDM){
-				if(enabled_count<ARRAY_SIZE(enabled))
-					enabled[enabled_count++]=(serial_seen){.node=node,.path=path};
-				else{
+				if(enabled_count<SERIAL_SEEN_MAX){
+					uint64_t base=0;
+					bool has_reg=fdt_get_reg_with_parent(tree,node,parent,0,&base,NULL);
+					enabled[enabled_count++]=(serial_seen){
+						.node=node,.parent=parent,.kind=kind,.base=base,.has_reg=has_reg,
+					};
+				}else{
 					stats[kind].errors++;
 					if(!quiet)log_error("%s: too many enabled serial engines",path);
 					r=EIO;
@@ -392,15 +448,11 @@ static int verify_tree(fdt tree,bool quiet,unsigned*all_parsed,unsigned*all_miss
 		}
 	}
 	for(unsigned i=0;i<enabled_count;i++)for(unsigned j=i+1;j<enabled_count;j++){
-		int a=enabled[i].node,b=enabled[j].node;
-		serial_kind ka,kb;
-		if(fdt_parent_offset(tree,a)!=fdt_parent_offset(tree,b))continue;
-		if(!classify(tree,a,&ka)||!classify(tree,b,&kb))continue;
-		uint64_t aba,asz,abb,bsz;
-		if(!fdt_get_reg(tree,a,0,&aba,&asz)||!fdt_get_reg(tree,b,0,&abb,&bsz))continue;
-		if(aba!=abb)continue;
-		stats[ka].errors++,stats[kb].errors++;
-		if(!quiet)log_error("%s and %s enable two protocols in one serial engine",enabled[i].path,enabled[j].path);
+		if(enabled[i].parent!=enabled[j].parent)continue;
+		if(!enabled[i].has_reg||!enabled[j].has_reg)continue;
+		if(enabled[i].base!=enabled[j].base)continue;
+		stats[enabled[i].kind].errors++,stats[enabled[j].kind].errors++;
+		if(!quiet)log_duplicate_protocol(indexed,tree,enabled[i].node,enabled[j].node);
 		r=EINVAL;
 	}
 	if(!quiet)for(unsigned kind=0;kind<ARRAY_SIZE(stats);kind++)report_kind(kind,&stats[kind]);
@@ -409,6 +461,8 @@ static int verify_tree(fdt tree,bool quiet,unsigned*all_parsed,unsigned*all_miss
 		*all_missing+=stats[kind].missing;
 		*all_errors+=stats[kind].errors;
 	}
+	free(enabled);
+	of_tree_destroy(indexed);
 	return r;
 }
 
@@ -423,7 +477,7 @@ static int verify_fixture(const char*path,unsigned*parsed,unsigned*missing,unsig
 	if(!(tree=malloc(length))){r=ENOMEM;goto out;}
 	if((r=file_read(handle,tree,length,&done))!=0)goto out;
 	if(done!=length||fdt_check_header(tree)||fdt_totalsize(tree)>length){r=EINVAL;goto out;}
-	log_info("fixture %s: %u bytes",path,(unsigned)length);
+	log_debug("fixture %s: %u bytes",path,(unsigned)length);
 	r=verify_tree(tree,false,parsed,missing,errors);
 out:
 	file_close(handle);
