@@ -6,6 +6,7 @@
 #include<string.h>
 #include<endian.h>
 #include<kernel/core/log.h>
+#include<kernel/mm/memory.h>
 #include<kernel/tests/selftest.h>
 #include"../../drivers/net/wireless/ath/ath12k/pci.h"
 #include"../../drivers/net/wireless/ath/ath12k/hal-srng.h"
@@ -22,7 +23,7 @@ static int srng_selftest(void){
 	unsigned index,checks=0;
 	int r=ENOMEM;
 	ar=(struct ath12k_pci){.pdev=&pdev,.hw=ath12k_hw_params_find(0x17cb,0x1107,2),.bar_size=1U<<20};
-	ar.bar=zalloc(ar.bar_size);
+	ar.bar=kvzalloc(ar.bar_size);
 	if(!ar.bar)return r;
 	spinlock_init(&ar.window_lock);
 	#define check(_expr) do{checks++;if(!(_expr)){log_error("line %u: %s",__LINE__,#_expr);r=EIO;goto out;}}while(0)
@@ -124,7 +125,7 @@ static int srng_selftest(void){
 	r=0;
 out:
 	if(ring.ar){int cleanup=ath12k_ring_free(&ring,true);if(cleanup)return cleanup;}
-	free(ar.bar);
+	kvfree(ar.bar);
 	#undef check
 	return r;
 }

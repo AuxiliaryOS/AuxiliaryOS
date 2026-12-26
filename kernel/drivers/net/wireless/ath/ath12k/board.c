@@ -12,6 +12,7 @@
 #include<kernel/core/log.h>
 #include<kernel/firmware/table.h>
 #include<kernel/firmware/smbios.h>
+#include<kernel/mm/memory.h>
 #include"board.h"
 
 int ath12k_board_name(const struct ath12k_board_id*id,char*name,size_t size,bool variant){
@@ -125,7 +126,7 @@ int ath12k_board_identity(pci_dev*pdev,struct ath12k_board_id*id){
 	if(!table)table=firmware_table_get(FIRMWARE_TABLE_SMBIOS2);
 	if(!table)return 0;
 	size=firmware_table_size(table);
-	copy=malloc(size);
+	copy=kvmalloc(size);
 	if(!copy){firmware_table_unref(table);return ENOMEM;}
 	r=firmware_table_materialize(table,copy,size,0);
 	if(!r){
@@ -133,7 +134,7 @@ int ath12k_board_identity(pci_dev*pdev,struct ath12k_board_id*id){
 			((smbios3_entry*)copy)->address:((smbios2_entry*)copy)->address;
 		r=offset>size?EBADMSG:ath12k_board_smbios((uint8_t*)copy+offset,size-offset,id->variant,sizeof(id->variant));
 	}
-	free(copy);
+	kvfree(copy);
 	firmware_table_unref(table);
 	return r==ENOENT?0:r;
 }

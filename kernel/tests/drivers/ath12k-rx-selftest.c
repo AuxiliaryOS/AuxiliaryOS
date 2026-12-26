@@ -6,6 +6,7 @@
 #include<string.h>
 #include<endian.h>
 #include<kernel/core/log.h>
+#include<kernel/mm/memory.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/net/mac80211.h>
 #include"../../drivers/net/wireless/ath/ath12k/pci.h"
@@ -70,7 +71,7 @@ static int rx_selftest(void){
 	unsigned checks=0;
 	int r=ENOMEM;
 	ar=(struct ath12k_pci){.pdev=&pdev,.bar_size=1U<<20};
-	ar.bar=zalloc(ar.bar_size);
+	ar.bar=kvzalloc(ar.bar_size);
 	if(!ar.bar)return r;
 	spinlock_init(&ar.window_lock);
 	#define check(_expr) do{checks++;if(!(_expr)){log_error("line %u: %s",__LINE__,#_expr);r=EIO;goto out;}}while(0)
@@ -566,7 +567,7 @@ static int rx_selftest(void){
 	r=0;
 out:
 	if(dp){int cleanup=ath12k_dp_free(&dp,true);if(cleanup)return cleanup;}
-	free(ar.bar);
+	kvfree(ar.bar);
 	#undef check
 	return r;
 }

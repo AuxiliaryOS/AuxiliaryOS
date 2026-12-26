@@ -8,6 +8,7 @@
 #include<endian.h>
 #include<libfdt.h>
 #include<kernel/core/log.h>
+#include<kernel/mm/memory.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/time/timer.h>
@@ -363,7 +364,7 @@ static int ath12k_selftest(void){
 	uint32_t value;
 	unsigned base,count;
 	int r=ENOMEM;
-	ar.bar=zalloc(ar.bar_size);
+	ar.bar=kvzalloc(ar.bar_size);
 	if(!ar.bar)return r;
 	spinlock_init(&ar.window_lock);
 	CHECK(!ath12k_pci_write32(&ar,0x1b00000,0x1234));
@@ -412,7 +413,7 @@ static int ath12k_selftest(void){
 	log_info("ath12k self-test: %u checks passed",checks);
 	r=0;
 out:
-	free(ar.bar);
+	kvfree(ar.bar);
 	return r;
 }
 

@@ -13,7 +13,7 @@ struct ath12k_packets{
 	struct ath12k_pci*ar;
 	struct ath12k_dma_buf*banks;
 	struct ath12k_packet*packet;
-	unsigned count,bytes,stride,index_bits,next,num_banks,bank_entries;
+	unsigned count,bytes,stride,index_bits,next,num_banks;
 	bool ready,published,retiring;
 };
 

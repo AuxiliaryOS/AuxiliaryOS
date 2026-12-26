@@ -7,8 +7,13 @@
 #include<stdlib.h>
 #include<string.h>
 #include<endian.h>
+#include<platform.h>
+#include<kernel/mm/memory.h>
 #include"pci.h"
 #include"dp.h"
+
+/* WBM idle link descriptors are pushed individually; keep each bank modest. */
+#define ATH12K_DP_LINK_BANK_MAX (64U*1024)
 
 int ath12k_dp_free(struct ath12k_dp**owner,bool dma_stopped){
 	struct ath12k_dp*dp;
@@ -27,22 +32,53 @@ int ath12k_dp_free(struct ath12k_dp**owner,bool dma_stopped){
 	if(dp->banks)for(unsigned i=0;i<dp->num_banks;i++)
 		if((r=ath12k_dma_free(dev,&dp->banks[i])))return r;
 	if((r=dma_cleanup_failed_coherent(dev)))return r;
-	free(dp->banks);
-	free(dp->tx_owner);
+	kvfree(dp->banks);
+	kvfree(dp->tx_owner);
 	*owner=NULL;
-	free(dp);
+	kvfree(dp);
 	return 0;
+}
+
+static int alloc_link_banks(struct ath12k_dp*dp,device*dev){
+	size_t max_bytes=MIN(dma_max_coherent_size(dev),(size_t)ATH12K_DP_LINK_BANK_MAX);
+	size_t bank_entries=MIN((size_t)dp->link_entries,max_bytes/128U);
+	unsigned min_entries=MAX(1U,(unsigned)(PAGE_SIZE/128U));
+	int r;
+	if(!bank_entries)return E2BIG;
+	for(;;){
+		unsigned num_banks=(dp->link_entries+bank_entries-1)/bank_entries;
+		dp->banks=kvzalloc(num_banks*sizeof(*dp->banks));
+		if(!dp->banks)return ENOMEM;
+		dp->bank_entries=bank_entries,dp->num_banks=num_banks;
+		r=0;
+		for(unsigned i=0,left=dp->link_entries;i<dp->num_banks;i++){
+			unsigned entries=MIN(left,dp->bank_entries);
+			struct ath12k_dma_buf*b=&dp->banks[i];
+			if((r=ath12k_dma_alloc(dev,b,entries*128U)))break;
+			if((b->dma>>40)||(b->dma&127)||((uintptr_t)b->cpu&127)||
+				b->size-1>((1ULL<<40)-1)-b->dma){r=ERANGE;break;}
+			left-=entries;
+		}
+		if(!r)return 0;
+		if(r!=ENOMEM||bank_entries<=min_entries)return r;
+		for(unsigned i=0;i<dp->num_banks;i++){
+			int cleanup=ath12k_dma_free(dev,&dp->banks[i]);
+			if(cleanup)return cleanup;
+		}
+		kvfree(dp->banks);
+		dp->banks=NULL,dp->num_banks=0,dp->bank_entries=0;
+		bank_entries=MAX((size_t)min_entries,bank_entries/2);
+	}
 }
 
 int ath12k_dp_alloc(struct ath12k_pci*ar,struct ath12k_dp**owner){
 	struct ath12k_dp*dp;
 	device*dev;
-	size_t bank_limit;
 	int r,cleanup;
 	if(!ar||!ar->pdev||!ar->hw||!owner)return EINVAL;
 	if(*owner)return EBUSY;
 	if(!ar->hw->dp)return ENOTSUP;
-	dp=zalloc(sizeof(*dp));
+	dp=kvzalloc(sizeof(*dp));
 	if(!dp)return ENOMEM;
 	dp->ar=ar,dp->config=ar->hw->dp,*owner=dp;
 	const struct ath12k_dp_config*c=dp->config;
@@ -54,23 +90,10 @@ int ath12k_dp_alloc(struct ath12k_pci*ar,struct ath12k_dp**owner){
 		c->status_header+2>c->status_words){r=EINVAL;goto fail;}
 	if((r=ath12k_dp_link_entries(c,&dp->link_entries)))goto fail;
 	dev=pci_dma_device(ar->pdev);
-	bank_limit=dma_max_coherent_size(dev)/128;
-	if(!bank_limit){r=E2BIG;goto fail;}
-	dp->bank_entries=MIN((size_t)dp->link_entries,bank_limit);
-	dp->num_banks=(dp->link_entries+dp->bank_entries-1)/dp->bank_entries;
-	if(dp->num_banks>16){r=E2BIG;goto fail;}
-	dp->banks=zalloc(dp->num_banks*sizeof(*dp->banks));
-	if(!dp->banks){r=ENOMEM;goto fail;}
-	for(unsigned i=0,left=dp->link_entries;i<dp->num_banks;i++){
-		unsigned entries=MIN(left,dp->bank_entries);
-		struct ath12k_dma_buf*b=&dp->banks[i];
-		if((r=ath12k_dma_alloc(dev,b,entries*128U)))goto fail;
-		if((b->dma>>40)||(b->dma&127)||((uintptr_t)b->cpu&127)){r=ERANGE;goto fail;}
-		left-=entries;
-	}
+	if((r=alloc_link_banks(dp,dev)))goto fail;
 	if((r=ath12k_packets_alloc(ar,c->rx_buffers,c->rx_buffer_size,&dp->rx)))goto fail;
 	if((r=ath12k_packets_alloc(ar,c->tx_buffers,c->tx_buffer_size,&dp->tx)))goto fail;
-	dp->tx_owner=zalloc(c->tx_buffers*sizeof(*dp->tx_owner));
+	dp->tx_owner=kvzalloc(c->tx_buffers*sizeof(*dp->tx_owner));
 	if(!dp->tx_owner){r=ENOMEM;goto fail;}
 	for(unsigned i=0;i<ATH12K_DP_RING_COUNT;i++){
 		struct ath12k_ring_layout layout;

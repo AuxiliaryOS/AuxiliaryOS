@@ -133,7 +133,7 @@ static int create(struct ath12k_pci*ar){
 	unsigned pipe;
 	int r;
 	if(!ar->hw->ce)return ENOTSUP;
-	t=zalloc(sizeof(*t));
+	t=kvzalloc(sizeof(*t));
 	if(!t)return ENOMEM;
 	t->ar=ar,t->config=ar->hw->ce,t->ring_dma=ath12k_ring_dma;
 	t->diagnostic=ath12k_progress||t->ring_dma;
@@ -447,7 +447,7 @@ int ath12k_transport_destroy(struct ath12k_pci*ar){
 	if(!t)return 0;
 	if(t->published||t->dp||t->management||t->state!=ATH12K_TRANSPORT_STOPPED)return EBUSY;
 	ar->transport=NULL;
-	free(t);
+	kvfree(t);
 	return 0;
 }
 

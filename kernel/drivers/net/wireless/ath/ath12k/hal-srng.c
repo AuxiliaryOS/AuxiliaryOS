@@ -14,6 +14,7 @@ int ath12k_dma_alloc(device*dev,struct ath12k_dma_buf*buf,size_t size){
 	int r,cleanup;
 	if(!buf||buf->cpu||!size)return EINVAL;
 	if(size>dma_max_coherent_size(dev))return E2BIG;
+	errno=0;
 	buf->cpu=dma_alloc_coherent(dev,size,&buf->dma);
 	if(!buf->cpu){
 		r=errno?:ENOMEM;

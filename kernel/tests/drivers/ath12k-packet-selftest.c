@@ -62,6 +62,20 @@ static int packet_selftest(void){
 	check(!ath12k_packet_cancel(pool,found->cookie));
 	check(ath12k_packets_free(&pool,false)==EBUSY&&pool);
 	check(!ath12k_packets_free(&pool,true)&&!pool);
+	/* Multi-bank pool: bounded per-bank coherent size with per-packet DMA ownership. */
+	check(!ath12k_packets_alloc(&ar,256,2048,&pool)&&pool->num_banks>=2);
+	for(unsigned i=0;i<pool->num_banks;i++)
+		check(pool->banks[i].cpu&&pool->banks[i].size&&pool->banks[i].size<=256U*1024);
+	for(unsigned i=0;i<256;i++){
+		struct ath12k_packet*p;
+		check(!ath12k_packet_reserve(pool,&p)&&p->cpu&&!(p->dma&127)&&!(p->dma>>40));
+		check(!ath12k_packet_publish(pool,p->cookie));
+		check(!ath12k_packet_lookup(pool,p->cookie,p->dma,&found)&&found==p);
+	}
+	check(ath12k_packet_reserve(pool,&found)==ENOSPC&&!found);
+	for(unsigned i=0;i<256;i++)
+		check(!ath12k_packet_complete(pool,pool->packet[i].cookie,pool->packet[i].dma));
+	check(!ath12k_packets_free(&pool,true)&&!pool);
 	log_info("ath12k packet ownership self-test: %u checks passed",checks);
 	r=0;
 out:

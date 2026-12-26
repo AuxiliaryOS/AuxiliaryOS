@@ -3,8 +3,12 @@
 #include<errno.h>
 #include<stdlib.h>
 #include<string.h>
+#include<kernel/mm/memory.h>
 #include"pci.h"
 #include"packet.h"
+
+/* Packet buffers are addressed individually by DMA; keep banks bounded. */
+#define ATH12K_PACKET_BANK_MAX (256U*1024)
 
 enum{FREE,RESERVED,POSTED};
 
@@ -20,7 +24,7 @@ int ath12k_packets_free(struct ath12k_packets**owner,bool dma_stopped){
 	if(pool->banks)for(unsigned i=0;i<pool->num_banks;i++)
 		if((r=ath12k_dma_free(dev,&pool->banks[i])))return r;
 	if((r=dma_cleanup_failed_coherent(dev)))return r;
-	free(pool->banks),free(pool->packet),free(pool);
+	kvfree(pool->banks),kvfree(pool->packet),free(pool);
 	*owner=NULL;
 	return 0;
 }
@@ -29,7 +33,8 @@ int ath12k_packets_alloc(struct ath12k_pci*ar,unsigned count,unsigned bytes,
 	struct ath12k_packets**owner){
 	struct ath12k_packets*pool;
 	device*dev;
-	size_t entries;
+	size_t max_coherent,limit,entries,chunk;
+	unsigned capacity,placed=0;
 	int r,cleanup;
 	if(!ar||!ar->pdev||!owner||count<2||count>16384||(count&(count-1))||
 		!bytes||bytes>65535)return EINVAL;
@@ -40,25 +45,42 @@ int ath12k_packets_alloc(struct ath12k_pci*ar,unsigned count,unsigned bytes,
 	pool->stride=(bytes+127)&~127U;
 	for(unsigned n=count;n>1;n>>=1)pool->index_bits++;
 	dev=pci_dma_device(ar->pdev);
-	entries=dma_max_coherent_size(dev)/pool->stride;
+	max_coherent=dma_max_coherent_size(dev);
+	limit=MIN(max_coherent,MAX((size_t)ATH12K_PACKET_BANK_MAX,(size_t)pool->stride));
+	entries=limit/pool->stride;
 	if(!entries){r=E2BIG;goto fail;}
-	pool->bank_entries=MIN(entries,(size_t)count);
-	pool->num_banks=(count+pool->bank_entries-1)/pool->bank_entries;
-	pool->banks=zalloc(pool->num_banks*sizeof(*pool->banks));
-	pool->packet=zalloc(count*sizeof(*pool->packet));
+	chunk=MIN(entries,(size_t)count);
+	capacity=(count+chunk-1)/chunk;
+	pool->banks=kvzalloc(capacity*sizeof(*pool->banks));
+	pool->packet=kvzalloc(count*sizeof(*pool->packet));
 	if(!pool->banks||!pool->packet){r=ENOMEM;goto fail;}
-	for(unsigned i=0,left=count;i<pool->num_banks;i++){
-		struct ath12k_dma_buf*bank=&pool->banks[i];
-		unsigned n=MIN(left,pool->bank_entries);
-		if((r=ath12k_dma_alloc(dev,bank,(size_t)n*pool->stride)))goto fail;
+	while(placed<count){
+		if(pool->num_banks==capacity){
+			unsigned next_cap=MIN(count,capacity*2U);
+			struct ath12k_dma_buf*grown=kvrealloc(pool->banks,
+				capacity*sizeof(*pool->banks),next_cap*sizeof(*pool->banks));
+			if(!grown){r=ENOMEM;goto fail;}
+			memset(grown+capacity,0,(next_cap-capacity)*sizeof(*grown));
+			pool->banks=grown,capacity=next_cap;
+		}
+		unsigned n=MIN((unsigned)chunk,count-placed);
+		struct ath12k_dma_buf*bank=&pool->banks[pool->num_banks];
+		r=ath12k_dma_alloc(dev,bank,(size_t)n*pool->stride);
+		if(r==ENOMEM&&n>1){
+			*bank=(struct ath12k_dma_buf){0};
+			chunk=n/2;
+			continue;
+		}
+		if(r)goto fail;
+		pool->num_banks++;
 		if((bank->dma>>40)||(bank->dma&127)||((uintptr_t)bank->cpu&127)||
 			bank->size-1>((1ULL<<40)-1)-bank->dma){r=ERANGE;goto fail;}
-		left-=n;
-	}
-	for(unsigned i=0;i<count;i++){
-		struct ath12k_dma_buf*bank=&pool->banks[i/pool->bank_entries];
-		unsigned offset=i%pool->bank_entries*pool->stride;
-		pool->packet[i]=(struct ath12k_packet){.cpu=bank->cpu+offset,.dma=bank->dma+offset};
+		for(unsigned j=0;j<n;j++){
+			size_t offset=(size_t)j*pool->stride;
+			pool->packet[placed+j]=(struct ath12k_packet){
+				.cpu=(uint8_t*)bank->cpu+offset,.dma=bank->dma+offset};
+		}
+		placed+=n;
 	}
 	pool->ready=true;
 	return 0;

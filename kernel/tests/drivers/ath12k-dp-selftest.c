@@ -6,6 +6,7 @@
 #include<string.h>
 #include<endian.h>
 #include<kernel/core/log.h>
+#include<kernel/mm/memory.h>
 #include<kernel/tests/selftest.h>
 #include"../../drivers/net/wireless/ath/ath12k/pci.h"
 #include"../../drivers/net/wireless/ath/ath12k/dp.h"
@@ -58,7 +59,7 @@ static int dp_selftest(void){
 	unsigned count,checks=0;
 	int r=ENOMEM;
 	ar=(struct ath12k_pci){.pdev=&pdev,.bar_size=1U<<20};
-	ar.bar=zalloc(ar.bar_size);
+	ar.bar=kvzalloc(ar.bar_size);
 	if(!ar.bar)return r;
 	spinlock_init(&ar.window_lock);
 	#define check(_expr) do{checks++;if(!(_expr)){log_error("line %u: %s",__LINE__,#_expr);r=EIO;goto out;}}while(0)
@@ -333,8 +334,13 @@ static int dp_selftest(void){
 		check(ath12k_dp_layout(c,ATH12K_DP_RING_COUNT,&layout,&count)==EINVAL);
 		check(!ath12k_dp_alloc(&ar,&dp));
 		check(ath12k_dp_alloc(&ar,&dp)==EBUSY);
-		check(dp->link_entries==8192&&dp->num_banks&&dp->banks[0].cpu);
+		check(dp->link_entries==8192&&dp->num_banks>=16&&dp->banks[0].cpu);
+		for(unsigned i=0;i<dp->num_banks;i++)
+			check(dp->banks[i].cpu&&dp->banks[i].size&&dp->banks[i].size<=64U*1024);
 		check(dp->rx&&dp->rx->ready&&dp->rx->count==(chip?16384U:8192U)&&dp->rx->bytes==2048);
+		check(dp->rx->num_banks>=(chip?128U:64U));
+		for(unsigned i=0;i<dp->rx->num_banks;i++)
+			check(dp->rx->banks[i].cpu&&dp->rx->banks[i].size&&dp->rx->banks[i].size<=256U*1024);
 		check(!ath12k_pci_write32(&ar,c->reo_base+c->reo_cookie,BIT(19)|BIT(20)|BIT(7)));
 		check(!ath12k_pci_write32(&ar,c->wbm_base+0x94,BIT(8)|BIT(1)));
 		check(!ath12k_pci_write32(&ar,c->wbm_base+0x90,BIT(0)|BIT(1)|BIT(3)|BIT(16)));
@@ -347,6 +353,10 @@ static int dp_selftest(void){
 		uint32_t*desc=dp->ring[ATH12K_DP_IDLE].desc.cpu;
 		check(le32toh(desc[0])==(uint32_t)dp->banks[0].dma);
 		check(le32toh(desc[1])==((dp->banks[0].dma>>32)|(1U<<8)|(1U<<12)));
+		unsigned last=dp->link_entries-2;
+		dma_addr_t last_dma=dp->banks[last/dp->bank_entries].dma+(last%dp->bank_entries)*128U;
+		check(le32toh(desc[last*2])==(uint32_t)last_dma);
+		check(le32toh(desc[last*2+1])==((last_dma>>32)|(1U<<8)|((last+1)<<12)));
 		check(!desc[(dp->link_entries-1)*2]&&!desc[(dp->link_entries-1)*2+1]);
 		struct ath12k_ring*command=&dp->ring[ATH12K_DP_COMMAND];
 		check(le32toh(((uint32_t*)command->desc.cpu)[c->command_header])==1);
@@ -467,7 +477,7 @@ static int dp_selftest(void){
 	r=0;
 out:
 	if(dp){int cleanup=ath12k_dp_free(&dp,true);if(cleanup)return cleanup;}
-	free(ar.bar);
+	kvfree(ar.bar);
 	#undef check
 	return r;
 }

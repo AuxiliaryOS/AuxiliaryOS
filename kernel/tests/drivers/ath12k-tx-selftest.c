@@ -6,6 +6,7 @@
 #include<string.h>
 #include<endian.h>
 #include<kernel/core/log.h>
+#include<kernel/mm/memory.h>
 #include<kernel/tests/selftest.h>
 #include"../../drivers/net/wireless/ath/ath12k/pci.h"
 #include"../../drivers/net/wireless/ath/ath12k/dp.h"
@@ -46,7 +47,7 @@ static int tx_selftest(void){
 	static struct ath12k_pci ar;
 	struct ath12k_dp*dp=NULL;
 	struct ath12k_packet*found;
-	void*mapping=zalloc(1U<<20);
+	void*mapping=kvzalloc(1U<<20);
 	unsigned checks=0;
 	int r=ENOMEM;
 	if(!mapping)return r;
@@ -218,7 +219,7 @@ static int tx_selftest(void){
 out:
 	ar.bar=mapping;
 	if(dp){int cleanup=ath12k_dp_free(&dp,true);if(cleanup)return cleanup;}
-	free(mapping);
+	kvfree(mapping);
 	#undef check
 	return r;
 }

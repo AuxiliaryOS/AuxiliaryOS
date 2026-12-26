@@ -4,6 +4,7 @@
 #include<kernel/task/task-api.h>
 #include"../../drivers/net/wireless/ath/ath12k/transport-internal.h"
 #include"../../drivers/net/wireless/ath/ath12k/radio-internal.h"
+#include<kernel/mm/memory.h>
 
 struct progress{
 	struct ath12k_transport*t;
@@ -53,11 +54,11 @@ static int transport_selftest(void){
 	void*mapping=NULL;
 	int r=ENOMEM;
 	ar=(struct ath12k_pci){.pdev=&pdev,.hw=ath12k_hw_params_find(0x17cb,0x1107,2),.bar_size=1U<<20};
-	ar.bar=zalloc(ar.bar_size);
+	ar.bar=kvzalloc(ar.bar_size);
 	if(!ar.bar)return r;
 	mapping=ar.bar;
 	spinlock_init(&ar.window_lock);
-	t=zalloc(sizeof(*t));
+	t=kvzalloc(sizeof(*t));
 	if(!t)goto out;
 	memcpy(host,config.host,sizeof(host)),config.host=host;
 	for(unsigned i=0;i<ARRAY_SIZE(host);i++){
@@ -128,10 +129,10 @@ static int transport_selftest(void){
 	check(ath12k_htc_receive(t,packet,16)==ENOTSUP);
 	packet[0]=htole32(2|(1U<<16));
 	check(ath12k_htc_receive(t,packet,9)==EBADMSG);
-	t->dp=zalloc(sizeof(*t->dp));
+	t->dp=kvzalloc(sizeof(*t->dp));
 	check(t->dp);
 	t->dp->ar=&ar,t->dp->config=ar.hw->dp,t->dp->num_banks=1;
-	t->dp->banks=zalloc(sizeof(*t->dp->banks));
+	t->dp->banks=kvzalloc(sizeof(*t->dp->banks));
 	check(t->dp->banks&&!ath12k_dma_alloc(&dev,t->dp->banks,64));
 	/* A key change waits for frames still in the TX ring. */
 	t->dp->tx_posted=1;
@@ -575,7 +576,7 @@ out:
 		if(cleanup)return cleanup;
 		ath12k_transport_destroy(&ar);
 	}
-	free(ar.bar);
+	kvfree(ar.bar);
 	#undef check
 	return r;
 }
