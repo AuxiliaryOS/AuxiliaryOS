@@ -151,39 +151,18 @@ static int tmpfs_write_iter(file*fo,struct iov_iter*iter,off_t*pos){
 			if(signal_pending_fatal(task_current())){r=EINTR;break;}
 			chunk=MIN(left,PAGE_SIZE-(off%PAGE_SIZE));
 			spinlock_lock(&sb->lock);
-			if(off+chunk>n->size){
-				size_t available=sb->size_limit>sb->bytes?
-					sb->size_limit-sb->bytes:0;
-				size_t growth=off+chunk-n->size;
-				if(growth>available){
-					size_t permitted=n->size>SIZE_MAX-available?
-						SIZE_MAX:n->size+available;
-					chunk=off<permitted?MIN(chunk,permitted-off):0;
-				}
-				if(!chunk){
-					spinlock_unlock(&sb->lock);
-					r=ENOSPC;
-					break;
-				}
-			}
 			if(unlikely(!(p=tmpfs_node_page(n,off,true)))){
 				spinlock_unlock(&sb->lock);
 				r=ENOSPC;
 				break;
 			}
 			page_ref_inc(p);
-			size_t reserved=off+chunk>n->size?off+chunk-n->size:0;
-			sb->bytes+=reserved;
 			spinlock_unlock(&sb->lock);
 			memcpy(page_to_virt(p)+(off%PAGE_SIZE),(uint8_t*)buffer+taken,chunk);
 			if(page_ref_dec(p)==0)free_page(p);
 			off+=chunk,done+=chunk,taken+=chunk,left-=chunk;
 			spinlock_lock(&sb->lock);
-			sb->bytes-=reserved;
-			if(off>n->size){
-				sb->bytes+=off-n->size;
-				n->size=off;
-			}
+			if(off>n->size)n->size=off;
 			spinlock_unlock(&sb->lock);
 		}
 		spinlock_lock(&sb->lock);
@@ -210,14 +189,7 @@ static int tmpfs_truncate(file*fo,uint64_t size){
 	int r=filemap_truncate_lock(&n->mapping);
 	if(r)return r;
 	spinlock_lock(&sb->lock);
-	uint64_t old_size=n->size;
-	if(size>old_size&&size<=SIZE_MAX&&
-		size-old_size>sb->size_limit-sb->bytes){
-		spinlock_unlock(&sb->lock);
-		filemap_truncate_unlock(&n->mapping);
-		RET(ENOSPC);
-	}
-	tmpfs_node_truncate(sb,n,size);
+	tmpfs_node_truncate(n,size);
 	tmpfs_node_touch(n,TMPFS_TIME_MODIFY);
 	spinlock_unlock(&sb->lock);
 	r=filemap_truncate_locked(&n->mapping,size);
@@ -421,7 +393,6 @@ int tmpfs_replace_devices_atomic(file*root,file*const*files,size_t count,
 		tmpfs_dir_del(parent,entry);
 		free(entry);
 		tmpfs_name_uncharge(sb,n);
-		if(sb->bytes>=n->size)sb->bytes-=n->size;
 	}
 	if(!r)for(size_t i=0;i<added;i++){
 		prepared[i]->inode->ino=sb->next_ino++;
@@ -584,7 +555,7 @@ static int tmpfs_map_common(
 		*held=p;
 	}
 	spinlock_unlock(&sb->lock);
-	if(unlikely(!p))RET(ENOENT);
+	if(unlikely(!p))RET(has_bit(flag,FILE_WRITE)?ENOSPC:ENOENT);
 	*addr=(uintptr_t)page_to_virt(p)+(mapped%PAGE_SIZE);
 	return 0;
 }
@@ -728,7 +699,9 @@ int tmpfs_create_anon_file(size_t size,file**out){
 		root,&fo,"anonymous",FILE_READ|FILE_WRITE,0600
 	)))goto fail;
 	fo->flags=FILE_READ|FILE_WRITE;
-	if((r=tmpfs_truncate(fo,size)))goto fail;
+	// refused now rather than by a signal once its pages are touched
+	r=size>tmpfs_file_super(root)->size_limit?ENOSPC:tmpfs_truncate(fo,size);
+	if(r)goto fail;
 	file_unref(root);
 	filesystem_unref(fs);
 	*out=fo;

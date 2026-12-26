@@ -5943,10 +5943,13 @@ if group_selected dentry;then
 fi
 
 if group_selected tmpfs;then
-	run_case "tmpfs" 1 yes "loglevel=6 poweroff_after_test kernel_only_test driver_selftest=tmpfs-lifetime,tmpfs-offset,tmpfs-link"
+	run_case "tmpfs" 1 yes "loglevel=6 poweroff_after_test kernel_only_test driver_selftest=tmpfs-lifetime,tmpfs-offset,tmpfs-link,tmpfs-sparse"
 	expect_in "tmpfs" "$LOGDIR/tmpfs.log" \
 		'tmpfs lifetime self test done: [1-9][0-9]* lookups, [1-9][0-9]* mounts, 0 failures' \
 		"concurrent tmpfs inode references are safe"
+	expect_in "tmpfs" "$LOGDIR/tmpfs.log" \
+		'tmpfs sparse self test done: [1-9][0-9]* passed, 0 failed' \
+		"tmpfs counts the pages a file holds, not its length"
 	expect_in "tmpfs" "$LOGDIR/tmpfs.log" \
 		'tmpfs offset self test done: [1-9][0-9]* passed, 0 failed' \
 		"tmpfs directory positions survive a wrap and a missing index"

@@ -129,10 +129,7 @@ int tmpfs_get_metadata(file*fo,file_metadata*metadata){
 	metadata->attributes=n->attributes;
 	metadata->settable_attributes=FILE_ATTRIBUTE_ALL;
 	if(!(n->mode&0222))metadata->attributes|=FILE_ATTRIBUTE_READ_ONLY;
-	for(size_t index=0;index<n->page_slots;index++)
-		if(n->pages[index])metadata->allocated_size+=PAGE_SIZE;
-	if(n->type==FILE_SYMLINK&&n->size>=128)
-		metadata->allocated_size=round_up(n->size,PAGE_SIZE);
+	metadata->allocated_size=(uint64_t)n->blocks*PAGE_SIZE;
 	spinlock_unlock(&sb->lock);
 	return 0;
 }

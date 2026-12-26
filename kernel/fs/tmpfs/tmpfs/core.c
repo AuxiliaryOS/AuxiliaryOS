@@ -7,9 +7,9 @@
  * In memory filesystem
  *
  * The tree lives entirely in tmpfs_node objects; file contents are whole
- * pages from the buddy allocator held in a per node array indexed by page
- * number, so a file is never copied when it grows and a page can be handed
- * straight to fs_map without an intermediate buffer.
+ * pages from the buddy allocator held in a sparse per node array indexed by
+ * page number, so a file is never copied when it grows, a hole takes nothing
+ * and a page can be handed straight to fs_map without an intermediate buffer.
  *
  * Nodes are reference counted because the core has no dentry cache: several
  * open handles for one path each hold their own file object, and all of them
@@ -65,7 +65,8 @@ static int tmpfs_size_limit(const char*options,size_t*out){
 		}else return EOPNOTSUPP;
 		option=*end?end+1:NULL;
 	}
-	*out=value;
+	// whole pages are counted, and a limit within one holds all of it
+	*out=round_up(MIN(value,(size_t)round_down(SIZE_MAX,PAGE_SIZE)),PAGE_SIZE);
 	return 0;
 }
 
@@ -117,21 +118,41 @@ static void tmpfs_node_reclaim_active_put(void*data){
 	tmpfs_super_unref(sb);
 }
 
+// a page of n went, and the room it took is free again; sb->lock is held
+static void block_put(tmpfs_node*n){
+	n->blocks--;
+	n->super->bytes-=PAGE_SIZE;
+}
+
+// drop the pages of n from first on, those put away as well; sb->lock is held
+static void drop_pages(tmpfs_node*n,uint64_t first){
+	void*entry;
+	while((entry=xa_find(&n->pages,&first,UINT64_MAX,XA_PRESENT))){
+		(void)xa_erase(&n->pages,first);
+		block_put(n);
+		if(xa_is_value(entry))mm_file_cache_discard(n,(size_t)first);
+		else if(page_ref_dec(entry)==0)free_page(entry);
+	}
+}
+
 static void tmpfs_node_release_owned_pages(tmpfs_node*n){
 	tmpfs_super*sb;
 	if(!n)return;
-	sb=n->super;
+	// a node outside of a filesystem never had any
+	if(!(sb=n->super))return;
 	tmpfs_super_ref(sb);
-	for(size_t i=0;i<n->page_slots;i++){
-		page*p;
-		if(sb)spinlock_lock(&sb->lock);
-		p=n->pages[i];
-		n->pages[i]=NULL;
-		if(sb)spinlock_unlock(&sb->lock);
-		if(p){
-			cgroup_memory_clear_file_reclaim(p);
-			if(page_ref_dec(p)==0)free_page(p);
+	for(uint64_t index=0;;){
+		spinlock_lock(&sb->lock);
+		void*entry=xa_find(&n->pages,&index,UINT64_MAX,XA_PRESENT);
+		if(entry){
+			(void)xa_erase(&n->pages,index);
+			block_put(n);
 		}
+		spinlock_unlock(&sb->lock);
+		if(!entry)break;
+		if(xa_is_value(entry))continue;
+		cgroup_memory_clear_file_reclaim(entry);
+		if(page_ref_dec(entry)==0)free_page(entry);
 	}
 	mm_file_cache_discard_owner(n);
 	tmpfs_super_unref(sb);
@@ -151,7 +172,6 @@ void tmpfs_name_uncharge(tmpfs_super*sb,tmpfs_node*n){
 }
 
 static void node_free(tmpfs_node*n){
-	size_t i;
 	list*l;
 	tmpfs_super*sb;
 	if(unlikely(!n))return;
@@ -174,11 +194,6 @@ static void node_free(tmpfs_node*n){
 		free(c);
 	}
 	hashmap_free(&n->by_name);
-	if(n->pages){
-		for(i=0;i<n->page_slots;i++)
-			if(n->pages[i]&&page_ref_dec(n->pages[i])==0)free_page(n->pages[i]);
-		kvfree(n->pages);
-	}
 	if(n->target)free(n->target);
 	perm_acl_put(n->acl);
 	perm_acl_put(n->dflt);
@@ -193,7 +208,9 @@ static void node_free(tmpfs_node*n){
 	}
 	if(sb){
 		spinlock_lock(&sb->lock);
-		if(sb->bytes>=n->size)sb->bytes-=n->size;
+		drop_pages(n,0);
+		// what is left is the target of a long link
+		sb->bytes-=n->blocks*PAGE_SIZE;
 		if(n->charged&&sb->nodes>0)sb->nodes--;
 		spinlock_unlock(&sb->lock);
 	}
@@ -443,55 +460,45 @@ tmpfs_dirent*tmpfs_dir_lookup(tmpfs_node*dir,const char*name){
 	return NULL;
 }
 
-// grow the page array so that index is addressable, super lock must be held
-static int ensure_slots(tmpfs_node*n,size_t index){
-	size_t want,i;
-	page**np;
-	if(index<n->page_slots)return 0;
-	// grow generously, a file that grows once usually grows again
-	want=n->page_slots?n->page_slots*2:8;
-	while(want<=index){
-		if(want>SIZE_MAX/2/sizeof(page*))RET(ENOMEM);
-		want*=2;
-	}
-	if(want>SIZE_MAX/sizeof(page*))RET(ENOMEM);
-	if(unlikely(!(np=want*sizeof(page*)>PAGE_SIZE?kvmalloc(want*sizeof(page*)):
-		mm_slab_alloc_flags(want*sizeof(page*),0))))RET(ENOMEM);
-	memzero(np,want*sizeof(page*));
-	for(i=0;i<n->page_slots;i++)np[i]=n->pages[i];
-	if(n->pages)kvfree(n->pages);
-	n->pages=np;
-	n->page_slots=want;
-	return 0;
-}
-
 /*
- * the page holding byte offset off, allocating it when asked, or when reclaim has
- * put it away: without memory that is NULL too, and tmpfs_node_page_away() true
+ * the page holding byte offset off, allocating it when asked and the size limit has
+ * room, or when reclaim has put it away, whose room it kept: without memory that is
+ * NULL too, and tmpfs_node_page_away() true
  */
 page*tmpfs_node_page(tmpfs_node*n,size_t off,bool create){
 	size_t index=off/PAGE_SIZE;
 	page*p;
-	cgroup*origin=NULL;
-	if(index<n->page_slots&&n->pages[index])return n->pages[index];
-	if(!create&&!mm_file_cache_peek(n,index,NULL))return NULL;
-	if(unlikely(ensure_slots(n,index)!=0))return NULL;
+	tmpfs_super*sb=n->super;
+	void*entry=xa_load(&n->pages,index);
+	if(entry&&!xa_is_value(entry))return entry;
+	if(!entry&&(!create||sb->bytes>=sb->size_limit))return NULL;
 	/* file_map can be entered with a VMA spinlock and always holds sb->lock. */
 	if(unlikely(!(p=alloc_pages_flags(0,0))))return NULL;
-	if(mm_file_cache_peek(n,index,&origin)){
-		if(unlikely(cgroup_memory_charge_page_to(p,CGROUP_MEMORY_FILE,origin))){
-			cgroup_put(origin);
+	if(entry){
+		cgroup*origin=NULL;
+		(void)mm_file_cache_peek(n,index,&origin);
+		int r=cgroup_memory_charge_page_to(p,CGROUP_MEMORY_FILE,origin);
+		cgroup_put(origin);
+		if(unlikely(r)){
 			free_page(p);
 			return NULL;
 		}
-		cgroup_put(origin);
 		if(!mm_file_cache_take(n,index,page_to_virt(p)))
 			memzero(page_to_virt(p),PAGE_SIZE);
-	}else if(unlikely(cgroup_memory_charge_page(p,CGROUP_MEMORY_FILE))){
-		free_page(p);
-		return NULL;
-	}else memzero(page_to_virt(p),PAGE_SIZE);
-	tmpfs_super_ref(n->super);
+		// it takes the place of the mark, for which nothing is allocated
+		(void)xa_store(&n->pages,index,p,NULL);
+	}else{
+		if(unlikely(cgroup_memory_charge_page(p,CGROUP_MEMORY_FILE)||
+			xa_insert(&n->pages,index,p))){
+			free_page(p);
+			return NULL;
+		}
+		memzero(page_to_virt(p),PAGE_SIZE);
+		n->blocks++;
+		sb->bytes+=PAGE_SIZE;
+	}
+	p->index=index;
+	tmpfs_super_ref(sb);
 	spinlock_lock(&n->refs_lock);
 	n->refcnt++;
 	n->charge_refs++;
@@ -500,12 +507,11 @@ page*tmpfs_node_page(tmpfs_node*n,size_t off,bool create){
 		p,tmpfs_node_drop_page,n,tmpfs_node_reclaim_get,
 		tmpfs_node_reclaim_put,tmpfs_node_reclaim_active_put
 	);
-	n->pages[index]=p;
 	return p;
 }
 
 bool tmpfs_node_page_away(tmpfs_node*n,size_t off){
-	return mm_file_cache_peek(n,off/PAGE_SIZE,NULL);
+	return xa_is_value(xa_load(&n->pages,off/PAGE_SIZE));
 }
 
 bool tmpfs_node_drop_page(page*p,bool from_cache){
@@ -519,15 +525,12 @@ bool tmpfs_node_drop_page(page*p,bool from_cache){
 	if(__atomic_load_n(&tmpfs_owner_race_pause,__ATOMIC_ACQUIRE))
 		task_msleep(100);
 #endif
-	for(size_t i=0;i<n->page_slots;i++){
-		if(n->pages[i]!=p)continue;
-		if(page_ref_read(p)!=(from_cache?2:1))break;
+	if(xa_load(&n->pages,p->index)==p&&page_ref_read(p)==(from_cache?2:1)){
 		tmpfs_node_cache_ref(n);
-		if(!mm_file_cache_store(n,i,page_to_virt(p),origin,tmpfs_node_cache_unref)){
-			n->pages[i]=NULL;
+		if(!mm_file_cache_store(n,(size_t)p->index,page_to_virt(p),origin,tmpfs_node_cache_unref)){
+			(void)xa_store(&n->pages,p->index,TMPFS_PAGE_AWAY,NULL);
 			found=true;
 		}else drop_cache_ref=true;
-		break;
 	}
 	spinlock_unlock(&n->super->lock);
 	if(drop_cache_ref)tmpfs_node_cache_unref(n);
@@ -535,30 +538,16 @@ bool tmpfs_node_drop_page(page*p,bool from_cache){
 	return found;
 }
 
-void tmpfs_node_truncate(tmpfs_super*sb,tmpfs_node*n,uint64_t size){
-	size_t i;
-	uint64_t first;
-	uint64_t old_size=n->size;
+void tmpfs_node_truncate(tmpfs_node*n,uint64_t size){
+	const uint64_t last=size/PAGE_SIZE;
+	const size_t tail=size%PAGE_SIZE;
 	// drop every page that is now entirely past the end
-	if(size<=SIZE_MAX){
-		first=size/PAGE_SIZE+!!(size%PAGE_SIZE);
-		for(i=first;i<n->page_slots;i++){
-			if(n->pages[i]){
-				if(page_ref_dec(n->pages[i])==0)free_page(n->pages[i]);
-			}else mm_file_cache_discard(n,i);
-			n->pages[i]=NULL;
-		}
-		// zero the tail of the last surviving page so a regrow reads as zeroes
-		if(size%PAGE_SIZE&&(size_t)size/PAGE_SIZE<n->page_slots){
-			page*p=n->pages[(size_t)size/PAGE_SIZE];
-			if(p)memzero(page_to_virt(p)+(size%PAGE_SIZE),PAGE_SIZE-(size%PAGE_SIZE));
-			else mm_file_cache_zero_tail(n,(size_t)size/PAGE_SIZE,size%PAGE_SIZE);
-		}
-	}
-	if(sb){
-		if(old_size<=SIZE_MAX&&sb->bytes>=(size_t)old_size)
-			sb->bytes-=(size_t)old_size;
-		if(size<=SIZE_MAX)sb->bytes+=(size_t)size;
+	drop_pages(n,last+!!tail);
+	// zero the tail of the last surviving page so a regrow reads as zeroes
+	if(tail){
+		void*entry=xa_load(&n->pages,last);
+		if(xa_is_value(entry))mm_file_cache_zero_tail(n,(size_t)last,tail);
+		else if(entry)memzero(page_to_virt((page*)entry)+tail,PAGE_SIZE-tail);
 	}
 	n->size=size;
 }
@@ -660,6 +649,8 @@ static int tmpfs_create_typed(
 	tmpfs_node*dir,*n;
 	tmpfs_dirent*entry;
 	tmpfs_super*sb=tmpfs_file_super(parent);
+	const size_t length=target?strlen(target):0;
+	const size_t room=length<TMPFS_LINK_PAGED?0:round_up(length,PAGE_SIZE);
 	if(unlikely(!parent||!out||!name||!name[0]))RET(EINVAL);
 	if(unlikely(!sb||!(dir=tmpfs_file_node(parent))))RET(EBADF);
 	if(unlikely(dir->type!=FILE_FOLDER))RET(ENOTDIR);
@@ -672,7 +663,7 @@ static int tmpfs_create_typed(
 		spinlock_unlock(&sb->lock);
 		RET(ENOSPC);
 	}
-	if(target&&strlen(target)>sb->size_limit-sb->bytes){
+	if(room>sb->size_limit-sb->bytes){
 		spinlock_unlock(&sb->lock);
 		RET(ENOSPC);
 	}
@@ -694,8 +685,9 @@ static int tmpfs_create_typed(
 			tmpfs_node_unref(n);
 			RET(ENOMEM);
 		}
-		n->size=strlen(target);
-		sb->bytes+=n->size;
+		n->size=length;
+		n->blocks=room/PAGE_SIZE;
+		sb->bytes+=room;
 	}
 	// the parent's entry owns the reference node_new created
 	if(unlikely(!(entry=tmpfs_dirent_new(name,n)))){

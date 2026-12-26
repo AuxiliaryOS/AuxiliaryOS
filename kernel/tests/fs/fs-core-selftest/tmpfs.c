@@ -467,6 +467,7 @@ void test_tmpfs_remove_race(void){
 
 void test_tmpfs_size_limit(void){
 	file*mount=NULL,*fo=NULL;
+	static uint8_t fill[PAGE_SIZE];
 	size_t wrote=0,size=0;
 	bool mounted=false;
 	if(file_open(NULL,&mount,"/usr/lib",FILE_READ)!=0){
@@ -477,7 +478,7 @@ void test_tmpfs_size_limit(void){
 		"mode=0755",NULL)==EOPNOTSUPP,
 		"size limit: preserve unsupported option errors");
 	if(filesystem_mount_ex(mount,"tmpfs","limited",NULL,0,"size=8",NULL)!=0){
-		check(false,"size limit: mount tmpfs with an 8-byte cap");
+		check(false,"size limit: mount tmpfs with a cap inside its first page");
 		file_unref(mount);
 		return;
 	}
@@ -486,13 +487,14 @@ void test_tmpfs_size_limit(void){
 		check(false,"size limit: create a file");
 		goto done;
 	}
-	check(file_write(fo,"12345678",8,&wrote)==0&&wrote==8,
-		"size limit: write up to the cap");
+	check(file_write(fo,fill,sizeof(fill),&wrote)==0&&wrote==sizeof(fill),
+		"size limit: write the page the cap is in");
 	wrote=99;
 	check(file_write(fo,"x",1,&wrote)==ENOSPC&&!wrote,
 		"size limit: reject growth past the cap");
-	check(file_get_size(fo,&size)==0&&size==8,"size limit: rejected write leaves size unchanged");
-	check(file_truncate(fo,9)==ENOSPC,"size limit: reject an oversized truncate");
+	check(file_get_size(fo,&size)==0&&size==sizeof(fill),"size limit: rejected write leaves size unchanged");
+	check(file_truncate(fo,4*PAGE_SIZE)==0&&file_get_size(fo,&size)==0&&size==4*PAGE_SIZE,
+		"size limit: a hole may reach past the cap");
 done:
 	if(fo)file_unref(fo);
 	if(mounted)check(filesystem_umount(mount)==0,"size limit: unmount tmpfs");
@@ -546,7 +548,7 @@ void test_tmpfs_accounting(void){
 	size_t wrote=0;
 	if(file_open(NULL,&mount,"/usr/lib",FILE_READ)!=0||
 		filesystem_mount_ex(mount,"tmpfs","accounting",NULL,0,"size=8",NULL)!=0){
-		check(false,"unlink accounting: mount an 8-byte tmpfs");
+		check(false,"unlink accounting: mount a tmpfs of one page");
 		if(mount)file_unref(mount);
 		return;
 	}

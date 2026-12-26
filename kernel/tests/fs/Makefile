@@ -47,6 +47,7 @@ target-kernel-tests-fs += $(O)/kernel/tests/fs/dirent-selftest.c.o
 target-kernel-tests-fs += $(O)/kernel/tests/fs/tmpfs-lifetime-selftest.c.o
 target-kernel-tests-fs += $(O)/kernel/tests/fs/tmpfs-offset-selftest.c.o
 target-kernel-tests-fs += $(O)/kernel/tests/fs/tmpfs-link-selftest.c.o
+target-kernel-tests-fs += $(O)/kernel/tests/fs/tmpfs-sparse-selftest.c.o
 target-kernel-tests-fs += $(O)/kernel/tests/fs/deleted-dir-selftest.c.o
 target-kernel-tests-fs += $(O)/kernel/tests/fs/initramfs-selftest.c.o
 target-kernel-tests-fs += $(O)/kernel/tests/fixtures/initramfs-vectors.S.o

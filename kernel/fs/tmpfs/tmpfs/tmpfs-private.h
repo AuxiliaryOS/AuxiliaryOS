@@ -34,6 +34,8 @@
 #include<kernel/mm/filemap.h>
 
 #define TMPFS_HASH_MIN 8
+// a link target from this length on takes room, as a shorter one fits its node
+#define TMPFS_LINK_PAGED 128
 // a position is one past an offset and has to fit a 32-bit off_t
 #define TMPFS_OFFSET_MAX (INT32_MAX-1)
 
@@ -41,6 +43,8 @@ typedef struct tmpfs_node tmpfs_node;
 typedef struct tmpfs_dirent tmpfs_dirent;
 typedef struct tmpfs_super tmpfs_super;
 typedef struct tmpfs_xattr tmpfs_xattr;
+
+#define TMPFS_PAGE_AWAY xa_mk_value(1)
 
 struct tmpfs_xattr{
 	tmpfs_xattr*next;
@@ -88,9 +92,14 @@ struct tmpfs_node{
 	bool cache_releasing;
 	bool charge_releasing;
 	uint64_t size;
-	page**pages;
+	/*
+	 * By page number, under the superblock lock: the page, or TMPFS_PAGE_AWAY
+	 * while reclaim has it. Every entry takes a page of the size limit.
+	 */
+	struct xarray pages;
+	// pages of the size limit this node takes
+	size_t blocks;
 	char*target;
-	size_t page_slots;
 	list*children;
 	size_t child_count;
 	hashmap by_name;
@@ -152,7 +161,7 @@ extern page*tmpfs_node_page(tmpfs_node*n,size_t off,bool create);
 /* Whether reclaim has put away the page holding byte off. sb->lock is held. */
 extern bool tmpfs_node_page_away(tmpfs_node*n,size_t off);
 extern bool tmpfs_node_drop_page(page*p,bool from_cache);
-extern void tmpfs_node_truncate(tmpfs_super*sb,tmpfs_node*n,uint64_t size);
+extern void tmpfs_node_truncate(tmpfs_node*n,uint64_t size);
 extern tmpfs_super*tmpfs_file_super(file*fo);
 extern tmpfs_node*tmpfs_file_node(file*fo);
 extern int tmpfs_mount(filesystem*fs,file*root);
