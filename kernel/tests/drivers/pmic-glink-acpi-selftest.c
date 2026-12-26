@@ -202,6 +202,12 @@ static bool has_bands(const aml_bytes*scope,const int32_t*bands,size_t count){
 	return found;
 }
 
+/* The names end with their NUL here, so the ones with -v2 do not match. */
+static bool old_names(const aml_bytes*scope){
+	static const char bands[]="qcom,mca-charge-bands",model[]="qcom,mca-cell-model",maker[]="qcom,mca-cell-maker";
+	return contains(scope,bands,sizeof(bands))||contains(scope,model,sizeof(model))||contains(scope,maker,sizeof(maker));
+}
+
 static bool no_cell(const aml_bytes*scope){
 	return !has(scope,"qcom,mca-charge-bands")&&!has(scope,"qcom,mca-cell-model")&&!has(scope,"qcom,mca-cell-maker");
 }
@@ -211,8 +217,10 @@ static void check_charging(void){
 	aml_bytes scope;
 	charge_case c=good;
 	bool built=generate_charging(&c,&scope);
-	check(built&&has(&scope,"qcom,mca-charge-bands")&&has_bands(&scope,bands_good,ARRAY_SIZE(bands_good))&&
+	check(built&&has(&scope,"qcom,mca-charge-bands-v2")&&has_bands(&scope,bands_good,ARRAY_SIZE(bands_good))&&
+		has(&scope,"qcom,mca-cell-model-v2")&&has(&scope,"qcom,mca-cell-maker-v2")&&
 		has(&scope,"Cell-1#")&&has(&scope,"Cell-2#")&&has(&scope,"Maker"),"a known table gives its cell and the lowest of the vendor's limits");
+	check(built&&!old_names(&scope),"the names that older drivers read are never published");
 	check(built&&has(&scope,"qcom,mca-conn-sensors")&&has(&scope,"first_therm")&&has(&scope,"second_therm"),
 		"both connector sensors go out under their ADC channel names");
 	aml_bytes_free(&scope);

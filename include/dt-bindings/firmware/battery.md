@@ -27,7 +27,7 @@ maker must be a cell this table is good for.
 
 All limits come from the device tree, none from the description:
 
-| `qcom,mca-charge-bands` field | Source |
+| `qcom,mca-charge-bands-v2` field | Source |
 | --- | --- |
 | Temperatures, hystereses | `jeita_para` columns 1 to 4; an open end becomes -100 or 200 |
 | Float voltage | The lowest of `jeita_para` column 6, `batt_para_*` column 6 and the last voltage in the row's `normal_volt_para*` |
@@ -44,6 +44,15 @@ vendor's `mca_buckchg_jeita` module of another machine, Warsaw; it has not been
 confirmed for Piano, whose table is the one described here. A driver should not
 depend on it: Windows' takes the larger one for either edge, and only to leave
 a stricter band.
+
+The table goes out as `qcom,mca-charge-bands-v2` with `qcom,mca-cell-model-v2`
+and `qcom,mca-cell-maker-v2`. The names without `-v2` are never published:
+
+| Windows `qcpmicglink` | Effect |
+| --- | --- |
+| 5484.1559 (`be37130`) and later | Reads the `-v2` names; with any old name beside them it uses no table |
+| `6d72ba3` to `9140e4b` (5484.1541) | Knows only the old names, so it sees no table and stays at 5 V and 500 mA. It may charge on past a hard temperature limit, which is why the names changed |
+| Before `6d72ba3` | Carries tables of its own, which the new names do not switch off |
 
 The faster `*_ffc` tables are not used. `qcom,mca-conn-sensors` names the ADC
 channels behind the thermal zones of `xiaomi,connector_antiburn`.

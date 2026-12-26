@@ -6,9 +6,10 @@
 #include<string.h>
 #include"pmic-glink-mca-acpi.h"
 
-#define MCA_BANDS_PROPERTY "qcom,mca-charge-bands"
-#define MCA_MODEL_PROPERTY "qcom,mca-cell-model"
-#define MCA_MAKER_PROPERTY "qcom,mca-cell-maker"
+/* Drivers which read the names without -v2 may charge on past a hard temperature limit. */
+#define MCA_BANDS_PROPERTY "qcom,mca-charge-bands-v2"
+#define MCA_MODEL_PROPERTY "qcom,mca-cell-model-v2"
+#define MCA_MAKER_PROPERTY "qcom,mca-cell-maker-v2"
 #define MCA_CONN_PROPERTY "qcom,mca-conn-sensors"
 #define MCA_JEITA_COMPATIBLE "mca,buckchg_jeita"
 #define MCA_QUICK_COMPATIBLE "mca,quick_charger"
