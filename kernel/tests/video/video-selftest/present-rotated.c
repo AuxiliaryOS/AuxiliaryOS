@@ -396,7 +396,18 @@ static void rotated_test_covered(rotated_fixture*t,uint32_t*picture){
 	check(!rotated_test_settle(t,picture),"uncovered it goes on as before");
 }
 
-/* Gives the output a new picture for the engine to draw, as it is not asked again for one it failed. */
+/* Draws until the engine is asked to again, which after a failure is so only a while later. */
+static int rotated_test_asked_again(rotated_fixture*t,const uint32_t*picture){
+	unsigned drawn=t->drawn;
+	int r=0;
+	for(unsigned i=0;!r&&t->drawn==drawn&&i<1000U;i++){
+		r=rotated_test_settle(t,picture);
+		if(!r&&t->drawn==drawn)task_msleep(10);
+	}
+	return r?:t->drawn==drawn?ETIMEDOUT:0;
+}
+
+/* Gives the output a new picture. */
 static int rotated_test_new_picture(rotated_fixture*t,const uint32_t*picture){
 	int r;
 	t->draw=false,t->draw_error=0;
@@ -420,7 +431,19 @@ static void rotated_test_drawn(rotated_fixture*t,uint32_t*picture,gfx2d_engine*e
 	t->draw_error=EIO,t->drawn=0;
 	picture[1]=0xff000000U|0xa02U;
 	r=rotated_test_settle(t,picture);
-	check(!r&&t->drawn==1&&!t->torn,"a picture it failed to draw is not shown, and the CPU draws it from then on");
+	check(!r&&t->drawn&&!t->torn,"a picture it failed to draw is not shown, and the CPU draws it");
+	t->draw_error=0;
+	r=rotated_test_asked_again(t,picture);
+	if(!r)r=rotated_test_settle(t,picture);
+	check(!r&&t->drawn>2&&!t->torn,"until the engine is asked again, and does it");
+	{
+		/* A frame on its way to the panel while the engine draws the next ones. */
+		r=rotated_test_hold(t,picture,0xb01U);
+		t->f.delay=false;
+		complete(&t->f.finish);
+		if(!r)r=rotated_test_settle(t,picture);
+		check(!r&&!t->torn,"a picture drawn while a frame before it is held is shown whole");
+	}
 
 	r=rotated_test_new_picture(t,picture);
 	display_set_cover(display,true);
@@ -436,8 +459,13 @@ static void rotated_test_drawn(rotated_fixture*t,uint32_t*picture,gfx2d_engine*e
 		if(!shown)task_msleep(1);
 	}
 	check(shown&&t->drawn==1&&!t->torn,"until the CPU has drawn it");
+	task_msleep(1200);
+	r=rotated_test_settle(t,picture);
+	check(!r&&t->drawn==1,"and the engine is not asked again as long as it is covered");
 	display_set_cover(display,false);
-	t->draw=false,t->draw_error=0;
+	t->draw_error=0;
+	check(!rotated_test_asked_again(t,picture),"uncovered it is");
+	t->draw=false;
 	engine->caps=caps;
 	check(!rotated_test_new_picture(t,picture),"and all is as before");
 }

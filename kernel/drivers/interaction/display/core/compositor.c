@@ -1000,7 +1000,7 @@ int display_software_blend(screen*output,const display_layer_view*layer,const ar
 static bool compositor_profile(void){
 	static uint64_t last;
 	uint64_t second;
-	if(cmdline_lookup("gfx2d_profile")<0)return false;
+	if(cmdline_lookup("gfx2d_profile")<0||!timer_is_initialized()||!timer_read_freq())return false;
 	second=timer_read_tick()/timer_read_freq();
 	return __atomic_exchange_n(&last,second,__ATOMIC_RELAXED)!=second;
 }

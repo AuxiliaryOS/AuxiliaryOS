@@ -923,8 +923,9 @@ struct display_rotated{
 	gfx_bo*bo;
 	/* The picture holds a full composition. */
 	bool valid;
-	/* A 2D engine failed to draw this picture, and is not asked to again. */
-	bool engine_failed;
+	/* How often in a row a 2D engine failed to draw the picture, and when it is asked again. */
+	unsigned engine_failures;
+	uint64_t engine_retry_ms;
 	/* The output shows a retained buffer, and the screen buffer lacks what was turned there. */
 	bool retained;
 	/* The output does not take retained buffers, as long as it is of this generation. */
@@ -1262,7 +1263,7 @@ static screen*display_compose_target(display_device*display,bool*fresh){
 		display->rotated->bo=bo,display->rotated->buffer=buffer,display->rotated->length=required;
 		display_rotated_storage_free(&old);
 	}
-	display->rotated->valid=display->rotated->engine_failed=false;
+	display->rotated->valid=false;
 	if(screen_init(picture,display->rotated->buffer,display->rotated->length,
 		width,height,stride,display->screen.format)!=0)return NULL;
 	if(fresh)*fresh=true;
@@ -2768,16 +2769,30 @@ int display_overlay_move(display_layer*layer,int64_t x,int64_t y){
 	return r;
 }
 
+#define DISPLAY_ENGINE_RETRY_MIN_MS 1000U
+#define DISPLAY_ENGINE_RETRY_MAX_MS 60000U
+
 /* Draws the layers into the logical picture, on a 2D engine if one takes them. */
 static int display_rotated_compose(display_device*display,const display_layer_view*views,
 	size_t count,const area*dirty){
 	struct display_rotated*rotated=display->rotated;
-	gfx_bo*storage=rotated->engine_failed?NULL:rotated->bo;
+	uint64_t now=timer_is_initialized()?timer_read_milliseconds():0;
+	/* One that failed is asked again after a while, but not on a locked output, which each failure makes black. */
+	bool ask=!rotated->engine_failures||(now>=rotated->engine_retry_ms&&!display_covered(display));
+	gfx_bo*storage=ask?rotated->bo:NULL;
 	int r=display_compose_picture(&rotated->picture,storage,views,count,dirty);
-	if(!r||!storage)return r;
+	if(!storage)return r;
+	if(!r){
+		if(rotated->engine_failures)dev_info(display->dev,"the 2D engine draws rotated pictures again");
+		rotated->engine_failures=0;
+		return 0;
+	}
 	/* Anything may be in the picture now: none of it is shown, and the CPU draws it whole. */
-	dev_warn(display->dev,"the 2D engine failed to draw a rotated picture: %s",strerror(r));
-	rotated->engine_failed=true;
+	if(!rotated->engine_failures)
+		dev_warn(display->dev,"the 2D engine failed to draw a rotated picture: %s",strerror(r));
+	rotated->engine_retry_ms=now+MIN((uint64_t)DISPLAY_ENGINE_RETRY_MIN_MS<<MIN(rotated->engine_failures,8U),
+		(uint64_t)DISPLAY_ENGINE_RETRY_MAX_MS);
+	if(rotated->engine_failures<UINT_MAX)rotated->engine_failures++;
 	rotated->valid=false;
 	/* A locked output may not keep the frame before for that long: it is black until then. */
 	if(display_covered(display))display_scene_lost(display);

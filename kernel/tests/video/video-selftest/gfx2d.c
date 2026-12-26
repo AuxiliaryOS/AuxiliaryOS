@@ -613,6 +613,34 @@ typedef struct gfx2d_compositor_buffers{
 	display_layer_view layers[3];
 }gfx2d_compositor_buffers;
 
+/* Where one colour cannot be drawn without the buffer, the CPU reads that, which holds the colour. */
+static void gfx2d_test_solid_fallback(display_layer_view*layers,size_t count,uint8_t*pixels,size_t size){
+	static const struct{color_format format;uint32_t radius;uint8_t opacity;}cases[]={
+		{FORMAT_RGB565,0,255},{FORMAT_RGB565,0,139},{FORMAT_BGRA8888,2,139},{FORMAT_RGB565,2,139},
+	};
+	const uint32_t argb=0x9c123456U;
+	const area full={{0,0},{8,6}};
+	display_layer_view*top=&layers[count-1];
+	display_layer_state kept=top->info.state;
+	uint8_t*pictures=malloc(2U*216U);
+	bool same=pictures!=NULL;
+	for(size_t i=0;i+4U<=size;i+=4U)memcpy(pixels+i,&argb,4);
+	for(unsigned i=0;same&&i<ARRAY_SIZE(cases);i++){
+		screen output;
+		top->info.state.corner_radius=cases[i].radius,top->info.state.opacity=cases[i].opacity;
+		memset(pictures,0xa5,2U*216U);
+		for(unsigned solid=0;same&&solid<2U;solid++){
+			top->info.state.solid=solid!=0,top->info.state.solid_argb=argb;
+			same=!screen_init(&output,pictures+solid*216U,216,8,6,36,cases[i].format)&&
+				!display_software_compose(&output,layers,count,&full);
+		}
+		same=same&&!memcmp(pictures,pictures+216,216);
+	}
+	check(same,"the CPU draws a layer of one colour alike with 16 bits a pixel and with rounded corners");
+	top->info.state=kept;
+	free(pictures);
+}
+
 /* Maps pages only to write, as an engine that is handed plain memory cannot. */
 static int gfx2d_test_map_paged(gfx2d_engine*e,gfx_bo*bo,bool write,void**mapping){
 	return write&&!bo->pages?ENOTSUP:gfx2d_test_map(e,bo,write,mapping);
@@ -724,6 +752,7 @@ static void gfx2d_test_compositor(void){
 		same=same&&!r&&!memcmp(actual,expected,sizeof(buffers->actual));
 	}
 	layers[2].info.state.solid=layers[2].info.state.opaque=false;
+	gfx2d_test_solid_fallback(layers,ARRAY_SIZE(buffers->layers),source[2],sizeof(buffers->source[2]));
 	check(same&&state.batches==4+ARRAY_SIZE(solid),
 		"gfx2d compositor draws a layer of one colour as if it had read it, without reading it");
 	memset(source[0],0xa5,sizeof(buffers->source[0]));
