@@ -2586,14 +2586,43 @@ static void mount_entry_set_target(mount_entry*e,file*target,const mount_place*p
 	strlcpy(e->target_name,place->name,sizeof(e->target_name));
 }
 
+/* What security_sb_mount is asked about a mount. */
+typedef struct mount_request{
+	const char*type;
+	uint64_t flags;
+	const char*options;
+}mount_request;
+
+/*
+ * A handle on fo as one opened at place has it. That of fo itself keeps what a
+ * policy settled for the name it was opened by, which a rename leaves behind.
+ */
+static int mount_place_view(file*fo,const mount_place*place,file**out){
+	// the top of a tree has no name to lose
+	if(!place->parent||!place->name[0])*out=file_ref(fo);
+	else *out=file_new_alias(fo,place->parent,place->name);
+	return *out?0:errno?:ENOMEM;
+}
+
+static int mount_place_permission(file*target,const mount_place*place,const mount_request*request){
+	file*view;
+	int r;
+	if((r=mount_place_view(target,place,&view)))return r;
+	r=security_sb_mount(view,request->type,request->flags,request->options);
+	file_unref(view);
+	return r;
+}
+
 /*
  * Takes the mount path lock for a mount on target, of source if not NULL, with
- * their paths pinned and target seen still to be at its own, which place tells.
- * The walks which see that run before the lock: they may wait for a file system.
+ * their paths pinned and target seen still to be at its own, which place tells
+ * and where request is permitted. The walks which see that run before the lock:
+ * they may wait for a file system. Without a request it is for pivot_root, which
+ * has asked by itself and never waits for a mount under way.
  */
 static int mount_path_enter(
 	file*source,char*source_path,file*target,char*target_path,mount_place*place,
-	bool past_mounts,mount_remove_guard*guard
+	const mount_request*request,mount_remove_guard*guard
 ){
 	char*now=malloc(FILE_PATH_MAX);
 	int r;
@@ -2606,7 +2635,7 @@ static int mount_path_enter(
 			r=ENAMETOOLONG;
 			break;
 		}
-		if((r=filesystem_mount_path_pin(target_path,source?source_path:NULL,false,past_mounts,guard)))break;
+		if((r=filesystem_mount_path_pin(target_path,source?source_path:NULL,false,!request,guard)))break;
 		// renamed before the pin was there
 		if(!file_get_path(target,now,FILE_PATH_MAX)||strcmp(now,target_path)||
 			(source&&(!file_get_path(source,now,FILE_PATH_MAX)||strcmp(now,source_path))))moved=true;
@@ -2614,6 +2643,7 @@ static int mount_path_enter(
 			const uint64_t generation=filesystem_mount_generation();
 			if(!(r=filesystem_mount_path_still_valid(target,target_path,false))&&
 				!(r=file_get_place(target,&place->parent,place->name))&&
+				!(r=request?mount_place_permission(target,place,request):0)&&
 				!(r=filesystem_mount_path_begin())){
 				if(generation==filesystem_mount_generation())break;
 				filesystem_mount_path_end();
@@ -2664,8 +2694,8 @@ static void mount_path_leave(mount_remove_guard*guard,mount_place*place){
 	file_unref(place->parent);
 }
 
-/* past_mounts: as pivot_root, which never waits for a mount under way. */
-static int bind_mount(file*source,file*target,bool recursive,bool past_mounts){
+/* request NULL: for pivot_root, see mount_path_enter. */
+static int bind_mount(file*source,file*target,bool recursive,const mount_request*request){
 	int r;
 	char source_path[FILE_PATH_MAX],target_path[FILE_PATH_MAX];
 	file*alias;
@@ -2677,7 +2707,7 @@ static int bind_mount(file*source,file*target,bool recursive,bool past_mounts){
 	mount_place place;
 	list*l;
 	if(unlikely(!source||!target))RET(EINVAL);
-	if((r=mount_path_enter(source,source_path,target,target_path,&place,past_mounts,&guard))!=0)return r;
+	if((r=mount_path_enter(source,source_path,target,target_path,&place,request,&guard))!=0)return r;
 	if(unlikely(!(ns=mnt_ns_current()))){r=ENOENT;goto done;}
 	if(unlikely(!strcmp(target_path,"/"))){
 		r=EBUSY;
@@ -2779,10 +2809,11 @@ done:
 }
 
 int filesystem_bind(file*source,file*target,bool recursive){
+	const mount_request request={.flags=MS_BIND|(recursive?MS_REC:0)};
 	int r;
 	if(unlikely(!source||!target))RET(EINVAL);
-	if((r=security_sb_mount(target,NULL,MS_BIND|(recursive?MS_REC:0),NULL)))return r;
-	return bind_mount(source,target,recursive,false);
+	if((r=security_sb_mount(target,NULL,request.flags,NULL)))return r;
+	return bind_mount(source,target,recursive,&request);
 }
 
 typedef struct mount_tree_move_update{
@@ -2807,10 +2838,11 @@ int filesystem_move(file*source,file*target){
 	mount_move_mark mark={0};
 	mount_remove_guard guard;
 	mount_place place;
+	const mount_request request={.flags=MS_MOVE};
 	int r;
 	if(unlikely(!source||!target))RET(EINVAL);
-	if((r=security_sb_mount(target,NULL,MS_MOVE,NULL)))return r;
-	if((r=mount_path_enter(source,source_path,target,target_path,&place,false,&guard))!=0)return r;
+	if((r=security_sb_mount(target,NULL,request.flags,NULL)))return r;
+	if((r=mount_path_enter(source,source_path,target,target_path,&place,&request,&guard))!=0)return r;
 	if(unlikely(!(ns=mnt_ns_current()))){r=ENOENT;goto done;}
 	if((source->type==FILE_FOLDER)!=(target->type==FILE_FOLDER)){
 		r=EINVAL;
@@ -2953,6 +2985,23 @@ done:
 	return r;
 }
 
+/* Asks about both where they are now. The caller keeps renames away. */
+static int pivot_place_permission(file*new_root,file*put_old){
+	file*const files[]={new_root,put_old};
+	file*views[2]={NULL,NULL};
+	int r=0;
+	for(size_t index=0;index<2&&!r;index++){
+		mount_place place={.parent=NULL};
+		if(!(r=file_get_place(files[index],&place.parent,place.name)))
+			r=mount_place_view(files[index],&place,&views[index]);
+		file_unref(place.parent);
+	}
+	if(!r)r=security_sb_pivotroot(views[0],views[1]);
+	file_unref(views[0]);
+	file_unref(views[1]);
+	return r;
+}
+
 int filesystem_pivot_root(file*new_root,file*put_old){
 	char*storage=NULL,*new_path,*old_path,*put_path,*cwd_path;
 	file*old_root=NULL,*cwd=NULL;
@@ -2992,6 +3041,7 @@ int filesystem_pivot_root(file*new_root,file*put_old){
 		r=ENAMETOOLONG;
 		goto done;
 	}
+	if((r=pivot_place_permission(new_root,put_old)))goto done;
 	if(new_root==old_root||!strcmp(new_path,old_path)||
 		!strcmp(new_path,put_path)){
 		r=EBUSY;
@@ -3023,7 +3073,7 @@ int filesystem_pivot_root(file*new_root,file*put_old){
 		goto done;
 	}
 	/* Reattach the old root as a real mount edge below the new root. */
-	if((r=bind_mount(old_root,put_old,false,true))!=0)goto done;
+	if((r=bind_mount(old_root,put_old,false,NULL))!=0)goto done;
 	cwd=fs_context_get_cwd(ctx);
 	if(!cwd||!file_get_path_from_root(new_root,cwd,cwd_path,FILE_PATH_MAX)){
 		if(cwd)file_unref(cwd);
@@ -3431,12 +3481,13 @@ int filesystem_mount_ex(
 	mnt_namespace*ns;
 	mount_remove_guard guard;
 	mount_place place;
+	const mount_request request={.type=driver,.flags=flags,.options=options};
 	char*path;
 	int r;
 	if((r=security_sb_mount(at,driver,flags,options)))return r;
 	if(unlikely(!at))RET(EINVAL);
 	if(unlikely(!(path=malloc(FILE_PATH_MAX))))RET(ENOMEM);
-	if((r=mount_path_enter(NULL,NULL,at,path,&place,false,&guard))!=0)goto out;
+	if((r=mount_path_enter(NULL,NULL,at,path,&place,&request,&guard))!=0)goto out;
 	if(unlikely(!(ns=mnt_ns_current())))r=ENOENT;
 	else{
 		r=filesystem_mount_ex_ns(ns,at,driver,name,userdata,flags,options,out,&place,&guard);

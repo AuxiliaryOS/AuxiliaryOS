@@ -179,11 +179,12 @@ static bool mount_test(struct verdict *verdict)
 	}
 	enter(verdict);
 	error=filesystem_bind(mounted,target,false);
-	valid&=leave(verdict,error,2,"bind mount");
+	// asked by the handle and by where it is, for each of the two permissions
+	valid&=leave(verdict,error,4,"bind mount");
 	if(!error)valid&=!mount_at(to,detach,NULL,0);
 	enter(verdict);
 	error=filesystem_move(mounted,target);
-	valid&=leave(verdict,error,2,"mount move");
+	valid&=leave(verdict,error,4,"mount move");
 	file_unref(mounted);
 	if(!error){
 		valid&=!mount_at(to,detach,NULL,0);
@@ -197,6 +198,71 @@ out:
 	if(root){
 		(void)file_remove_name_kernel(root,"mac-mount-from");
 		(void)file_remove_name_kernel(root,"mac-mount-to");
+		file_unref(root);
+	}
+	return valid;
+}
+
+/*
+ * A handle keeps the label of the name it was opened by. What is mounted on it
+ * is at the name it has now, which the domain may not mount on.
+ */
+static bool renamed_mount_point_test(const struct verdict *outer)
+{
+	static const char name[]="/tmp/mac-mounton/node",other[]="/tmp/mac-mounton/other";
+	struct verdict verdict={.enforcing=outer->enforcing,.cred=outer->cred};
+	file *root=NULL,*folder=NULL,*source=NULL,*node=NULL,*spare=NULL,*at=NULL,*mounted=NULL;
+	bool valid=false;
+	int error=mac_context_to_sid("system_u:system_r:test_mount_source_t:s0",&verdict.subject);
+	if(!error)error=file_open(NULL,&root,"/tmp",FILE_READ|FILE_DIR);
+	if(!error)error=file_mkdir(root,&folder,"mac-mounton",0755);
+	if(!error)error=file_mknod(folder,&source,"source",FILE_CHAR,0600,makedev(1,3));
+	if(!error)error=file_mknod(folder,&node,"node",FILE_CHAR,0600,makedev(1,3));
+	if(!error)error=file_mknod(folder,&spare,"other",FILE_CHAR,0600,makedev(1,3));
+	if(!error)error=file_open(NULL,&at,name,FILE_PATH);
+	if(error)goto out;
+	enter(&verdict);
+	error=filesystem_bind(source,at,false);
+	verdict.cred->sid=verdict.saved;
+	valid=!error&&mac_denial_count()==verdict.denials;
+	log_info("MAC test: %s mount on an allowed name %s (error %d)",verdict.enforcing?"enforcing":"permissive",
+		valid?"PASS":"FAIL",error);
+	if(!error)error=filesystem_umount(at);
+	// by another handle than the one which is mounted on
+	if(!error)error=file_rename(node,folder,"secret");
+	if(!error)error=filesystem_bind(source,spare,false);
+	if(error){
+		valid=false;
+		goto out;
+	}
+	enter(&verdict);
+	error=filesystem_bind(source,at,false);
+	valid&=leave(&verdict,error,1,"bind mount on a renamed node");
+	if(!error)valid&=!filesystem_umount(at);
+	error=file_open(NULL,&mounted,other,FILE_PATH);
+	if(!error){
+		enter(&verdict);
+		error=filesystem_move(mounted,at);
+		valid&=leave(&verdict,error,1,"mount move to a renamed node");
+		file_unref(mounted);
+		if(!error)valid&=!filesystem_umount(at);
+	}else valid=false;
+	if(error)valid&=!filesystem_umount(spare);
+out:
+	if(error&&!valid)log_error("MAC test: renamed mount point: %s",strerror(error));
+	file_unref(at);
+	file_unref(source);
+	file_unref(node);
+	file_unref(spare);
+	if(folder){
+		(void)file_remove_name_kernel(folder,"source");
+		(void)file_remove_name_kernel(folder,"node");
+		(void)file_remove_name_kernel(folder,"secret");
+		(void)file_remove_name_kernel(folder,"other");
+		file_unref(folder);
+	}
+	if(root){
+		(void)file_remove_name_kernel(root,"mac-mounton");
 		file_unref(root);
 	}
 	return valid;
@@ -323,6 +389,7 @@ int mac_vfs_test(bool enforcing)
 	valid&=exchange_test(&verdict);
 	valid&=replace_test(&verdict);
 	valid&=mount_test(&verdict);
+	valid&=renamed_mount_point_test(&verdict);
 	valid&=stale_mount_test();
 	valid&=label_test();
 	return valid?0:EIO;
