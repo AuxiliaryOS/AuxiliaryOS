@@ -24,8 +24,6 @@
 /* How long one who waits for a killed child gives it to go. */
 #define PORTAL_JOB_KILL_MS 1000
 #define PORTAL_JOB_STAGE_SIZE 4096U
-/* More than any answer has, so that what is too many is seen. */
-#define PORTAL_JOB_FDS_MAX (GUI_FILE_CHOOSER_FILES_MAX+8U)
 
 typedef struct portal_job_reply{int error;}portal_job_reply;
 
@@ -180,14 +178,21 @@ static void portal_job_close_fds(const int*fds,size_t count){
 }
 
 bool portal_job_rights(struct msghdr*message,int*fds,size_t max,size_t*count){
+	const char*end=(const char*)message->msg_control+message->msg_controllen;
 	size_t headers=0;
-	bool valid=true;
+	/* Cut short, something is missing; what did arrive is still taken, to be closed. */
+	bool valid=!(message->msg_flags&MSG_CTRUNC);
 	*count=0;
+	if(message->msg_controllen&&!CMSG_FIRSTHDR(message))valid=false;
 	for(struct cmsghdr*header=CMSG_FIRSTHDR(message);header;header=CMSG_NXTHDR(message,header)){
-		/* Too short to have data, or to tell where the next one is. */
-		if(header->cmsg_len<CMSG_LEN(0)){valid=false;break;}
+		const size_t room=(size_t)(end-(const char*)header);
+		/* Not a whole header, or too short to have data or to tell where the next one is. */
+		if(room<CMSG_LEN(0)||header->cmsg_len<CMSG_LEN(0)){valid=false;break;}
+		size_t length=header->cmsg_len;
+		/* Nothing outside the buffer is read, whatever the header claims. */
+		if(length>room)length=room,valid=false;
 		if(header->cmsg_level!=SOL_SOCKET||header->cmsg_type!=SCM_RIGHTS){valid=false;continue;}
-		const size_t bytes=header->cmsg_len-CMSG_LEN(0);
+		const size_t bytes=length-CMSG_LEN(0);
 		size_t passed=bytes/sizeof(int);
 		if(bytes%sizeof(int))valid=false;
 		if(passed>max-*count)passed=max-*count,valid=false;
@@ -217,8 +222,8 @@ static bool portal_job_receive(portal_job*job,portal_result*result){
 		return true;
 	}
 	const bool valid=portal_job_rights(&message,fds,PORTAL_JOB_FDS_MAX,&count);
-	if(length!=(ssize_t)sizeof(reply)||(message.msg_flags&(MSG_TRUNC|MSG_CTRUNC))||
-		!valid||count!=(reply.error?0:job->expected)){
+	if(!valid||length!=(ssize_t)sizeof(reply)||(message.msg_flags&MSG_TRUNC)||
+		count!=(reply.error?0:job->expected)){
 		portal_job_close_fds(fds,count);
 		result->error=EPROTO;
 		return true;

@@ -70,6 +70,8 @@ typedef struct portal_item{
 /* Requests whose files a child is at work on, in all and for one user. */
 #define PORTAL_JOBS_MAX 16
 #define PORTAL_JOBS_PER_UID 4
+/* Descriptors taken from an answer: more than any has, so that too many are seen. */
+#define PORTAL_JOB_FDS_MAX (GUI_FILE_CHOOSER_FILES_MAX+8U)
 /* How far a save has come, told by its child in a page shared with it. */
 #define PORTAL_STAGE_RENAMING 1U
 #define PORTAL_STAGE_COMMITTED 2U
@@ -241,8 +243,8 @@ extern void portal_job_wait(portal_job*job);
 /* Frees a job whose child has not ended, which is still remembered and reaped. */
 extern void portal_job_forsake(portal_job*job);
 /*
- * The descriptors of a message, all of them for the caller to close even where
- * false says that something else or something malformed came with them.
+ * The descriptors of a received message, those within its buffer for the caller
+ * to close even where false says that it was cut short or malformed.
  */
 struct msghdr;
 extern bool portal_job_rights(struct msghdr*message,int*fds,size_t max,size_t*count);

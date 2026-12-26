@@ -369,15 +369,21 @@ static void no_pidfd(uid_t uid,gid_t gid){
 }
 
 static void malformed_rights(void){
-	static const struct{size_t length;bool valid;size_t count;}cases[]={
-		{CMSG_LEN(sizeof(int)),true,1},
-		{CMSG_LEN(0)-1U,false,0},
-		{CMSG_LEN(sizeof(int)+2U),false,1},
+	static const struct{size_t length,buffer;int flags;bool valid;size_t count;}cases[]={
+		{CMSG_LEN(sizeof(int)),CMSG_SPACE(sizeof(int)*2),0,true,1},
+		{CMSG_LEN(0)-1U,CMSG_SPACE(sizeof(int)*2),0,false,0},
+		{CMSG_LEN(sizeof(int)+2U),CMSG_SPACE(sizeof(int)*2),0,false,1},
+		/* Data, then the header itself, reaching past the buffer. */
+		{CMSG_LEN(sizeof(int)*2),CMSG_LEN(sizeof(int)),0,false,1},
+		{CMSG_LEN(sizeof(int)),CMSG_LEN(0)-1U,0,false,0},
+		{CMSG_LEN(sizeof(int)),CMSG_SPACE(sizeof(int)*2),MSG_CTRUNC,false,1},
 	};
 	for(size_t i=0;i<sizeof(cases)/sizeof(*cases);i++){
 		union{struct cmsghdr align;char bytes[CMSG_SPACE(sizeof(int)*2)];}control={0};
 		struct msghdr message={.msg_control=control.bytes,.msg_controllen=sizeof(control.bytes)};
 		struct cmsghdr*header=CMSG_FIRSTHDR(&message);
+		message.msg_controllen=cases[i].buffer;
+		message.msg_flags=cases[i].flags;
 		int fds[2];
 		size_t count=0;
 		header->cmsg_level=SOL_SOCKET;
@@ -416,18 +422,21 @@ static int reply_socket(void){
 	return -1;
 }
 
-typedef enum bad_reply{BAD_LONG,BAD_TWO,BAD_NONE,BAD_UNASKED}bad_reply;
+typedef enum bad_reply{BAD_LONG,BAD_TWO,BAD_NONE,BAD_UNASKED,BAD_MANY}bad_reply;
+/* More than the portal has room for, which the kernel cuts short. */
+#define BAD_MANY_FDS (PORTAL_JOB_FDS_MAX+8U)
 
 /* An answer which the portal does not expect, in the place of the right one. */
 static int bad_action(const portal_user_credential*credential,void*opaque,int*fds,uint32_t*stage){
 	const bad_reply kind=*(const bad_reply*)opaque;
 	char data[64]={0};
 	struct iovec vector={.iov_base=data,.iov_len=kind==BAD_LONG?sizeof(data):sizeof(int)};
-	union{struct cmsghdr align;char bytes[CMSG_SPACE(sizeof(int)*2)];}control={0};
+	union{struct cmsghdr align;char bytes[CMSG_SPACE(sizeof(int)*BAD_MANY_FDS)];}control={0};
 	struct msghdr message={.msg_iov=&vector,.msg_iovlen=1};
-	const int passed[2]={1,2};
-	const size_t count=kind==BAD_TWO?2:kind==BAD_NONE?0:1;
+	int passed[BAD_MANY_FDS];
+	const size_t count=kind==BAD_MANY?BAD_MANY_FDS:kind==BAD_TWO?2:kind==BAD_NONE?0:1;
 	(void)credential,(void)fds,(void)stage;
+	for(size_t i=0;i<count;i++)passed[i]=1;
 	if(count){
 		message.msg_control=control.bytes;
 		message.msg_controllen=CMSG_SPACE(sizeof(int)*count);
@@ -454,6 +463,7 @@ static void bad_replies(uid_t uid,gid_t gid){
 		{BAD_TWO,1,"more descriptors than asked for are refused"},
 		{BAD_NONE,1,"a missing descriptor is refused"},
 		{BAD_UNASKED,0,"a descriptor nobody asked for is refused"},
+		{BAD_MANY,1,"an answer cut short is refused and what arrived is closed"},
 	};
 	static portal_user_credential credential;
 	credential=(portal_user_credential){.uid=uid,.gid=gid};
