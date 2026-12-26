@@ -434,16 +434,41 @@ static int display_output_panel_brightness(
 	return r;
 }
 
+/* Light the panel as it was when the output came up. A second try is for a panel which did not answer the first. */
+static int display_output_panel_restart_locked(display_output*output){
+	size_t mode=output->current_mode;
+	int r=0;
+	if(mode>=output->mode_count)return ENODEV;
+	for(unsigned tries=0;tries<2U;tries++){
+		if(output->active||output->crtc->enabled||output->encoder->enabled)
+			CHKRET(display_output_disable_locked(output));
+		output->panel_restart=true;
+		if(!(r=display_output_enable_locked(output,mode)))break;
+		dev_warn(output->dev,"cannot light the panel: %s",strerror(r));
+	}
+	if(r)return r;
+	/* The planes and the rate went with the stop. */
+	display_frame_rate_changed(output->dev,output->rate_millihz);
+	display_redraw_later(&output->display);
+	return 0;
+}
+
 static int display_output_panel_power(display_device*display,bool on){
 	display_output*output=container_of(display,display_output,display);
 	display_bridge*bridge;
 	int r=ENOTSUP;
 
 	CHKRET(mutex_lock(&output->commit_lock));
-	if(!output->active||output->unregistering||output->link_updating)r=ENODEV;
+	if(output->unregistering||output->link_updating)r=ENODEV;
+	else if(output->panel_restart){
+		r=on?display_output_panel_restart_locked(output):0;
+		if(on&&!r)(void)display_frame_power_set(display->dev,true);
+	}
+	else if(!output->active)r=ENODEV;
 	else for(bridge=output->connector->bridge;bridge;bridge=bridge->next){
 		if(!bridge->ops||!bridge->ops->panel_power)continue;
 		r=bridge->ops->panel_power(bridge,on);
+		if(on&&r==EAGAIN)r=display_output_panel_restart_locked(output);
 		if(!r)(void)display_frame_power_set(display->dev,on);
 		break;
 	}
@@ -474,7 +499,7 @@ int display_output_enable_locked(display_output*output,size_t index){
 	if((r=display_bridge_enable(bridge,mode))!=0)goto fail_crtc;
 	output->current_mode=index;
 	output->rate_millihz=output->modes[index].refresh_millihz;
-	output->active=true;
+	output->active=true,output->panel_restart=false;
 	output->generation++;
 	mutex_unlock(&output->present_check_lock);
 	return 0;

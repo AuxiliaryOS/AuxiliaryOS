@@ -276,6 +276,12 @@ static int dsi_panel_brightness(
 static int dsi_panel_power(display_bridge*bridge,bool on){
 	qcom_dsi*d=bridge->private;
 
+	/*
+	 * Beside a running picture there is only time for short commands at low speed, and what initialises a panel
+	 * has long ones, such as the parameters of its compression.
+	 */
+	if(on&&d->streaming&&(d->mode_flags&MIPI_DSI_MODE_VIDEO)&&
+		!(d->panel?d->panel->enabled:d->downstream_panel_enabled))return EAGAIN;
 	if(d->panel)return on?display_panel_enable(d->panel):display_panel_disable(d->panel);
 	if(!d->downstream)return ENOTSUP;
 	return on?dsi_downstream_panel_enable(d):dsi_downstream_panel_disable(d);

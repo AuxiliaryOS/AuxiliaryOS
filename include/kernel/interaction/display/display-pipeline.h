@@ -157,6 +157,7 @@ struct display_bridge_ops{
 	int(*atomic_enable)(display_bridge*bridge,const display_timing*timing);
 	int(*atomic_post_flush)(display_bridge*bridge);
 	int(*panel_brightness)(display_bridge*bridge,unsigned*level,unsigned*maximum,bool write);
+	/* The panel alone. EAGAIN if it can only be lit with nothing sent to it: the output is started anew then. */
 	int(*panel_power)(display_bridge*bridge,bool on);
 	void(*atomic_disable)(display_bridge*bridge);
 	void(*atomic_post_disable)(display_bridge*bridge);
@@ -383,6 +384,8 @@ struct display_output{
 	bool unregistering;
 	bool link_updating;
 	bool active;
+	/* Stopped to light its panel, and did not start: to be lit again is to start it. */
+	bool panel_restart;
 	bool hardware_composed;
 	uint32_t rate_millihz;
 	const display_rate_ops*rate_ops;

@@ -299,6 +299,60 @@ static const display_bridge_ops bridge_ops={
 	.atomic_disable=bridge_disable,
 };
 
+static unsigned panel_enable_failures;
+static int panel_power_result;
+
+static int panel_bridge_enable(display_bridge*bridge,const display_timing*mode){
+	(void)bridge;(void)mode;
+	if(panel_enable_failures){
+		panel_enable_failures--;
+		return EIO;
+	}
+	state.bridge_enables++;
+	return 0;
+}
+
+static int panel_bridge_power(display_bridge*bridge,bool on){
+	(void)bridge;
+	return on?panel_power_result:0;
+}
+
+static const display_bridge_ops panel_bridge_ops={
+	.atomic_pre_enable=bridge_pre_enable,
+	.atomic_enable=panel_bridge_enable,
+	.atomic_disable=bridge_disable,
+	.panel_power=panel_bridge_power,
+};
+
+/* A panel which cannot be lit beside the picture, and does not always answer. */
+static int test_panel_power(display_output*output){
+	display_bridge*bridge=output->connector->bridge;
+	const display_bridge_ops*kept=bridge->ops;
+	size_t mode=output->current_mode;
+	unsigned enables=state.bridge_enables,disables=state.bridge_disables;
+	int(*power)(display_device*,bool)=output->display.panel_power;
+	int r=EFAULT;
+	bridge->ops=&panel_bridge_ops;
+	panel_power_result=0;
+	if(power(&output->display,false)||power(&output->display,true)||state.bridge_enables!=enables||
+		state.bridge_disables!=disables)goto out;
+	panel_power_result=EAGAIN;
+	if(power(&output->display,false)||power(&output->display,true)||!output->active||
+		output->current_mode!=mode||state.bridge_enables!=enables+1U||state.bridge_disables!=disables+1U)goto out;
+	panel_enable_failures=1;
+	if(power(&output->display,true)||!output->active||state.bridge_enables!=enables+2U)goto out;
+	/* It fails for now, says so, and can be lit later on. */
+	panel_enable_failures=2;
+	if(power(&output->display,true)!=EIO||output->active||power(&output->display,false)||
+		power(&output->display,true)||!output->active||output->panel_restart||
+		output->current_mode!=mode||state.bridge_enables!=enables+3U)goto out;
+	r=0;
+out:
+	panel_enable_failures=0;
+	bridge->ops=kept;
+	return r;
+}
+
 typedef struct fake_rate_state{
 	display_refresh_modes modes;
 	unsigned check_calls,prepare_calls,commit_calls,rollback_calls,release_calls;
@@ -2380,6 +2434,7 @@ static int test_mode_commit(void){
 	if(display_output_set_timing(&test_output[0],0)!=EIO)RET(EFAULT);
 	state.fail_crtc_mode=UINT32_MAX;
 	if(!test_output[0].active||test_output[0].current_mode!=1)RET(EFAULT);
+	CHKRET(test_panel_power(&test_output[0]));
 	conflict=test_output[0];
 	conflict_dev.data=&conflict;
 	conflict.dev=&conflict_dev;
