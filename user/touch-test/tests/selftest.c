@@ -71,6 +71,7 @@ static void test_trails(aux_lv_window*window,lv_obj_t*screen){
 	lv_draw_buf_t*buffer=ui.trail;
 	size_t count=objects(screen);
 	lv_color32_t first,second;
+	lv_obj_t*status=ui.status;
 	uint32_t background,marker;
 	check(buffer&&buffer->header.w==800&&buffer->header.h==600,"the trail fits the window");
 	if(!buffer)return;
@@ -91,9 +92,12 @@ static void test_trails(aux_lv_window*window,lv_obj_t*screen){
 	check(ui.trail==buffer&&objects(screen)==count&&ui.count==TOUCH_TEST_POINTS&&
 		touch_test_ui_point(&ui,0)->contact==1&&lv_canvas_get_px(ui.area,150,250).alpha==255,
 		"old strokes survive history eviction with fixed raster storage and object count");
+	/* A frame reports one rectangle around all it drew: leave out the text at the top. */
+	ui.status=NULL;
 	damage=0,window_mock.hook=record_damage;
 	touch(WINDOW_EVENT_TOUCH_MOTION,1,616,450);
 	render(window,screen);
+	ui.status=status;
 	check(damage>0&&damage<800U*600U/2U,"one new segment damages only part of the window");
 	window_mock.hook=NULL;
 	marker=pixel(626,460);
@@ -188,6 +192,11 @@ static void test_window(void){
 		"clear and close are read by name");
 	test_trails(window,screen);
 	touch(WINDOW_EVENT_TOUCH_DOWN,0,300,300);
+	/* An action holds only for the tree as it was last read, and the text at the top has changed. */
+	clear=NULL;
+	check(aux_lv_window_poll(window,300)==0&&ui.count&&
+		(clear=window_fake_accessibility_find(&window_mock,"Clear",WINDOW_ACCESSIBILITY_ROLE_BUTTON)),
+		"clear is still read by name over a trail");
 	if(clear){
 		window_fake_accessibility_action(&window_mock,clear->id,WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
 		check(aux_lv_window_dispatch_input(window)==0&&!ui.count,"the clear button empties the trail");
