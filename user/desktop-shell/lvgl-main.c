@@ -346,6 +346,10 @@ typedef struct shell_state{
 	bool task_drag_active;
 	bool task_drag_locked;
 	bool task_drag_suppress_click;
+	/* A card held on a tablet, which goes with the finger to a side of the screen once that moves. */
+	lv_obj_t*task_lift_card;
+	lv_obj_t*task_lift_zones[2];
+	bool task_lift_moved;
 	bool task_dismissing;
 	uint32_t task_dismiss_id;
 	uint64_t task_dismiss_birth;
@@ -6876,6 +6880,16 @@ static void shell_split_cancel(shell_state*state){
 	if(state->window)(void)shell_present_blit(state->window);
 }
 
+/* The application goes to its side of Recents, and waits there for another. */
+static void shell_split_wait(shell_state*state,uint32_t id,uint64_t birth,bool right){
+	state->split_source_id=id;
+	state->split_source_birth=birth;
+	state->split_right=right;
+	state->split_back=false;
+	shell_refresh_mobile_workspace(state);
+	if(state->window)(void)shell_present_blit(state->window);
+}
+
 static int shell_task_menu_run(shell_state*state,uint32_t id,uint64_t birth,size_t entry){
 	lv_obj_t*card=shell_task_card_at(state,shell_task_card_find(state,id));
 	const shell_task_ref*ref=shell_task_card_ref(card);
@@ -6893,11 +6907,7 @@ static int shell_task_menu_run(shell_state*state,uint32_t id,uint64_t birth,size
 		if(gui_wm_client_float(state->wm_path,id)<0)return -1;
 		return shell_show_placed(state,id,birth,title);
 	}
-	state->split_source_id=id;
-	state->split_source_birth=birth;
-	state->split_right=state->split_back=false;
-	shell_refresh_mobile_workspace(state);
-	if(state->window)(void)shell_present_blit(state->window);
+	shell_split_wait(state,id,birth,false);
 	return 0;
 }
 
@@ -7310,6 +7320,71 @@ static void shell_start_task_dismiss_anim(
 	lv_anim_start(&anim);
 }
 
+/* The side of the screen that is at x: 0 for the left, 1 for the right, or -1. */
+static int shell_task_lift_side(const shell_state*state,int32_t x){
+	int32_t zone=(int32_t)(state->width/8U);
+	return x<zone?0:x>=(int32_t)state->width-zone?1:-1;
+}
+
+/* The card leaves its place in the row, over the sides it can be let go at. */
+static void shell_task_lift_begin(shell_state*state){
+	lv_obj_t*card=state->task_lift_card;
+	lv_area_t area,layer;
+	shell_task_menu_close(state);
+	lv_obj_get_coords(card,&area);
+	lv_obj_get_coords(state->mobile_tasks_layer,&layer);
+	for(size_t side=0;side<2U;side++){
+		lv_obj_t*zone=lv_obj_create(state->mobile_tasks_layer);
+		lv_obj_set_size(zone,(int32_t)(state->width/8U),state->height>state->status_h+state->nav_h?
+			(int32_t)(state->height-state->status_h-state->nav_h):1);
+		lv_obj_align(zone,side?LV_ALIGN_TOP_RIGHT:LV_ALIGN_TOP_LEFT,0,(int32_t)state->status_h);
+		lv_obj_set_style_bg_color(zone,state->theme.accent,0);
+		lv_obj_set_style_border_width(zone,0,0);
+		lv_obj_set_style_radius(zone,(int32_t)shell_prefs_scale(16U,state->prefs.dpi),0);
+		lv_obj_remove_flag(zone,LV_OBJ_FLAG_CLICKABLE);
+		shell_harden_chrome(zone);
+		state->task_lift_zones[side]=zone;
+	}
+	lv_obj_remove_flag(card,LV_OBJ_FLAG_EVENT_BUBBLE);
+	lv_obj_set_parent(card,state->mobile_tasks_layer);
+	lv_obj_set_pos(card,area.x1-layer.x1,area.y1-layer.y1);
+	state->task_lift_moved=true;
+}
+
+static void shell_task_lift_move(shell_state*state,int32_t x,int32_t y){
+	int32_t dx=x-state->task_drag_start_x,dy=y-state->task_drag_start_y;
+	int32_t slop=(int32_t)shell_prefs_scale(12U,state->prefs.dpi);
+	int side=shell_task_lift_side(state,x);
+	if(!state->task_lift_moved){
+		if(LV_ABS(dx)<=slop&&LV_ABS(dy)<=slop)return;
+		shell_task_lift_begin(state);
+	}
+	lv_obj_set_style_translate_x(state->task_lift_card,dx,0);
+	lv_obj_set_style_translate_y(state->task_lift_card,dy,0);
+	for(int zone=0;zone<2;zone++)
+		lv_obj_set_style_bg_opa(state->task_lift_zones[zone],zone==side?LV_OPA_60:LV_OPA_20,0);
+}
+
+/* Let go, or lost with a side of -1: a card that never moved leaves its menu open. */
+static void shell_task_lift_end(shell_state*state,int side){
+	const shell_task_ref ref=*shell_task_card_ref(state->task_lift_card);
+	bool moved=state->task_lift_moved;
+	state->task_lift_card=NULL;
+	state->task_drag_suppress_click=true;
+	if(state->mobile_task_grid)lv_obj_add_flag(state->mobile_task_grid,LV_OBJ_FLAG_SCROLLABLE);
+	if(!moved)return;
+	if(side>=0){
+		shell_split_wait(state,ref.id,ref.birth,side==1);
+		return;
+	}
+	/* Back in the row, which is centred on it. */
+	state->active_window_id=ref.id;
+	state->active_window_birth=ref.birth;
+	state->mobile_tasks_signature_valid=false;
+	shell_refresh_mobile_workspace(state);
+	if(state->window)(void)shell_present_blit(state->window);
+}
+
 static void shell_task_card_drag(lv_event_t*event){
 	lv_event_code_t code=lv_event_get_code(event);
 	lv_obj_t*card=lv_event_get_current_target(event);
@@ -7341,7 +7416,25 @@ static void shell_task_card_drag(lv_event_t*event){
 		shell_main.task_drag_card=NULL;
 		shell_main.task_drag_row=NULL;
 		lv_obj_remove_state(card,LV_STATE_PRESSED);
-		if(indev)lv_indev_wait_release(indev);
+		if(!indev)return;
+		if(!shell_task_menu_allows(&shell_main,shell_task_card_ref(card),SHELL_TASK_MENU_SPLIT)){
+			lv_indev_wait_release(indev);
+			return;
+		}
+		lv_indev_get_point(indev,&point);
+		shell_main.task_drag_start_x=point.x;
+		shell_main.task_drag_start_y=point.y;
+		shell_main.task_lift_card=card;
+		if(shell_main.mobile_task_grid)
+			lv_obj_clear_flag(shell_main.mobile_task_grid,LV_OBJ_FLAG_SCROLLABLE);
+		return;
+	}
+	if(shell_main.task_lift_card==card){
+		if(!indev)return;
+		lv_indev_get_point(indev,&point);
+		if(code==LV_EVENT_PRESSING)shell_task_lift_move(&shell_main,point.x,point.y);
+		else if(code==LV_EVENT_RELEASED||code==LV_EVENT_PRESS_LOST)
+			shell_task_lift_end(&shell_main,code==LV_EVENT_RELEASED?shell_task_lift_side(&shell_main,point.x):-1);
 		return;
 	}
 	if(code==LV_EVENT_PRESSING){
@@ -7408,7 +7501,7 @@ static void shell_task_card_gesture(lv_event_t*event){
 	lv_obj_t*card=lv_event_get_current_target(event);
 	const shell_task_ref ref=*(const shell_task_ref*)lv_event_get_user_data(event);
 	if(!indev||lv_indev_get_gesture_dir(indev)!=LV_DIR_TOP)return;
-	if(shell_main.task_drag_locked||shell_main.task_dismissing)return;
+	if(shell_main.task_drag_locked||shell_main.task_dismissing||shell_main.task_lift_card)return;
 	lv_indev_wait_release(indev);
 	shell_main.task_drag_active=false;
 	shell_main.task_drag_card=NULL;
@@ -7918,6 +8011,22 @@ static bool shell_mobile_test_task_menu(lv_obj_t*workspace){
 	if(shell_task_menu_run(state,1,1,SHELL_TASK_MENU_SPLIT)<0||state->split_source_id!=1||
 		shell_pick_task(state,2,2)==0||state->split_source_id||shell_task_card_count(state)!=3U||
 		state->mobile_view!=SHELL_MOBILE_TASKS)goto out;
+	/* A held card goes with the finger, and to the side it is let go at. */
+	for(int side=-1;side<2;side++){
+		static const int32_t at[]={160,39,280};
+		state->task_lift_card=shell_task_card_at(state,0);
+		state->task_drag_start_x=state->task_drag_start_y=100;
+		shell_task_lift_move(state,104,97);
+		if(state->task_lift_moved)goto out;
+		shell_task_lift_move(state,at[side+1],100);
+		if(!state->task_lift_moved||!state->task_lift_zones[1]||shell_task_card_at(state,0)||
+			shell_task_lift_side(state,at[side+1])!=side||
+			(side>=0&&lv_obj_get_style_bg_opa(state->task_lift_zones[side],0)!=LV_OPA_60))goto out;
+		shell_task_lift_end(state,side);
+		if(state->task_lift_card||state->task_lift_moved||state->split_source_id!=(side<0?0U:1U)||
+			shell_task_card_count(state)!=(side<0?3U:2U)||(side>=0&&state->split_right!=(side==1)))goto out;
+		if(side>=0)shell_nav_back(NULL);
+	}
 	/* There is nothing to choose once the application is gone, or is the only one. */
 	if(shell_task_menu_run(state,2,2,SHELL_TASK_MENU_SPLIT)<0)goto out;
 	/* One that is to get the right side waits there. */
@@ -11548,6 +11657,9 @@ static void shell_clear_mobile_tasks_layer(shell_state*state){
 	state->task_menu_birth=0;
 	state->task_key_frame=NULL;
 	state->task_key_id=0;
+	state->task_lift_card=NULL;
+	state->task_lift_zones[0]=state->task_lift_zones[1]=NULL;
+	state->task_lift_moved=false;
 	state->late_preview_box=NULL;
 	state->mobile_tasks_signature_valid=false;
 	state->mobile_task_grid=NULL;
