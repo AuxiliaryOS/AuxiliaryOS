@@ -2013,7 +2013,8 @@ static void mount_sync_put(writeback_sync_request*item){
 
 static void mount_sync_work(work_struct*work){
 	writeback_sync_request*item=container_of(work,writeback_sync_request,work);
-	item->result=item->owner?filesystem_sync_one(item->owner):writeback_sync(item->domain);
+	if(__atomic_load_n(&item->cancelled,__ATOMIC_ACQUIRE))item->result=ETIMEDOUT;
+	else item->result=item->owner?filesystem_sync_one(item->owner):writeback_sync(item->domain);
 	complete(&item->done);
 	mount_sync_put(item);
 }
@@ -2036,6 +2037,7 @@ static bool mount_sync_queue(writeback_sync_request***tail,writeback_domain*doma
 	const bool waiting=reboot&&mount_sync_join(item);
 	item->next=NULL;
 	item->skipped=false;
+	__atomic_store_n(&item->cancelled,false,__ATOMIC_RELEASE);
 	if(!waiting){
 		item->domain=domain;
 		item->owner=fs;
@@ -2122,9 +2124,13 @@ static int filesystem_sync_devices(filesystem**mounted,size_t used,uint32_t stal
 		next=item->next;
 		if(!item->skipped&&!mount_sync_wait(item,stall_ms)){
 			mount_sync_report_skip(item,stall_ms);
-			/* The rest of its device waits behind it. */
-			for(writeback_sync_request*same=item;same;same=same->next)
-				if(same->domain==item->domain)same->skipped=true;
+			/* The rest of its device waits behind it: it is not to start after the reboot went on. */
+			for(writeback_sync_request*same=item;same;same=same->next){
+				if(same->domain!=item->domain)continue;
+				same->skipped=true;
+				__atomic_store_n(&same->cancelled,true,__ATOMIC_RELEASE);
+				filesystem_writeback_failed(same->owner,ETIMEDOUT);
+			}
 		}
 		r=item->skipped?ETIMEDOUT:item->result;
 		if(r&&!first)first=r;

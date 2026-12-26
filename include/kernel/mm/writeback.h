@@ -51,6 +51,8 @@ typedef struct writeback_sync_request{
 	int result;
 	/* The asker and the worker, 0 once both are done with it. */
 	unsigned refs;
+	/* The asker gave up on the device: the worker leaves what it has not started. */
+	bool cancelled;
 	bool skipped,allocated;
 }writeback_sync_request;
 
