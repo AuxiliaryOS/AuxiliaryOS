@@ -64,7 +64,7 @@ static void panic_test_reboot(kern_reboot_notify_data*data){
 			log_error("panic-smp-test: peer %u ran during the reboot delay",i);
 			return;
 		}
-	log_debug("panic-smp-test: peers stayed halted through the reboot delay");
+	log_info("panic-smp-test: peers stayed halted through the reboot delay");
 }
 
 static void panic_test_notify(void*data,unsigned event){
@@ -84,7 +84,7 @@ static void panic_test_notify(void*data,unsigned event){
 			stopped++;
 	}
 	if(stopped==panic_test_peers)
-		log_debug("panic-smp-test: %u peers halted before panic diagnostics",stopped);
+		log_info("panic-smp-test: %u peers halted before panic diagnostics",stopped);
 	else log_error("panic-smp-test: only %u/%u peers halted",stopped,panic_test_peers);
 }
 
@@ -97,7 +97,7 @@ static int panic_test_pretimeout(void*data){
 		if(c&&c!=self&&c->status==CPU_RUNNING&&
 			__atomic_load_n(&panic_test_ticks[i],__ATOMIC_ACQUIRE))running++;
 	}
-	log_debug("panic-smp-test: watchdog pretimeout with %u peers running",running);
+	log_info("panic-smp-test: watchdog pretimeout with %u peers running",running);
 	panic_advance(1,true,"deliberate watchdog pretimeout panic test");
 	return 0;
 }
