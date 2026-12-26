@@ -1478,12 +1478,62 @@ static void test_lock_cover(lock_input_fixture*t){
 	named_check(!lock_snapshot(t,t->lock)&&lock_snapshot(t,t->app)==EBUSY,"it alone may be read");
 	if(!r)r=lock_paint_white(t->lock);
 	named_check(!r&&lock_pixel(t,3,3,false),"it covers what it is as large as");
+	{
+		window_info was={0},told={0},is={0};
+		size_t left=0;
+		if(!r)r=window_get_info(t->lock->win,&was);
+		if(!r)r=window_client_resize_held(t->lock,3,3,0);
+		if(!r)r=window_client_fill_info(t->lock,&told,NULL);
+		if(!r)r=window_get_info(t->lock->win,&is);
+		for(size_t i=0;!r&&i<t->lock->staging.buffer_size;i++)left+=((uint8_t*)t->lock->staging.buffer)[i]!=0;
+		named_check(!r&&!left&&told.config.width==3&&told.config.height==3&&told.generation==was.generation+1U&&
+			is.config.width==was.config.width&&is.generation==was.generation&&lock_pixel(t,3,3,false),
+			"given another size to draw, it keeps its picture, and its new buffer is black");
+		if(!r)r=window_client_resize_held(t->lock,(uint32_t)was.config.width,(uint32_t)was.config.height,0);
+		if(!r)r=window_client_fill_info(t->lock,&told,NULL);
+		named_check(!r&&!t->lock->resize_held&&told.config.width==was.config.width&&told.generation==was.generation,
+			"given back its own before that, nothing waits any more");
+		if(!r)r=lock_paint_white(t->lock);
+		if(!r)r=window_client_resize_held(t->lock,3,3,0);
+		if(!r)r=lock_paint_white(t->lock);
+		if(!r)r=window_get_info(t->lock->win,&is);
+		named_check(!r&&!t->lock->resize_held&&is.config.width==3&&is.generation==was.generation+1U&&
+			lock_shows_only(t,t->lock)&&lock_pixel(t,1,1,false)&&lock_pixel(t,3,3,true),
+			"drawn, it has the size and the picture at once, and what it leaves is black");
+		if(!r)r=window_client_resize(t->lock,(uint32_t)was.config.width,(uint32_t)was.config.height,0);
+		if(!r)r=lock_paint_white(t->lock);
+		named_check(!r&&lock_pixel(t,3,3,false),"a plain resize is at once, as ever");
+		/* A client that is given one size after another and draws none of them. */
+		static const uint32_t sizes[][2]={{5,2},{2,5},{64,40},{3,3}};
+		bool kept=true;
+		for(size_t i=0;!r&&i<ARRAY_SIZE(sizes);i++){
+			const window_staging*staging=&t->lock->staging;
+			int64_t width=0,height=0,stride=0,size=0,mapped=0;
+			r=window_client_resize_held(t->lock,sizes[i][0],sizes[i][1],0);
+			if(!r)r=lock_call(t->lock,window_method_info,NULL,NULL,false,"width",&width);
+			if(!r)r=lock_call(t->lock,window_method_info,NULL,NULL,false,"height",&height);
+			if(!r)r=lock_call(t->lock,window_method_info,NULL,NULL,false,"stride",&stride);
+			if(!r)r=lock_call(t->lock,window_method_info,NULL,NULL,false,"size",&size);
+			if(!r)r=lock_call(t->lock,window_method_info,NULL,NULL,false,"mapSize",&mapped);
+			if(!r)r=window_get_info(t->lock->win,&is);
+			kept&=!r&&width==sizes[i][0]&&height==sizes[i][1]&&
+				stride==(int64_t)staging->stride&&stride>=width*2&&
+				size==(int64_t)staging->buffer_size&&size>=stride*height&&
+				mapped==(int64_t)staging->map_size&&mapped>=size&&
+				is.config.width==was.config.width&&is.config.height==was.config.height&&lock_pixel(t,3,3,false);
+		}
+		named_check(!r&&kept,"it is told all there is to the buffer it has, and as long as it draws nothing its picture stays");
+	}
 	if(!r)r=window_resize(t->lock->win,2,2);
 	named_check(!r&&lock_shows_only(t,t->lock)&&lock_pixel(t,3,3,true),"what it leaves when it shrinks is black");
 	if(!r)r=window_set_visible(t->lock->win,false);
 	named_check(!r&&lock_shows_only(t,NULL),"nothing is when it is hidden");
+	if(!r)r=window_client_resize_held(t->lock,5,5,0);
+	named_check(!r&&t->lock->resize_held&&t->lock->retired_staging.memfd,"another size waits for it to be drawn");
 	if(!r)r=call(t->lock,window_method_destroy,0);
 	named_check(!r&&lock_shows_only(t,NULL),"nor when it is gone");
+	named_check(!t->lock->resize_held&&!t->lock->staging.memfd&&!t->lock->retired_staging.memfd,
+		"and with it go the size that waited and both buffers");
 	if(!r)r=call(t->lock,window_method_create,1);
 	if(!r)r=window_client_set_locked(t->lock,true);
 	named_check(!r&&lock_shows_only(t,NULL),"nor while a new one takes over the lock");

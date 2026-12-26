@@ -158,6 +158,8 @@ typedef struct window_surface_prepared {
 	size_t border_width;
 	color_format format;
 	color border_color;
+	/* It holds all that is to be shown, and nothing of the surface it replaces belongs there. */
+	bool drawn;
 } window_surface_prepared;
 
 extern int window_surface_alloc_prepared(

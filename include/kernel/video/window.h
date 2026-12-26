@@ -129,6 +129,8 @@ extern int window_transform(
 	uint8_t opacity,uint32_t corner_radius,bool defer
 );
 extern int window_resize(window*win,size_t width,size_t height);
+/* The same, but from then on the window shows picture, of that size, and nothing of what it had. */
+extern int window_resize_to_picture(window*win,size_t width,size_t height,struct gfx_bo*picture);
 extern int window_set_border(window*win,size_t width,color border_color);
 extern int window_set_visible(window*win,bool visible);
 /* Holds a visible window out of composition until its client presents; input is unaffected. */

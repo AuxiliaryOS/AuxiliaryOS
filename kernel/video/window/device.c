@@ -1028,6 +1028,7 @@ int window_client_destroy_surface(window_client*client,bool event){
 			return r;
 		}
 		client->win=NULL;
+		__atomic_store_n(&client->resize_held,false,__ATOMIC_RELEASE);
 		client->secure_input=false;
 		spinlock_lock(&client->event_lock);
 		/* The focus of a window that is gone is no news. */

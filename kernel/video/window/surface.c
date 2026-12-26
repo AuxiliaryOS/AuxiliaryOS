@@ -742,6 +742,7 @@ static int window_surface_replace_locked(
 	display_layer_info layer_info;
 	display_layer_state layer_state, old_layer_state;
 	bool layer_state_changed = false;
+	bool drawn;
 
 	if (detached_buffer)
 		*detached_buffer = NULL;
@@ -758,18 +759,19 @@ static int window_surface_replace_locked(
 	spinlock_unlock_irqrestore(&win->content.lock, flags);
 	if (r)
 		return r;
-	r = gfx_bo_cpu_acquire(win->bo);
+	borrowed = prepared && prepared->buffer &&
+		   prepared->width == layout.width && prepared->height == layout.height &&
+		   prepared->stride == layout.stride && prepared->border_width == border &&
+		   prepared->format == win->content.format &&
+		   prepared->border_color.value == border_color.value;
+	drawn = borrowed && prepared->drawn;
+	r = drawn ? 0 : gfx_bo_cpu_acquire(win->bo);
 	if (r)
 		goto restore;
-	if (prepared && prepared->buffer &&
-	    prepared->width == layout.width && prepared->height == layout.height &&
-	    prepared->stride == layout.stride && prepared->border_width == border &&
-	    prepared->format == win->content.format &&
-	    prepared->border_color.value == border_color.value) {
+	if (borrowed) {
 		buffer = prepared->buffer;
 		bo = prepared->bo;
 		layout.allocation_size = prepared->allocation_size;
-		borrowed = true;
 	} else {
 		r = window_surface_storage(&layout, win->content.format, &bo, &buffer);
 		if (r)
@@ -784,7 +786,7 @@ static int window_surface_replace_locked(
 	if (bo && win->cpu_exposed)
 		bo->cpu_managed = false;
 	copy_width = MIN(width, win->content.width) * layout.bytes;
-	copy_height = MIN(height, win->content.height);
+	copy_height = drawn ? 0 : MIN(height, win->content.height);
 	for (size_t y = 0; y < copy_height; y++)
 		memcpy(
 			(uint8_t *)buffer + layout.content_offset + y * layout.stride,
@@ -928,8 +930,49 @@ static int window_surface_update_locked(
 	);
 }
 
+/* Draws all of picture, as large as the content is, into a surface nothing shows yet. */
+static int window_surface_draw_prepared(
+	window_surface_prepared *prepared, size_t width, size_t height, gfx_bo *picture
+)
+{
+	uint8_t *to = (uint8_t *)prepared->buffer + prepared->content_offset;
+	size_t row = width * prepared->bytes;
+	int r = ENOTSUP;
+
+	if (!picture || picture->width != width || picture->height != height ||
+	    picture->format != prepared->format || picture->stride < row)
+		RET(EINVAL);
+	if (prepared->bo) {
+		gfx2d_op op = {
+			.src = picture, .dst = prepared->bo,
+			.cmd = {
+				.op = GFX2D_COPY,
+				.from = {0, 0, (uint32_t)width, (uint32_t)height},
+				.to = {
+					(uint32_t)(prepared->content_offset % prepared->stride / prepared->bytes),
+					(uint32_t)(prepared->content_offset / prepared->stride),
+					(uint32_t)width, (uint32_t)height,
+				},
+			},
+		};
+
+		r = gfx2d_accelerate_batch(&op, 1);
+	}
+	if (r == ENOTSUP || r == EBUSY) {
+		CHKRET(gfx_bo_cpu_acquire(picture));
+		CHKRET(gfx_bo_cpu_acquire(prepared->bo));
+		for (size_t y = 0; y < height; y++)
+			memcpy(to + y * prepared->stride,
+			       (const uint8_t *)picture->cpu + y * picture->stride, row);
+		r = 0;
+	}
+	prepared->drawn = !r;
+	return r;
+}
+
 static int window_surface_replace_retry(
-	window *win, size_t width, size_t height, size_t border, color border_color
+	window *win, size_t width, size_t height, size_t border, color border_color,
+	gfx_bo *picture
 )
 {
 	window_compositor *compositor;
@@ -961,6 +1004,13 @@ static int window_surface_replace_retry(
 		);
 		if (r)
 			return r;
+		if (picture) {
+			r = window_surface_draw_prepared(&prepared, width, height, picture);
+			if (r) {
+				window_surface_release_prepared(&prepared);
+				return r;
+			}
+		}
 	}
 	for (;;) {
 		r = window_begin_update(win, &compositor);
@@ -1018,14 +1068,21 @@ static int window_surface_replace_retry(
 int window_resize(window*win,size_t width,size_t height){
 	if(unlikely(!win||!width||!height))RET(EINVAL);
 	return window_surface_replace_retry(
-		win,width,height,win->border_width,win->border_color
+		win,width,height,win->border_width,win->border_color,NULL
+	);
+}
+
+int window_resize_to_picture(window*win,size_t width,size_t height,gfx_bo*picture){
+	if(unlikely(!win||!picture))RET(EINVAL);
+	return window_surface_replace_retry(
+		win,width,height,win->border_width,win->border_color,picture
 	);
 }
 
 int window_set_border(window*win,size_t width,color border_color){
 	if(unlikely(!win))RET(EINVAL);
 	return window_surface_replace_retry(
-		win,win->content.width,win->content.height,width,border_color
+		win,win->content.width,win->content.height,width,border_color,NULL
 	);
 }
 

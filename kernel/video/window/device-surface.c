@@ -18,7 +18,11 @@
  *                              frameHeight, border, format, borderArgb,
  *                              opacity, z, stride, size, mapSize, generation,
  *                              frame, visible, noInput, noKeyboardFocus}
- *   Move {x, y, cookie?}  Resize {width, height, cookie?}
+ *   Move {x, y, cookie?}  Resize {width, height, cookie?, discard?}
+ *                              discard: the client draws all of the new
+ *                              buffer, which is black. The window goes on to
+ *                              show what it did, at the size it had, until the
+ *                              first Damage or Present; Info has the new size
  *   SetBorder {width, argb, cookie?}  SetVisible {visible, cookie?}
  *   SetOpacity {opacity, cookie?}  Restack {raise, cookie?}
  *   SetSolid {generation, argb | null}: every pixel of the buffer is argb, so
@@ -126,6 +130,13 @@ int window_client_fill_info(window_client*client,window_info*info,uint32_t*deskt
 	int r;
 	if(unlikely(!client||!info||!client->win))RET(ENODEV);
 	if((r=window_client_window_info_retry(client->win,info))!=0)return r;
+	if(__atomic_load_n(&client->resize_held,__ATOMIC_ACQUIRE)){
+		info->config.width=client->staging.width,info->config.height=client->staging.height;
+		info->frame_width=info->config.width+info->config.border_width*2U;
+		info->frame_height=info->config.height+info->config.border_width*2U;
+		/* What it is going to be, so that nothing changes for the client when the window follows. */
+		info->generation++;
+	}
 	if(unlikely(
 		info->config.width>UINT32_MAX||info->config.height>UINT32_MAX||
 		info->frame_width>UINT32_MAX||info->frame_height>UINT32_MAX||
@@ -824,16 +835,68 @@ int window_client_resize(window_client*client,uint32_t width,uint32_t height,uin
 	window_client_staging_settled(client);
 	client->retired_staging=client->staging;
 	client->staging=staging;
+	__atomic_store_n(&client->resize_held,false,__ATOMIC_RELEASE);
 	return window_client_queue_configure(client,cookie,WINDOW_EVENT_CONFIGURE_BUFFER_CHANGED);
+}
+
+int window_client_resize_held(window_client*client,uint32_t width,uint32_t height,uint64_t cookie){
+	window_info info;
+	window_staging staging;
+	int r;
+	if(unlikely(!client))RET(EINVAL);
+	if(unlikely(!client->win))RET(ENODEV);
+	if(unlikely(!width||!height))RET(EINVAL);
+	/* An activity's window waits for its first frame as it is, and a picture has to be one the compositor can take. */
+	if(client->activity||!client->staging.memfd||!client->staging.bo)
+		return window_client_resize(client,width,height,cookie);
+	if((r=window_client_window_info_retry(client->win,&info))!=0)return r;
+	if((r=window_staging_alloc(width,height,info.config.format,0,
+		file_mapping_uncached(client->staging.memfd),&staging))!=0)return r;
+	if(!staging.bo){
+		window_staging_free(&staging);
+		return window_client_resize(client,width,height,cookie);
+	}
+	/* The client may draw into the old one until it hears of this. */
+	__atomic_store_n(&client->resize_held,false,__ATOMIC_RELEASE);
+	window_client_staging_settled(client);
+	client->retired_staging=client->staging;
+	client->staging=staging;
+	client->held_bo=0;
+	__atomic_store_n(&client->resize_held,
+		info.config.width!=width||info.config.height!=height,__ATOMIC_RELEASE);
+	return window_client_queue_configure(client,cookie,WINDOW_EVENT_CONFIGURE_BUFFER_CHANGED);
+}
+
+/* The client has drawn: its window takes the size and the picture, both at once. */
+static int window_client_settle_size(window_client*client){
+	gfx_bo*picture=NULL;
+	int r;
+	if(!client->resize_held)return 0;
+	if(client->held_bo)(void)window_gfx2d_bo_ref(client,client->held_bo,&picture);
+	if(picture&&(picture->width!=client->staging.width||picture->height!=client->staging.height||
+		picture->format!=client->staging.format)){
+		gfx_bo_put(picture);
+		picture=NULL;
+	}
+	r=window_resize_to_picture(client->win,client->staging.width,client->staging.height,
+		picture?:client->staging.bo);
+	gfx_bo_put(picture);
+	if(!r)__atomic_store_n(&client->resize_held,false,__ATOMIC_RELEASE);
+	return r;
 }
 
 int window_method_resize(window_request*request){
 	window_client*client=request->client;
 	uint32_t width,height;
+	bool discard=false;
 	int r;
 	if((r=window_arg_require(window_arg_u32(request,"width",&width)))||
 		(r=window_arg_require(window_arg_u32(request,"height",&height))))return r;
-	if((r=window_client_resize(client,width,height,window_request_cookie(request)))!=0)return r;
+	if((r=window_arg_bool(request,"discard",&discard))&&r!=ENOENT)return r;
+	r=(discard?window_client_resize_held:window_client_resize)(
+		client,width,height,window_request_cookie(request)
+	);
+	if(r)return r;
 	client->gesture_exclusion_count=0;
 	client->gesture_exclusion_effective_count=0;
 	client->gesture_exclusion_revision++;
@@ -953,6 +1016,11 @@ int window_method_damage(window_request*request){
 	int r;
 	if(unlikely(!client->win))RET(ENODEV);
 	if(!client->staging.memfd)RET(EAGAIN);
+	if(client->resize_held){
+		uint32_t held_bo=0;
+		client->held_bo=window_arg_u32(request,"bo",&held_bo)?0:held_bo;
+		if((r=window_client_settle_size(client))!=0)return r;
+	}
 	if((r=window_client_window_info_retry(client->win,&info))!=0)return r;
 	if((r=window_request_area(request,&info,&dirty))!=0)return r;
 	/* Damage comes from the current buffer: the one a resize replaced is done with. */
@@ -995,6 +1063,7 @@ int window_method_present(window_request*request){
 	if((r=window_arg_bool(request,"full",&full))&&r!=ENOENT)return r;
 	if(unlikely(!client->win))RET(ENODEV);
 	if(!client->staging.memfd)RET(EAGAIN);
+	if((r=window_client_settle_size(client))!=0)return r;
 	eink_reserved=request->device->eink_capable;
 	if(eink_reserved){
 		if((r=window_client_window_info_retry(client->win,&info))!=0)return r;

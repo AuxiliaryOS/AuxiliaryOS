@@ -238,6 +238,13 @@ struct window_client{
 	 * draws into the new one, with its next Damage or Present.
 	 */
 	window_staging retired_staging;
+	/*
+	 * The client has a buffer of another size than its window: what the window
+	 * shows stays, and is as large as it was, until the client has drawn in it.
+	 * held_bo is the buffer its last Damage was of, 0 for staging.
+	 */
+	bool resize_held;
+	uint32_t held_bo;
 	ipcbus_kproperty*activity_property;
 	ipcbus_kproperty*frame_clock_property;
 	display_frame_listener frame_listener;
@@ -618,6 +625,8 @@ extern void window_device_manager_first_frame(window_device*windowdev);
 extern void window_device_manager_keyboards_changed(void);
 extern void window_device_manager_input_capabilities_changed(void);
 extern int window_client_resize(window_client*client,uint32_t width,uint32_t height,uint64_t cookie);
+/* For a client that draws all of its new buffer, which is black, before the window has the size. */
+extern int window_client_resize_held(window_client*client,uint32_t width,uint32_t height,uint64_t cookie);
 
 /* ---------------------------------------------------------- accessibility */
 extern void window_device_accessibility_release_owner(window_client*client);
