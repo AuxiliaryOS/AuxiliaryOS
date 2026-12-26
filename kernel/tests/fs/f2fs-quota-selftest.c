@@ -867,7 +867,8 @@ static void qt_apply_fault(qt_disk*g,void*ctx){
 		qt_inode_stamp_checksum(ino_usr);
 		break;
 	case QF_INODE_IBLOCKS_GT_VOLUME:
-		qt_le64(ino_usr+24U,(uint64_t)QT_BLOCKS+2U);
+		/* Exact off-by-one boundary: i_blocks == block_count + 1 (includes inode block). */
+		qt_le64(ino_usr+24U,(uint64_t)QT_BLOCKS+1U);
 		qt_inode_stamp_checksum(ino_usr);
 		break;
 	case QF_INODE_BAD_XATTR_NOFFSET:{
@@ -906,9 +907,11 @@ static void qt_apply_fault(qt_disk*g,void*ctx){
 		qt_inode_stamp_checksum(ino_lf);
 		break;
 	case QF_ACCT_IBLOCKS_GT_VOLUME:{
-		/* Impossible i_blocks > block_count even if quota curspace matches it. */
-		uint64_t bad_blks=(uint64_t)QT_BLOCKS+2U;
-		uint64_t total_space=((bad_blks-1U)+1U)*F2FS_BLOCK_SIZE;
+		/* Exact off-by-one boundary: bad_blks == block_count + 1. Set quota
+		 * curspace to root (4096) + lf ((bad_blks - 1) * 4096) so removing the
+		 * i_blocks > block_count check would falsely pass Tier B. */
+		uint64_t bad_blks=(uint64_t)QT_BLOCKS+1U;
+		uint64_t total_space=F2FS_BLOCK_SIZE+(bad_blks-1U)*F2FS_BLOCK_SIZE;
 		qt_le64(ino_lf+24U,bad_blks);
 		qt_inode_stamp_checksum(ino_lf);
 		for(unsigned t=0;t<F2FS_MAX_QUOTAS;t++){

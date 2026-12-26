@@ -293,7 +293,7 @@ static int f2fs_quota_reader_init(optical_super*super,f2fs_quota_type type,
 		}
 	}
 
-	if(!blocks||blocks-1U>UINT64_MAX/F2FS_BLOCK_SIZE||blocks-1U>v->block_count){
+	if(!blocks||blocks-1U>UINT64_MAX/F2FS_BLOCK_SIZE||blocks>v->block_count){
 		f2fs_quota_reject(type,ino,"bad_i_blocks");
 		r=EUCLEAN;
 		goto fail;
@@ -798,7 +798,11 @@ static bool f2fs_is_quota_ino(const f2fs_volume*v,uint32_t nid){
 }
 
 /* Tier B accounting cross-check: verify all active quota files structurally
- * (Tier A) and cross-check curinodes/curspace against every live NAT inode. */
+ * (Tier A) and cross-check curinodes/curspace against every live NAT inode.
+ *
+ * NOTE: Holds volume->write_lock for the entire full-volume NAT/inode scan.
+ * Intended only for offline, exclusive pre-RW, or selftest verification; must
+ * never be called on normal mount paths. */
 int f2fs_quota_verify_accounting(optical_super*super){
 	f2fs_volume*v=f2fs_volume_of(super);
 	f2fs_quota_acct_table tables[F2FS_MAX_QUOTAS]={{0}};
@@ -871,7 +875,7 @@ int f2fs_quota_verify_accounting(optical_super*super){
 			if((r=f2fs_inode_verify_checksum(super,node_buf)))goto out;
 			uint64_t i_blocks=optical_le64(node_buf+24U);
 			if(!i_blocks||i_blocks-1U>UINT64_MAX/F2FS_BLOCK_SIZE||
-				i_blocks-1U>v->block_count){
+				i_blocks>v->block_count){
 				r=EUCLEAN;
 				goto out;
 			}

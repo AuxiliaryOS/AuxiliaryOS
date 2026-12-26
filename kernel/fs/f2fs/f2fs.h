@@ -369,6 +369,7 @@ extern int f2fs_quota_verify_file(optical_super*super,f2fs_quota_type type,
 extern int f2fs_quota_verify_volume(optical_super*super,f2fs_quota_state*out);
 extern int f2fs_quota_lookup(optical_super*super,f2fs_quota_type type,
 	uint32_t id,f2fs_quota_entry*out);
+/* Tier-B full-volume scan holds write_lock throughout; offline/exclusive use only, never normal mount. */
 extern int f2fs_quota_verify_accounting(optical_super*super);
 
 #endif
