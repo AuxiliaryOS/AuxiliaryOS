@@ -226,6 +226,51 @@ static __attribute__((noinline)) int native_creation_label_test(void)
 	return error;
 }
 
+/* A path label stays with the name the file was opened by. */
+static __attribute__((noinline)) int pinned_path_test(void)
+{
+	static fs_driver driver={.name="devtmpfs"};
+	struct filesystem *filesystem=calloc(1,sizeof(*filesystem));
+	char *key=calloc(2,FILE_PATH_MAX);
+	file parent={.fs=filesystem,.type=FILE_FOLDER,.name="parent"};
+	file child={.fs=filesystem,.type=FILE_NORMAL,.name="child",.parent=&parent};
+	int error=filesystem&&key?security_blob_alloc(SECURITY_BLOB_FILE,&child.security):ENOMEM;
+	if(!error){
+		filesystem->drv=&driver;
+		error=mac_file_open(&child,0);
+		strlcpy(child.name,"renamed",sizeof(child.name));
+		if(!error)error=mac_file_label_key(&child,key);
+		if(!error&&strcmp(key,"devtmpfs:/child"))error=EIO;
+		mac_file_free(&child);
+		/* One which was not opened follows the name. */
+		if(!error)error=mac_file_label_key(&child,key+FILE_PATH_MAX);
+		if(!error&&strcmp(key+FILE_PATH_MAX,"devtmpfs:/renamed"))error=EIO;
+		security_blob_free(child.security);
+	}
+	free(key);
+	free(filesystem);
+	return error;
+}
+
+/* A label from the inode is not pinned, a relabel reaches the open file. */
+static int live_relabel_test(void)
+{
+	file *opened=NULL;
+	int error=file_open(NULL,&opened,"/tmp/mac-relabel",FILE_CREATE|FILE_RW);
+	if(error)return error;
+	const char text[]="system_u:object_r:null_device_t:s0";
+	uint32_t sid=0,expected=0;
+	error=mac_context_to_sid(text,&expected);
+	if(!error)error=mac_file_sid(opened,&sid);
+	if(!error&&sid==expected)error=EIO;
+	if(!error)error=opened->fs->drv->fs_setxattr(opened,"security.auxlabel",text,sizeof(text)-1,0);
+	if(!error)security_inode_post_setxattr(opened,"security.auxlabel");
+	if(!error)error=mac_file_sid(opened,&sid);
+	if(!error&&sid!=expected)error=EIO;
+	file_remove(opened);file_unref(opened);
+	return error;
+}
+
 static int entrypoint_test(uint32_t denied)
 {
 	char *arguments[]={"confctl","--help",NULL};
@@ -468,6 +513,8 @@ static int mac_enforcement_test(void)
 	valid&=expect(!invalid_label_test(),"oversized inode label resolves to unlabeled");
 	valid&=expect(!native_creation_label_test(),"policy device labels need no inode xattr storage");
 	valid&=expect(!storage_label_test(object),"creation label requires persistent storage");
+	valid&=expect(!pinned_path_test(),"a path label stays with the name a file was opened by");
+	valid&=expect(!live_relabel_test(),"a relabel reaches the open file");
 	file *context_file=NULL;
 	uint32_t context_sid=0;
 	int context_error=file_open(NULL,&context_file,"/tmp/mac-context",FILE_CREATE|FILE_RW);

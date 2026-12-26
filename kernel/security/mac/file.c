@@ -40,20 +40,10 @@ static int xattr_sid(struct file *file,uint32_t *sid,uint32_t fallback,bool xatt
 	return 0;
 }
 
-static int file_sid(struct file *file,uint32_t *sid,bool xattrs)
+/* The key a path label of file is matched with, as its name is now. */
+static int label_key(struct file *file,char key[FILE_PATH_MAX])
 {
-	*sid=MAC_SID_FILE;
-	if(!file)return 0;
-	struct mac_file *opened=security_blob_get(file->security,SECURITY_BLOB_FILE,&mac_operations);
-	if(opened&&opened->device){*sid=opened->device;return 0;}
-	while(file->alias_of)file=file->alias_of;
 	struct filesystem *fs=file->fs;
-	if(!fs||!fs->drv)return 0;
-	struct mac_superblock *sb=security_blob_get(fs->security,SECURITY_BLOB_SUPERBLOCK,&mac_operations);
-	if(sb&&sb->context){*sid=sb->context;return 0;}
-	uint32_t fallback=mac_match_label(4,fs->drv->name,MAC_NONE);
-	if(file->type!=FILE_CHAR&&file->type!=FILE_BLOCK&&fallback!=MAC_NONE&&fs->drv->fs_getxattr)
-		return xattr_sid(file,sid,fallback,xattrs);
 	char path[FILE_PATH_MAX];
 	/* genfs keys are relative to the filesystem root, independent of mounts. */
 	size_t offset=sizeof(path)-1;
@@ -68,12 +58,87 @@ static int file_sid(struct file *file,uint32_t *sid,bool xattrs)
 		offset-=length;memcpy(path+offset,node->name,length);path[--offset]='/';
 	}
 	if(!path[offset])path[--offset]='/';
+	int n=snprintf(key,FILE_PATH_MAX,"%s:%s",fs->drv->name,path+offset);
+	return n<0||n>=FILE_PATH_MAX?ENAMETOOLONG:0;
+}
+
+int mac_file_label_key(struct file *file,char *key)
+{
+	struct mac_file *opened=security_blob_get(file->security,SECURITY_BLOB_FILE,&mac_operations);
+	const char *pinned=opened?__atomic_load_n(&opened->key,__ATOMIC_ACQUIRE):NULL;
+	while(file->alias_of)file=file->alias_of;
+	if(!file->fs||!file->fs->drv)return ENOENT;
+	if(!pinned)return label_key(file,key);
+	strlcpy(key,pinned,FILE_PATH_MAX);
+	return 0;
+}
+
+static int pin_string(char **at,const char *value)
+{
+	char *copy=strdup(value),*expected=NULL;
+	if(!copy)return ENOMEM;
+	if(!__atomic_compare_exchange_n(at,&expected,copy,false,__ATOMIC_RELEASE,__ATOMIC_RELAXED))free(copy);
+	return 0;
+}
+
+/*
+ * A label which comes from the path is that of the name the file was opened
+ * by, so a rename leaves it alone. One which comes from the inode is read each
+ * time, as a relabel must reach open files.
+ */
+static int file_pin(struct file *file)
+{
+	struct mac_file *blob=security_blob_get(file->security,SECURITY_BLOB_FILE,&mac_operations);
+	if(!blob)return 0;
+	struct file *source=file;
+	while(source->alias_of)source=source->alias_of;
+	struct filesystem *fs=source->fs;
+	if(!fs||!fs->drv)return 0;
+	struct mac_superblock *sb=security_blob_get(fs->security,SECURITY_BLOB_SUPERBLOCK,&mac_operations);
+	if(sb&&sb->context)return 0;
+	bool device=source->type==FILE_CHAR||source->type==FILE_BLOCK;
+	if(!device&&mac_match_label(4,fs->drv->name,MAC_NONE)!=MAC_NONE&&fs->drv->fs_getxattr)return 0;
+	char path[FILE_PATH_MAX];
+	int error=label_key(source,path);
+	if(!error)error=pin_string(&blob->key,path);
+	if(!error&&device&&file_get_path(source,path,sizeof(path)))error=pin_string(&blob->node_path,path);
+	return error;
+}
+
+void mac_file_free(struct file *file)
+{
+	struct mac_file *blob=security_blob_get(file->security,SECURITY_BLOB_FILE,&mac_operations);
+	if(!blob)return;
+	free(blob->key);free(blob->node_path);
+	blob->key=blob->node_path=NULL;
+}
+
+static int file_sid(struct file *file,uint32_t *sid,bool xattrs)
+{
+	*sid=MAC_SID_FILE;
+	if(!file)return 0;
+	struct mac_file *opened=security_blob_get(file->security,SECURITY_BLOB_FILE,&mac_operations);
+	if(opened&&opened->device){*sid=opened->device;return 0;}
+	while(file->alias_of)file=file->alias_of;
+	struct filesystem *fs=file->fs;
+	if(!fs||!fs->drv)return 0;
+	struct mac_superblock *sb=security_blob_get(fs->security,SECURITY_BLOB_SUPERBLOCK,&mac_operations);
+	if(sb&&sb->context){*sid=sb->context;return 0;}
+	uint32_t fallback=mac_match_label(4,fs->drv->name,MAC_NONE);
+	if(file->type!=FILE_CHAR&&file->type!=FILE_BLOCK&&fallback!=MAC_NONE&&fs->drv->fs_getxattr)
+		return xattr_sid(file,sid,fallback,xattrs);
 	char key[FILE_PATH_MAX];
-	int n=snprintf(key,sizeof(key),"%s:%s",fs->drv->name,path+offset);
-	if(n<0||n>=(int)sizeof(key))return ENAMETOOLONG;
-	*sid=mac_match_label(3,key,MAC_SID_FILE);
+	const char *pinned=opened?__atomic_load_n(&opened->key,__ATOMIC_ACQUIRE):NULL;
+	if(!pinned){
+		int error=label_key(file,key);
+		if(error)return error;
+		pinned=key;
+	}
+	*sid=mac_match_label(3,pinned,MAC_SID_FILE);
 	if(file->type==FILE_CHAR||file->type==FILE_BLOCK){
-		if(file_get_path(file,path,sizeof(path)))*sid=mac_match_label(2,path,MAC_SID_DEVICE);
+		const char *node=opened?__atomic_load_n(&opened->node_path,__ATOMIC_ACQUIRE):NULL;
+		if(!node&&file_get_path(file,key,sizeof(key)))node=key;
+		if(node)*sid=mac_match_label(2,node,MAC_SID_DEVICE);
 		return 0;
 	}
 	return 0;
@@ -118,7 +183,8 @@ int mac_file_alloc(struct file *file)
 
 int mac_file_open(struct file *file,unsigned flags)
 {
-	int error=file_check(file,"open");
+	int error=file_pin(file);
+	if(!error)error=file_check(file,"open");
 	if(!error)error=mac_file_permission(file,flags&FILE_ACCESS);
 	return error;
 }

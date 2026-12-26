@@ -17,7 +17,8 @@
 #define MAC_SID_MAX 4096U
 #define MAC_MODULE_ID LSM_ID_AUXTE
 struct mac_cred { uint32_t sid,previous,exec,fscreate,sockcreate; };
-struct mac_file { uint32_t opener,device; };
+/* key and node_path: what a path label was opened by, see mac_file_open(). */
+struct mac_file { uint32_t opener,device; char *key,*node_path; };
 struct mac_superblock { uint32_t context; };
 struct file;
 extern const struct security_operations mac_operations;
@@ -43,6 +44,8 @@ extern int mac_transition(unsigned kind,uint32_t source,uint32_t target,
 	const char *class_name,const char *name,uint32_t *result);
 extern int mac_file_sid(struct file *file,uint32_t *sid);
 extern int mac_file_default_sid(struct file *file,uint32_t *sid);
+/* The key path labels of file are matched with, into FILE_PATH_MAX bytes. */
+extern int mac_file_label_key(struct file *file,char *key);
 extern const char *mac_file_class(const struct file *file);
 extern bool mac_policy_locked(void);
 extern int mac_capable(const struct task *task,const struct security_identity *subject,unsigned cap,bool audit);
