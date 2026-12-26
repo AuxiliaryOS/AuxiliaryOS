@@ -225,10 +225,15 @@ static void test_replace(void){
 		read_file(path,saved,sizeof(saved))==8192&&!memcmp(saved,table,8192),"a longer table is written whole");
 	check(acpi_replace_fault_test(fd,old,table,64,1)&&acpi_replace_fault_test(fd,old,table,64,2),
 		"a shorter table whose write fails leaves the old file whole");
-	check(!ftruncate(fd,0)&&!ftruncate(fd,USER_REPLACE_OLD_MAX+1L)&&
-		user_replace_contents(fd,table,64)<0&&errno==EFBIG,"a file too large to put back is not touched");
 	close(fd);
 	check(!umount(full)&&!rmdir(full),"the small filesystem goes away");
+	/* tmpfs counts the length of a file, so this one is not for the small filesystem */
+	path=TEST_DIR "/LARGE";
+	check((fd=open(path,O_CREAT|O_RDWR|O_CLOEXEC,0600))>=0&&!ftruncate(fd,USER_REPLACE_OLD_MAX+1L),
+		"the file too large to put back is made");
+	check(user_replace_contents(fd,table,64)<0&&errno==EFBIG,"a file too large to put back is not touched");
+	if(fd>=0)close(fd);
+	unlink(path);
 }
 
 int main(void){
