@@ -447,7 +447,8 @@ static void test_lock_outputs(void){
 		check(shell_refresh_output_caps(&state)==0&&surface.info.width==outputs[index].width&&
 			surface.info.height==outputs[index].height&&surface.presents>presents,
 			"the lock screen covers the output's new size");
-		check(lock->dpi==state.prefs.dpi&&lock->dpi==outputs[index].dpi,"it has the density of the shell");
+		check(lock->dpi==state.prefs.dpi&&lock->dpi==shell_prefs_resolve_dpi(0,outputs[index].dpi),
+			"it has the density of the shell");
 		check(lock->active&&!lock->unlocked_pending&&lock_pin_wiped(lock,0),
 			"it stays locked, and what was typed before is gone");
 		check(lock_text_sized(lock),"so does its text");
