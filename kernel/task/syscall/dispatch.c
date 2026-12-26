@@ -98,6 +98,8 @@ static intn_t syscall_run(
 	bool saved_active=current?current->mount_restart_active:false;
 	bool saved_pending=current?current->mount_restart_pending:false;
 	unsigned saved_block=current?current->mount_restart_block:0;
+	// the move only goes with a restart which is pending for it
+	uint64_t saved_move=saved_pending?current->mount_restart_move:0;
 	unsigned restart_yields=0;
 	uint64_t restart_deadline=0;
 	fs_mount_restart_action action;
@@ -108,7 +110,7 @@ static intn_t syscall_run(
 		current->mount_restart_block=0;
 	}
 	for(;;){
-		if(current)current->mount_restart_pending=false;
+		if(current)current->mount_restart_pending=false,current->mount_restart_move=0;
 		result=entry->fn(a0,a1,a2,a3,a4,a5);
 		if(!current||!current->mount_restart_pending)break;
 		if(!entry->restart_safe||result!=-EAGAIN){
@@ -137,6 +139,7 @@ static intn_t syscall_run(
 		current->mount_restart_active=saved_active;
 		current->mount_restart_pending=saved_pending;
 		current->mount_restart_block=saved_block;
+		current->mount_restart_move=saved_move;
 	}
 	return result;
 }

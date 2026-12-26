@@ -282,6 +282,13 @@ static void test_arm_fstatat64(void){
 	check(syscall_dispatch(SYS_newfstatat,(uintn_t)AT_FDCWD,base,bad_out,
 		0,0,0)==-EFAULT,
 		"native fstatat reports a bad output buffer as EFAULT");
+	if(current&&!current->mount_restart_pending){
+		current->mount_restart_move=UINT64_MAX;
+		(void)syscall_dispatch(SYS_newfstatat,(uintn_t)AT_FDCWD,base,out,0,0,0);
+		check(!current->mount_restart_move,
+			"a system call leaves no mount move for the next to wait for");
+		current->mount_restart_move=0;
+	}
 #undef RESET_STAT_BUF
 #undef READ_STAT_BUF
 done:

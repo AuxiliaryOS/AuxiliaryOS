@@ -643,8 +643,11 @@ int file_open_retry(
 	unsigned yields=0;
 	uint64_t deadline=0;
 	fs_mount_restart_action action;
+	task*current=task_current();
 	filesystem_mount_restart_block_begin();
 	for(;;){
+		// a driver may say EAGAIN too, which is no move to wait for
+		if(current)current->mount_restart_move=0;
 		r=file_open(parent,out,name,flag);
 		if(r!=EAGAIN)break;
 		if(file_open_retry_test)
