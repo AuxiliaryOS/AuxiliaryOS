@@ -37,6 +37,7 @@ typedef struct usb_hid_keyboard{
 	usb_endpoint*endpoint;
 	input_dev input;
 	task*worker;
+	usb_urb urb;
 	char name[64];
 	char phys[64];
 	uint8_t report[HID_KEYBOARD_REPORT_SIZE];
@@ -133,31 +134,56 @@ static int usb_hid_keyboard_output(input_dev*input,unsigned type,unsigned code,i
 	);
 }
 
+static unsigned usb_hid_keyboard_timeout_ms(const usb_device*udev){
+	if(udev&&udev->bus&&udev->bus->hcd&&udev->bus->hcd->ops&&
+	   udev->bus->hcd->ops->parallel_urbs)
+		return USB_NO_TIMEOUT;
+	return HID_POLL_TIMEOUT_MS;
+}
+
 static int usb_hid_keyboard_worker(void*arg){
 	usb_hid_keyboard*keyboard=arg;
 	while(!__atomic_load_n(&keyboard->stopping,__ATOMIC_ACQUIRE)){
 		/* No URB, input lock or HCD operation is retained at this boundary. */
 		sched_handoff_checkpoint();
-		usb_urb urb;
 		int r;
 		memzero(keyboard->report,sizeof(keyboard->report));
-		usb_init_urb(&urb);
 		usb_fill_int_urb(
-			&urb,keyboard->interface->udev,keyboard->endpoint->desc.bEndpointAddress,
-			keyboard->report,sizeof(keyboard->report),keyboard->endpoint->desc.bInterval,NULL,NULL
+			&keyboard->urb,keyboard->interface->udev,
+			keyboard->endpoint->desc.bEndpointAddress,
+			keyboard->report,sizeof(keyboard->report),
+			keyboard->endpoint->desc.bInterval,NULL,NULL
 		);
-		urb.timeout_ms=HID_POLL_TIMEOUT_MS;
-		r=usb_submit_urb(&urb);
+		keyboard->urb.timeout_ms=usb_hid_keyboard_timeout_ms(keyboard->interface->udev);
+		r=usb_submit_urb(&keyboard->urb);
 		if(__atomic_load_n(&keyboard->stopping,__ATOMIC_ACQUIRE))break;
-		if(!r&&urb.actual_length==sizeof(keyboard->report))usb_hid_keyboard_report(keyboard);
+		if(!r&&keyboard->urb.actual_length==sizeof(keyboard->report))
+			usb_hid_keyboard_report(keyboard);
 		else if(r==ETIMEDOUT||r==EAGAIN)continue;
-		else if(r==ENODEV||r==ECANCELED||r==ESHUTDOWN)break;
+		else if(r==ENODEV||r==ECANCELED||r==ESHUTDOWN||r==EPERM)break;
 		else if(r==EPIPE){
 			(void)usb_clear_halt(keyboard->interface->udev,keyboard->endpoint->desc.bEndpointAddress);
 			task_msleep(10U);
-		}else if(r||urb.actual_length)
+		}else if(r||keyboard->urb.actual_length)
 			task_msleep(10U);
 	}
+	return 0;
+}
+
+static int usb_hid_keyboard_start_worker(usb_hid_keyboard*keyboard){
+	int r;
+	if(!keyboard||keyboard->worker)return 0;
+	__atomic_store_n(&keyboard->stopping,false,__ATOMIC_RELEASE);
+	keyboard->worker=task_create_kernel_ex(
+		"usb-hid-keyboard",usb_hid_keyboard_worker,keyboard,TASK_PRIORITY_DEFAULT,false
+	);
+	if(!keyboard->worker)return errno?:ENOMEM;
+	if((r=task_start(keyboard->worker))!=0){
+		task_free(keyboard->worker);
+		keyboard->worker=NULL;
+		return r;
+	}
+	keyboard->worker_started=true;
 	return 0;
 }
 
@@ -165,12 +191,14 @@ static int usb_hid_keyboard_stop(usb_hid_keyboard*keyboard){
 	int r;
 	if(!keyboard||!keyboard->worker)return 0;
 	__atomic_store_n(&keyboard->stopping,true,__ATOMIC_RELEASE);
+	usb_poison_urb(&keyboard->urb);
 	(void)task_wake(keyboard->worker);
 	do{
 		r=task_join(keyboard->worker,NULL);
 	}while(r==EINTR);
 	if(r)return r;
 	keyboard->worker=NULL;
+	keyboard->worker_started=false;
 	return 0;
 }
 
@@ -217,6 +245,7 @@ static int usb_hid_keyboard_probe(usb_interface*interface,const usb_device_id*id
 	(void)id;
 	if(unlikely(!interface||!(udev=interface->udev)))return EINVAL;
 	if(unlikely(!(keyboard=zalloc(sizeof(*keyboard)))))return ENOMEM;
+	usb_init_urb(&keyboard->urb);
 	keyboard->interface=interface;
 	if(!(keyboard->endpoint=usb_hid_keyboard_endpoint(interface))||keyboard->endpoint->max_packet_size<HID_KEYBOARD_REPORT_SIZE){
 		r=ENODEV;
@@ -240,26 +269,45 @@ static int usb_hid_keyboard_probe(usb_interface*interface,const usb_device_id*id
 	if(r&&r!=EPIPE&&r!=ENOTSUP)goto fail;
 	if((r=input_register_device(&keyboard->input))!=0)goto fail;
 	keyboard->input_registered=true;
-	keyboard->worker=task_create_kernel_ex(
-		"usb-hid-keyboard",usb_hid_keyboard_worker,keyboard,TASK_PRIORITY_DEFAULT,false
-	);
-	if(!keyboard->worker){
-		r=errno?:ENOMEM;
-		goto fail;
-	}
-	if((r=task_start(keyboard->worker))!=0)goto fail;
-	keyboard->worker_started=true;
+	if((r=usb_hid_keyboard_start_worker(keyboard))!=0)goto fail;
 	usb_set_intfdata(interface,keyboard);
 	log_info("%s: USB HID boot keyboard ready",udev->name);
 	return 0;
 fail:
-	if(keyboard->worker){
-		if(!keyboard->worker_started)task_free(keyboard->worker),keyboard->worker=NULL;
-		else (void)usb_hid_keyboard_stop(keyboard);
-	}
+	if(keyboard->worker)(void)usb_hid_keyboard_stop(keyboard);
 	if(keyboard->input_registered)(void)input_unregister_device(&keyboard->input);
 	free(keyboard);
 	return r;
+}
+
+static void usb_hid_keyboard_pre_disconnect(usb_interface*interface){
+	usb_hid_keyboard*keyboard=usb_get_intfdata(interface);
+	if(keyboard)(void)usb_hid_keyboard_stop(keyboard);
+}
+
+static int usb_hid_keyboard_reset_prepare(usb_interface*interface){
+	usb_hid_keyboard*keyboard=usb_get_intfdata(interface);
+	return keyboard?usb_hid_keyboard_stop(keyboard):0;
+}
+
+static int usb_hid_keyboard_reset_complete(usb_interface*interface,int status){
+	usb_hid_keyboard*keyboard=usb_get_intfdata(interface);
+	usb_device*udev;
+	int r;
+	if(status||!keyboard||keyboard->worker)return 0;
+	udev=interface->udev;
+	r=usb_control_msg(
+		udev,USB_DIR_OUT|USB_TYPE_CLASS|USB_RECIP_INTERFACE,HID_REQ_SET_PROTOCOL,
+		HID_BOOT_PROTOCOL,interface->number,NULL,0,NULL
+	);
+	if(r&&r!=EPIPE&&r!=ENOTSUP)return r;
+	r=usb_control_msg(
+		udev,USB_DIR_OUT|USB_TYPE_CLASS|USB_RECIP_INTERFACE,HID_REQ_SET_IDLE,
+		0,interface->number,NULL,0,NULL
+	);
+	if(r&&r!=EPIPE&&r!=ENOTSUP)return r;
+	usb_unpoison_urb(&keyboard->urb);
+	return usb_hid_keyboard_start_worker(keyboard);
 }
 
 static void usb_hid_keyboard_disconnect(usb_interface*interface){
@@ -288,6 +336,9 @@ static usb_driver usb_hid_keyboard_driver={
 	.id_table=usb_hid_keyboard_ids,
 	.probe=usb_hid_keyboard_probe,
 	.disconnect=usb_hid_keyboard_disconnect,
+	.pre_disconnect=usb_hid_keyboard_pre_disconnect,
+	.reset_prepare=usb_hid_keyboard_reset_prepare,
+	.reset_complete=usb_hid_keyboard_reset_complete,
 };
 
 static void usb_hid_keyboard_init(void){

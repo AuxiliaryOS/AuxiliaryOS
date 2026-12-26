@@ -87,33 +87,54 @@ static unsigned usbhid_input_buffer_length(hid_device*hid){
 	return length;
 }
 
+static unsigned usbhid_timeout_ms(const usb_device*udev){
+	if(udev&&udev->bus&&udev->bus->hcd&&udev->bus->hcd->ops&&
+	   udev->bus->hcd->ops->parallel_urbs)
+		return USB_NO_TIMEOUT;
+	return HID_POLL_TIMEOUT_MS;
+}
+
 static int usbhid_worker(void*argument){
 	hid_device*hid=argument;
 	while(!__atomic_load_n(&hid->stopping,__ATOMIC_ACQUIRE)){
 		sched_handoff_checkpoint();
-		usb_urb urb;
 		int r;
 		memzero(hid->input_buffer,hid->input_buffer_length);
-		usb_init_urb(&urb);
 		usb_fill_int_urb(
-			&urb,hid->interface->udev,hid->input_endpoint->desc.bEndpointAddress,
-			hid->input_buffer,hid->input_buffer_length,hid->input_endpoint->desc.bInterval,NULL,NULL
+			&hid->input_urb,hid->interface->udev,
+			hid->input_endpoint->desc.bEndpointAddress,
+			hid->input_buffer,hid->input_buffer_length,
+			hid->input_endpoint->desc.bInterval,NULL,NULL
 		);
-		urb.timeout_ms=HID_POLL_TIMEOUT_MS;
-		r=usb_submit_urb(&urb);
+		hid->input_urb.timeout_ms=usbhid_timeout_ms(hid->interface->udev);
+		r=usb_submit_urb(&hid->input_urb);
 		if(__atomic_load_n(&hid->stopping,__ATOMIC_ACQUIRE))break;
-		if(!r&&urb.actual_length){
+		if(!r&&hid->input_urb.actual_length){
 			if(kiosk_guard_input_check(false))continue;
-			hidraw_report_event(hid,hid->input_buffer,urb.actual_length);
-			(void)hidinput_report(hid,hid->input_buffer,urb.actual_length);
+			hidraw_report_event(hid,hid->input_buffer,hid->input_urb.actual_length);
+			(void)hidinput_report(hid,hid->input_buffer,hid->input_urb.actual_length);
 		}
 		else if(r==ETIMEDOUT||r==EAGAIN)continue;
 		else if(r==EPIPE){
 			(void)usb_clear_halt(hid->interface->udev,hid->input_endpoint->desc.bEndpointAddress);
 			task_msleep(10U);
-		}else if(r==ENODEV||r==ECANCELED||r==ESHUTDOWN)break;
+		}else if(r==ENODEV||r==ECANCELED||r==ESHUTDOWN||r==EPERM)break;
 		else if(r)task_msleep(10U);
 	}
+	return 0;
+}
+
+static int usbhid_start_worker(hid_device*hid){
+	int r;
+	if(!hid||hid->worker)return 0;
+	__atomic_store_n(&hid->stopping,false,__ATOMIC_RELEASE);
+	hid->worker=task_create_kernel_ex("usbhid",usbhid_worker,hid,TASK_PRIORITY_DEFAULT,false);
+	if(!hid->worker)return errno?:ENOMEM;
+	if((r=task_start(hid->worker))!=0){
+		task_free(hid->worker),hid->worker=NULL;
+		return r;
+	}
+	hid->worker_started=true;
 	return 0;
 }
 
@@ -123,24 +144,30 @@ int usbhid_start(hid_device*hid){
 	hid->input_buffer_length=usbhid_input_buffer_length(hid);
 	if(!hid->input_buffer_length)return ENODEV;
 	if(!(hid->input_buffer=zalloc(hid->input_buffer_length)))return ENOMEM;
-	hid->worker=task_create_kernel_ex("usbhid",usbhid_worker,hid,TASK_PRIORITY_DEFAULT,false);
-	if(!hid->worker){
-		free(hid->input_buffer),hid->input_buffer=NULL;
-		return errno?:ENOMEM;
-	}
-	if((r=task_start(hid->worker))!=0){
-		task_free(hid->worker),hid->worker=NULL;
+	usb_init_urb(&hid->input_urb);
+	if((r=usbhid_start_worker(hid))!=0){
 		free(hid->input_buffer),hid->input_buffer=NULL;
 		return r;
 	}
-	hid->worker_started=true;
 	return 0;
+}
+
+int usbhid_restart(hid_device*hid){
+	if(unlikely(!hid||!hid->interface||!hid->input_endpoint||!hid->input_buffer))return ENODEV;
+	if(hid->worker)return 0;
+	(void)usb_control_msg(
+		hid->interface->udev,USB_DIR_OUT|USB_TYPE_CLASS|USB_RECIP_INTERFACE,
+		HID_REQ_SET_IDLE,0,hid->interface->number,NULL,0,NULL
+	);
+	usb_unpoison_urb(&hid->input_urb);
+	return usbhid_start_worker(hid);
 }
 
 int usbhid_stop(hid_device*hid){
 	int r;
 	if(!hid||!hid->worker)return 0;
 	__atomic_store_n(&hid->stopping,true,__ATOMIC_RELEASE);
+	usb_poison_urb(&hid->input_urb);
 	(void)task_wake(hid->worker);
 	do{
 		r=task_join(hid->worker,NULL);

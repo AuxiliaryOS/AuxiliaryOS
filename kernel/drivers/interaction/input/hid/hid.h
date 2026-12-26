@@ -191,6 +191,7 @@ struct hid_device{
 	unsigned collection_capacity;
 	input_dev input;
 	task*worker;
+	usb_urb input_urb;
 	uint8_t*report_descriptor;
 	size_t report_descriptor_length;
 	uint8_t*input_buffer;
@@ -225,6 +226,7 @@ extern void hidinput_disconnect(hid_device*hid);
 extern int hidinput_report(hid_device*hid,uint8_t*data,size_t length);
 extern int usbhid_get_report_descriptor(hid_device*hid);
 extern int usbhid_start(hid_device*hid);
+extern int usbhid_restart(hid_device*hid);
 extern int usbhid_stop(hid_device*hid);
 extern void usbhid_release(hid_device*hid);
 extern int usbhid_set_output(hid_device*hid,hid_report*report);

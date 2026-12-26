@@ -44,6 +44,22 @@ fail:
 	return r;
 }
 
+static void hid_generic_pre_disconnect(usb_interface*interface){
+	hid_device*hid=usb_get_intfdata(interface);
+	if(hid)(void)usbhid_stop(hid);
+}
+
+static int hid_generic_reset_prepare(usb_interface*interface){
+	hid_device*hid=usb_get_intfdata(interface);
+	return hid?usbhid_stop(hid):0;
+}
+
+static int hid_generic_reset_complete(usb_interface*interface,int status){
+	hid_device*hid=usb_get_intfdata(interface);
+	if(status||!hid||hid->worker)return 0;
+	return usbhid_restart(hid);
+}
+
 static void hid_generic_disconnect(usb_interface*interface){
 	hid_device*hid=usb_get_intfdata(interface);
 	int r;
@@ -70,6 +86,9 @@ static usb_driver hid_generic_driver={
 	.id_table=hid_generic_ids,
 	.probe=hid_generic_probe,
 	.disconnect=hid_generic_disconnect,
+	.pre_disconnect=hid_generic_pre_disconnect,
+	.reset_prepare=hid_generic_reset_prepare,
+	.reset_complete=hid_generic_reset_complete,
 	.fallback=true,
 };
 

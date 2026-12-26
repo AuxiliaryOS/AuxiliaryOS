@@ -43,6 +43,7 @@ typedef struct usb_hid_pointer{
 	usb_endpoint*endpoint;
 	input_dev input;
 	task*worker;
+	usb_urb urb;
 	char name[64];
 	char phys[64];
 	uint8_t report[HID_POINTER_REPORT_SIZE];
@@ -91,27 +92,33 @@ static void usb_hid_pointer_release_buttons(usb_hid_pointer*pointer){
 	input_sync(&pointer->input);
 }
 
+static unsigned usb_hid_pointer_timeout_ms(const usb_device*udev){
+	if(udev&&udev->bus&&udev->bus->hcd&&udev->bus->hcd->ops&&
+	   udev->bus->hcd->ops->parallel_urbs)
+		return USB_NO_TIMEOUT;
+	return HID_POLL_TIMEOUT_MS;
+}
+
 static int usb_hid_pointer_worker(void*arg){
 	usb_hid_pointer*pointer=arg;
 	while(!__atomic_load_n(&pointer->stopping,__ATOMIC_ACQUIRE)){
 		sched_handoff_checkpoint();
-		usb_urb urb;
 		int r;
 		memzero(pointer->report,sizeof(pointer->report));
-		usb_init_urb(&urb);
 		usb_fill_int_urb(
-			&urb,pointer->interface->udev,pointer->endpoint->desc.bEndpointAddress,
+			&pointer->urb,pointer->interface->udev,
+			pointer->endpoint->desc.bEndpointAddress,
 			pointer->report,MIN(sizeof(pointer->report),(size_t)pointer->endpoint->max_packet_size),
 			pointer->endpoint->desc.bInterval,NULL,NULL
 		);
-		urb.timeout_ms=HID_POLL_TIMEOUT_MS;
-		r=usb_submit_urb(&urb);
+		pointer->urb.timeout_ms=usb_hid_pointer_timeout_ms(pointer->interface->udev);
+		r=usb_submit_urb(&pointer->urb);
 		if(__atomic_load_n(&pointer->stopping,__ATOMIC_ACQUIRE))break;
-		if(!r&&urb.actual_length){
-			if(pointer->kind==USB_HID_QEMU_TABLET)usb_hid_tablet_report(pointer,urb.actual_length);
-			else usb_hid_mouse_report(pointer,urb.actual_length);
+		if(!r&&pointer->urb.actual_length){
+			if(pointer->kind==USB_HID_QEMU_TABLET)usb_hid_tablet_report(pointer,pointer->urb.actual_length);
+			else usb_hid_mouse_report(pointer,pointer->urb.actual_length);
 		}else if(r==ETIMEDOUT||r==EAGAIN)continue;
-		else if(r==ENODEV||r==ECANCELED||r==ESHUTDOWN)break;
+		else if(r==ENODEV||r==ECANCELED||r==ESHUTDOWN||r==EPERM)break;
 		else if(r==EPIPE){
 			(void)usb_clear_halt(pointer->interface->udev,pointer->endpoint->desc.bEndpointAddress);
 			task_msleep(10U);
@@ -121,16 +128,33 @@ static int usb_hid_pointer_worker(void*arg){
 	return 0;
 }
 
+static int usb_hid_pointer_start_worker(usb_hid_pointer*pointer){
+	int r;
+	if(!pointer||pointer->worker)return 0;
+	__atomic_store_n(&pointer->stopping,false,__ATOMIC_RELEASE);
+	pointer->worker=task_create_kernel_ex("usb-hid-pointer",usb_hid_pointer_worker,pointer,TASK_PRIORITY_DEFAULT,false);
+	if(!pointer->worker)return errno?:ENOMEM;
+	if((r=task_start(pointer->worker))!=0){
+		task_free(pointer->worker);
+		pointer->worker=NULL;
+		return r;
+	}
+	pointer->worker_started=true;
+	return 0;
+}
+
 static int usb_hid_pointer_stop(usb_hid_pointer*pointer){
 	int r;
 	if(!pointer||!pointer->worker)return 0;
 	__atomic_store_n(&pointer->stopping,true,__ATOMIC_RELEASE);
+	usb_poison_urb(&pointer->urb);
 	(void)task_wake(pointer->worker);
 	do{
 		r=task_join(pointer->worker,NULL);
 	}while(r==EINTR);
 	if(r)return r;
 	pointer->worker=NULL;
+	pointer->worker_started=false;
 	return 0;
 }
 
@@ -237,6 +261,7 @@ static int usb_hid_pointer_probe(usb_interface*interface,usb_hid_pointer_kind ki
 		return ENODEV;
 	}
 	if(unlikely(!(pointer=zalloc(sizeof(*pointer)))))return ENOMEM;
+	usb_init_urb(&pointer->urb);
 	pointer->interface=interface,pointer->kind=kind;
 	if(!(pointer->endpoint=usb_hid_pointer_endpoint(interface))||pointer->endpoint->max_packet_size<(kind==USB_HID_QEMU_TABLET?6U:3U)){
 		r=ENODEV;
@@ -262,24 +287,47 @@ static int usb_hid_pointer_probe(usb_interface*interface,usb_hid_pointer_kind ki
 	if(r&&r!=EPIPE&&r!=ENOTSUP)goto fail;
 	if((r=input_register_device(&pointer->input))!=0)goto fail;
 	pointer->input_registered=true;
-	pointer->worker=task_create_kernel_ex("usb-hid-pointer",usb_hid_pointer_worker,pointer,TASK_PRIORITY_DEFAULT,false);
-	if(!pointer->worker){
-		r=errno?:ENOMEM;
-		goto fail;
-	}
-	if((r=task_start(pointer->worker))!=0)goto fail;
-	pointer->worker_started=true;
+	if((r=usb_hid_pointer_start_worker(pointer))!=0)goto fail;
 	usb_set_intfdata(interface,pointer);
 	log_info("%s: %s ready",udev->name,kind==USB_HID_QEMU_TABLET?"QEMU USB tablet":"USB HID boot mouse");
 	return 0;
 fail:
-	if(pointer->worker){
-		if(!pointer->worker_started)task_free(pointer->worker),pointer->worker=NULL;
-		else (void)usb_hid_pointer_stop(pointer);
-	}
+	if(pointer->worker)(void)usb_hid_pointer_stop(pointer);
 	if(pointer->input_registered)(void)input_unregister_device(&pointer->input);
 	free(pointer);
 	return r;
+}
+
+static void usb_hid_pointer_pre_disconnect(usb_interface*interface){
+	usb_hid_pointer*pointer=usb_get_intfdata(interface);
+	if(pointer)(void)usb_hid_pointer_stop(pointer);
+}
+
+static int usb_hid_pointer_reset_prepare(usb_interface*interface){
+	usb_hid_pointer*pointer=usb_get_intfdata(interface);
+	return pointer?usb_hid_pointer_stop(pointer):0;
+}
+
+static int usb_hid_pointer_reset_complete(usb_interface*interface,int status){
+	usb_hid_pointer*pointer=usb_get_intfdata(interface);
+	usb_device*udev;
+	int r;
+	if(status||!pointer||pointer->worker)return 0;
+	udev=interface->udev;
+	if(pointer->kind==USB_HID_BOOT_MOUSE){
+		r=usb_control_msg(
+			udev,USB_DIR_OUT|USB_TYPE_CLASS|USB_RECIP_INTERFACE,HID_REQ_SET_PROTOCOL,
+			HID_BOOT_PROTOCOL,interface->number,NULL,0,NULL
+		);
+		if(r&&r!=EPIPE&&r!=ENOTSUP)return r;
+	}
+	r=usb_control_msg(
+		udev,USB_DIR_OUT|USB_TYPE_CLASS|USB_RECIP_INTERFACE,HID_REQ_SET_IDLE,
+		0,interface->number,NULL,0,NULL
+	);
+	if(r&&r!=EPIPE&&r!=ENOTSUP)return r;
+	usb_unpoison_urb(&pointer->urb);
+	return usb_hid_pointer_start_worker(pointer);
 }
 
 static int usb_hid_mouse_probe(usb_interface*interface,const usb_device_id*id){
@@ -323,6 +371,9 @@ static usb_driver usb_hid_mouse_driver={
 	.id_table=usb_hid_mouse_ids,
 	.probe=usb_hid_mouse_probe,
 	.disconnect=usb_hid_pointer_disconnect,
+	.pre_disconnect=usb_hid_pointer_pre_disconnect,
+	.reset_prepare=usb_hid_pointer_reset_prepare,
+	.reset_complete=usb_hid_pointer_reset_complete,
 };
 
 static usb_driver usb_hid_tablet_driver={
@@ -330,6 +381,9 @@ static usb_driver usb_hid_tablet_driver={
 	.id_table=usb_hid_tablet_ids,
 	.probe=usb_hid_tablet_probe,
 	.disconnect=usb_hid_pointer_disconnect,
+	.pre_disconnect=usb_hid_pointer_pre_disconnect,
+	.reset_prepare=usb_hid_pointer_reset_prepare,
+	.reset_complete=usb_hid_pointer_reset_complete,
 };
 
 static void usb_hid_pointer_init(void){
