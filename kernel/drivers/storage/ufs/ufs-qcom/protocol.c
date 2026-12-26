@@ -61,13 +61,25 @@ int qcom_ufs_check_hibern8(qcom_ufs*q){
 	return r;
 }
 
+/*
+ * Whether the controller may still use slot 0, its UCD and the bounce buffer:
+ * none of them may be written until the request is confirmed gone. An MCQ
+ * entry is only known to be gone once its own CQE is consumed or the
+ * controller is stopped, so its completion can never match a later command.
+ */
+static bool qcom_ufs_slot_busy(qcom_ufs*q){
+	if(q->mcq_inflight)return true;
+	if(q->legacy_inflight&&!(qcom_ufs_read(q,UFS_REG_UTRL_DOORBELL)&BIT(0)))
+		q->legacy_inflight=false;
+	return q->legacy_inflight;
+}
+
 int qcom_ufs_setup_lists(qcom_ufs*q){
 	dma_addr_t utrd,utmrd;
 	uint32_t ready=UFS_HCS_UTRL_READY|UFS_HCS_UTMRL_READY|UFS_HCS_UIC_READY;
 	int r;
 	if(unlikely(!q||!q->base))return EINVAL;
-	if (q->mcq_inflight)
-		return EBUSY;
+	if(qcom_ufs_slot_busy(q))return EBUSY;
 	if(q->capabilities&UFS_CAP_MCQ){
 		r=qcom_ufs_setup_mcq(q);
 		if(!r)return 0;
@@ -154,7 +166,7 @@ int qcom_ufs_prepare_utrd(qcom_ufs *q, unsigned int command_type,
 {
 	if (unlikely(!q || !q->utrd || !q->prd))
 		return EINVAL;
-	if (q->mcq_inflight)
+	if (qcom_ufs_slot_busy(q))
 		return EBUSY;
 	return qcom_ufs_prepare_utrd_locked(q, command_type, direction, length,
 					   keyslot, dun);
@@ -244,8 +256,7 @@ static int qcom_ufs_issue(
 	int r;
 	if(unlikely(direction>UFS_UTP_DIR_DEVICE_TO_HOST||(length&&direction==UFS_UTP_DIR_NONE)))return EINVAL;
 	if(unlikely(length>QCOM_UFS_BOUNCE_SIZE))return E2BIG;
-	if (q->mcq_inflight)
-		return EBUSY;
+	if(qcom_ufs_slot_busy(q))return EBUSY;
 	if(!q->mcq_enabled){
 		if(!qcom_ufs_has_legacy(q,q->capabilities))return ENOTSUP;
 		if(qcom_ufs_read(q,UFS_REG_UTRL_DOORBELL)&BIT(0))return EBUSY;
@@ -272,15 +283,18 @@ static int qcom_ufs_issue(
 	dma_sync_single_for_device(q->dev,q->descriptors_dma,QCOM_UFS_DESC_SIZE,DMA_BIDIRECTIONAL);
 	qcom_ufs_write(q,UFS_REG_INTERRUPT_STATUS,UINT32_MAX);
 	mem_barrier();
+	q->legacy_inflight=true;
 	qcom_ufs_write(q,UFS_REG_UTRL_DOORBELL,BIT(0));
 	if((r=qcom_ufs_wait(q,UFS_REG_UTRL_DOORBELL,BIT(0),0,QCOM_UFS_COMMAND_TIMEOUT_MS))!=0){
 		qcom_ufs_write(q,UFS_REG_UTRL_CLEAR,~(uint32_t)BIT(0));
 		/* Slot zero cannot be reused while the controller can still DMA. */
 		if(qcom_ufs_wait(q,UFS_REG_UTRL_DOORBELL,BIT(0),0,1000)!=0)
 			return ETIMEDOUT;
+		q->legacy_inflight=false;
 		qcom_ufs_sync_for_cpu(q,direction,length);
 		return r;
 	}
+	q->legacy_inflight=false;
 	qcom_ufs_sync_for_cpu(q,direction,length);
 	status=qcom_ufs_read(q,UFS_REG_INTERRUPT_STATUS);
 	r=qcom_ufs_check_errors(q,status,false);
@@ -293,15 +307,13 @@ static int qcom_ufs_issue(
 static int qcom_ufs_nop(qcom_ufs*q){
 	int r=EIO;
 	for(unsigned attempt=0;attempt<10;attempt++){
-		if (q->mcq_inflight)
-			return EBUSY;
+		if(qcom_ufs_slot_busy(q))return EBUSY;
 		memzero(q->request,QCOM_UFS_UPIU_SIZE);
 		q->request[0]=UFS_UPIU_NOP_OUT;
 		r=qcom_ufs_issue(q,UFS_UTP_CMD_DEVICE_MANAGEMENT,UFS_UTP_DIR_NONE,0,NULL,NULL);
 		if(!r&&(q->response[0]&UFS_UPIU_TRANSACTION_MASK)==UFS_UPIU_NOP_IN&&!q->response[3])
 			return 0;
-		if (q->mcq_inflight)
-			break;
+		if(qcom_ufs_slot_busy(q))break;
 		usleep(1000);
 	}
 	r=r?:EPROTO;
@@ -372,7 +384,7 @@ static int qcom_ufs_query_attr_locked(qcom_ufs*q,uint8_t opcode,uint8_t value,
 	uint8_t *result){
 	int r=EIO;
 	for(unsigned attempt=0;attempt<QCOM_UFS_QUERY_RETRIES;attempt++){
-		if(q->mcq_inflight)return EBUSY;
+		if(qcom_ufs_slot_busy(q))return EBUSY;
 		if((r=qcom_ufs_prepare_query_attr(q->request,opcode,
 			UFS_QUERY_ATTR_IDN_BOOT_LU_EN,0,0,value)))return r;
 		r=qcom_ufs_issue(q,UFS_UTP_CMD_DEVICE_MANAGEMENT,UFS_UTP_DIR_NONE,
@@ -380,7 +392,7 @@ static int qcom_ufs_query_attr_locked(qcom_ufs*q,uint8_t opcode,uint8_t value,
 		if(!r)r=qcom_ufs_parse_query_attr(q->response,opcode,
 			UFS_QUERY_ATTR_IDN_BOOT_LU_EN,0,0,result);
 		if(!r)return 0;
-		if(q->mcq_inflight)break;
+		if(qcom_ufs_slot_busy(q))break;
 		if(attempt+1U<QCOM_UFS_QUERY_RETRIES)usleep(100);
 	}
 	qcom_ufs_log_transfer_failure(q,opcode==UFS_QUERY_READ_ATTR?
@@ -419,14 +431,12 @@ static int qcom_ufs_query_flag(qcom_ufs*q,uint8_t opcode,bool*value){
 	const char*stage=opcode==UFS_QUERY_READ_FLAG?"read fDeviceInit":"set fDeviceInit";
 	int r=EIO;
 	for(unsigned attempt=0;attempt<QCOM_UFS_QUERY_RETRIES;attempt++){
-		if (q->mcq_inflight)
-			return EBUSY;
+		if(qcom_ufs_slot_busy(q))return EBUSY;
 		if((r=qcom_ufs_prepare_query_flag(q->request,opcode))!=0)return r;
 		r=qcom_ufs_issue(q,UFS_UTP_CMD_DEVICE_MANAGEMENT,UFS_UTP_DIR_NONE,0,NULL,NULL);
 		if(!r)r=qcom_ufs_parse_query_flag(q->response,opcode,value);
 		if(!r)return 0;
-		if (q->mcq_inflight)
-			break;
+		if(qcom_ufs_slot_busy(q))break;
 		if(attempt+1U<QCOM_UFS_QUERY_RETRIES)usleep(100);
 	}
 	qcom_ufs_log_transfer_failure(q,stage,r);
@@ -437,14 +447,12 @@ static int qcom_ufs_query_flag(qcom_ufs*q,uint8_t opcode,bool*value){
 static int qcom_ufs_read_flag(qcom_ufs*q,uint8_t idn,bool*value){
 	int r=EIO;
 	for(unsigned attempt=0;attempt<QCOM_UFS_QUERY_RETRIES;attempt++){
-		if (q->mcq_inflight)
-			return EBUSY;
+		if(qcom_ufs_slot_busy(q))return EBUSY;
 		if((r=qcom_ufs_prepare_query_flag_idn(q->request,UFS_QUERY_READ_FLAG,idn))!=0)return r;
 		r=qcom_ufs_issue(q,UFS_UTP_CMD_DEVICE_MANAGEMENT,UFS_UTP_DIR_NONE,0,NULL,NULL);
 		if(!r)r=qcom_ufs_parse_query_flag(q->response,UFS_QUERY_READ_FLAG,value);
 		if(!r)return 0;
-		if (q->mcq_inflight)
-			break;
+		if(qcom_ufs_slot_busy(q))break;
 		if(attempt+1U<QCOM_UFS_QUERY_RETRIES)usleep(100);
 	}
 	qcom_ufs_log_transfer_failure(q,"read write-protect flag",r);
@@ -458,8 +466,7 @@ static int qcom_ufs_read_descriptor(
 	size_t received;
 	int r=EIO;
 	for(unsigned attempt=0;attempt<QCOM_UFS_QUERY_RETRIES;attempt++){
-		if (q->mcq_inflight)
-			return EBUSY;
+		if(qcom_ufs_slot_busy(q))return EBUSY;
 		memzero(q->request,QCOM_UFS_UPIU_SIZE);
 		q->request[0]=UFS_UPIU_QUERY_REQ;
 		q->request[5]=UFS_QUERY_FUNC_READ;
@@ -478,8 +485,7 @@ static int qcom_ufs_read_descriptor(
 			*length=received;
 			return 0;
 		}
-		if (q->mcq_inflight)
-			break;
+		if(qcom_ufs_slot_busy(q))break;
 		if(attempt+1U<QCOM_UFS_QUERY_RETRIES)usleep(100);
 	}
 	return r;
@@ -688,6 +694,7 @@ int qcom_ufs_quiesce(qcom_ufs*q){
 	if (!stopped) {
 		q->mcq_enabled = false;
 		q->mcq_inflight = false;
+		q->legacy_inflight = false;
 	}
 	return stopped ?: r;
 }
@@ -707,7 +714,7 @@ int qcom_ufs_hw_init(qcom_ufs*q){
 	q->online=false,q->hs_mode=false;
 	if(q->icc_ddr&&(r=qcom_ufs_icc_set_bw(q,max.mem,max.cfg))!=0)
 		return r;
-	if (was_online || q->mcq_enabled || q->mcq_inflight) {
+	if (was_online || q->mcq_enabled || q->mcq_inflight || q->legacy_inflight) {
 		r = qcom_ufs_quiesce(q);
 		if (r)
 			return r;
@@ -941,8 +948,8 @@ static int qcom_ufs_scsi_queue(scsi_command*cmd){
 		if(scsi_readonly_validate(cmd->cdb,cmd->cdb_len,cmd->direction,
 			cmd->data_len,cmd->device->sector_size,&address,&blocks))return EROFS;
 	}
-	if (q->mcq_inflight)
-		return EBUSY;
+	/* Ahead of every write to the bounce buffer and the UCD below. */
+	if(qcom_ufs_slot_busy(q))return EBUSY;
 	if(cmd->device->lun==UFS_UPIU_RPMB_WLUN){
 		r=qcom_ufs_rpmb_validate(cmd);
 		if(r){
@@ -982,9 +989,7 @@ static int qcom_ufs_scsi_queue(scsi_command*cmd){
 	);
 	if(r){
 		qcom_ufs_readonly_complete_locked(q,cmd,r);
-		if(cmd->crypt_key&&!q->mcq_inflight&&
-			(!qcom_ufs_has_legacy(q,q->capabilities)||
-			 !qcom_ufs_read(q,UFS_REG_UTRL_DOORBELL)))
+		if(cmd->crypt_key&&!qcom_ufs_slot_busy(q))
 			explicit_bzero(q->bounce,cmd->data_len);
 		if(cmd->device->lun!=0xc4&&cmd->cdb[0]!=SCSI_OP_MODE_SENSE_6&&
 			cmd->cdb[0]!=SCSI_OP_MODE_SENSE_10)
@@ -1111,7 +1116,7 @@ static int qcom_ufs_rpmb_request_sense(
 	}
 	dev_debug(q->dev,"RPMB startup sense r=%d valid=%u key=%#x ASC=%#x ASCQ=%#x",r,valid,key,asc,ascq);
 	memzero(state,sizeof(*state));
-	memzero(q->bounce,18);
+	if(!qcom_ufs_slot_busy(q))memzero(q->bounce,18);
 	return q->rpmb_sense_error=r;
 }
 
@@ -1151,7 +1156,7 @@ int qcom_ufs_rpmb_submit(void*data,bool send,void*buffer,size_t size){
 	if(!r&&(cmd->status||cmd->resid))r=EIO;
 	qcom_ufs_rpmb_log(q,cmd,send?"OUT":"IN",r);
 unlock:
-	memzero(q->bounce,size);
+	if(!qcom_ufs_slot_busy(q))memzero(q->bounce,size);
 	mutex_unlock(&q->host->lock);
 out:
 	memzero(state,sizeof(*state));

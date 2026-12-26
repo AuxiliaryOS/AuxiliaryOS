@@ -305,6 +305,30 @@ static int ufs_qcom_protocol_selftest(void){
 	q.mcq_cq_dma=0x301000U;
 	q.hci_version = UFS_HCI_VERSION_10;
 	{
+		static uint8_t data[512];
+		static scsi_host host={.max_lun=SCSI_MAX_LUNS};
+		static scsi_device device={.host=&host,.sector_size=512,.online=true};
+		static scsi_command write={.device=&device,.cdb={SCSI_OP_WRITE_10},.cdb_len=10,
+			.data=data,.data_len=sizeof(data),.direction=SCSI_DATA_TO_DEVICE};
+		host.hostdata=&q,q.online=true;
+		memset(data,0x11,sizeof(data));
+		for(unsigned mode=0;mode<2;mode++){
+			/* A request the controller never gave back still owns the slot. */
+			q.legacy_inflight=!mode,q.mcq_inflight=!!mode;
+			mmio_write32(q.base+UFS_REG_UTRL_DOORBELL,mode?0:BIT(0));
+			memset(q.bounce,0x5a,sizeof(data));
+			memset(q.request,0xa5,32);
+			check(qcom_ufs_scsi_template.queuecommand(&write)==EBUSY&&
+			      *(uint8_t*)q.bounce==0x5a&&q.request[0]==0xa5&&q.request[31]==0xa5,
+			      "an owned slot keeps its bounce buffer and UCD");
+		}
+		q.mcq_inflight=false,q.legacy_inflight=true;
+		mmio_write32(q.base+UFS_REG_UTRL_DOORBELL,0);
+		check(!qcom_ufs_prepare_utrd(&q,UFS_UTP_CMD_SCSI,UFS_UTP_DIR_NONE,0,NULL,NULL)&&!q.legacy_inflight,
+		      "a slot the controller released late is reused");
+		q.online=false;
+	}
+	{
 		static qcom_ufs staged;
 		memzero(&staged,sizeof(staged));
 		static scsi_host host={.template=&qcom_ufs_scsi_template,.hostdata=&staged,

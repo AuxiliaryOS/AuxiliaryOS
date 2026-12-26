@@ -79,6 +79,7 @@ int qcom_ufs_release(qcom_ufs *q)
 	q->hs_mode = false;
 	q->mcq_enabled = false;
 	q->mcq_inflight = false;
+	q->legacy_inflight = false;
 	q->mcq_capabilities = 0;
 	q->mcq_depth = 0;
 	q->mcq_sq_tail = 0;
