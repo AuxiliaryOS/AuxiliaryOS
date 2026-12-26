@@ -119,6 +119,15 @@ static int filesystem_writeback_callback(void*private){
 	return r;
 }
 
+/* Giving up loses data whatever the last attempt said. */
+static void file_writeback_lost(void*private,int error){
+	file_writeback_failed(private,sync_lost_data(error)?error:EIO);
+}
+
+static void filesystem_writeback_lost(void*private,int error){
+	filesystem_writeback_failed(private,sync_lost_data(error)?error:EIO);
+}
+
 static void filesystem_writeback_release(void*private){
 	filesystem*fs=private;
 	bool drop=false;
@@ -223,6 +232,7 @@ int file_mark_writeback(file*fo,size_t bytes){
 			took_fs=true;
 		}
 		fs->f_writeback.release=filesystem_writeback_release;
+		fs->f_writeback.lost=filesystem_writeback_lost;
 		r=writeback_global_mark_dirty_scope(&fs->f_writeback,pages,
 			filesystem_writeback_callback,fs,fs);
 		if(r&&took_fs){
@@ -244,6 +254,7 @@ int file_mark_writeback(file*fo,size_t bytes){
 		took_file=true;
 	}
 	fo->f_writeback.release=file_writeback_release;
+	fo->f_writeback.lost=file_writeback_lost;
 	r=writeback_global_mark_dirty_scope(&fo->f_writeback,pages,
 		file_writeback_callback,fo,fo->fs);
 	if(r&&took_file){

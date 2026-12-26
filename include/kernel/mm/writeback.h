@@ -13,6 +13,7 @@ extern "C"{
 
 typedef int(*writeback_fn)(void*private);
 typedef void(*writeback_release_fn)(void*private);
+typedef void(*writeback_lost_fn)(void*private,int error);
 
 /* A dirty page-cache object owned by the caller. */
 typedef struct writeback_entry{
@@ -27,6 +28,8 @@ typedef struct writeback_entry{
 	unsigned attempts;
 	int last_error;
 	writeback_release_fn release;
+	/* The entry is given up with its data unwritten. Called under the domain lock: it must not sleep. */
+	writeback_lost_fn lost;
 	/* Pages captured by the callback currently in flight. */
 	unsigned writing_pages;
 	bool queued,writing,redirtied,terminal;

@@ -197,6 +197,8 @@ static writeback_release_fn finish_entry_locked(writeback_domain*wb,
 		wb->error_seq++;
 		if(entry->attempts>=WRITEBACK_MAX_RETRIES){
 			/* Drop terminal data so a failed entry cannot pin its owner forever. */
+			/* Told first, so that no sync finds the entry gone and nothing recorded. */
+			if(entry->lost)entry->lost(entry->private,error);
 			list_queue_remove(&wb->dirty,&entry->node);
 			entry->queued=false;
 			wb->dirty_pages-=entry->pages;
@@ -447,9 +449,10 @@ static int writeback_mark_dirty_scope(writeback_domain*wb,writeback_entry*entry,
 		return EAGAIN;
 	}
 	writeback_release_fn release=entry->release;
+	writeback_lost_fn lost=entry->lost;
 	*entry=(writeback_entry){.write=write,.private=private,.scope=scope,
 		.generation=wb->generation+1,.pages=pages,
-		.dirtied_at=timer_read_milliseconds(),.queued=true,.release=release};
+		.dirtied_at=timer_read_milliseconds(),.queued=true,.release=release,.lost=lost};
 	list_queue_push(&wb->dirty,&entry->node);
 	wb->dirty_pages+=pages;
 	wb->generation++;

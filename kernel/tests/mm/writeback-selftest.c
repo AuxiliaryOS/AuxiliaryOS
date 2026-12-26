@@ -1919,6 +1919,39 @@ done:
 	(void)set_property("DirtyWritebackMillis",WRITEBACK_DEFAULT_INTERVAL_MSECS);
 }
 
+/* A write given up is lost also when each attempt only failed for lack of memory. */
+static void error_dropped_test(void){
+	filesystem*fs=NULL;
+	file*fo=NULL;
+	file_fixture fixture={.writeback_error=ENOMEM};
+	char data='x';
+	size_t written=0;
+	unsigned baseline;
+	check(!writeback_global_sync(),"drain earlier writes before the given up write test");
+	baseline=writeback_global_dirty_pages();
+	check(!set_property("DirtyExpireMillis",60000)&&!set_property("DirtyWritebackMillis",60000),
+		"hold the write short of memory queued until it is synced");
+	check((fs=filesystem_new())!=NULL&&(fo=file_new())!=NULL,"allocate the given up write fixture");
+	if(!fs||!fo)goto done;
+	fs->drv=&file_sync_driver;
+	fs->userdata=&fixture;
+	fo->fs=filesystem_ref(fs);
+	fo->userdata=&fixture;
+	fo->flags=FILE_RW;
+	check(!file_write(fo,&data,1,&written)&&written==1,"admit a write which runs out of memory");
+	check(writeback_global_sync_scope(fs)==ENOMEM&&writeback_global_dirty_pages()==baseline,
+		"the write short of memory is given up");
+	fixture.writeback_error=0;
+	check(file_fsync(fo,0,INT64_MAX,false)==EIO&&!file_fsync(fo,0,INT64_MAX,false),
+		"the next fsync reports the given up write as lost, once");
+done:
+	if(fs)(void)writeback_global_sync_scope(fs);
+	if(fo)file_unref(fo);
+	if(fs)filesystem_unref(fs);
+	(void)set_property("DirtyExpireMillis",WRITEBACK_DEFAULT_EXPIRE_MSECS);
+	(void)set_property("DirtyWritebackMillis",WRITEBACK_DEFAULT_INTERVAL_MSECS);
+}
+
 /* Descriptions which were opened apart share what their file has failed to write. */
 static void error_inode_test(void){
 	file*mount=NULL,*a=NULL,*b=NULL,*late=NULL;
@@ -2051,6 +2084,7 @@ static int writeback_selftest(void){
 	file_error_path_test();
 	file_async_error_path_test();
 	error_report_test();
+	error_dropped_test();
 	error_inode_test();
 	admission_fallback_test();
 #ifdef CONFIG_FULL_SELFTEST
