@@ -575,6 +575,8 @@ typedef struct shell_state{
 	 */
 	bool shade_overlay;
 	bool shade_overlay_shown;
+	/* It opens where it stays, with no way there. */
+	bool shade_at_once;
 	aux_lv_window*shade_scrim_window;
 	aux_lv_window*shade_window;
 	lv_obj_t*shade_panel;
@@ -4145,10 +4147,11 @@ static int shell_fit_windows(shell_state*state){
 static void shell_anim_shade_y(void*object,int32_t value);
 
 /* A shade that was open is there again at once: it does not slide in for an output that turned. */
-static void shell_settle_shade(shell_state*state){
-	if(!state->shade_open||!state->mobile_shade)return;
-	(void)lv_anim_delete(state->mobile_shade,shell_anim_shade_y);
-	shell_shade_apply_progress(state,0);
+static void shell_restore_shade(shell_state*state,bool open){
+	if(!open||state->ui_mode!=SHELL_MODE_MOBILE)return;
+	state->shade_at_once=true;
+	shell_set_shade_open(state,true);
+	state->shade_at_once=false;
 }
 
 static void shell_turn_begin(void){
@@ -4233,11 +4236,10 @@ static int shell_refresh_output_caps(shell_state*state){
 		state->mobile_history.count=depth;
 		state->mobile_app_bars_due_ms=bars_due_ms;
 		if(state->mobile_workspace)shell_refresh_mobile_workspace(state);
-		shell_set_shade_open(state,shade_open);
-		shell_settle_shade(state);
-	}
+	}else shade_open=false;
 	shell_turn_mark(SHELL_TURN_VIEW);
 	if(result<0){
+		shell_restore_shade(state,shade_open);
 		errno=saved;
 		return -1;
 	}
@@ -4246,7 +4248,11 @@ static int shell_refresh_output_caps(shell_state*state){
 	shell_apply_pointer_scale(state);
 	shell_publish_workarea(state,true);
 	shell_turn_mark(SHELL_TURN_WORKAREA);
+	/* The shade comes last: with it every picture of what is under it is made again. */
 	if(shell_present_blit(state->window)<0)return -1;
+	shell_turn_mark(SHELL_TURN_FINISH);
+	shell_restore_shade(state,shade_open);
+	if(shade_open&&!state->shade_overlay&&shell_present_blit(state->window)<0)return -1;
 	state->output_rebuild_due=state->output_shade_due=false;
 	shell_turn_mark(SHELL_TURN_FINISH);
 	shell_turn_told(state,shade_open);
@@ -10171,6 +10177,9 @@ static int shell_create_shade_window(shell_state*state){
 static void shell_set_shade_overlay_show(shell_state*state,bool overlay,bool show_now){
 	if(overlay==state->shade_overlay)return;
 	if(!overlay){
+		/* What dims the screen and the panel go in one step: each picture with the first in it takes long. */
+		if(state->shade_y!=shell_shade_closed_y(state))
+			shell_shade_apply_progress(state,shell_shade_closed_y(state));
 		state->shade_overlay=false;
 		state->shade_scrim_opa=0U;
 		if(state->shade_home)state->mobile_shade=state->shade_home;
@@ -10720,7 +10729,7 @@ static void shell_set_shade_open(shell_state*state,bool open){
 		bool had_overlay=state->shade_overlay;
 		state->shade_closing=false;
 		shell_turn_mark(SHELL_TURN_VIEW);
-		shell_set_shade_overlay_show(state,true,had_overlay);
+		shell_set_shade_overlay_show(state,true,had_overlay||state->shade_at_once);
 		shell_turn_mark(SHELL_TURN_MAKE_SHADE);
 		/* The shell's own panel stands in where it can be seen, never under an application. */
 		if(!state->shade_overlay&&state->mobile_view==SHELL_MOBILE_APP){
@@ -10749,6 +10758,11 @@ static void shell_set_shade_open(shell_state*state,bool open){
 			}
 		}
 		shell_turn_mark(SHELL_TURN_DRAW_SHADE);
+		if(state->shade_at_once){
+			shell_shade_apply_progress(state,0);
+			shell_turn_mark(SHELL_TURN_SHOW_SHADE);
+			return;
+		}
 		panel_h=shell_shade_panel_height(state);
 		closed_y=-panel_h;
 		start_y=(was_visible&&prev_y>closed_y)?prev_y:closed_y;
