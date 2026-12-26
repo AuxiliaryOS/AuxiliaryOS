@@ -386,6 +386,8 @@ struct display_output{
 	bool active;
 	/* Stopped to light its panel, and did not start: to be lit again is to start it. */
 	bool panel_restart;
+	/* It has a panel, which was asked to be off, and not to be on again since. */
+	bool panel_off;
 	bool hardware_composed;
 	uint32_t rate_millihz;
 	const display_rate_ops*rate_ops;

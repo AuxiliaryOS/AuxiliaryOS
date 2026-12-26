@@ -637,6 +637,29 @@ static void rotated_test_drawn(rotated_fixture*t,uint32_t*picture,gfx2d_engine*e
 	check(!rotated_test_new_picture(t,picture),"and all is as before");
 }
 
+/* Removed while a restart is still to come: that one never comes. The output has no layer any more. */
+static void rotated_test_removed(rotated_fixture*t){
+	display_device*display=&t->f.display.display;
+	unsigned saved=display_present_stuck_ms,starts=t->starts,stops;
+	int r=EBUSY;
+	display_present_stuck_ms=600000;
+	t->lose=2;
+	check(rotated_test_lost(t)&&display_present_stuck(display),"an output is stuck, and to be started anew later");
+	flush_workqueue(system_wq);
+	display_present_stuck_ms=300;
+	display_restart_later(display,false);
+	for(unsigned i=0;r==EBUSY&&i<100U;i++){
+		r=display_device_unregister(display);
+		if(r==EBUSY)task_msleep(1);
+	}
+	check(!r&&t->starts==starts,"it is removed before that");
+	stops=t->stops;
+	task_msleep(500);
+	flush_workqueue(system_highpri_wq);
+	check(t->starts==starts&&t->stops==stops,"and neither stopped nor started any more");
+	display_present_stuck_ms=saved;
+}
+
 void test_display_rotated_present(void){
 	rotated_fixture*t=zalloc(sizeof(*t));
 	device dma_dev={0};
@@ -754,6 +777,7 @@ void test_display_rotated_present(void){
 		/* The first may see a frame sent before: that one more comes says composing with no layer ended. */
 		check(!rotated_test_draw(t,&full)&&!rotated_test_draw(t,&full),"an output with no layer draws again and again");
 	}
+	rotated_test_removed(t);
 out:
 	if(t->f.delay)t->f.delay=false,complete(&t->f.finish);
 	t->f.dev.of.fdt=NULL;

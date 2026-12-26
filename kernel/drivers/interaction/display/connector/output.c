@@ -454,12 +454,20 @@ static int display_output_panel_restart_locked(display_output*output){
 	return 0;
 }
 
+static bool display_output_has_panel_power(const display_output*output){
+	for(const display_bridge*bridge=output->connector->bridge;bridge;bridge=bridge->next)
+		if(bridge->ops&&bridge->ops->panel_power)return true;
+	return false;
+}
+
 static int display_output_panel_power(display_device*display,bool on){
 	display_output*output=container_of(display,display_output,display);
 	display_bridge*bridge;
 	int r=ENOTSUP;
 
 	CHKRET(mutex_lock(&output->commit_lock));
+	/* Also while it is stopped for a moment: what starts it again has to know. */
+	output->panel_off=!on&&display_output_has_panel_power(output);
 	if(output->unregistering||output->link_updating)r=ENODEV;
 	else if(output->panel_restart&&on){
 		r=display_output_panel_restart_locked(output);
@@ -578,6 +586,12 @@ int display_output_set_timing(display_output*output,size_t index){
 		r = display_output_disable_locked(output);
 		if (r)
 			goto out;
+	}
+	/* Enabled it is lit, and it was switched off: it gets this mode when it is switched on. */
+	if(output->panel_off){
+		output->current_mode=index,output->panel_restart=true;
+		output->rate_millihz=output->modes[index].refresh_millihz;
+		goto out;
 	}
 	r=display_output_enable_locked(output,index);
 	if (r && restore && !output->crtc->enabled && !output->encoder->enabled) {

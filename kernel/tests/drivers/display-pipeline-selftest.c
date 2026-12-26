@@ -380,6 +380,21 @@ static int test_panel_power_on(display_output*output){
 	panel_power_result=0;
 	if(power(&output->display,true)||!output->active||output->panel_restart||output->stop_error||
 		output->current_mode!=mode||state.bridge_enables!=enables+4U)goto out;
+	/*
+	 * A mode set while it is switched off does not light it: not if it was stopped after that, nor if it was
+	 * before, as when it is started anew just then. It comes with the light.
+	 */
+	for(unsigned stop=0;stop<3U;stop++){
+		size_t next=stop&1U?mode:!mode;
+		if(stop==2U){
+			if(display_output_disable(output)||power(&output->display,false)!=ENODEV)goto out;
+		}else if(power(&output->display,false)||(stop&&display_output_disable(output)))goto out;
+		if(display_output_set_timing(output,next)||output->active||output->crtc->enabled||
+			output->current_mode!=next||state.bridge_enables!=enables+4U+stop)goto out;
+		if(power(&output->display,false)||power(&output->display,true)||!output->active||output->panel_restart||
+			output->current_mode!=next||state.bridge_enables!=enables+5U+stop)goto out;
+	}
+	if(display_output_set_timing(output,mode)||!output->active||output->current_mode!=mode)goto out;
 	r=0;
 out:
 	panel_enable_failures=panel_stop_failures=0;
