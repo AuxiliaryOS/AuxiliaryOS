@@ -139,7 +139,6 @@ struct window_seat_gesture{
 	uint32_t focus_id;
 	uint32_t locks;
 	uint32_t slots;
-	uint32_t delivered_slots;
 	uint32_t quarantine_slots;
 	unsigned prefix_count;
 	size_t region_count;

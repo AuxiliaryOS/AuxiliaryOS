@@ -251,7 +251,6 @@ static void window_seat_gesture_clear_locked(window_seat*seat){
 	memzero(&seat->gesture.stream_owner,sizeof(seat->gesture.stream_owner));
 	seat->gesture.stream=0;
 	seat->gesture.slots=0;
-	seat->gesture.delivered_slots=0;
 	seat->gesture.prefix_count=0;
 	seat->gesture.active=false;
 	seat->gesture.claimed=false;
@@ -299,7 +298,9 @@ static void window_seat_gesture_cancel_prefix_locked(
 			break;
 		}
 		if(down->source_slot<32U&&(touch=window_seat_gesture_touch_locked(
-			seat,source,down->source_slot))&&(touch->delivered||touch->terminal_pending)){
+			seat,source,down->source_slot))&&
+			touch->contact_generation==down->contact_generation&&
+			(touch->delivered||touch->terminal_pending)){
 			touch->delivered=false;
 			touch->terminal_pending=false;
 			touch->delivered_gesture=0;
@@ -366,7 +367,6 @@ static bool window_seat_gesture_append_locked(
 		seat->gesture.stream=++seat->next_gesture;
 		if(!seat->gesture.stream)seat->gesture.stream=++seat->next_gesture;
 		seat->gesture.slots=0;
-		seat->gesture.delivered_slots=0;
 		seat->gesture.prefix_count=0;
 		seat->gesture.claimed=false;
 		seat->gesture.provisional=seat->gesture.provisional_mode;
@@ -400,7 +400,6 @@ static bool window_seat_gesture_append_locked(
 		touch->delivered_gesture=seat->gesture.stream;
 		touch->delivered_gesture_source=source->device;
 		seat->active_touches++;
-		seat->gesture.delivered_slots|=BIT(index);
 		delivered.gesture=seat->gesture.stream;
 		delivered.gesture_generation=seat->gesture.stream_owner.generation;
 		delivered.gesture_revision=seat->gesture.generation;
@@ -833,11 +832,12 @@ static bool window_seat_touch_take_slot_locked(
 				taken|=(uint32_t)BIT(contact->output_slot-1U);
 		}
 	}
-	/* An earlier tap of the same contact is told before this one, on the same slot. */
+	/* A tap held back is one of them, though this very finger made it: its lift is still to come. */
 	for(unsigned index=0;index<seat->gesture.prefix_count;index++){
 		const window_seat_event*event=&seat->gesture.prefix[index];
 		if(event->slot<ARRAY_SIZE(source->touches)&&
-			(event->gesture_source!=source->device||event->source_slot!=slot))
+			(event->gesture_source!=source->device||
+				event->contact_generation!=touch->contact_generation))
 			taken|=(uint32_t)BIT(event->slot);
 	}
 	if(taken&(uint32_t)BIT(output_slot))
@@ -1099,24 +1099,21 @@ static void window_seat_gesture_pass_locked(
 		window_seat_source*source=window_seat_gesture_source_for_device_locked(
 			seat,event->gesture_source?:seat->gesture.source->device
 		);
-		window_seat_touch*touch;
-		int contact_index=source?window_seat_gesture_contact_index_locked(
-			seat,source,event->source_slot,false):-1;
+		window_seat_touch*touch=window_seat_gesture_touch_locked(seat,source,event->source_slot);
+		/* The finger may be down again since: that contact has events of its own. */
+		if(touch&&touch->contact_generation!=event->contact_generation)touch=NULL;
 		delivered.gesture=seat->gesture.stream;
 		delivered.gesture_generation=seat->gesture.stream_owner.generation;
 		delivered.gesture_owner=seat->gesture.stream_owner.identity;
 		delivered.gesture_source=source?source->device:NULL;
 		delivered.gesture_target=true;
 		delivered.gesture_replay=true;
-		if(source&&event->type==WINDOW_SEAT_EVENT_TOUCH_DOWN&&event->source_slot<32U&&
-			contact_index>=0&&(seat->gesture.delivered_slots&BIT(contact_index))){
-			touch=window_seat_gesture_touch_locked(seat,source,event->source_slot);
+		/* A provisional stream has told every DOWN already. */
+		if(event->type==WINDOW_SEAT_EVENT_TOUCH_DOWN&&seat->gesture.provisional){
 			if(touch)touch->terminal_pending=false;
 			continue;
 		}
-		if(!source||event->source_slot>=32U||!(touch=window_seat_gesture_touch_locked(
-			seat,source,event->source_slot)))
-			goto add;
+		if(!touch)goto add;
 		if(event->type==WINDOW_SEAT_EVENT_TOUCH_DOWN&&touch->active&&!touch->delivered){
 			touch->delivered=true;
 			touch->delivered_gesture=seat->gesture.stream;
@@ -1205,7 +1202,6 @@ int window_seat_resolve_gesture(
 		seat->gesture.claimed_deadline_ms=window_seat_gesture_now(seat)+5000U;
 		window_seat_gesture_arm(seat,seat->gesture.claimed_deadline_ms);
 		seat->gesture.prefix_count=0;
-		seat->gesture.delivered_slots=0;
 		if(!seat->gesture.slots)window_seat_gesture_clear_locked(seat);
 	}else{
 		window_seat_gesture_pass_locked(seat,&batch);
@@ -1687,6 +1683,9 @@ static void window_seat_touch_tracking_locked(
 			if(seat->gesture.active&&window_seat_gesture_slot_locked(
 				seat,source,source->current_slot))
 				window_seat_gesture_reset_locked(seat,batch);
+			/* The lift of a tap held back is not told yet, but this contact counts instead. */
+			if((touch->delivered||touch->terminal_pending)&&seat->active_touches)
+				seat->active_touches--;
 			touch->delivered=false;
 			touch->terminal_pending=false;
 		}

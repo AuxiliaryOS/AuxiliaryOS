@@ -28,6 +28,8 @@ typedef struct window_gesture_state{
 	unsigned motion;
 	unsigned up;
 	unsigned cancel;
+	uint32_t up_slots;
+	uint32_t cancel_slots;
 	unsigned begin;
 	unsigned update;
 	unsigned end;
@@ -99,6 +101,8 @@ static void window_gesture_reset(window_gesture_state*state){
 	state->motion=0;
 	state->up=0;
 	state->cancel=0;
+	state->up_slots=0;
+	state->cancel_slots=0;
 	state->begin=0;
 	state->update=0;
 	state->end=0;
@@ -124,6 +128,10 @@ static void window_gesture_event(
 		state->last_touch=*event;
 		state->have_last_touch=true;
 	}
+	if(event->type==WINDOW_SEAT_EVENT_TOUCH_UP&&event->slot<32U)
+		state->up_slots|=(uint32_t)BIT(event->slot);
+	if(event->type==WINDOW_SEAT_EVENT_TOUCH_CANCEL&&event->slot<32U)
+		state->cancel_slots|=(uint32_t)BIT(event->slot);
 	if(state->windowdev)window_device_seat_event(seat,event,state->windowdev);
 	switch(event->type){
 	case WINDOW_SEAT_EVENT_TOUCH_DOWN:state->down++;break;
@@ -164,6 +172,54 @@ static int window_gesture_contact(
 	if((r=window_gesture_route(seat,device,EV_ABS,ABS_MT_POSITION_X,x))!=0)return r;
 	if((r=window_gesture_route(seat,device,EV_ABS,ABS_MT_POSITION_Y,y))!=0)return r;
 	return window_gesture_route(seat,device,EV_SYN,SYN_REPORT,0);
+}
+
+/*
+ * A finger that is down again before the manager has settled its last tap. The
+ * app knows of both contacts then, and the lift of the first is still to come.
+ */
+static void __attribute__((noinline)) window_gesture_test_slot_reuse(
+	window_gesture_state*state,window_seat*seat,input_dev*touch,
+	const window_seat_gesture_region*region,const window_seat_gesture_owner*owner
+){
+	static const struct{
+		int x;
+		bool claim;
+	}cases[]={{20,false},{150,false},{20,true}};
+	window_seat_state now={0};
+	for(size_t index=0;index<sizeof(cases)/sizeof(cases[0]);index++){
+		bool claim=cases[index].claim;
+		int x=cases[index].x,r;
+		(void)window_seat_set_gesture_regions(seat,region,1,true,owner);
+		window_gesture_reset(state);
+		r=window_gesture_contact(seat,touch,0,30+(int)index*2,20,200);
+		if(!r)r=window_gesture_contact(seat,touch,0,-1,20,200);
+		if(!r)r=window_gesture_contact(seat,touch,0,31+(int)index*2,x,200);
+		window_gesture_check(
+			!r&&state->begin==1&&state->down==2&&!state->up&&seat->gesture.active&&
+				seat->sources[0].touches[0].output_slot==2U,
+			"a finger down again beside its own held tap gets another slot"
+		);
+		r=window_seat_resolve_gesture(seat,state->stream,claim,owner);
+		(void)window_seat_get_state(seat,&now);
+		if(claim)window_gesture_check(
+			!r&&state->down==2&&!state->up&&state->cancel==2&&
+				state->cancel_slots==(BIT(0)|BIT(1))&&!now.active_touches,
+			"claim cancels the held tap and the contact after it, each on its slot"
+		);
+		else window_gesture_check(
+			!r&&state->down==2&&state->up==1&&state->up_slots==BIT(0)&&
+				!state->cancel&&now.active_touches==1,
+			"pass lifts the held tap alone and tells no DOWN twice"
+		);
+		r=window_gesture_contact(seat,touch,0,-1,x,200);
+		(void)window_seat_get_state(seat,&now);
+		window_gesture_check(
+			!r&&state->up==(claim?0U:2U)&&!now.active_touches&&
+				(claim||state->up_slots==(BIT(0)|BIT(1))),
+			"the contact after a held tap ends once and leaves nothing behind"
+		);
+	}
 }
 
 static int __attribute__((noinline)) window_gesture_selftest(void){
@@ -441,6 +497,7 @@ static int __attribute__((noinline)) window_gesture_selftest(void){
 	(void)window_seat_get_state(seat,&seat_snapshot);
 	window_gesture_check(seat_snapshot.active_touches==0,
 		"provisional claim restores active touch count");
+	window_gesture_test_slot_reuse(&state,seat,&touch,&region,&owner_a);
 
 	window_gesture_reset(&state);
 	(void)window_seat_set_gesture_owner(seat,&owner_a);
