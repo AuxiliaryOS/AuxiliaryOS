@@ -631,6 +631,43 @@ static void failed_case(void){
 	close(p.entered);close(p.never);
 }
 
+/* A walk held by one rename does not go on to wait for another. */
+static void own_move_case(void){
+	peer hung,held;
+	struct stat st;
+	char byte;
+	int status=0;
+	if(!peer_start_at(&hung,true,MNT)||!peer_start_at(&held,true,SAME)){
+		check(false,"mount two servers which hold a rename");
+		return;
+	}
+	// mounts below, so that the paths are marked while they move
+	check(marked(MNT "/dir/inner")&&marked(SAME "/dir/inner"),"a mount below each folder");
+	const pid_t first=fork();
+	if(!first)_exit(rename(MNT "/dir",MNT "/d2")?errno:0);
+	check(first>0&&read(hung.entered,&byte,1)==1,"one server has its rename");
+	// the walk below finds this folder cached, and asks the server nothing
+	check(!stat(SAME "/dir/inner/marker",&st),"walk the other");
+	const pid_t second=fork();
+	if(!second)_exit(rename(SAME "/dir",SAME "/d2")?errno:0);
+	check(second>0&&read(held.entered,&byte,1)==1,"and so has the other");
+	const pid_t walk=fork();
+	if(!walk)_exit(stat(SAME "/dir/inner/marker",&st)?errno:0);
+	struct pollfd ended={.fd=walk>0?pidfd_open(walk,0):-1,.events=POLLIN};
+	check(ended.fd>=0&&!poll(&ended,1,200),"a walk under the second waits");
+	if(ended.fd>=0)close(ended.fd);
+	check(write(held.never,"g",1)==1&&ends(second,NULL),"that rename goes through");
+	(void)ends(walk,&status);
+	check(WIFEXITED(status)&&WEXITSTATUS(status)==ENOENT,
+		"and the walk finds the folder gone, with the first still on");
+	check(write(hung.never,"g",1)==1&&ends(first,NULL),"the first goes through");
+	check(!umount(MNT "/d2/inner")&&!umount(SAME "/d2/inner"),"unmount what was below");
+	check(!umount(MNT)&&!umount(SAME),"and the servers");
+	(void)ends(hung.pid,NULL);(void)ends(held.pid,NULL);
+	close(hung.entered);close(hung.never);
+	close(held.entered);close(held.never);
+}
+
 static void paths_cases(void){
 	mkdir(A,0755);mkdir(B,0755);mkdir(S,0755);
 	alias_case(B,A);
@@ -641,6 +678,7 @@ static void paths_cases(void){
 	rebound_namespace_case();
 	long_case();
 	failed_case();
+	own_move_case();
 	rmdir(A);rmdir(B);rmdir(S);
 }
 

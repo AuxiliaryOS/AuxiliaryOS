@@ -251,6 +251,8 @@ struct task{
 	bool mount_restart_active;
 	bool mount_restart_pending;
 	unsigned mount_restart_block;
+	/* Id of the move which last held a walk of this task, 0 once waited for. */
+	uint64_t mount_restart_move;
 	/* Boot-relative start time, unique among tasks and never reused. */
 	uint64_t start_ns;
 	/* Object identity and state generation, neither reused within a boot. */

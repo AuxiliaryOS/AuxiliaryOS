@@ -322,11 +322,13 @@ static filesystem_sync_test_hook sync_test_hook;
 /* A move of mount paths under way, which path walks under either wait for. */
 typedef struct mount_move_mark{
 	struct mount_move_mark*next;
+	uint64_t id;
 	/* From path to other; a rename is a MOVE, a PIN stays in its namespace. */
 	mount_remove_guard what;
 	bool active;
 }mount_move_mark;
 static mount_move_mark*mount_moves;
+static uint64_t mount_move_id;
 static wait_queue mount_move_wait=wait_queue_initiator("mount-move");
 static mount_remove_guard*mount_remove_guards;
 static unsigned mount_remove_count;
@@ -382,7 +384,7 @@ static void mount_move_begin_locked(
 	const char*from,const char*to
 ){
 	ns_get(&ns->ns);
-	*mark=(mount_move_mark){.next=mount_moves,.active=true,.what={
+	*mark=(mount_move_mark){.next=mount_moves,.id=++mount_move_id,.active=true,.what={
 		.owner=task_current(),.ns=ns,.fs=fs,.path=from,.other=to,.kind=kind,
 	}};
 	mount_moves=mark;
@@ -587,7 +589,11 @@ static bool mount_move_path_blocked_locked(mnt_namespace*ns,const char*path){
 	for(const mount_move_mark*mark=mount_moves;mark;mark=mark->next){
 		if(current&&current==mark->what.owner)continue;
 		if((mount_path_contains(mark->what.path,path)||mount_path_contains(mark->what.other,path))&&
-			mount_identity_overlaps_locked(&mark->what,&walk))return true;
+			mount_identity_overlaps_locked(&mark->what,&walk)){
+			// the one a restart of this walk has to wait for
+			if(current)current->mount_restart_move=mark->id;
+			return true;
+		}
 	}
 	return false;
 }
@@ -602,11 +608,9 @@ static bool mount_move_path_blocked(const char*path){
 	return blocked;
 }
 
-/* Whether any move under way shows in ns. */
-static bool mount_moves_reach_locked(mnt_namespace*ns){
-	const mount_remove_guard walk={.ns=ns,.kind=MOUNT_GUARD_PIN};
+static bool mount_move_live_locked(uint64_t id){
 	for(const mount_move_mark*mark=mount_moves;mark;mark=mark->next)
-		if(mount_identity_overlaps_locked(&mark->what,&walk))return true;
+		if(mark->id==id)return true;
 	return false;
 }
 
@@ -640,18 +644,19 @@ fs_mount_restart_action filesystem_mount_restart_retry(uint64_t*deadline){
 		*deadline=0;
 		return action;
 	}
-	/* Only moves which show in this namespace can have asked for the restart. */
-	mnt_namespace*ns=mnt_ns_current();
+	/* Only the move which held the walk, not whichever else is under way. */
+	task*current=task_current();
+	const uint64_t move=current?current->mount_restart_move:0;
+	if(current)current->mount_restart_move=0;
 	spinlock_lock(&mount_lock);
-	if(unlikely(!mount_moves_reach_locked(ns))){
+	if(unlikely(!mount_move_live_locked(move))){
 		*deadline=0;
 		spinlock_unlock(&mount_lock);
-		if(ns)ns_put(&ns->ns);
 		return action;
 	}
 	if(!*deadline)*deadline=timer_deadline(timer_read_milliseconds(),1000);
 	action=FS_MOUNT_RESTART_WAITED;
-	while(mount_moves_reach_locked(ns)){
+	while(mount_move_live_locked(move)){
 		now=timer_read_milliseconds();
 		if(now>=*deadline){
 			action=FS_MOUNT_RESTART_EXPIRED;
@@ -662,7 +667,7 @@ fs_mount_restart_action filesystem_mount_restart_retry(uint64_t*deadline){
 		);
 		if(r==ETIMEDOUT){
 			now=timer_read_milliseconds();
-			action=mount_moves_reach_locked(ns)?FS_MOUNT_RESTART_EXPIRED:
+			action=mount_move_live_locked(move)?FS_MOUNT_RESTART_EXPIRED:
 				FS_MOUNT_RESTART_WAITED;
 			break;
 		}
@@ -673,7 +678,6 @@ fs_mount_restart_action filesystem_mount_restart_retry(uint64_t*deadline){
 		}
 	}
 	spinlock_unlock(&mount_lock);
-	if(ns)ns_put(&ns->ns);
 	if(action==FS_MOUNT_RESTART_EXPIRED&&mount_restart_expired_test_hook)
 		mount_restart_expired_test_hook(mount_restart_expired_test_context,*deadline,now);
 	return action;
