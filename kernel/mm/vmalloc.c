@@ -67,7 +67,12 @@ struct vm_struct{
 	memory_map_flags flags;
 	// exact duplicate physical-zero aliases share the reservation
 	size_t refs;
-	// on vfree_pending while deferred frees of it wait
+	/*
+	 * Under vmalloc_list_lock. Frees under way, queued or releasing, never
+	 * more than there are holders: one, or refs of a physical-zero alias.
+	 * deferred of them wait on vfree_pending for a worker.
+	 */
+	size_t claimed;
 	list pending;
 	size_t deferred;
 };
@@ -93,6 +98,9 @@ bool vmalloc_test_fault_alloc_can_block;
 bool vmalloc_test_fault_alloc_fail;
 // leave deferred frees waiting
 bool vfree_test_hold;
+// a second free of this address is the test's: counted, not warned about
+uintn_t vfree_test_twice;
+unsigned vfree_test_refused;
 #endif
 
 size_t vmalloc_reserved(void){
@@ -492,10 +500,31 @@ static int unmap_area(vm_struct*a){
 	return status;
 }
 
-// unmap and give back now, where vmalloc_lock may be waited for
-static int vfree_internal(void*addr){
+// vmalloc_list_lock held: one holder gives a up, false when none is left to
+static bool vfree_claim(vm_struct*a){
+	if(a->claimed>=(a->physical_zero?a->refs:1U))return false;
+	a->claimed++;
+	return true;
+}
+
+static void vfree_refuse(uintn_t va){
+#ifdef CONFIG_MM_SELFTEST
+	if(va==__atomic_load_n(&vfree_test_twice,__ATOMIC_ACQUIRE)){
+		__atomic_add_fetch(&vfree_test_refused,1,__ATOMIC_RELAXED);
+		return;
+	}
+#endif
+	WARN_WITH(true,"0x%"FMT_HN" freed again while it is being freed: ignored",va);
+}
+
+/*
+ * Unmap and give back now, where vmalloc_lock may be waited for. claimed: a
+ * worker doing what was queued, which holds its claim already.
+ */
+static int vfree_internal(void*addr,bool claimed){
 	vm_struct*a;
 	int r;
+	uintn_t flags;
 	uintn_t va=(uintn_t)addr;
 	if(unlikely(!addr))return 0;
 	if(WARN_ON(va<VIRT_VMALLOC_START||va>=VIRT_VMALLOC_END))return EINVAL;
@@ -511,20 +540,31 @@ static int vfree_internal(void*addr){
 		WARN_ON(true);
 		return EINVAL;
 	}
+	flags=spinlock_lock_irqsave(&vmalloc_list_lock);
+	if(unlikely(!claimed&&!vfree_claim(a))){
+		spinlock_unlock_irqrestore(&vmalloc_list_lock,flags);
+		spinlock_unlock(&vmalloc_lock);
+		vfree_refuse(va);
+		return EBUSY;
+	}
 	if(a->physical_zero&&a->refs>1){
-		a->refs--;
+		a->refs--,a->claimed--;
+		spinlock_unlock_irqrestore(&vmalloc_list_lock,flags);
 		spinlock_unlock(&vmalloc_lock);
 		return 0;
 	}
+	spinlock_unlock_irqrestore(&vmalloc_list_lock,flags);
 	/* Keep the reservation visible until all of its old PTEs are gone. */
 	if(unlikely((r=unmap_area(a))!=0)){
+		// it stays, and may be freed again
+		flags=spinlock_lock_irqsave(&vmalloc_list_lock);
+		a->claimed--;
+		spinlock_unlock_irqrestore(&vmalloc_list_lock,flags);
 		spinlock_unlock(&vmalloc_lock);
 		return r;
 	}
-	uintn_t flags=spinlock_lock_irqsave(&vmalloc_list_lock);
+	flags=spinlock_lock_irqsave(&vmalloc_list_lock);
 	list_obj_strip(&vmalloc_areas,&a->node);
-	// only a second free of the same pointer leaves one still waiting
-	if(WARN_ON(a->deferred))list_obj_strip(&vfree_pending,&a->pending);
 	spinlock_unlock_irqrestore(&vmalloc_list_lock,flags);
 	if(vmalloc_bytes>=a->size)vmalloc_bytes-=a->size;
 	spinlock_unlock(&vmalloc_lock);
@@ -533,9 +573,10 @@ static int vfree_internal(void*addr){
 	return 0;
 }
 
-static void vfree_now(void*addr){
-	int r=vfree_internal(addr);
-	if(r)log_error("release 0x%"FMT_HN" failed: %s",(uintn_t)addr,strerror(r));
+static void vfree_now(void*addr,bool claimed){
+	int r=vfree_internal(addr,claimed);
+	// a free refused as a second one has been told about
+	if(r&&r!=EBUSY)log_error("release 0x%"FMT_HN" failed: %s",(uintn_t)addr,strerror(r));
 }
 
 // release one waiting free and count its pages: false when none waits
@@ -553,7 +594,8 @@ static bool vfree_pending_one(size_t*pages){
 	}
 	spinlock_unlock_irqrestore(&vmalloc_list_lock,flags);
 	if(!va)return false;
-	vfree_now((void*)va);
+	// the claim this carries keeps the reservation until here
+	vfree_now((void*)va,true);
 	return true;
 }
 
@@ -599,12 +641,17 @@ static void vfree_defer(uintn_t va){
 	uintn_t flags=spinlock_lock_irqsave(&vmalloc_list_lock);
 	vm_struct*a=find_area(va);
 	bool found=a&&a->addr==va;
-	if(found&&!a->deferred++){
+	bool claimed=found&&vfree_claim(a);
+	if(claimed&&!a->deferred++){
 		a->pending.prev=a->pending.next=NULL;
 		list_obj_add(&vfree_pending,&a->pending);
 	}
 	spinlock_unlock_irqrestore(&vmalloc_list_lock,flags);
 	if(WARN_ON(!found))return;
+	if(unlikely(!claimed)){
+		vfree_refuse(va);
+		return;
+	}
 	// waking the worker takes sched_lock
 	if(!sched_unlock_defer(SCHED_UNLOCK_VFREE))vfree_run_deferred();
 }
@@ -612,12 +659,12 @@ static void vfree_defer(uintn_t va){
 void vfree(void*addr){
 	uintn_t va=(uintn_t)addr;
 	if(va>=VIRT_VMALLOC_START&&va<VIRT_VMALLOC_END&&vfree_must_defer())vfree_defer(va);
-	else vfree_now(addr);
+	else vfree_now(addr,false);
 }
 
 #ifdef CONFIG_MODULES
 // for who needs the result, and may wait: not to be called where vfree() defers
-int vfree_checked(void*addr){return vfree_internal(addr);}
+int vfree_checked(void*addr){return vfree_internal(addr,false);}
 #endif
 
 // memory short of pages: what waits to be freed is the cheapest to get back

@@ -124,6 +124,8 @@ void test_vzalloc(void){
 void test_vfree_deferred(void){
 #ifdef CONFIG_MM_SELFTEST
 	extern bool vfree_test_hold;
+	extern uintn_t vfree_test_twice;
+	extern unsigned vfree_test_refused;
 	static spinlock lock=spinlock_initiator;
 	size_t len=2*PAGE_SIZE;
 	table_desc*d;
@@ -135,15 +137,23 @@ void test_vfree_deferred(void){
 	}
 	size_t populated=vmalloc_populated();
 	__atomic_store_n(&vfree_test_hold,true,__ATOMIC_RELEASE);
+	unsigned refused=__atomic_load_n(&vfree_test_refused,__ATOMIC_RELAXED);
+	__atomic_store_n(&vfree_test_twice,(uintn_t)p,__ATOMIC_RELEASE);
 	uintn_t flags=spinlock_lock_irqsave(&lock);
+	kvfree(p);
 	kvfree(p);
 	spinlock_unlock_irqrestore(&lock,flags);
 	d=mmu_lookup_map((uintn_t)p,&level);
 	check(d&&d->valid,"kvfree() with interrupts off leaves the block mapped when it returns");
+	// and once more where it would be released at once
+	kvfree(p);
+	check(__atomic_load_n(&vfree_test_refused,__ATOMIC_RELAXED)==refused+2,
+		"further frees of a block waiting to be freed are refused");
 	__atomic_store_n(&vfree_test_hold,false,__ATOMIC_RELEASE);
 	vfree_run_deferred();
 	flush_workqueue(system_wq);
 	check(vmalloc_populated()+len<=populated,"a worker gives its pages back afterwards");
+	__atomic_store_n(&vfree_test_twice,0,__ATOMIC_RELEASE);
 #endif
 }
 
