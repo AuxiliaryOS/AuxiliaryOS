@@ -99,5 +99,7 @@ extern void vcodec_fakefw_lose_release(vcodec_fakefw*fw,bool lose);
 extern void vcodec_fakefw_scratch(vcodec_fakefw*fw,uint32_t size,uint32_t count);
 /* Device mappings and internal buffers still live. */
 extern unsigned vcodec_fakefw_live_maps(vcodec_fakefw*fw);
+/* The next times unmaps fail and leave their mapping live. */
+extern void vcodec_fakefw_fail_unmaps(vcodec_fakefw*fw,unsigned times);
 
 #endif

@@ -14,6 +14,8 @@
 #include<string.h>
 #include<kernel/core/log.h>
 #include<kernel/ipc/ipcbus.h>
+#include<kernel/mm/memory.h>
+#include<kernel/mm/page.h>
 #include<kernel/mm/shmem.h>
 #include<kernel/mm/vma.h>
 #include<kernel/fs/filesystem.h>
@@ -478,6 +480,49 @@ static void flush_tests(void){
 	submit(&h,AUX_MEDIA_OP_DECODE,2,1000,5000,&again);
 	n=reap(&h,c,ARRAY_SIZE(c),2);
 	CHECK((e=by_user(c,n,frame2))&&(e->flags&AUX_CQE_FRAME)&&e->pts_or_event==5000,"decoding goes on after a flush");
+	close_harness(&h);
+}
+
+/* References to the first page of a slot, not counting the one taken to look; 0 if it cannot be looked at. */
+static unsigned slot_refs(harness*h,unsigned slot){
+	shmem_kmapping*map=NULL;
+	void*addr=NULL;
+	if(shmem_kmap(h->slot[slot],0,PAGE_SIZE,false,&map,&addr))return 0;
+	page*p=phys_to_page(mm_virt_to_phys((uintn_t)addr));
+	unsigned refs=p?(unsigned)__atomic_load_n(&p->refcount,__ATOMIC_ACQUIRE)-1U:0U;
+	shmem_kunmap(map);
+	return refs;
+}
+
+static bool first_frame_refs(harness*h,unsigned n){
+	return slot_refs(h,FRAME(0))==n;
+}
+
+/* A slot whose unmap failed keeps its pages after the job completed, until a later retry removes the mapping. */
+static void retained_tests(void){
+	harness h;
+	aux_media_cqe c[8];
+	uint64_t frame,next;
+	const aux_media_cqe*e;
+	unsigned n,maps,refs;
+	if(!open_harness(&h,WIDTH,HEIGHT)){CHECK(false,"open a session to fail an unmap");close_harness(&h);return;}
+	CHECK(!configure(&h),"configure");
+	maps=vcodec_fakefw_live_maps(h.fw);
+	refs=slot_refs(&h,FRAME(0));
+	vcodec_fakefw_reset_log(h.fw);
+	submit(&h,AUX_MEDIA_OP_GIVE_FRAME,FRAME(0),0,0,&frame);
+	CHECK(wait_until(frame_taken,&h,maps+1U),"the session has the frame");
+	CHECK(refs&&slot_refs(&h,FRAME(0))==refs+1U,"the job pins the slot's pages");
+	vcodec_fakefw_fail_unmaps(h.fw,1);
+	CHECK(!flush(&h),"Flush");
+	n=reap(&h,c,ARRAY_SIZE(c),1);
+	CHECK(n==1&&(e=by_user(c,n,frame))&&e->result==-ECANCELED,"the job completes although its unmap failed");
+	CHECK(vcodec_fakefw_live_maps(h.fw)==maps+1U&&slot_refs(&h,FRAME(0))==refs+1U,
+		"the slot's pages are not given back while still mapped");
+	submit(&h,AUX_MEDIA_OP_GIVE_FRAME,FRAME(1),0,0,&next);
+	CHECK(wait_until(first_frame_refs,&h,refs),"a retry which succeeds gives the pages back");
+	CHECK(wait_until(maps_at,&h,maps+1U),"only the new frame stays mapped");
+	CHECK(!vcodec_fakefw_get_stats(h.fw).bad_unmaps,"every retry named a live mapping");
 	close_harness(&h);
 }
 
@@ -1153,6 +1198,7 @@ static int vcodec_dec_selftest(void){
 		bad_requirement_tests();
 		largest_size_tests();
 		flush_tests();
+		retained_tests();
 		drain_defer_tests();
 		owner_death_tests(false);
 		owner_death_tests(true);
