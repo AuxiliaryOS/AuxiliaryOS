@@ -6,6 +6,7 @@
 #include<stddef.h>
 #include<stdbool.h>
 #include<libfdt.h>
+#include"fetch-probe.h"
 #include"previous-masters.h"
 
 /*
@@ -31,6 +32,7 @@ typedef enum fmr_state{
 	FMR_DEVICE,	/* in the memory region of a device with no IOMMU */
 	FMR_LENT,	/* a page of it aborted on a read: not in our stage 2 */
 	FMR_READ_ONLY,	/* a page of it aborted on a write only */
+	FMR_NO_EXECUTE,	/* a page of it cannot be run at EL1 or EL0: lent, though we may read and perhaps write it */
 	FMR_WRITTEN,	/* held, and then changed by someone else */
 	FMR_UNTRIED,	/* the run stopped before it */
 	FMR_TAKEN,	/* zeroed, and RAM like any other */
@@ -52,6 +54,10 @@ typedef struct fmr_ops{
 	int(*write)(volatile uint64_t*addr,uint64_t value);
 	/* whether the last abort is what a page outside our stage 2 gives */
 	bool(*expected_abort)(const volatile uint64_t*addr);
+	/* Why the next one cannot be trusted here, or NULL. */
+	const char*(*fetch_ready)(void*window);
+	/* Whether the page may be run, by EL1 and by EL0; neither runs nor writes it. Nothing is mapped at window. */
+	fetch_result(*fetch)(void*window,uint64_t phys);
 	void(*clean_invalidate)(void*window,size_t len);
 	/* Makes a zeroed hole RAM like any other. */
 	int(*take)(uint64_t phys,size_t len);

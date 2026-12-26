@@ -11,8 +11,10 @@
  *    have its driver here and cut off what no driver here attached, which is
  *    why this waits for the last probes;
  *  - it was lent away and is not in our stage 2: a read aborts, recoverably
- *    (ESR 0x96000010), and a write does if we may only read it;
- *  - another owner shares it: no access tells, so the old system lists it
+ *    (ESR 0x96000010), and a write does if we may only read it. One we may
+ *    read and write but not run is lent as well (fetch-probe.S asks). One
+ *    shared with every permission left to us looks like ours;
+ *  - another owner shares it so: nothing we try tells, so the old system lists it
  *    (FMR_SHARED_PROP). Without the list nothing is tried.
  *
  * What passes gets a pattern, and fmr_verify() finds what changed later.
@@ -36,6 +38,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<platform.h>
+#include<irqflags.h>
 #include<mmu.h>
 #include<libfdt.h>
 #include<kernel/core/fdt.h>
@@ -65,12 +68,18 @@
 #define FMR_WINDOW ((size_t)FMR_HOLE_PAGES*PAGE_SIZE)
 #define ESR_EC(_esr) (((_esr)>>26)&0x3fU)
 #define ESR_EC_DATA_ABORT_SAME_EL 0x25U
+#define ESR_EC_FETCH_ABORT_LOWER_EL 0x20U
+#define ESR_EC_FETCH_ABORT_SAME_EL 0x21U
+#define ESR_EC_BREAKPOINT_LOWER_EL 0x30U
+#define ESR_EC_BREAKPOINT_SAME_EL 0x31U
+#define ARM64_BRK 0xd4200000U
+#define FETCH_AT 0x7f8U
 #define ESR_FNV (UINT64_C(1)<<10)
 #define ESR_DFSC(_esr) ((_esr)&0x3fU)
 #define ESR_DFSC_EXTERNAL_ABORT 0x10U
 
 static const char*const state_name[FMR_STATES]={
-	"held","shared","device","lent","read_only","written","untried","taken",
+	"held","shared","device","lent","read_only","no_execute","written","untried","taken",
 };
 
 static uint32_t fmreclaim_on;
@@ -99,6 +108,76 @@ static bool hardware_expected_abort(const volatile uint64_t*addr){
 	uint64_t esr=arm64_probe_last_esr;
 	return ESR_EC(esr)==ESR_EC_DATA_ABORT_SAME_EL&&ESR_DFSC(esr)==ESR_DFSC_EXTERNAL_ABORT&&
 		((esr&ESR_FNV)||arm64_probe_last_far==(uint64_t)(uintptr_t)addr);
+}
+
+fetch_result fetch_probe_result(const fetch_probe*probe,uint64_t address,bool el0){
+	unsigned class=(unsigned)ESR_EC(probe->esr);
+	if(probe->stage!=FETCH_STAGE_FETCH)return FETCH_UNKNOWN;
+	if(class==(el0?ESR_EC_FETCH_ABORT_LOWER_EL:ESR_EC_FETCH_ABORT_SAME_EL))return FETCH_REFUSED;
+	if(class!=(el0?ESR_EC_BREAKPOINT_LOWER_EL:ESR_EC_BREAKPOINT_SAME_EL))return FETCH_UNKNOWN;
+	if(probe->elr==address)return FETCH_RUNS;
+	/* EL2 took the abort, and resumed at the start of the page */
+	return probe->elr==(address&~(uint64_t)(PAGE_SIZE-1))?FETCH_REFUSED:FETCH_UNKNOWN;
+}
+
+/* A page of ours, all BRK should a breakpoint not stop what it is set on. No hole reaches the window's last page. */
+static page*fetch_own;
+#define FETCH_OWN (FMR_WINDOW-PAGE_SIZE)
+
+/*
+ * One fetch from the middle of the page, for EL1 or EL0; without execute
+ * permission of ours it has to abort. Whether breakpoints work is each CPU's
+ * own matter, and without them the page would run: so our own page is tried
+ * first, every time, on the same CPU with nothing in between.
+ */
+static fetch_result fetch_page(void*window,uint64_t phys,bool el0,bool marked,bool executable){
+	memory_map_flags flags={.num=executable?MEM_FLAG_ROX:MEM_FLAG_RO},own_flags={.num=MEM_FLAG_ROX};
+	mem_type type=el0?MEM_USER_CODE:MEM_KERNEL;
+	uintn_t address=(uintn_t)window+FETCH_AT,own=address+FETCH_OWN,irqs;
+	fetch_probe probe={0};
+	fetch_result result;
+	if(mm_map_virt_to_phy((uintn_t)window+FETCH_OWN,page_to_phys(fetch_own),PAGE_SIZE,type,own_flags))return FETCH_UNKNOWN;
+	if(marked?mm_map_marked((uintn_t)window,(uintn_t)phys,PAGE_SIZE,type,flags):
+		mm_map_virt_to_phy((uintn_t)window,(uintn_t)phys,PAGE_SIZE,type,flags)){
+		hardware_unmap((uint8_t*)window+FETCH_OWN,PAGE_SIZE);
+		return FETCH_UNKNOWN;
+	}
+	irqs=arch_local_irq_save();
+	arm64_fetch_probe(own,el0,&probe);
+	if(fetch_probe_result(&probe,own,el0)!=FETCH_RUNS)result=FETCH_UNKNOWN;
+	else{
+		probe=(fetch_probe){0};
+		arm64_fetch_probe(address,el0,&probe);
+		result=fetch_probe_result(&probe,address,el0);
+	}
+	arch_local_irq_restore(irqs);
+	(void)mm_unmap_virt((uintn_t)window+FETCH_OWN,PAGE_SIZE);
+	hardware_unmap(window,PAGE_SIZE);
+	if(result!=FETCH_RUNS)log_debug("fetch by EL%d from 0x%"FMT_H64": syndrome 0x%"FMT_H64", at +0x%"FMT_H64", vector %d, stage %d",
+		el0?0:1,phys,probe.esr,probe.elr-(uint64_t)(uintn_t)window,(int)probe.vector,(int)probe.stage);
+	return result;
+}
+
+static fetch_result hardware_fetch(void*window,uint64_t phys){
+	fetch_result result=fetch_page(window,phys,false,true,true);
+	return result==FETCH_RUNS?fetch_page(window,phys,true,true,true):result;
+}
+
+/* That the page of ours stops, and that it is refused once it may not run. */
+static const char*hardware_fetch_ready(void*window){
+	if(!fetch_own){
+		uint32_t*code;
+		if(!(fetch_own=alloc_page()))return "no page to test fetches with";
+		code=page_to_virt(fetch_own);
+		for(size_t i=0;i<PAGE_SIZE/sizeof(*code);i++)code[i]=ARM64_BRK;
+		cache_inv_ins(code,PAGE_SIZE);
+	}
+	for(unsigned el0=0;el0<2;el0++){
+		if(fetch_page(window,page_to_phys(fetch_own),el0,false,true)!=FETCH_RUNS)return "a breakpoint does not stop a fetch here";
+		if(fetch_page(window,page_to_phys(fetch_own),el0,false,false)!=FETCH_REFUSED)
+			return "a fetch that may not run is not refused here";
+	}
+	return NULL;
 }
 
 #ifdef CONFIG_FULL_SELFTEST
@@ -145,6 +224,8 @@ static const fmr_ops hardware={
 	.read=arm64_probe_read64,
 	.write=arm64_probe_write64,
 	.expected_abort=hardware_expected_abort,
+	.fetch_ready=hardware_fetch_ready,
+	.fetch=hardware_fetch,
 	.clean_invalidate=cache_wb_inv_data,
 };
 
@@ -213,27 +294,46 @@ size_t fmr_find(fdt tree,fmr_hole*holes,size_t cap){
 	return count;
 }
 
-/* Reads and writes back the first word of every page. False ends the run. */
-static bool try_hole(fmr_run*run,fmr_hole*hole){
+/* Reads the first word of every page, and writes it back if asked. False ends the run. */
+static bool access_hole(fmr_run*run,const fmr_hole*hole,bool write,fmr_state*state){
 	const fmr_ops*ops=run->ops;
 	size_t len=(size_t)hole->pages*PAGE_SIZE;
-	fmr_state state=FMR_HELD;
 	if(ops->map(run->window,hole->base,len,true)){
 		run->stopped="a hole could not be mapped";
 		return false;
 	}
-	for(size_t off=0;off<len&&state==FMR_HELD;off+=PAGE_SIZE){
+	for(size_t off=0;off<len&&*state==FMR_HELD;off+=PAGE_SIZE){
 		volatile uint64_t*word=(volatile uint64_t*)((uint8_t*)run->window+off);
 		uint64_t value=0;
-		if(ops->read(word,&value))state=FMR_LENT;
-		else if(ops->write(word,value))state=FMR_READ_ONLY;
-		if(state!=FMR_HELD&&!ops->expected_abort(word)){
+		if(ops->read(word,&value))*state=FMR_LENT;
+		else if(write&&ops->write(word,value))*state=FMR_READ_ONLY;
+		if(*state!=FMR_HELD&&!ops->expected_abort(word)){
 			run->stopped="an access failed in a way a lent page does not";
 			break;
 		}
 	}
 	ops->unmap(run->window,len);
-	if(run->stopped)return false;
+	return !run->stopped;
+}
+
+/*
+ * A page lent with read and write left to us (the tables of a secure IOMMU
+ * are) passes every access, and is still read by whoever has it: only that
+ * it cannot be run tells. So nothing is written before that was asked of
+ * every page of the hole. False ends the run.
+ */
+static bool try_hole(fmr_run*run,fmr_hole*hole){
+	fmr_state state=FMR_HELD;
+	if(!access_hole(run,hole,false,&state))return false;
+	for(unsigned page=0;page<hole->pages&&state==FMR_HELD;page++)
+		switch(run->ops->fetch(run->window,hole->base+(uint64_t)page*PAGE_SIZE)){
+			case FETCH_RUNS:break;
+			case FETCH_REFUSED:state=FMR_NO_EXECUTE;break;
+			default:
+				run->stopped="it cannot be told whether a page may be run";
+				return false;
+		}
+	if(state==FMR_HELD&&!access_hole(run,hole,true,&state))return false;
 	hole->state=state;
 	return true;
 }
@@ -265,6 +365,7 @@ static bool region_hit(const fmr_run*run,const fmr_hole*hole){
 }
 
 void fmr_try(fmr_run*run,const void*shared,uint32_t shared_count){
+	if((run->stopped=run->ops->fetch_ready(run->window)))return;
 	for(size_t i=0;i<run->count;i++){
 		fmr_hole*hole=&run->holes[i];
 		if(region_hit(run,hole)){
@@ -466,8 +567,9 @@ static void report(const fmr_run*run){
 	count_pages(run,holes,pages);
 	if(run->stopped)log_warn("holes stay out of use: %s (syndrome 0x%llx)",run->stopped,
 		(unsigned long long)run->abort_esr);
-	log_info("%"FMT_S" small holes: %"FMT_S" pages accessible, %"FMT_S" shared, %"FMT_S" a device's, %"FMT_S" lent, %"FMT_S" read-only, %"FMT_S" not tried",
-		run->count,pages[FMR_HELD],pages[FMR_SHARED],pages[FMR_DEVICE],pages[FMR_LENT],pages[FMR_READ_ONLY],pages[FMR_UNTRIED]);
+	log_info("%"FMT_S" small holes: %"FMT_S" pages accessible, %"FMT_S" shared, %"FMT_S" a device's, %"FMT_S" lent, %"FMT_S" read-only, %"FMT_S" not to be run, %"FMT_S" not tried",
+		run->count,pages[FMR_HELD],pages[FMR_SHARED],pages[FMR_DEVICE],pages[FMR_LENT],pages[FMR_READ_ONLY],
+		pages[FMR_NO_EXECUTE],pages[FMR_UNTRIED]);
 }
 
 /* Why a device or an IOMMU may still use the old system's memory, or NULL. */
@@ -511,6 +613,8 @@ size_t fmr_take_now(void){
 	mutex_lock_uninterruptible(&run_lock);
 	/* a reason that may pass is not kept: the next call asks again */
 	if(!(reason=run->stopped)&&!(reason=still_served())&&!(reason=previous_masters_running())&&!(reason=shared_again(run))){
+		/* what the tries let the CPUs fetch ahead is not what the next owner writes there */
+		__asm__ volatile("dsb ish\n\tic ialluis\n\tdsb ish\n\tisb":::"memory");
 		taken=fmr_take(run);
 		reason=run->stopped;
 	}

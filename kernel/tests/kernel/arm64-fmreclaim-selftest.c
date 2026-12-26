@@ -9,6 +9,8 @@
 #include<stdlib.h>
 #include<string.h>
 #include<mmu.h>
+#include<irqflags.h>
+#include<platform.h>
 #include<libfdt.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/fdt.h>
@@ -17,6 +19,7 @@
 #include<kernel/core/sections.h>
 #include<kernel/mm/memory.h>
 #include<kernel/mm/page.h>
+#include<kernel/mm/cache.h>
 #include<kernel/mm/fault.h>
 #include<kernel/mm/tlb.h>
 #include<kernel/mm/unusable.h>
@@ -33,7 +36,7 @@ static uint64_t*fake_memory;
 static uint8_t*fake_window;
 static uint64_t fake_mapped;
 static unsigned fake_maps,fake_fail_map;
-static enum{PAGE_FINE,PAGE_LENT,PAGE_READ_ONLY,PAGE_ODD}fake_page[FAKE_PAGES];
+static enum{PAGE_FINE,PAGE_LENT,PAGE_READ_ONLY,PAGE_NO_EXECUTE,PAGE_ODD_FETCH,PAGE_ODD}fake_page[FAKE_PAGES];
 static bool fake_odd;
 static unsigned passed,failed;
 
@@ -70,7 +73,10 @@ static int fake_read(const volatile uint64_t*addr,uint64_t*out){
 	return 0;
 }
 
+static unsigned fake_writes;
+
 static int fake_write(volatile uint64_t*addr,uint64_t value){
+	fake_writes++;
 	if(fake_page[fake_index(addr)]==PAGE_READ_ONLY)return 1;
 	*addr=value;
 	return 0;
@@ -96,8 +102,22 @@ static int fake_take(uint64_t phys,size_t len){
 	return 0;
 }
 
+static const char*fake_no_fetch;
+
+static const char*fake_fetch_ready(void*window){
+	(void)window;
+	return fake_no_fetch;
+}
+
+static fetch_result fake_fetch(void*window,uint64_t phys){
+	(void)window;
+	unsigned page=(unsigned)((phys-FAKE_BASE)/PAGE_SIZE);
+	return fake_page[page]==PAGE_NO_EXECUTE?FETCH_REFUSED:fake_page[page]==PAGE_ODD_FETCH?FETCH_UNKNOWN:FETCH_RUNS;
+}
+
 static const fmr_ops fake_ops={
 	.take=fake_take,
+	.fetch_ready=fake_fetch_ready,.fetch=fake_fetch,
 	.map=fake_map,.unmap=fake_unmap,.read=fake_read,.write=fake_write,
 	.expected_abort=fake_expected,.clean_invalidate=fake_clean,
 };
@@ -225,9 +245,99 @@ static void stops(void){
 		is_untouched(2)&&is_untouched(3)&&is_untouched(5),"an abort of any other kind ends the run");
 	for(size_t i=0;i<ARRAY_SIZE(holes);i++)holes[i].state=FMR_UNTRIED;
 	fresh(&run,holes,ARRAY_SIZE(holes));
-	fake_fail_map=2;	/* the first hole's pattern */
+	fake_fail_map=3;	/* the first hole's pattern */
 	fmr_try(&run,list,0);
 	check(run.stopped&&holes[0].state==FMR_UNTRIED&&is_untouched(0),"a hole without its pattern is not held");
+}
+
+/* A page that reads and writes, but does not run. */
+static void not_run(void){
+	fmr_hole holes[]={HOLE(0,1),HOLE(2,3),HOLE(6,1)};
+	uint8_t list[ENTRY(0)];
+	fmr_run run;
+	make_list(list,FMR_SHARED_VERSION,0,0,0);
+	fresh(&run,holes,ARRAY_SIZE(holes));
+	fake_page[4]=PAGE_NO_EXECUTE;
+	fake_writes=0;
+	fmr_try(&run,list,0);
+	check(!run.stopped&&holes[1].state==FMR_NO_EXECUTE&&is_untouched(2)&&is_untouched(3)&&is_untouched(4),
+		"one page that cannot be run keeps its whole hole out");
+	check(fake_writes==2,"and none of it is written, not even with what it held");
+	check(holes[0].state==FMR_HELD&&holes[2].state==FMR_HELD&&fmr_take(&run)==2&&holes[1].state==FMR_NO_EXECUTE&&
+		is_untouched(4),"the holes around it are taken back, it is not");
+	for(size_t i=0;i<ARRAY_SIZE(holes);i++)holes[i].state=FMR_UNTRIED;
+	fresh(&run,holes,ARRAY_SIZE(holes));
+	fake_page[2]=PAGE_ODD_FETCH;
+	fmr_try(&run,list,0);
+	check(run.stopped&&holes[1].state==FMR_UNTRIED&&holes[2].state==FMR_UNTRIED&&is_untouched(2)&&is_untouched(6)&&
+		!fmr_take(&run),"a fetch that tells nothing ends the run");
+	for(size_t i=0;i<ARRAY_SIZE(holes);i++)holes[i].state=FMR_UNTRIED;
+	fresh(&run,holes,ARRAY_SIZE(holes));
+	fake_no_fetch="none here",fake_writes=0;
+	fmr_try(&run,list,0);
+	fake_no_fetch=NULL;
+	check(run.stopped&&!fake_maps&&!fake_writes&&holes[0].state==FMR_UNTRIED&&!fmr_take(&run),
+		"where fetches cannot be tried nothing is touched");
+}
+
+/* What the exception that ended a fetch from 0x1234 of a page says. */
+static void fetch_results(void){
+	const uint64_t at=0x40001234,start=0x40001000;
+#define ENDED(_class,_elr,_stage) (&(fetch_probe){.esr=UINT64_C(_class)<<26,.elr=(_elr),.stage=(_stage)})
+	check(fetch_probe_result(ENDED(0x31,at,4),at,false)==FETCH_RUNS&&fetch_probe_result(ENDED(0x30,at,4),at,true)==FETCH_RUNS,
+		"stopped where it was sent, it may run");
+	check(fetch_probe_result(ENDED(0x21,at,4),at,false)==FETCH_REFUSED&&fetch_probe_result(ENDED(0x20,at,4),at,true)==FETCH_REFUSED,
+		"a fetch that aborts may not");
+	check(fetch_probe_result(ENDED(0x31,start,4),at,false)==FETCH_REFUSED&&fetch_probe_result(ENDED(0x30,start,4),at,true)==FETCH_REFUSED,
+		"nor one that was sent on to the start of the page");
+	check(fetch_probe_result(ENDED(0x31,at+4,4),at,false)==FETCH_UNKNOWN&&fetch_probe_result(ENDED(0x3c,at,4),at,false)==FETCH_UNKNOWN&&
+		fetch_probe_result(ENDED(0x30,at,4),at,false)==FETCH_UNKNOWN&&fetch_probe_result(ENDED(0x31,at,4),at,true)==FETCH_UNKNOWN,
+		"any other place, exception or level tells nothing");
+	check(fetch_probe_result(ENDED(0x21,at,3),at,false)==FETCH_UNKNOWN,"nor does one before the fetch");
+#undef ENDED
+}
+
+static uint64_t debug_registers(void){
+	uint64_t control,values[4],flags;
+	__asm__ volatile("mrs %0, mdscr_el1\n\tmrs %1, dbgbvr0_el1\n\tmrs %2, dbgbcr0_el1\n\tmrs %3, dbgbvr1_el1\n\tmrs %4, dbgbcr1_el1\n\tmrs %5, daif":
+		"=r"(control),"=r"(values[0]),"=r"(values[1]),"=r"(values[2]),"=r"(values[3]),"=r"(flags));
+	return control^values[0]<<1^values[1]<<17^values[2]<<3^values[3]<<29^flags<<40;
+}
+
+/* The CPU itself: a page that would leave a mark if one instruction of it ran. */
+static void real_fetches(void){
+	uint8_t*window=vmalloc(PAGE_SIZE);
+	page*own=alloc_page();
+	uint32_t*code=own?page_to_virt(own):NULL;
+	unsigned runs=0,refused=0,changed=0;
+	uint64_t before;
+	check(window&&own,"a page and a window for it");
+	if(!window||!own)goto out;
+	/* str x9, [x2]: x2 is the answer of the probe, which has to stay what the exception wrote */
+	for(size_t i=0;i<PAGE_SIZE/sizeof(*code);i++)code[i]=0xf9000049U;
+	cache_inv_ins(code,PAGE_SIZE);
+	before=debug_registers();
+	for(unsigned el0=0;el0<2;el0++)for(unsigned allowed=0;allowed<2;allowed++)for(unsigned at=0;at<PAGE_SIZE;at+=508U){
+		memory_map_flags flags={.num=allowed?MEM_FLAG_ROX:MEM_FLAG_RO};
+		fetch_probe probe={0};
+		if(mm_map_virt_to_phy((uintn_t)window,page_to_phys(own),PAGE_SIZE,el0?MEM_USER_CODE:MEM_KERNEL,flags))continue;
+		uintn_t irqs=arch_local_irq_save();
+		arm64_fetch_probe((uintn_t)window+at,el0,&probe);
+		changed+=debug_registers()!=(before^(uint64_t)(arm_read_daif()^irqs)<<40);
+		arch_local_irq_restore(irqs);
+		mm_unmap_virt((uintn_t)window,PAGE_SIZE);
+		arch_flush_tlb_all();
+		fetch_result result=fetch_probe_result(&probe,(uint64_t)(uintptr_t)window+at,el0);
+		runs+=allowed&&result==FETCH_RUNS,refused+=!allowed&&result==FETCH_REFUSED;
+	}
+	check(runs==2U*9U,"a fetch from a page that may run stops at each place, for EL1 and EL0");
+	check(refused==2U*9U,"and is refused from one that may not");
+	check(!changed,"the debug registers and the masks are as before each time");
+	for(size_t i=0;i<PAGE_SIZE/sizeof(*code);i++)changed+=code[i]!=0xf9000049U;
+	check(!changed,"and so is the page");
+out:
+	if(own)free_page(own);
+	vfree(window);
 }
 
 static void takes(void){
@@ -257,8 +367,8 @@ static void takes(void){
 	check(!fmr_verify(&run)&&(fake_memory[7*WORDS]=1)&&fmr_verify(&run)==1,"the others are cleared, and still checked");
 	holes[2].state=FMR_UNTRIED,run.stopped=NULL,run.changed=0,fake_fail_take=false;
 	check(fmr_take(&run)==2&&fake_taken==2&&!fake_taken_dirty,"and can still be taken back");
-	/* trying and filling took six mappings; checking takes one each, twice */
-	for(unsigned bad=7;bad<13;bad++){
+	/* trying and filling took nine mappings; checking takes one each, twice */
+	for(unsigned bad=10;bad<16;bad++){
 		for(size_t i=0;i<ARRAY_SIZE(holes);i++)holes[i].state=FMR_UNTRIED;
 		fresh(&run,holes,ARRAY_SIZE(holes));
 		fmr_try(&run,list,0);
@@ -268,7 +378,7 @@ static void takes(void){
 	for(size_t i=0;i<ARRAY_SIZE(holes);i++)holes[i].state=FMR_UNTRIED;
 	fresh(&run,holes,ARRAY_SIZE(holes));
 	fmr_try(&run,list,0);
-	fake_spoil=11;	/* every hole was checked once, and the first is cleared */
+	fake_spoil=14;	/* every hole was checked once, and the first is cleared */
 	check(!fmr_take(&run)&&!fake_taken&&run.stopped&&run.changed==1&&holes[0].state==FMR_UNTRIED&&
 		holes[1].state==FMR_UNTRIED&&holes[2].state==FMR_WRITTEN,"a write while the holes are cleared keeps them all out");
 	check(!fmr_verify(&run),"and what has no pattern left is not checked for one");
@@ -331,19 +441,36 @@ static void handover_take(fmr_run*run,size_t pages){
 	run->stopped=NULL,marked=false;
 	pages-=first->pages,left++;
 #endif
+	/* two more are found to be someone else's */
+	static const fmr_state others[]={FMR_NO_EXECUTE,FMR_LENT};
+	for(size_t i=0,k=0;i<run->count&&k<ARRAY_SIZE(others);i++)if(run->holes[i].state==FMR_HELD){
+		run->holes[i].state=others[k++];
+		pages-=run->holes[i].pages,left++;
+	}
 	taken=fmr_take_now();
 	check(taken==pages&&!run->stopped,"every held page of the handover is taken back");
 	check(mm_page_total_count()-before==taken,"the allocator has exactly those more");
+	/* What the next system is told is RAM comes from the marks, and from which pages the allocator has. */
+	bool kept=true;
+	unsigned refused=0;
 	for(size_t i=0;i<run->count;i++){
-		if(run->holes[i].state!=FMR_TAKEN)continue;
-		for(unsigned p=0;p<run->holes[i].pages;p++){
-			uintn_t phys=(uintn_t)run->holes[i].base+p*PAGE_SIZE;
-			marked|=mm_range_marked(phys,PAGE_SIZE);
+		const fmr_hole*hole=&run->holes[i];
+		refused+=hole->state==FMR_NO_EXECUTE||hole->state==FMR_LENT;
+		for(unsigned p=0;p<hole->pages;p++){
+			uintn_t phys=(uintn_t)hole->base+p*PAGE_SIZE;
+			bool ours=phys_to_page(phys)->properties&PAGE_PROP_MANAGED;
+			if(hole->state!=FMR_TAKEN){
+				kept&=mm_range_marked(phys,PAGE_SIZE)&&!ours&&!mmu_lookup_map(mm_phys_to_virt(phys),NULL);
+				continue;
+			}
+			marked|=mm_range_marked(phys,PAGE_SIZE)||!ours;
 			mapped&=mm_virt_to_phys(mm_phys_to_virt(phys))==phys&&mmu_lookup_map(mm_phys_to_virt(phys),NULL);
 		}
 	}
 	check(!marked&&mapped,"they are mapped, and marked no more");
-	check(fmr_find(fdt_address,NULL,0)==left,"no small hole is left but the shared one, a device's, and the one that failed");
+	check(kept&&refused==ARRAY_SIZE(others),
+		"no page that cannot be run, is lent, shared or a device's is RAM for us or the next system");
+	check(fmr_find(fdt_address,NULL,0)==left,"no small hole is left but those and the one that failed");
 	check(!fmr_take_now(),"nothing is left to take");
 }
 
@@ -463,6 +590,9 @@ static int fmreclaim_selftest(void){
 	if(!fake_memory||!fake_window)return ENOMEM;
 	lists();
 	outcomes();
+	not_run();
+	fetch_results();
+	real_fetches();
 	stops();
 	takes();
 	/* before the handover's own check, which asks for every IOMMU there is */
