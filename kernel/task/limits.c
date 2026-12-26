@@ -46,9 +46,16 @@ REGISTER_EARLY_CMDLINE(threads_max){
 
 /* As Linux, the stacks of all of them take no more than an eighth of memory. */
 uint64_t task_threads_max(void){
+	// worked out once, as counting the pages takes the allocator's lock and fork asks
+	static size_t fit;
 	if(threads_max)return threads_max;
-	const uint64_t fit=(uint64_t)mm_page_total_count()*PAGE_SIZE/(KERNEL_STACK_SIZE*8);
-	return MAX(fit,(uint64_t)THREADS_FLOOR);
+	size_t max=__atomic_load_n(&fit,__ATOMIC_RELAXED);
+	if(!max){
+		const uint64_t pages=mm_page_total_count();
+		max=(size_t)MAX(pages*PAGE_SIZE/(KERNEL_STACK_SIZE*8),(uint64_t)THREADS_FLOOR);
+		__atomic_store_n(&fit,max,__ATOMIC_RELAXED);
+	}
+	return max;
 }
 
 bool task_threads_admit(uint64_t live,uint64_t max,bool privileged){
