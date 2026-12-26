@@ -275,8 +275,10 @@ static int writeback_one(writeback_domain*wb,writeback_entry*entry,bool*terminal
 	/* After the release, so that a sync which waited returns with the owner let go. */
 	mutex_lock_uninterruptible(&wb->lock);
 	__atomic_add_fetch(&wb->finished,1,__ATOMIC_RELEASE);
+	/* A sync counts itself under the lock while this write is still marked, so none is missed. */
+	const bool wake=wb->waiters;
 	mutex_unlock(&wb->lock);
-	(void)wait_queue_wake_all(&wb->written);
+	if(wake)(void)wait_queue_wake_all(&wb->written);
 	return error;
 }
 
@@ -546,6 +548,7 @@ static int writeback_sync_match(writeback_domain*wb,writeback_match_fn match,voi
 				entry->writing_pages=entry->pages;
 			}
 			const uint64_t finished=wb->finished;
+			if(!entry&&writing)wb->waiters++;
 			mutex_unlock(&wb->lock);
 			if(terminal&&!first)first=terminal;
 			if(entry){
@@ -558,6 +561,9 @@ static int writeback_sync_match(writeback_domain*wb,writeback_match_fn match,voi
 			if(writing){
 				(void)wait_event_uninterruptible(&wb->written,
 					__atomic_load_n(&wb->finished,__ATOMIC_ACQUIRE)!=finished);
+				mutex_lock_uninterruptible(&wb->lock);
+				wb->waiters--;
+				mutex_unlock(&wb->lock);
 				continue;
 			}
 			break;

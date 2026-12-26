@@ -43,6 +43,8 @@ typedef struct writeback_domain{
 	/* Woken as a write ends, finished counting them: what a sync waits on for another's write. */
 	wait_queue written;
 	uint64_t finished;
+	/* Syncs asleep on it; nobody is woken while there is none. */
+	unsigned waiters;
 	uint64_t error_seq;
 	uint64_t generation;
 	uint64_t armed_generation;
