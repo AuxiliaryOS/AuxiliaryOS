@@ -485,6 +485,8 @@ struct filesystem{
 	/* Memory kept while nothing uses it, which bounds the idle URL mounts. */
 	size_t idle_bytes;
 	mutex namespace_lock;
+	/* Held by a rename until the mount points have followed it. */
+	mutex rename_mutex;
 	struct dentry*dentries,*dentry_tail;
 	size_t dentry_count;
 	uint64_t cache_generation;

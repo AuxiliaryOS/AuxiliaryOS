@@ -15,6 +15,7 @@
 #include<kernel/task/poll.h>
 #include<kernel/task/perm.h>
 #include<kernel/task/task-api.h>
+#include<kernel/task/restart.h>
 #include<kernel/fs/perm.h>
 
 static filesystem_mount_move_commit_test_hook mount_move_commit_test_hook;
@@ -406,6 +407,29 @@ static int mount_move_check(
 	return filesystem_mount_move_prepare(folder,name,from,to,exchange,plan);
 }
 
+/*
+ * The renames of one file system take turns: the mount points follow one
+ * after its driver, which a second rename of the folder must not get between.
+ * A server which renames in its own mount while it answers a lookup of a
+ * rename there waits for itself, until killed.
+ */
+static int rename_lock(filesystem*fs){
+	int r=mutex_lock(&fs->rename_mutex);
+	// made again after whatever handler ran, as rename(2) has no EINTR of its own
+	if(r==EINTR)syscall_restart_mark(SYSCALL_RESTART_NOINTR);
+	return r;
+}
+
+/* Asked under the rename lock, as the wait for it may have changed any of this. */
+static int rename_possible(file*fo,file*folder){
+	if(file_is_extent_pinned(fo))RET(ETXTBSY);
+	if(unlikely(file_mount_flags(fo)&MS_RDONLY))RET(EROFS);
+	if(unlikely(fo->fs->mount==fo))RET(EBUSY);
+	if(unlikely(fo->alias_of||is_mount_root(fo)||!fo->parent||fo->parent->fs!=fo->fs))RET(EBUSY);
+	if(unlikely(!file_same_mount(fo,folder)))RET(EXDEV);
+	return 0;
+}
+
 int file_move(file*fo,file*folder){
 	fs_driver*drv;
 	char*paths=NULL,*from,*folder_path,*base;
@@ -422,18 +446,20 @@ again:
 	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
 	if(unlikely(file_mount_flags(fo)&MS_RDONLY))RET(EROFS);
 	if(unlikely(!drv->fs_move))RET(ENOTSUP);
-	if(unlikely(fo->fs->mount==fo))RET(EBUSY);
-	if(unlikely(fo->alias_of||is_mount_root(fo)||!fo->parent||fo->parent->fs!=fo->fs))RET(EBUSY);
-	if(unlikely(!file_same_mount(fo,folder)))RET(EXDEV);
-	ended=filesystem_mount_remove_ended();
-	if((r=may_move(fo,folder,fo->name)))return r;
 	if(unlikely(!(paths=malloc(6*FILE_PATH_MAX))))RET(ENOMEM);
+	if((r=rename_lock(fo->fs))){
+		free(paths);
+		return r;
+	}
+	ended=filesystem_mount_remove_ended();
+	if((r=rename_possible(fo,folder)))goto done;
 	if((r=mount_move_guard(fo,folder,fo->name,paths,&guard))!=0){
 		removing=r==EAGAIN;
 		goto done;
 	}
 	guarded=true;
 	from=paths,folder_path=paths+FILE_PATH_MAX,base=paths+2*FILE_PATH_MAX;
+	if((r=may_move(fo,folder,fo->name)))goto done;
 	if((r=mount_move_check(fo,folder,from,folder_path,base,fo->name,
 		false,&plan,&removing))!=0)goto done;
 	if((r=namespace_add_begin(folder))){filesystem_mount_move_cancel(plan);goto done;}
@@ -455,6 +481,7 @@ again:
 	else filesystem_mount_move_commit(plan);
 done:
 	if(guarded)filesystem_mount_path_remove_end(&guard),guarded=false;
+	mutex_unlock(&fo->fs->rename_mutex);
 	free(paths),paths=NULL;
 	// waited for with nothing held
 	if(removing&&!(r=filesystem_mount_remove_wait(ended))){
@@ -497,11 +524,13 @@ again:
 	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
 	if(unlikely(file_mount_flags(fo)&MS_RDONLY))RET(EROFS);
 	if(unlikely(!drv->fs_rename||!drv->fs_open))RET(ENOTSUP);
-	if(unlikely(fo->fs->mount==fo))RET(EBUSY);
-	if(unlikely(fo->alias_of||is_mount_root(fo)||!fo->parent||fo->parent->fs!=fo->fs))RET(EBUSY);
-	if(unlikely(!file_same_mount(fo,folder)))RET(EXDEV);
-	ended=filesystem_mount_remove_ended();
 	if(unlikely(!(paths=malloc(6*FILE_PATH_MAX))))RET(ENOMEM);
+	if((r=rename_lock(fo->fs))){
+		free(paths);
+		return r;
+	}
+	ended=filesystem_mount_remove_ended();
+	if((r=rename_possible(fo,folder)))goto done;
 	if((r=mount_move_guard(fo,folder,name,paths,&guard))!=0){
 		removing=r==EAGAIN;
 		goto done;
@@ -551,6 +580,7 @@ again:
 	else filesystem_mount_move_commit(plan);
 done:
 	if(guarded)filesystem_mount_path_remove_end(&guard),guarded=false;
+	mutex_unlock(&fo->fs->rename_mutex);
 	if(target)file_unref(target),target=NULL;
 	free(paths),paths=NULL;
 	if(removing&&(r=filesystem_mount_remove_wait(ended)))return r;

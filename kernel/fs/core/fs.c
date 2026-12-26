@@ -175,6 +175,7 @@ filesystem*filesystem_new(void){
 	if(error){security_sb_free(f);security_blob_free(f->security);mm_mem_free(f);EPRET(error);}
 	mutex_init(&f->f_writeback_lock,"filesystem-writeback");
 	mutex_init(&f->namespace_lock,"fs-namespace");
+	mutex_init(&f->rename_mutex,"fs-rename");
 	INIT_WORK(&f->release_retry,retry_release);
 	filesystem_ref(f);
 	/* Major zero is Linux's anonymous-device namespace for pseudo filesystems. */

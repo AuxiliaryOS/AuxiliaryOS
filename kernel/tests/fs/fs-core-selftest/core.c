@@ -2243,6 +2243,124 @@ static void test_move_lookup_race(file*d){
 	if(mounted)file_unref(mounted);
 }
 
+static void exec_retry_drop_mount(file*mountpoint,const char*new_path);
+
+typedef struct serial_rename{
+	completion entered,release,done;
+	file*fo,*folder;
+	const char*name;
+	task*worker;
+	bool paused;
+	int result;
+}serial_rename;
+
+/* Only the first rename through it waits here. */
+static void serial_rename_hook(void*data){
+	serial_rename*first=data;
+	if(__atomic_exchange_n(&first->paused,true,__ATOMIC_ACQ_REL))return;
+	complete(&first->entered);
+	(void)wait_for_completion(&first->release);
+}
+
+static int serial_rename_worker(void*data){
+	serial_rename*turn=data;
+	turn->result=file_rename(turn->fo,turn->folder,turn->name);
+	complete(&turn->done);
+	return 0;
+}
+
+static bool serial_rename_start(serial_rename*turn){
+	task*worker=task_create_kernel_ex("serial-rename",serial_rename_worker,
+		turn,TASK_PRIORITY_DEFAULT,false);
+	if(!worker)return false;
+	if(!(worker->signals=signal_state_new())||task_start(worker)!=0){
+		task_free(worker);
+		return false;
+	}
+	turn->worker=worker;
+	return true;
+}
+
+static void serial_rename_init(serial_rename*turn,const char*name){
+	completion_init(&turn->entered,"serial-entered");
+	completion_init(&turn->release,"serial-release");
+	completion_init(&turn->done,"serial-done");
+	turn->name=name;
+}
+
+/* One folder, renamed by two tasks which each reach it by a path of their own. */
+static void test_rename_serial(file*d){
+	file*top=NULL,*base=NULL,*view=NULL,*folder=NULL,*mountpoint=NULL;
+	serial_rename first={0},second={0},killed={0};
+	filesystem*fs=NULL,*now=NULL;
+	int code;
+	serial_rename_init(&first,"b");
+	serial_rename_init(&second,"c");
+	serial_rename_init(&killed,"d");
+	if(file_create(d,&top,"rename-serial",FILE_DIR|FILE_READ,0755)!=0||
+		file_create(top,&base,"base",FILE_DIR|FILE_READ,0755)!=0||
+		file_create(top,&view,"view",FILE_DIR|FILE_READ,0755)!=0||
+		file_create(base,&folder,"a",FILE_DIR|FILE_READ,0755)!=0||
+		file_create(folder,&mountpoint,"mnt",FILE_DIR|FILE_READ,0755)!=0||
+		filesystem_mount(mountpoint,"tmpfs","rename-serial",NULL,&fs)!=0||
+		filesystem_bind(base,view,false)!=0){
+		check(false,"set up two renames of one folder");
+		goto done;
+	}
+	first.fo=folder,first.folder=base;
+	filesystem_set_mount_move_commit_test_hook(serial_rename_hook,&first);
+	if(!serial_rename_start(&first)||
+		wait_for_completion_timeout(&first.entered,1000)!=0){
+		check(false,"pause the first rename before the mounts follow");
+		goto done;
+	}
+	if(file_open(NULL,&second.folder,"/usr/lib/rename-serial/view",FILE_PATH|FILE_DIR)!=0||
+		file_open(second.folder,&second.fo,"b",FILE_PATH|FILE_DIR)!=0||
+		file_open(NULL,&killed.folder,"/usr/lib/rename-serial/view",FILE_PATH|FILE_DIR)!=0||
+		file_open(killed.folder,&killed.fo,"b",FILE_PATH|FILE_DIR)!=0||
+		!serial_rename_start(&second)){
+		check(false,"start the second rename");
+		goto done;
+	}
+	check(wait_for_completion_timeout(&second.done,500)==ETIMEDOUT,
+		"the second rename waits for the first");
+	if(serial_rename_start(&killed)){
+		(void)wait_for_completion_timeout(&killed.done,500);
+		signal_send(killed.worker,SIGKILL,SI_KERNEL,0);
+		check(wait_for_completion_timeout(&killed.done,1000)==0&&killed.result==EINTR,
+			"a killed task stops waiting for its turn");
+	}else check(false,"start a rename to be killed");
+	complete(&first.release);
+	if(task_join(first.worker,&code)!=0||code!=0)check(false,"join the first rename");
+	if(task_join(second.worker,&code)!=0||code!=0)check(false,"join the second rename");
+	first.worker=second.worker=NULL;
+	check(first.result==0&&second.result==0,"both renames are done");
+	check(filesystem_lookup_mount_checked("/usr/lib/rename-serial/base/c/mnt",&now)==0&&
+		now==fs,"the mount point follows both renames");
+	if(now)filesystem_unref(now);
+done:
+	filesystem_set_mount_move_commit_test_hook(NULL,NULL);
+	complete(&first.release);
+	if(first.worker)task_join(first.worker,NULL);
+	if(second.worker)task_join(second.worker,NULL);
+	if(killed.worker)task_join(killed.worker,NULL);
+	if(second.fo)file_unref(second.fo);
+	if(second.folder)file_unref(second.folder);
+	if(killed.fo)file_unref(killed.fo);
+	if(killed.folder)file_unref(killed.folder);
+	exec_retry_drop_mount(mountpoint,"/usr/lib/rename-serial/base/c/mnt");
+	file*bound=NULL;
+	if(file_open(NULL,&bound,"/usr/lib/rename-serial/view",FILE_PATH|FILE_DIR)==0){
+		filesystem_umount(bound);
+		file_unref(bound);
+	}
+	if(mountpoint)file_unref(mountpoint);
+	if(folder)file_unref(folder);
+	if(view)file_unref(view);
+	if(base)file_unref(base);
+	if(top)file_unref(top);
+}
+
 typedef struct filesystem_move_review_race{
 	completion entered,release;
 	file*source,*target;
@@ -3894,6 +4012,7 @@ void test_mount(void){
 	test_stale_mount_rename(d);
 	test_umount_rename(d);
 	test_move_lookup_race(d);
+	test_rename_serial(d);
 	test_filesystem_move_review(d);
 	test_mount_detach_review(d);
 	test_exec_retry(d);
