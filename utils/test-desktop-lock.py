@@ -115,18 +115,28 @@ def replace_manager(guest):
 def replace_shell(guest):
     """Kills the shell with its lock screen: the output stays locked, and the next shell brings one up."""
     def pids():
-        return set(re.findall(r"^\d[\d ]*", guest.command("pidof desktop-shell; true"), re.MULTILINE))
+        lines = re.findall(r"^(\d[\d ]*)\r?$", guest.command("pidof desktop-shell; true"), re.MULTILINE)
+        return {int(pid) for line in lines for pid in line.split()}
 
     old = pids()
-    guest.command("kill -KILL $(pidof desktop-shell)")
+    if not old:
+        raise RuntimeError("no shell runs behind the lock screen")
+    # One of them can end by itself, or with another, before its turn comes.
+    reply = guest.command(f"kill -KILL {' '.join(map(str, sorted(old)))}; true")
+    refused = [line for line in reply.splitlines()
+               if line.startswith("kill: ") and "No such process" not in line]
+    if refused:
+        raise RuntimeError(f"the shell cannot be killed: {refused}")
     waited = False
     for _ in desktop.Wait("a new shell shows its lock screen", 60).poll(guest.wait_diagnostics):
         value = scene(guest)
         if not value["locked"]:
             raise RuntimeError(f"the output unlocked by itself without its shell: {value!r}")
         waited = waited or value["lockPending"]
-        if waited and not value["lockPending"] and pids() - old:
-            return
+        if waited and not value["lockPending"]:
+            now = pids()
+            if now and not now & old:
+                return
         time.sleep(0.2)
 
 
