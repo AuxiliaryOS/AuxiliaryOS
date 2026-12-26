@@ -134,15 +134,31 @@ static uint32_t slow_mix(uint32_t a,uint32_t b,uint32_t t){
 	return (a*(256U-t)+b*t)>>8;
 }
 
-/* Aurora as it is defined, one pixel at a time; of a large one some rows and the last, as that is slow. */
+/*
+ * All rows of a small wallpaper. Of a large one, as that is slow, some and those
+ * where something changes: the edges, the middle, and where a glow is brightest
+ * and ends, each with the rows next to it.
+ */
+static bool wallpaper_row_checked(uint32_t y,uint32_t height,uint32_t radius){
+	const int64_t first=height/3U,second=height*2U/3U;
+	const int64_t rows[]={
+		0,height/2U,(int64_t)height-1,first,first-radius,first+radius,second,second-radius,second+radius,
+	};
+	if(height<=512U||!(y%61U))return true;
+	for(size_t index=0;index<sizeof(rows)/sizeof(rows[0]);index++)
+		if((int64_t)y>=rows[index]-1&&(int64_t)y<=rows[index]+1)return true;
+	return false;
+}
+
+/* Aurora as it is defined, one pixel at a time. */
 static bool wallpaper_exact(uint32_t width,uint32_t height){
 	static const uint32_t top[]={33,24,18},bottom[]={56,40,29},glow_a[]={125,100,24},glow_b[]={126,53,65};
 	const lv_image_dsc_t*image=shell_wallpaper_image(
 		SHELL_PREFS_WALLPAPER_AURORA,SHELL_PREFS_THEME_DARK,width,height
 	);
-	uint32_t radius=(width>height?width:height)/2U,step=height>512U?61U:1U;
+	uint32_t radius=(width>height?width:height)/2U;
 	if(!image)return false;
-	for(uint32_t y=0;y<height;y=y+1U<height&&y+step>=height?height-1U:y+step)for(uint32_t x=0;x<width;x++){
+	for(uint32_t y=0;y<height;y++)for(uint32_t x=0;x<width&&wallpaper_row_checked(y,height,radius);x++){
 		const uint8_t*pixel=image->data+(size_t)y*image->header.stride+(size_t)x*4U;
 		uint32_t across=width>1?(x<<8)/(width-1U):0,down=height>1?(y<<8)/(height-1U):0;
 		uint32_t first=slow_glow(x,y,width/5U,height/3U,radius);
