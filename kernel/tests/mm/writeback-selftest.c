@@ -27,8 +27,12 @@ static void check(bool good,const char*message){
 	else failed++,log_error("FAIL: %s",message);
 }
 
+/* when write_entry() last ran */
+static uint64_t written_at;
+
 static int write_entry(void*private){
 	unsigned*value=private;
+	written_at=timer_read_milliseconds();
 	(*value)++;
 	writes++;
 	return 0;
@@ -406,7 +410,8 @@ static void delayed_test(void){
 	check(value==0,"dirty data is not written synchronously");
 	halfway=dirtied+expiry/2;
 	while(value==0&&timer_read_milliseconds()<halfway)task_msleep(1);
-	check(value==0,"dirty data is not written before its expiry");
+	/* A wait on a busy host can return past the expiry: the time of the write is what counts. */
+	check(value==0||written_at>=dirtied+expiry,"dirty data is not written before its expiry");
 	deadline=dirtied+expiry+1000;
 	/* The pages are given back after the callback which wrote them returns. */
 	while((value==0||writeback_dirty_pages(&wb))&&timer_read_milliseconds()<deadline)task_msleep(1);
