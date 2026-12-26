@@ -192,10 +192,20 @@ static void prepare_path(uint32_t id){
 	full.end=(efi_device_path_protocol){DEVICE_PATH_TYPE_END,DEVICE_PATH_SUB_TYPE_END,sizeof(full.end)};
 }
 
+/* What a load which should have worked answered with, and which source behaviour it was after. */
+static void report_status(efi_status status){
+	static char16 text[]=L"EFI load source status 0000000000000000 fs=0 load=0 load2=0\r\n";
+	static const char hex[]="0123456789abcdef";
+	for(unsigned i=0;i<16U;i++)text[23U+i]=hex[(status>>(60U-4U*i))&15U];
+	text[43]=hex[fs_mode&15U],text[50]=hex[load_mode&15U],text[58]=hex[load2_mode&15U];
+	table->con_stdout->output_string(table->con_stdout,text);
+}
+
 static bool run(bool policy,efi_handle device,bool memory){
 	efi_handle image=NULL;
 	efi_status status=boot->load_image(policy,parent,(void*)&full,memory?(void*)_binary_load_source_child_efi_start:NULL,
 		memory?payload_size():0,&image);
+	if(status!=EFI_SUCCESS)report_status(status);
 	if(!check(status==EFI_SUCCESS&&image,L"LoadImage through actual published protocol"))return false;
 	efi_loaded_image_protocol*loaded=NULL;
 	if(!check(boot->handle_proto(image,&loaded_guid,(void**)&loaded)==EFI_SUCCESS&&loaded,L"LoadedImage metadata"))return false;
