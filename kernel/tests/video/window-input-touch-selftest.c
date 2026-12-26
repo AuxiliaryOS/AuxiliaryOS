@@ -170,6 +170,140 @@ static bool window_input_touch_has(
 	return false;
 }
 
+#define WINDOW_INPUT_TOUCH_LIFT (-1)
+#define WINDOW_INPUT_TOUCH_MOVE (-2)
+
+/* One contact of a device: down when tracking is an id, which a device says once, or moved, or lifted. */
+static int window_input_touch_contact(
+	window_seat*seat,input_dev*input,unsigned slot,int tracking,int x,int y
+){
+	input_event_data events[5]={{.type=EV_ABS,.code=ABS_MT_SLOT,.value=(int)slot}};
+	size_t count=1;
+	if(tracking!=WINDOW_INPUT_TOUCH_MOVE)
+		events[count++]=(input_event_data){.type=EV_ABS,.code=ABS_MT_TRACKING_ID,.value=tracking};
+	if(tracking!=WINDOW_INPUT_TOUCH_LIFT){
+		events[count++]=(input_event_data){.type=EV_ABS,.code=ABS_MT_POSITION_X,.value=x};
+		events[count++]=(input_event_data){.type=EV_ABS,.code=ABS_MT_POSITION_Y,.value=y};
+	}
+	events[count++]=(input_event_data){.type=EV_SYN,.code=SYN_REPORT};
+	return window_input_touch_route(seat,input,events,count);
+}
+
+/* The slot of the only touch event told, when it is of this type. */
+static uint32_t window_input_touch_slot(
+	const window_input_touch_state*state,window_seat_event_type type
+){
+	uint32_t slot=UINT32_MAX;
+	if(window_input_touch_touches(state)!=1)return UINT32_MAX;
+	for(size_t index=0;index<state->count&&index<state->capacity;index++)
+		if(state->events[index].type==type)slot=state->events[index].slot;
+	return slot;
+}
+
+/* Two devices that both count their contacts from 0, with no finger down on either. */
+static void window_input_touch_two_devices(
+	window_input_touch_state*state,window_seat*seat,input_dev*first
+){
+	window_seat_state before={0},now={0};
+	input_dev*second=zalloc(sizeof(*second));
+	uint32_t slots=0;
+	bool registered=false,seated=false,good=true;
+	int r=second?window_input_touch_setup(second):ENOMEM;
+	registered=!r;
+	if(!r)r=window_seat_add_input(seat,second);
+	seated=!r;
+	window_input_touch_check(!r,"the seat takes a second touchscreen");
+	if(r)goto done;
+	window_input_touch_reset(state);
+	r=window_input_touch_contact(seat,first,0,1000,100,200);
+	window_input_touch_check(
+		!r&&window_input_touch_slot(state,WINDOW_SEAT_EVENT_TOUCH_DOWN)==0,
+		"the first device's contact keeps its number"
+	);
+	window_input_touch_reset(state);
+	r=window_input_touch_contact(seat,second,0,1000,2048,1024);
+	window_input_touch_check(
+		!r&&window_input_touch_slot(state,WINDOW_SEAT_EVENT_TOUCH_DOWN)==1&&
+			window_input_touch_has(state,WINDOW_SEAT_EVENT_TOUCH_DOWN,1,399,149),
+		"a contact of another device with the same number gets one of its own"
+	);
+	window_input_touch_reset(state);
+	r=window_input_touch_contact(seat,first,0,WINDOW_INPUT_TOUCH_LIFT,0,0);
+	window_input_touch_check(
+		!r&&window_input_touch_slot(state,WINDOW_SEAT_EVENT_TOUCH_UP)==0,
+		"the lift of one device's contact is not the other's"
+	);
+	window_input_touch_reset(state);
+	r=window_input_touch_contact(seat,second,0,WINDOW_INPUT_TOUCH_MOVE,1024,2048);
+	window_input_touch_check(
+		!r&&window_input_touch_slot(state,WINDOW_SEAT_EVENT_TOUCH_MOTION)==1,
+		"a contact keeps its number while it is down"
+	);
+	window_input_touch_reset(state);
+	r=window_input_touch_contact(seat,first,1,1001,100,200);
+	window_input_touch_check(
+		!r&&window_input_touch_slot(state,WINDOW_SEAT_EVENT_TOUCH_DOWN)==0,
+		"a number given back is free for another contact"
+	);
+	window_input_touch_reset(state);
+	r=window_seat_remove_input(seat,second);
+	seated=false;
+	window_input_touch_check(
+		!r&&window_input_touch_slot(state,WINDOW_SEAT_EVENT_TOUCH_CANCEL)==1,
+		"a device that goes away cancels its contact by the same number"
+	);
+	(void)window_input_touch_contact(seat,first,1,WINDOW_INPUT_TOUCH_LIFT,0,0);
+	window_input_touch_reset(state);
+	r=window_input_touch_contact(seat,first,1,1002,100,200);
+	window_input_touch_check(
+		!r&&window_input_touch_slot(state,WINDOW_SEAT_EVENT_TOUCH_DOWN)==1,
+		"and gives it back"
+	);
+	(void)window_input_touch_contact(seat,first,1,WINDOW_INPUT_TOUCH_LIFT,0,0);
+	r=window_seat_add_input(seat,second);
+	seated=!r;
+	if(!r)r=window_seat_get_state(seat,&before);
+	for(unsigned index=0;!r&&index<WINDOW_SEAT_MAX_TOUCH_SLOTS;index++){
+		bool own=index<WINDOW_INPUT_TOUCH_SLOTS;
+		uint32_t slot;
+		window_input_touch_reset(state);
+		r=window_input_touch_contact(
+			seat,own?first:second,own?index:index-WINDOW_INPUT_TOUCH_SLOTS,
+			2000+(int)index,100+(int)index*8,200
+		);
+		slot=window_input_touch_slot(state,WINDOW_SEAT_EVENT_TOUCH_DOWN);
+		if(slot>=WINDOW_SEAT_MAX_TOUCH_SLOTS||(slots&(uint32_t)BIT(slot)))good=false;
+		else slots|=(uint32_t)BIT(slot);
+	}
+	window_input_touch_check(!r&&good&&slots==UINT32_MAX,"every slot goes to one contact");
+	window_input_touch_reset(state);
+	r=window_input_touch_contact(seat,second,19,3000,2048,1024);
+	if(!r)r=window_input_touch_contact(seat,second,19,WINDOW_INPUT_TOUCH_MOVE,1024,2048);
+	if(!r)r=window_input_touch_contact(seat,second,19,WINDOW_INPUT_TOUCH_LIFT,0,0);
+	window_input_touch_check(
+		!r&&!window_input_touch_touches(state)&&window_seat_get_state(seat,&now)==0&&
+			now.dropped_touches==before.dropped_touches+1U&&
+			now.active_touches==WINDOW_SEAT_MAX_TOUCH_SLOTS,
+		"a contact too many goes nowhere and is counted once"
+	);
+	(void)window_input_touch_contact(seat,first,7,WINDOW_INPUT_TOUCH_LIFT,0,0);
+	window_input_touch_reset(state);
+	r=window_input_touch_contact(seat,second,19,3001,2048,1024);
+	window_input_touch_check(
+		!r&&window_input_touch_slot(state,WINDOW_SEAT_EVENT_TOUCH_DOWN)==7,
+		"the next one gets the slot that was freed"
+	);
+	for(unsigned slot=0;slot<WINDOW_INPUT_TOUCH_SLOTS;slot++)
+		(void)window_input_touch_contact(seat,first,slot,WINDOW_INPUT_TOUCH_LIFT,0,0);
+done:
+	if(seated)(void)window_seat_remove_input(seat,second);
+	if(registered)(void)input_unregister_device(second);
+	free(second);
+	window_input_touch_check(
+		window_seat_get_state(seat,&now)==0&&!now.active_touches,"no contact is left behind"
+	);
+}
+
 static int window_input_touch_selftest(void){
 	input_event_data*events=NULL;
 	window_seat_event*seat_events=NULL;
@@ -419,6 +553,7 @@ static int window_input_touch_selftest(void){
 		frame.num_touches=0;
 		frame.touches[0].active=false;
 		(void)window_input_touch_report(seat,input,&frame,events);
+		window_input_touch_two_devices(&state,seat,input);
 		/* A device that goes away with a finger down, as an injector's does. */
 		window_input_touch_reset(&state);
 		frame.num_touches=1;

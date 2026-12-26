@@ -283,6 +283,23 @@ static int __attribute__((noinline)) window_gesture_selftest(void){
 	(void)window_gesture_contact(seat,&touch2,0,-1,80,200);
 	(void)window_seat_resolve_gesture(seat,state.stream,false,&owner_a);
 
+	/* A tap the manager still holds back keeps its slot from the other screen. */
+	window_gesture_reset(&state);
+	(void)window_gesture_contact(seat,&touch,0,8,20,200);
+	(void)window_gesture_contact(seat,&touch,0,-1,20,200);
+	(void)window_gesture_contact(seat,&touch2,0,9,150,200);
+	window_gesture_check(
+		state.begin==1&&state.down==1&&!state.up&&seat->gesture.active&&
+			seat->sources[1].touches[0].output_slot==2U,
+		"a contact beside a held tap gets another slot"
+	);
+	window_gesture_check(
+		!window_seat_resolve_gesture(seat,state.stream,false,&owner_a)&&
+			state.down==2&&state.up==1,
+		"the held tap is passed whole while the other contact is down"
+	);
+	(void)window_gesture_contact(seat,&touch2,0,-1,150,200);
+
 	window_gesture_reset(&state);
 	r=window_gesture_contact(seat,&touch,0,1,400,200);
 	window_gesture_check(!r&&state.down==1&&!state.begin,"disabled gate passes a DOWN");

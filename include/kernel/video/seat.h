@@ -88,7 +88,10 @@ struct window_seat_event{
 	int64_t local_x;
 	int64_t local_y;
 	uint32_t region;
+	/* Which contact of the output this is; no two that are down share one, whatever device they are on. */
 	uint32_t slot;
+	/* The device's own number for it. */
+	uint32_t source_slot;
 	/* WINDOW_LOCK_* of the seat when the event was made. */
 	uint32_t locks;
 	uint32_t stylus_flags;
@@ -125,6 +128,8 @@ struct window_seat_state{
 	unsigned pointer_button_count;
 	unsigned active_touches;
 	unsigned input_count;
+	/* Contacts nobody was told of, as every slot was taken. */
+	uint64_t dropped_touches;
 	bool pointer_placed;
 	bool pointer_visible;
 };

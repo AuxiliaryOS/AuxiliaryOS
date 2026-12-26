@@ -97,6 +97,8 @@ struct window_seat_touch{
 	bool panel_y_valid;
 	int tracking_id;
 	uint64_t contact_generation;
+	/* One more than the slot the output gave this contact, 0 for none; taken while it is down or its end is due. */
+	uint32_t output_slot;
 	int tool_type;
 	uint32_t target_id;
 	uint32_t region;
@@ -259,6 +261,7 @@ struct window_seat{
 	uint32_t pointer_grab_region;
 	unsigned pointer_button_count;
 	unsigned active_touches;
+	uint64_t dropped_touches;
 	unsigned input_count;
 	unsigned event_tail;
 	unsigned event_count;
@@ -360,6 +363,9 @@ extern window_seat_event window_seat_event_create(
 extern void window_seat_fill_target(
 	window_seat_event*event,const window_info*target,
 	int64_t global_x,int64_t global_y,uint32_t region
+);
+extern void window_seat_fill_contact(
+	window_seat_event*event,const window_seat_source*source,unsigned slot
 );
 extern void window_seat_batch_arm_locked(
 	window_seat*seat,window_seat_batch*batch

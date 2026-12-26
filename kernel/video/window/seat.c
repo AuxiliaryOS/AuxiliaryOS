@@ -143,6 +143,7 @@ window_seat_event window_seat_event_create(
 		.global_x=seat->pointer_x,
 		.global_y=seat->pointer_y,
 		.slot=UINT32_MAX,
+		.source_slot=UINT32_MAX,
 		.locks=seat->locks,
 	};
 	if(source){
@@ -174,6 +175,15 @@ void window_seat_fill_target(
 	event->local_y=window_seat_local_coordinate(global_y,target->config.y,target->config.border_width);
 	event->region=region;
 	event->has_target=true;
+}
+
+void window_seat_fill_contact(
+	window_seat_event*event,const window_seat_source*source,unsigned slot
+){
+	const window_seat_touch*touch=&source->touches[slot];
+	event->source_slot=slot;
+	event->slot=touch->output_slot?touch->output_slot-1U:UINT32_MAX;
+	event->contact_generation=touch->contact_generation;
 }
 
 void window_seat_batch_arm_locked(window_seat*seat,window_seat_batch*batch){
@@ -304,8 +314,7 @@ void window_seat_cancel_touch_locked(
 	window_seat_event event;
 	if(!touch->delivered&&!touch->terminal_pending)return;
 	event=window_seat_event_create(seat,WINDOW_SEAT_EVENT_TOUCH_CANCEL,source->device,input?:&touch->change);
-	event.slot=slot;
-	event.contact_generation=touch->contact_generation;
+	window_seat_fill_contact(&event,source,slot);
 	if(touch->delivered_gesture){
 		event.gesture=touch->delivered_gesture;
 		event.gesture_source=touch->delivered_gesture_source;
@@ -609,6 +618,7 @@ int window_seat_get_state(window_seat*seat,window_seat_state*state){
 		.pointer_button_count=seat->pointer_button_count,
 		.active_touches=seat->active_touches,
 		.input_count=seat->input_count,
+		.dropped_touches=seat->dropped_touches,
 		.pointer_placed=seat->pointer_placed,
 		.pointer_visible=seat->pointer_visible,
 	};
@@ -755,8 +765,7 @@ int window_seat_cancel_touches(window_seat*seat,window*win){
 			event=window_seat_event_create(
 				seat,WINDOW_SEAT_EVENT_TOUCH_CANCEL,current->device,&touch->change
 			);
-			event.slot=slot;
-			event.contact_generation=touch->contact_generation;
+			window_seat_fill_contact(&event,current,slot);
 			event.target_only=true;
 			window_seat_fill_target(
 				&event,&touch->target_info,touch->global_x,touch->global_y,touch->region
