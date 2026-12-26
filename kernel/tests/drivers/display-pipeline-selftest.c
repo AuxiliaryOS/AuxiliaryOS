@@ -299,8 +299,25 @@ static const display_bridge_ops bridge_ops={
 	.atomic_disable=bridge_disable,
 };
 
-static unsigned panel_enable_failures;
+static unsigned panel_enable_failures,panel_stop_failures,panel_offs;
 static int panel_power_result;
+
+/* One which is still busy with a frame. */
+static int panel_crtc_stop(display_crtc*crtc){
+	(void)crtc;
+	if(panel_stop_failures){
+		panel_stop_failures--;
+		return EBUSY;
+	}
+	state.crtc_disables++;
+	return 0;
+}
+
+static const display_crtc_ops panel_crtc_ops={
+	.atomic_enable=crtc_enable,
+	.atomic_disable_checked=panel_crtc_stop,
+	.atomic_flush=crtc_flush,
+};
 
 static int panel_bridge_enable(display_bridge*bridge,const display_timing*mode){
 	(void)bridge;(void)mode;
@@ -314,6 +331,7 @@ static int panel_bridge_enable(display_bridge*bridge,const display_timing*mode){
 
 static int panel_bridge_power(display_bridge*bridge,bool on){
 	(void)bridge;
+	if(!on)panel_offs++;
 	return on?panel_power_result:0;
 }
 
@@ -328,8 +346,9 @@ static const display_bridge_ops panel_bridge_ops={
 static int test_panel_power(display_output*output){
 	display_bridge*bridge=output->connector->bridge;
 	const display_bridge_ops*kept=bridge->ops;
+	const display_crtc_ops*kept_crtc=output->crtc->ops;
 	size_t mode=output->current_mode;
-	unsigned enables=state.bridge_enables,disables=state.bridge_disables;
+	unsigned enables=state.bridge_enables,disables=state.bridge_disables,offs;
 	int(*power)(display_device*,bool)=output->display.panel_power;
 	int r=EFAULT;
 	bridge->ops=&panel_bridge_ops;
@@ -346,9 +365,21 @@ static int test_panel_power(display_output*output){
 	if(power(&output->display,true)!=EIO||output->active||power(&output->display,false)||
 		power(&output->display,true)||!output->active||output->panel_restart||
 		output->current_mode!=mode||state.bridge_enables!=enables+3U)goto out;
+	/* It cannot even be stopped at first: then its panel is still switched off when asked to, and lit in full later. */
+	output->crtc->ops=&panel_crtc_ops;
+	panel_stop_failures=1;
+	if(power(&output->display,true)!=EBUSY||!output->active||!output->panel_restart||
+		state.bridge_enables!=enables+3U)goto out;
+	offs=panel_offs;
+	if(power(&output->display,false)||panel_offs!=offs+1U)goto out;
+	/* Not even if the panel by itself would do. */
+	panel_power_result=0;
+	if(power(&output->display,true)||!output->active||output->panel_restart||output->stop_error||
+		output->current_mode!=mode||state.bridge_enables!=enables+4U)goto out;
 	r=0;
 out:
-	panel_enable_failures=0;
+	panel_enable_failures=panel_stop_failures=0;
+	output->crtc->ops=kept_crtc;
 	bridge->ops=kept;
 	return r;
 }

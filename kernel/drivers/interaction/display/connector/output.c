@@ -439,10 +439,11 @@ static int display_output_panel_restart_locked(display_output*output){
 	size_t mode=output->current_mode;
 	int r=0;
 	if(mode>=output->mode_count)return ENODEV;
+	/* Until it started, also when it could not be stopped for now. */
+	output->panel_restart=true;
 	for(unsigned tries=0;tries<2U;tries++){
 		if(output->active||output->crtc->enabled||output->encoder->enabled)
 			CHKRET(display_output_disable_locked(output));
-		output->panel_restart=true;
 		if(!(r=display_output_enable_locked(output,mode)))break;
 		dev_warn(output->dev,"cannot light the panel: %s",strerror(r));
 	}
@@ -460,11 +461,12 @@ static int display_output_panel_power(display_device*display,bool on){
 
 	CHKRET(mutex_lock(&output->commit_lock));
 	if(output->unregistering||output->link_updating)r=ENODEV;
-	else if(output->panel_restart){
-		r=on?display_output_panel_restart_locked(output):0;
-		if(on&&!r)(void)display_frame_power_set(display->dev,true);
+	else if(output->panel_restart&&on){
+		r=display_output_panel_restart_locked(output);
+		if(!r)(void)display_frame_power_set(display->dev,true);
 	}
-	else if(!output->active)r=ENODEV;
+	/* Stopped, it is dark. If it could not be stopped its panel may be on, whatever became of it. */
+	else if(!output->active)r=output->panel_restart?0:ENODEV;
 	else for(bridge=output->connector->bridge;bridge;bridge=bridge->next){
 		if(!bridge->ops||!bridge->ops->panel_power)continue;
 		r=bridge->ops->panel_power(bridge,on);
