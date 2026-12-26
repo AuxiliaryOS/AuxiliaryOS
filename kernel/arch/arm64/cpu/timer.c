@@ -122,6 +122,8 @@ int arm64_virtual_timer_get_irq(unsigned*irq,irq_type*type){
 
 static uint64_t arm_clocksource_read(clocksource*source){
 	(void)source;
+	/* Not before what comes before it: nothing else keeps two CPUs' times in order. */
+	asm volatile("isb":::"memory");
 	return arm_read_cntpct();
 }
 
@@ -160,6 +162,7 @@ void arm_timer_init(void){
 		.frequency=frequency,
 		.rating=400,
 		.mask_bits=64,
+		.lockless=true,
 	};
 	r=clocksource_register(&arm_clocksource);
 	if(unlikely(r!=0)){

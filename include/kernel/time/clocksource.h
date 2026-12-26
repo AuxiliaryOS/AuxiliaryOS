@@ -21,6 +21,12 @@ struct clocksource{
 	uint64_t frequency;
 	uint32_t rating;
 	uint8_t mask_bits;
+	/*
+	 * It has 64 bits, any CPU may read it at any time and in order with what
+	 * it did before, and it is there for good: so readers take no lock. With
+	 * one, a CPU that waits by the clock can keep it from another for seconds.
+	 */
+	bool lockless;
 	uint64_t mask;
 	uint64_t origin;
 	uint64_t epoch;

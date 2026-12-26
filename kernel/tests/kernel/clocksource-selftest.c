@@ -170,6 +170,13 @@ static int run(void){
 	}
 	if(!pending_deadline_test())return EIO;
 	{
+		/* What readers use without a lock is as wide as the time is, and stays. */
+		clocksource narrow={.name="clocksource-narrow",.read=fake_read,
+			.frequency=1,.rating=0,.mask_bits=32,.lockless=true};
+		if(clocksource_register(&narrow)!=EINVAL||narrow.registered)return EIO;
+		if(source_before_fake->lockless&&clocksource_unregister(source_before_fake)!=EBUSY)return EIO;
+	}
+	{
 		clocksource source={
 		.name="clocksource-32-wrap",.read=fake_read,
 			.frequency=1000000000,.rating=UINT32_MAX,.mask_bits=32,

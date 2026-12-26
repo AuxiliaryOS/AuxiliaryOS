@@ -31,6 +31,32 @@ static spinlock time_lock=spinlock_initiator;
 static clocksource*current_source;
 static clocksource*clocksource_list;
 static clockevent_device*current_event;
+/* The current one if it needs no lock: any other may be gone when a reader looks at it. */
+static clocksource*lockless_source;
+/* Odd while the holder of time_lock changes the source, its frequency or its origin. */
+static unsigned time_sequence;
+
+static void time_change_begin_locked(void){
+	__atomic_store_n(&time_sequence,time_sequence+1U,__ATOMIC_RELAXED);
+	__atomic_thread_fence(__ATOMIC_SEQ_CST);
+}
+
+static void time_change_end_locked(void){
+	__atomic_store_n(&time_sequence,time_sequence+1U,__ATOMIC_RELEASE);
+}
+
+/* Without the lock, if the source is one that needs none and does not change just now. */
+static bool clocksource_read_lockless(uint64_t*frequency,uint64_t*raw,uint64_t*elapsed){
+	unsigned sequence=__atomic_load_n(&time_sequence,__ATOMIC_ACQUIRE);
+	clocksource*source=__atomic_load_n(&lockless_source,__ATOMIC_ACQUIRE);
+	if(unlikely(sequence&1U||!source))return false;
+	*frequency=__atomic_load_n(&source->frequency,__ATOMIC_RELAXED);
+	*elapsed=__atomic_load_n(&source->origin,__ATOMIC_RELAXED);
+	*raw=source->read(source);
+	*elapsed=*raw-*elapsed;
+	__atomic_thread_fence(__ATOMIC_ACQUIRE);
+	return __atomic_load_n(&time_sequence,__ATOMIC_RELAXED)==sequence;
+}
 
 static uint64_t source_mask(unsigned bits){
 	return bits>=64?UINT64_MAX:bits?BITMASK(bits):UINT64_MAX;
@@ -91,7 +117,9 @@ static uint64_t clocksource_convert_cycles(uint64_t cycles,uint64_t from,
 static void clocksource_read_snapshot(uint64_t*frequency,uint64_t*elapsed){
 	clocksource*source;
 	uint64_t extended,origin;
-	uintn_t flags=spinlock_lock_irqsave(&time_lock);
+	uintn_t flags;
+	if(likely(clocksource_read_lockless(frequency,&extended,elapsed)))return;
+	flags=spinlock_lock_irqsave(&time_lock);
 	source=current_source;
 	if(source){
 		*frequency=source->frequency;
@@ -121,10 +149,13 @@ static void clocksource_switch_locked(clocksource*source){
 		clocksource_sample_locked(old)-old->origin,
 		old->frequency,source->frequency);
 	raw=source->read(source)&source->mask;
+	time_change_begin_locked();
 	source->epoch=raw;
 	source->epoch_carry=0;
-	source->origin=raw-elapsed;
+	__atomic_store_n(&source->origin,raw-elapsed,__ATOMIC_RELAXED);
 	__atomic_store_n(&current_source,source,__ATOMIC_RELEASE);
+	__atomic_store_n(&lockless_source,source->lockless?source:NULL,__ATOMIC_RELEASE);
+	time_change_end_locked();
 }
 
 int clocksource_register(clocksource*source){
@@ -133,6 +164,7 @@ int clocksource_register(clocksource*source){
 	uintn_t flags;
 	if(unlikely(!source||!source->name||!source->read||!source->frequency))RET(EINVAL);
 	if(!source->mask_bits)source->mask_bits=64;
+	if(unlikely(source->lockless&&source->mask_bits<64))RET(EINVAL);
 	source->mask=source_mask(source->mask_bits);
 	flags=spinlock_lock_irqsave(&time_lock);
 	if(source->registered){
@@ -159,9 +191,10 @@ int clocksource_unregister(clocksource*source){
 	uintn_t flags;
 	if(unlikely(!source))RET(EINVAL);
 	flags=spinlock_lock_irqsave(&time_lock);
-	if(!source->registered){
+	/* A reader without the lock may be about to use it. */
+	if(!source->registered||source->lockless){
 		spinlock_unlock_irqrestore(&time_lock,flags);
-		RET(EINVAL);
+		RET(source->lockless?EBUSY:EINVAL);
 	}
 	best=clocksource_best_locked(source,NULL);
 	if(current_source==source&&!best){
@@ -186,7 +219,9 @@ int clocksource_set_frequency(clocksource*source,uint64_t frequency){
 	uintn_t flags;
 	if(unlikely(!source||!source->registered||!frequency))RET(EINVAL);
 	flags=spinlock_lock_irqsave(&time_lock);
-	source->frequency=frequency;
+	time_change_begin_locked();
+	__atomic_store_n(&source->frequency,frequency,__ATOMIC_RELAXED);
+	time_change_end_locked();
 	after=source->read(source)&source->mask;
 	clocksource_extend_locked(source,after);
 	spinlock_unlock_irqrestore(&time_lock,flags);
@@ -200,7 +235,8 @@ clocksource*clocksource_get_current(void){
 uint64_t clocksource_read(void){
 	clocksource*source;
 	uintn_t flags;
-	uint64_t raw;
+	uint64_t raw,frequency,elapsed;
+	if(likely(clocksource_read_lockless(&frequency,&raw,&elapsed)))return raw;
 	flags=spinlock_lock_irqsave(&time_lock);
 	source=current_source;
 	if(!source){
@@ -213,19 +249,9 @@ uint64_t clocksource_read(void){
 }
 
 uint64_t clocksource_elapsed(void){
-	clocksource*source;
-	uint64_t extended,origin;
-	uintn_t flags;
-	flags=spinlock_lock_irqsave(&time_lock);
-	source=current_source;
-	if(!source){
-		spinlock_unlock_irqrestore(&time_lock,flags);
-		return 0;
-	}
-	extended=clocksource_sample_locked(source);
-	origin=source->origin;
-	spinlock_unlock_irqrestore(&time_lock,flags);
-	return extended-origin;
+	uint64_t frequency,elapsed;
+	clocksource_read_snapshot(&frequency,&elapsed);
+	return elapsed;
 }
 
 uint64_t clocksource_wrap_test(uint64_t raw1,uint64_t raw2,uint64_t mask){
@@ -235,12 +261,8 @@ uint64_t clocksource_wrap_test(uint64_t raw1,uint64_t raw2,uint64_t mask){
 }
 
 uint64_t clocksource_frequency(void){
-	clocksource*source;
-	uint64_t frequency;
-	uintn_t flags=spinlock_lock_irqsave(&time_lock);
-	source=current_source;
-	frequency=source?source->frequency:0;
-	spinlock_unlock_irqrestore(&time_lock,flags);
+	uint64_t frequency,elapsed;
+	clocksource_read_snapshot(&frequency,&elapsed);
 	return frequency;
 }
 
