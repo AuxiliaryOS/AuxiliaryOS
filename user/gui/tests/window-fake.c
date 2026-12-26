@@ -446,6 +446,7 @@ static int window_fake_handle(window_fake*fake,const char*method,ipcbus_view arg
 		if(!window_fake_arg_int(args,"width",&width)||!window_fake_arg_int(args,"height",&height)||
 			width<=0||height<=0){errno=EINVAL;return -1;}
 		fake->resizes++;
+		fake->last_resize_discards=window_fake_arg_bool(args,"discard",&flag)&&flag;
 		window_fake_set_size(fake,(uint32_t)width,(uint32_t)height);
 		return window_fake_answer_buffer(fake,answer);
 	}

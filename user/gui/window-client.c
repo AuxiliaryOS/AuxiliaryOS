@@ -1633,8 +1633,8 @@ int gui_window_client_move(
 	return gui_window_client_change(client,"Move",&args,cookie);
 }
 
-int gui_window_client_resize(
-	gui_window_client*client,uint32_t width,uint32_t height,uint64_t cookie
+static int gui_window_client_resize_with(
+	gui_window_client*client,uint32_t width,uint32_t height,uint64_t cookie,bool discard
 ){
 	gui_window_answer answer;
 	ipcbus_writer args;
@@ -1646,6 +1646,7 @@ int gui_window_client_resize(
 	gui_window_arg_int(&args,"width",width);
 	gui_window_arg_int(&args,"height",height);
 	gui_window_arg_int(&args,"cookie",(int64_t)cookie);
+	if(discard)gui_window_arg_bool(&args,"discard",true);
 	if((r=gui_window_call(client,"Resize",&args,&answer))==0&&!client->activity)
 		r=gui_window_client_take_buffer(client,answer.value);
 	gui_window_answer_release(client,&answer);
@@ -1663,6 +1664,18 @@ int gui_window_client_resize(
 	if(client->eink_output&&client->eink_output->enabled&&
 		gui_window_client_eink_reconfigure(client)<0)return -1;
 	return 0;
+}
+
+int gui_window_client_resize(
+	gui_window_client*client,uint32_t width,uint32_t height,uint64_t cookie
+){
+	return gui_window_client_resize_with(client,width,height,cookie,false);
+}
+
+int gui_window_client_resize_redrawn(
+	gui_window_client*client,uint32_t width,uint32_t height,uint64_t cookie
+){
+	return gui_window_client_resize_with(client,width,height,cookie,true);
 }
 
 int gui_window_client_set_border(

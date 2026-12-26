@@ -71,6 +71,8 @@ struct window_fake{
 	unsigned presents;
 	unsigned moves;
 	unsigned resizes;
+	/* Whether the last one was for a client that draws all of its new buffer. */
+	bool last_resize_discards;
 	unsigned restacks;
 	/* SetSolid calls, and what the last one said. */
 	unsigned solids;

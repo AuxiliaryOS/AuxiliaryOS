@@ -4734,6 +4734,12 @@ static __attribute__((noinline)) void test_busy_buffer(void){
 	check(aux_lv_window_poll(window,0)==0&&client->mapping&&
 		lv_display_get_horizontal_resolution(display)==300&&aux_lv_window_resize(window,300,200,2)==0,
 		"and has its new size then");
+	mock.damages=0;
+	check(aux_lv_window_resize(window,280,180,3)==0&&mock.last_resize_discards&&mock.damages==1&&
+		!mock.last_damage.x&&!mock.last_damage.y&&(mock.last_damage_full||
+		(mock.last_damage.width==280&&mock.last_damage.height==180)),
+		"what it had is not carried over, and all of it is drawn in one go");
+	check(aux_lv_window_resize(window,300,200,4)==0,"it goes back");
 
 	mock.info.generation++;
 	mock.fail_method="Info",mock.fail_count=3;

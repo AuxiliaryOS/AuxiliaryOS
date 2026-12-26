@@ -2705,7 +2705,13 @@ int aux_lv_window_resize(aux_lv_window*window,uint32_t width,uint32_t height,uin
 	if(window->width==width&&window->height==height&&!window->client.mapping_stale)return 0;
 	pixels=gui_window_client_pixels(&window->client);
 	aux_lv_window_buffer_calls(window,true,0);
-	resized=gui_window_client_resize(&window->client,width,height,cookie);
+	/*
+	 * LVGL draws all of the new buffer in one go, and until then the window
+	 * goes on to show what it did; not so where it draws one strip after the other.
+	 */
+	resized=(window->partial?gui_window_client_resize:gui_window_client_resize_redrawn)(
+		&window->client,width,height,cookie
+	);
 	aux_lv_window_buffer_calls(window,false,0);
 	if(resized<0){
 		/* It may have let go of what LVGL draws into before it failed. */

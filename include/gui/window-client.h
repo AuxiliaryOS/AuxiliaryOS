@@ -515,6 +515,10 @@ extern int gui_window_client_ui_checkpoint(
 extern int gui_window_client_move(
 	gui_window_client*client,int64_t x,int64_t y,uint64_t cookie
 );
+/* As gui_window_client_resize(), for one that draws all of the new buffer, which is black: the window follows then. */
+extern int gui_window_client_resize_redrawn(
+	gui_window_client*client,uint32_t width,uint32_t height,uint64_t cookie
+);
 extern int gui_window_client_resize(
 	gui_window_client*client,uint32_t width,uint32_t height,uint64_t cookie
 );
