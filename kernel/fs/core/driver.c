@@ -704,8 +704,8 @@ int filesystem_lookup_file_mount(
 	if(unlikely(!(ns=mnt_ns_current())))RET(ENOENT);
 	spinlock_lock(&mount_lock);
 	if(mount_move_path_blocked_locked(ns,path))r=EAGAIN;
-	else if((e=mount_lookup_locked(ns,path))&&
-		(!e->mounting||e->activating_owner==task_current())){
+	else if((e=mount_lookup_locked(ns,path))&&e->shutting_down)r=EAGAIN;
+	else if(e&&(!e->mounting||e->activating_owner==task_current())){
 		*mount=file_mount_ref(e);
 		if(e->alias)*alias=file_ref(e->alias);
 		else *fs=filesystem_ref(e->fs);
@@ -1192,10 +1192,16 @@ static void filesystem_writeback_report(filesystem*fs){
 	if(error)log_warn("%s: unmounted with write errors no syncfs has reported: %s",fs->name,strerror(-error));
 }
 
+/*
+ * Counted: unmounts of one file system may write it out side by side, and it
+ * stays closed to new writes until the last of them is done. Each blocks once
+ * and unblocks once.
+ */
 static void filesystem_writeback_block(filesystem*fs,bool blocked){
 	if(!fs)return;
 	mutex_lock_uninterruptible(&fs->f_writeback_lock);
-	fs->f_writeback_blocked=blocked;
+	if(blocked)fs->f_writeback_blockers++;
+	else if(fs->f_writeback_blockers)fs->f_writeback_blockers--;
 	mutex_unlock(&fs->f_writeback_lock);
 }
 
@@ -2862,6 +2868,15 @@ static int filesystem_mount_ex_ns(
 			r=filesystem_write_gate_check(fs);
 		}
 	}
+	/* The old driver's release of what it attached may wait for its file system too. */
+	if(!r&&old&&old->drv&&old->drv->fs_close&&old_data){
+		void*keep=at->userdata;
+		filesystem*keepfs=at->fs;
+		struct inode*keep_inode=at->f_inode;
+		at->fs=old,at->userdata=old_data,at->f_inode=old_inode;
+		old->drv->fs_close(at);
+		at->fs=keepfs,at->userdata=keep,at->f_inode=keep_inode;
+	}
 	mount_guard_resume(guard);
 	if(unlikely(r!=0)){
 		iput(at->f_inode);
@@ -2879,15 +2894,6 @@ static int filesystem_mount_ex_ns(
 	}
 	// the mount succeeded, only now is the old filesystem finished with
 	if(old){
-		if(old->drv&&old->drv->fs_close&&old_data){
-			void*keep=at->userdata;
-			filesystem*keepfs=at->fs;
-			struct inode*keep_inode=at->f_inode;
-			// let the old driver release the state it attached
-			at->fs=old,at->userdata=old_data,at->f_inode=old_inode;
-			old->drv->fs_close(at);
-			at->fs=keepfs,at->userdata=keep,at->f_inode=keep_inode;
-		}
 		iput(old_inode);
 		filesystem_unref(old);
 	}else iput(old_inode);
@@ -3367,9 +3373,10 @@ int filesystem_umount2(file*at,unsigned flags){
 	}
 	mount_generation++;
 	spinlock_unlock(&mount_lock);
+	/* Once for each file system it was blocked for, however many entries show it. */
+	for(size_t index=0;index<sync_used;index++)filesystem_writeback_block(sync_fs[index],false);
 	for(size_t index=0;index<removed_count;index++){
 		mount_entry*item=removed[index];
-		filesystem_writeback_block(item->fs,false);
 		if(item->detached&&item->fs&&item->fs->drv&&item->fs->drv->fs_abort)
 			item->fs->drv->fs_abort(item->fs);
 		if(item->detached&&item->fs)filesystem_writeback_report(item->fs);

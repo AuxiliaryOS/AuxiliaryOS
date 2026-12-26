@@ -529,7 +529,8 @@ struct filesystem{
 	/* Errors of every writeback here, for syncfs; and of flushes of the whole, for every fsync here. */
 	errseq_t f_wb_err,f_flush_err;
 	bool f_writeback_ref;
-	bool f_writeback_blocked;
+	/* Unmounts writing it out: no new write is admitted while there is one. */
+	unsigned f_writeback_blockers;
 	unsigned f_writeback_active;
 	/* The source is a disposable kernel-owned RAM media copy. */
 	bool volatile_media;

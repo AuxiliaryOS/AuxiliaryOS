@@ -134,7 +134,7 @@ int file_writeback_reserve(file*fo,filesystem**reserved_fs){
 	if(reserved_fs)*reserved_fs=NULL;
 	if(!fo||!(fs=fo->fs)||!file_writeback_supported(fo))return 0;
 	mutex_lock_uninterruptible(&fs->f_writeback_lock);
-	if(fs->f_writeback_blocked){
+	if(fs->f_writeback_blockers){
 		mutex_unlock(&fs->f_writeback_lock);
 		return EBUSY;
 	}
@@ -189,7 +189,7 @@ int file_mark_writeback(file*fo,size_t bytes){
 	if(!pages)return EOVERFLOW;
 	if(fo->fs){
 		mutex_lock_uninterruptible(&fo->fs->f_writeback_lock);
-		blocked=fo->fs->f_writeback_blocked;
+		blocked=fo->fs->f_writeback_blockers!=0;
 		reserved=fo->f_writeback_reservations!=0;
 		mutex_unlock(&fo->fs->f_writeback_lock);
 		if(blocked&&!reserved)return EBUSY;
@@ -198,7 +198,7 @@ int file_mark_writeback(file*fo,size_t bytes){
 	if(!file_context){
 		filesystem*fs=fo->fs;
 		mutex_lock_uninterruptible(&fs->f_writeback_lock);
-		if(fs->f_writeback_blocked&&!reserved){
+		if(fs->f_writeback_blockers&&!reserved){
 			mutex_unlock(&fs->f_writeback_lock);
 			return EBUSY;
 		}

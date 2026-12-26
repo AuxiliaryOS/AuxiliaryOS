@@ -14,6 +14,7 @@
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/mm/writeback.h>
 #include<kernel/tests/selftest.h>
+#include<kernel/task/sync.h>
 #include<kernel/task/task-api.h>
 #include<kernel/time/timer.h>
 
@@ -977,16 +978,58 @@ static task*hung_mount_start(runnable_t*entry,void*private){
 	return worker;
 }
 
+/* A task which says when it ended: one held up is left behind, not waited for. */
+typedef struct bounded_task{
+	runnable_t*work;
+	void*argument;
+	completion end;
+	task*worker;
+}bounded_task;
+
+static int bounded_task_run(void*private){
+	bounded_task*bounded=private;
+	int r=bounded->work(bounded->argument);
+	complete_all(&bounded->end);
+	return r;
+}
+
+static bool bounded_task_start(bounded_task*bounded,runnable_t*work,void*argument){
+	bounded->work=work,bounded->argument=argument;
+	completion_init(&bounded->end,"writeback-bounded");
+	bounded->worker=hung_mount_start(bounded_task_run,bounded);
+	return bounded->worker!=NULL;
+}
+
+static bool bounded_task_ends(bounded_task*bounded,uint64_t ms){
+	return bounded->worker&&!wait_for_completion_timeout(&bounded->end,ms);
+}
+
+/* Joins one which was started; false when it did not end in time and still runs. */
+static bool bounded_task_join(bounded_task*bounded){
+	if(!bounded->worker)return true;
+	if(!bounded_task_ends(bounded,5000)){
+		check(false,"a held-up task ends once it is let go");
+		return false;
+	}
+	selftest_task_join(bounded->worker,NULL);
+	bounded->worker=NULL;
+	return true;
+}
+
 /*
  * A mount held in the file system's mount, or a recursive bind held before its
  * walk, keeps only what is at or below its target waiting.
  */
 static void hung_mount_test(bool bind){
-	hung_sync_fixture hook={0},others={0};
-	hung_mount_fixture first={0},under={0};
-	task*mounter=NULL,*other=NULL,*below=NULL;
+	/* static: a task left behind must not find them gone */
+	static hung_sync_fixture hook,others;
+	static hung_mount_fixture first,under;
+	static bounded_task mounter,other,below;
 	file*base=NULL,*a=NULL,*b=NULL,*source=NULL,*child=NULL,*sub=NULL;
 	uint64_t deadline;
+	hook=(hung_sync_fixture){0},others=(hung_sync_fixture){0};
+	first=(hung_mount_fixture){0},under=(hung_mount_fixture){0};
+	mounter.worker=other.worker=below.worker=NULL;
 	bool ready=!file_open(NULL,&base,"/usr/lib",FILE_READ)&&
 		!filesystem_mount(base,"tmpfs","writeback-hung-base",NULL,NULL)&&
 		!file_mkdir(base,&a,"a",0700)&&!file_mkdir(base,&b,"b",0700);
@@ -998,31 +1041,75 @@ static void hung_mount_test(bool bind){
 	if(!ready)goto out;
 	first.at=a,first.from=source;
 	filesystem_set_mount_driver_test_hook(hung_sync_hook,&hook);
-	mounter=hung_mount_start(hung_mount_worker,&first);
+	const bool started=bounded_task_start(&mounter,hung_mount_worker,&first);
 	deadline=timer_read_milliseconds()+5000;
-	while(mounter&&!__atomic_load_n(&hook.entered,__ATOMIC_ACQUIRE)&&timer_read_milliseconds()<deadline)task_msleep(1);
+	while(started&&!__atomic_load_n(&hook.entered,__ATOMIC_ACQUIRE)&&timer_read_milliseconds()<deadline)task_msleep(1);
 	check(hook.entered,"the mount waits in the file system");
-	other=hung_mount_start(hung_sync_others,&others);
-	deadline=timer_read_milliseconds()+5000;
-	while(other&&!__atomic_load_n(&others.done,__ATOMIC_ACQUIRE)&&timer_read_milliseconds()<deadline)task_msleep(1);
-	check(__atomic_load_n(&others.done,__ATOMIC_ACQUIRE),"and keeps no mount elsewhere waiting");
+	const bool elsewhere=bounded_task_start(&other,hung_sync_others,&others)&&bounded_task_ends(&other,5000);
+	check(elsewhere,"and keeps no mount elsewhere waiting");
 	/* A path below the target, taken before the mount shows there. */
-	if(others.done&&!file_open(NULL,&sub,"/usr/lib/a",FILE_PATH|FILE_DIR)){
+	bool waiting=false;
+	if(elsewhere&&!file_open(NULL,&sub,"/usr/lib/a",FILE_PATH|FILE_DIR)){
 		under.at=sub;
-		below=hung_mount_start(hung_mount_worker,&under);
-		task_msleep(50);
-		check(below&&!__atomic_load_n(&under.done,__ATOMIC_ACQUIRE),"one on its target waits, without an error");
+		waiting=bounded_task_start(&below,hung_mount_worker,&under);
+		check(waiting&&!bounded_task_ends(&below,50),"one on its target waits, without an error");
 	}
 	__atomic_store_n(&hook.release,true,__ATOMIC_RELEASE);
-	if(mounter)selftest_task_join(mounter,NULL);
-	if(other)selftest_task_join(other,NULL);
-	if(below)selftest_task_join(below,NULL);
+	bool ended=bounded_task_join(&mounter);
+	ended=bounded_task_join(&other)&&ended;
+	ended=bounded_task_join(&below)&&ended;
+	filesystem_set_mount_driver_test_hook(NULL,NULL);
+	if(!ended)return;
 	check(!first.result&&!others.result,"and both end well");
 	/* What was held up saw the target change under it. */
-	check(!below||under.result==EBUSY,"the one which waited finds the target taken");
-	filesystem_set_mount_driver_test_hook(NULL,NULL);
+	check(!waiting||under.result==EBUSY,"the one which waited finds the target taken");
 out:
 	file_unref(sub);file_unref(child);file_unref(source);file_unref(a);file_unref(b);
+	if(base)check(!filesystem_umount2(base,MNT_DETACH),"and the place for them goes");
+	file_unref(base);
+}
+
+/*
+ * One file system on two mount points, both unmounted at once: it stays closed
+ * to new writes until the one still writing it out is done too.
+ */
+static void parallel_umount_test(void){
+	static hung_sync_fixture hook;
+	static umount_worker_fixture first,second;
+	static bounded_task unmounter,other;
+	static file_fixture io;
+	file*base=NULL,*a=NULL,*b=NULL,*view=NULL,*writer=NULL;
+	filesystem*reserved=NULL;
+	uint64_t deadline;
+	hook=(hung_sync_fixture){0},io=(file_fixture){0};
+	unmounter.worker=other.worker=NULL;
+	bool ready=!file_open(NULL,&base,"/usr/lib",FILE_READ)&&
+		!filesystem_mount(base,"tmpfs","writeback-parallel-base",NULL,NULL)&&
+		!file_mkdir(base,&a,"a",0700)&&!file_mkdir(base,&b,"b",0700)&&
+		!filesystem_mount(a,"tmpfs","writeback-parallel",NULL,NULL)&&
+		!filesystem_bind(a,b,false)&&!file_open(NULL,&view,"/usr/lib/b",FILE_PATH|FILE_DIR);
+	if(ready)make_mount_writer(a,&writer,&io);
+	check(ready&&writer,"one file system on two mount points");
+	if(!ready||!writer)goto out;
+	first=(umount_worker_fixture){.mount=a},second=(umount_worker_fixture){.mount=view};
+	filesystem_set_umount_sync_test_hook(hung_sync_hook,&hook);
+	const bool started=bounded_task_start(&unmounter,umount_worker,&first);
+	deadline=timer_read_milliseconds()+5000;
+	while(started&&!__atomic_load_n(&hook.entered,__ATOMIC_ACQUIRE)&&timer_read_milliseconds()<deadline)task_msleep(1);
+	check(hook.entered,"the first unmount is writing it out");
+	const bool passed=bounded_task_start(&other,umount_worker,&second)&&bounded_task_ends(&other,5000);
+	check(passed&&!second.result,"the second is done meanwhile");
+	const int admitted=file_writeback_reserve(writer,&reserved);
+	check(admitted==EBUSY,"and no write is admitted while the first still writes it out");
+	if(!admitted)file_writeback_release_reservation(writer,reserved);
+	__atomic_store_n(&hook.release,true,__ATOMIC_RELEASE);
+	bool ended=bounded_task_join(&unmounter);
+	ended=bounded_task_join(&other)&&ended;
+	filesystem_set_umount_sync_test_hook(NULL,NULL);
+	if(!ended)return;
+	check(!first.result,"the first then ends well");
+out:
+	file_unref(writer);file_unref(view);file_unref(a);file_unref(b);
 	if(base)check(!filesystem_umount2(base,MNT_DETACH),"and the place for them goes");
 	file_unref(base);
 }
@@ -1940,6 +2027,7 @@ static int writeback_selftest(void){
 	hung_sync_test(true);
 	hung_mount_test(false);
 	hung_mount_test(true);
+	parallel_umount_test();
 	failed_unmount_usable_test();
 	held_sync_test();
 	file_error_path_test();
