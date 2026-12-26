@@ -531,6 +531,8 @@ struct filesystem{
 	/* One delayed whole-filesystem flush shared by all open files. */
 	writeback_entry f_writeback;
 	mutex f_writeback_lock;
+	/* This file system's sync at a reboot. */
+	writeback_sync_request f_reboot;
 	/* Errors of every writeback here, for syncfs; and of flushes of the whole, for every fsync here. */
 	errseq_t f_wb_err,f_flush_err;
 	bool f_writeback_ref;

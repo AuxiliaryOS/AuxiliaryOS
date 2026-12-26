@@ -2000,45 +2000,54 @@ static int filesystem_sync_one(filesystem*fs){
 #define SYNC_STALL_CHECK_MS 5000U
 #define REBOOT_SYNC_STALL_MS 30000U
 
-/* A device's dirty entries, or one filesystem on it, synced by the device's worker for sync(2) and reboot. */
-typedef struct mount_sync{
-	struct mount_sync*next;
-	work_struct work;
-	completion done;
-	writeback_domain*domain;
-	/* NULL for the entries of the domain, which this then holds. */
-	filesystem*fs;
-	int result;
-	unsigned refs;
-	bool skipped;
-}mount_sync;
-
-static void mount_sync_put(mount_sync*item){
+static void mount_sync_put(writeback_sync_request*item){
+	filesystem*fs=item->owner;
+	writeback_domain*domain=item->domain;
+	const bool allocated=item->allocated;
+	/* An item of a file system or domain may go with it: nothing of it is read after its hold is let go. */
 	if(__atomic_sub_fetch(&item->refs,1,__ATOMIC_ACQ_REL))return;
-	if(item->fs)filesystem_unref(item->fs);
-	else writeback_bdi_put(item->domain);
-	free(item);
+	if(allocated)free(item);
+	if(fs)filesystem_unref(fs);
+	else writeback_bdi_put(domain);
 }
 
 static void mount_sync_work(work_struct*work){
-	mount_sync*item=container_of(work,mount_sync,work);
-	item->result=item->fs?filesystem_sync_one(item->fs):writeback_sync(item->domain);
+	writeback_sync_request*item=container_of(work,writeback_sync_request,work);
+	item->result=item->owner?filesystem_sync_one(item->owner):writeback_sync(item->domain);
 	complete(&item->done);
 	mount_sync_put(item);
 }
 
-/* Queue on domain's worker, appending to the caller's list; false without memory. */
-static bool mount_sync_queue(mount_sync***tail,writeback_domain*domain,filesystem*fs){
-	mount_sync*item=zalloc(sizeof(*item));
-	if(!item)return false;
-	item->domain=domain;
-	if(fs)item->fs=filesystem_ref(fs);
-	else writeback_bdi_hold(domain);
-	item->refs=2;
-	completion_init(&item->done,"mount-sync");
-	INIT_WORK(&item->work,mount_sync_work);
+/* One more asker of an item which an earlier reboot left queued or running. */
+static bool mount_sync_join(writeback_sync_request*item){
+	unsigned refs=__atomic_load_n(&item->refs,__ATOMIC_ACQUIRE);
+	while(refs)if(__atomic_compare_exchange_n(&item->refs,&refs,refs+1,true,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))return true;
+	return false;
+}
+
+/*
+ * Queue on domain's worker, appending to the caller's list. A reboot uses the item which fs or domain holds for
+ * it; anything else allocates one, and false is without memory.
+ */
+static bool mount_sync_queue(writeback_sync_request***tail,writeback_domain*domain,filesystem*fs,bool reboot){
+	writeback_sync_request*item;
+	if(reboot)item=fs?&fs->f_reboot:&domain->reboot;
+	else if(!(item=zalloc(sizeof(*item))))return false;
+	const bool waiting=reboot&&mount_sync_join(item);
+	item->next=NULL;
+	item->skipped=false;
+	if(!waiting){
+		item->domain=domain;
+		item->owner=fs;
+		item->allocated=!reboot;
+		item->refs=2;
+		if(fs)(void)filesystem_ref(fs);
+		else writeback_bdi_hold(domain);
+		completion_init(&item->done,"mount-sync");
+		INIT_WORK(&item->work,mount_sync_work);
+	}
 	**tail=item,*tail=&item->next;
-	(void)queue_work(domain->queue,&item->work);
+	if(!waiting)(void)queue_work(domain->queue,&item->work);
 	return true;
 }
 
@@ -2059,7 +2068,7 @@ static uint64_t writeback_progress(writeback_domain*wb){
  * False once nothing has been written on the item's device for stall_ms; a slow device which still writes is
  * waited for. Zero waits as long as it takes.
  */
-static bool mount_sync_wait(mount_sync*item,uint32_t stall_ms){
+static bool mount_sync_wait(writeback_sync_request*item,uint32_t stall_ms){
 	if(!stall_ms){
 		(void)wait_for_completion_uninterruptible(&item->done);
 		return true;
@@ -2074,38 +2083,47 @@ static bool mount_sync_wait(mount_sync*item,uint32_t stall_ms){
 	return true;
 }
 
-static void mount_sync_report_skip(const mount_sync*item,uint32_t stall_ms){
+static void mount_sync_report_skip(const writeback_sync_request*item,uint32_t stall_ms){
 	gendisk*disk=item->domain->dev?blk_disk_get_by_dev(item->domain->dev):NULL;
+	const filesystem*fs=item->owner;
 	log_error("sync: nothing written on %s for %u seconds, leaving %u dirty pages and %u metadata blocks unwritten",
-		disk?disk->name:item->fs?item->fs->name:"?",stall_ms/1000,
+		disk?disk->name:fs?fs->name:"?",stall_ms/1000,
 		writeback_dirty_pages(item->domain),disk?buffer_dirty_count(disk):0);
 	if(disk)blk_disk_put(disk);
 }
 
 /*
  * Sync the entries of every device, then every mounted filesystem, each on its device's worker so that they all
- * proceed at once and one which hangs holds up no other. Takes no reference of the caller's.
+ * proceed at once and one which hangs holds up no other. Takes no reference of the caller's. A reboot, which
+ * gives stall_ms, waits for nothing in its own task which could hang, and needs no memory for its items.
  */
 static int filesystem_sync_devices(filesystem**mounted,size_t used,uint32_t stall_ms){
-	mount_sync*head=NULL,**tail=&head,*next;
+	writeback_sync_request*head=NULL,**tail=&head,*next;
+	const bool reboot=stall_ms!=0;
 	writeback_domain*shared=writeback_shared_domain();
-	int first=shared?writeback_sync(shared):ENOMEM,r;
+	int first=shared?0:ENOMEM,r;
+	if(shared&&!(reboot&&mount_sync_queue(&tail,shared,NULL,true)))first=writeback_sync(shared);
 	for(writeback_domain*wb=NULL;(wb=writeback_bdi_next(wb));){
-		if(mount_sync_queue(&tail,wb,NULL))continue;
+		if(mount_sync_queue(&tail,wb,NULL,reboot))continue;
 		if((r=writeback_sync(wb))&&!first)first=r;
 	}
 	for(size_t i=0;i<used;i++){
 		filesystem*fs=mounted[i];
-		writeback_domain*wb=fs->drv&&fs->drv->fs_sync?filesystem_writeback_domain(fs):NULL;
-		if(wb&&mount_sync_queue(&tail,wb,fs))continue;
+		bool seen=false;
+		/* Mounted twice, it is synced once: it has one item. */
+		for(size_t before=0;before<i&&!seen;before++)seen=mounted[before]==fs;
+		if(seen)continue;
+		writeback_domain*wb=NULL;
+		if(fs->drv&&fs->drv->fs_sync)wb=filesystem_writeback_domain(fs)?:reboot?shared:NULL;
+		if(wb&&mount_sync_queue(&tail,wb,fs,reboot))continue;
 		if((r=filesystem_sync_one(fs))&&!first)first=r;
 	}
-	for(mount_sync*item=head;item;item=next){
+	for(writeback_sync_request*item=head;item;item=next){
 		next=item->next;
 		if(!item->skipped&&!mount_sync_wait(item,stall_ms)){
 			mount_sync_report_skip(item,stall_ms);
 			/* The rest of its device waits behind it. */
-			for(mount_sync*same=item;same;same=same->next)
+			for(writeback_sync_request*same=item;same;same=same->next)
 				if(same->domain==item->domain)same->skipped=true;
 		}
 		r=item->skipped?ETIMEDOUT:item->result;

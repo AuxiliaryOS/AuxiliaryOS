@@ -439,7 +439,8 @@ writeback_domain*writeback_bdi_get(uint64_t key,dev_t dev,const char*name){
 }
 
 void writeback_bdi_put(writeback_domain*wb){
-	if(!wb)return;
+	/* The shared domain is not counted: it stays. */
+	if(!wb||wb==&global_domain)return;
 	mutex_lock_uninterruptible(&devices_lock);
 	const bool last=!--wb->refs;
 	if(last)list_obj_strip(&devices,&wb->device);
@@ -448,6 +449,7 @@ void writeback_bdi_put(writeback_domain*wb){
 }
 
 void writeback_bdi_hold(writeback_domain*wb){
+	if(wb==&global_domain)return;
 	mutex_lock_uninterruptible(&devices_lock);
 	wb->refs++;
 	mutex_unlock(&devices_lock);

@@ -38,6 +38,22 @@ typedef struct writeback_entry{
 	bool queued,writing,redirtied,terminal;
 }writeback_entry;
 
+/*
+ * A sync asked of a domain's worker: of the domain's entries, or of owner, a file system on its device. The
+ * domain and the file system hold one each for a reboot, which then needs no memory for it.
+ */
+typedef struct writeback_sync_request{
+	struct writeback_sync_request*next;
+	work_struct work;
+	completion done;
+	struct writeback_domain*domain;
+	void*owner;
+	int result;
+	/* The asker and the worker, 0 once both are done with it. */
+	unsigned refs;
+	bool skipped,allocated;
+}writeback_sync_request;
+
 /* One address space or backing device's delayed writeback domain. */
 typedef struct writeback_domain{
 	list registry;
@@ -67,6 +83,7 @@ typedef struct writeback_domain{
 	dev_t dev;
 	unsigned refs;
 	work_struct destroy;
+	writeback_sync_request reboot;
 }writeback_domain;
 
 #define WRITEBACK_DEFAULT_EXPIRE_MSECS 2000U
