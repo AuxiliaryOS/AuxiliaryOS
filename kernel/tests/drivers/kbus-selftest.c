@@ -562,7 +562,9 @@ static void scale_tests(void){
 	for(unsigned i=0;i<marked;i++){
 		char path[256];
 		kobject_bus_path(path,sizeof(path),"/kernel/device",consumers[i]->id);
-		if(!check(!call(path,"Unbind",NULL),"unbind a scale consumer"))break;
+		int error=call(path,"Unbind",NULL);
+		if(error)log_error("Unbind of %s: %s",consumers[i]->id,strerror(error));
+		if(!check(!error,"unbind a scale consumer"))break;
 	}
 	check(list_page_call("all",&stale,&first_count,&(test_list_cursor){0})==ESTALE,
 		"a cursor is rejected after unbind changes the filtered registry");
