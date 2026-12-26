@@ -332,8 +332,9 @@ out:
 
 struct lookup_race {
 	file *root, *moving;
+	const char *name;
 	task *renamer;
-	bool renamed, early;
+	bool renamed, during;
 };
 
 static struct lookup_race *racing;
@@ -347,48 +348,101 @@ static int rename_meanwhile(void *data)
 	return r;
 }
 
-/* The name is found, and a rename of it starts before the handle has its inode. */
+/* The driver has its answer, and the file is renamed before the lookup returns. */
 static int raced_open(file *parent, file **out, const char *name, file_flag flags)
 {
 	int r = closing_driver->fs_open(parent, out, name, flags);
+	struct lookup_race *race = racing;
 
-	if (r || !racing || racing->renamer || strcmp(name, "before"))
+	if (!race || race->renamer || strcmp(name, race->name))
 		return r;
-	racing->renamer = task_create_kernel_ex("dentry-renamer", rename_meanwhile, racing,
-						TASK_PRIORITY_DEFAULT, false);
-	if (!racing->renamer || task_start(racing->renamer))
+	task *renamer = task_create_kernel_ex("dentry-renamer", rename_meanwhile, race,
+					      TASK_PRIORITY_DEFAULT, false);
+	if (!renamer)
 		return r;
-	for (unsigned i = 0; i < 1000 && !__atomic_load_n(&racing->renamed, __ATOMIC_ACQUIRE); i++)
+	race->renamer = renamer;
+	if (task_start(renamer)) {
+		task_free(renamer), race->renamer = NULL, racing = NULL;
+		return r;
+	}
+	for (unsigned i = 0; i < 1000 && !__atomic_load_n(&race->renamed, __ATOMIC_ACQUIRE); i++)
 		task_yield();
-	racing->early = __atomic_load_n(&racing->renamed, __ATOMIC_ACQUIRE);
+	race->during = __atomic_load_n(&race->renamed, __ATOMIC_ACQUIRE);
 	return r;
 }
 
-/* A driver which finds no inodes by itself, as f2fs: a rename waits for the lookup. */
-static void tree_lookup_race(filesystem *fs, file *root)
+/* Looks up name, the old or the new one, while "before" is renamed to "after". */
+static void lookup_during_rename(filesystem *fs, file *root, const char *name)
 {
 	fs_driver *driver = fs->drv, raced = *fs->drv;
-	struct lookup_race race = {.root = root};
+	struct lookup_race race = {.root = root, .name = name};
 	file *found_file = NULL;
 	int code = -1;
 
 	if (!check(!file_create(root, &race.moving, "before", FILE_RW, 0600), "make a file to rename"))
 		return;
+	dcache_invalidate(fs);
+	const size_t count = dentry_count(fs);
 	closing_driver = driver;
 	raced.fs_open_inode = NULL;
 	raced.fs_open = raced_open;
 	fs->drv = &raced;
 	racing = &race;
-	int r = file_lookup(root, &found_file, "before", FILE_READ);
+	int r = file_lookup(root, &found_file, name, FILE_READ);
 	racing = NULL;
 	bool joined = race.renamer && !task_join(race.renamer, &code);
 	fs->drv = driver;
-	check(!r && joined && !code && !race.early, "a rename does not get between a lookup and its inode");
-	check(!r && found_file->dentry == race.moving->dentry && !strcmp(found_file->dentry->name, "after"),
-	      "and the handle then follows it");
-	(void)file_remove(race.moving);
+	check(joined && !code && race.during, "a rename does not wait for the driver of a lookup");
+	if (!strcmp(name, "after"))
+		check(!r && found_file->dentry == race.moving->dentry &&
+			      !strcmp(found_file->dentry->name, "after"),
+		      "a name renamed to meanwhile is not reported missing");
+	else
+		check(r == ENOENT && !found_file, "a name renamed away meanwhile is not found");
 	file_unref(found_file);
+	dcache_invalidate(fs);
+	check(dentry_count(fs) == count, "the answer thrown away leaves no dentry");
+	(void)file_remove(race.moving);
 	file_unref(race.moving);
+}
+
+static unsigned int unlocked_opens, locked_opens;
+
+/* Every lookup which holds no lock finds that names changed. */
+static int churned_open(file *parent, file **out, const char *name, file_flag flags)
+{
+	if (mutex_is_locked(&parent->fs->namespace_lock)) {
+		locked_opens++;
+	} else {
+		unlocked_opens++;
+		if (!dcache_mutation_begin(parent->fs))
+			dcache_mutation_end(parent->fs);
+	}
+	return closing_driver->fs_open(parent, out, name, flags);
+}
+
+/* A driver which finds no inodes by itself, as f2fs, and where names move. */
+static void tree_lookup_race(filesystem *fs, file *root)
+{
+	fs_driver *driver = fs->drv, churned = *fs->drv;
+	file *made = NULL, *found_file = NULL;
+
+	lookup_during_rename(fs, root, "before");
+	lookup_during_rename(fs, root, "after");
+	if (!check(!file_create(root, &made, "busy", FILE_RW, 0600), "make a file to look up"))
+		return;
+	closing_driver = driver;
+	churned.fs_open_inode = NULL;
+	churned.fs_open = churned_open;
+	unlocked_opens = locked_opens = 0;
+	fs->drv = &churned;
+	int r = file_lookup(root, &found_file, "busy", FILE_READ);
+	fs->drv = driver;
+	check(!r && found_file->dentry == made->dentry && unlocked_opens == 4 && locked_opens == 1,
+	      "a lookup which keeps losing holds the names still in the end");
+	(void)file_remove(made);
+	file_unref(found_file);
+	file_unref(made);
 }
 
 static void tree_nomem(filesystem *fs, file *root)

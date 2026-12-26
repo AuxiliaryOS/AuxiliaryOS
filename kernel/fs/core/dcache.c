@@ -204,6 +204,39 @@ static int dcache_lookup_locked(file*parent,file**out,const char*name,file_flag 
 	return r;
 }
 
+#define LOOKUP_TRIES 4
+
+/*
+ * For a driver which opens no inodes by itself and where names move: it looks
+ * the name up, which may read the disk, with no lock. The handle gets its inode
+ * under the lock, and only if no name changed since, whatever the driver said.
+ * The generation is first read under the lock too, as a change which already
+ * has it bumped may still be on its way through the driver.
+ */
+static int lookup_unlocked(file*parent,file**out,const char*name,file_flag flags){
+	filesystem*sb=parent->fs;
+	int r;
+	for(unsigned attempt=0;attempt<LOOKUP_TRIES;attempt++){
+		if((r=namespace_lock_killable(sb)))return r;
+		const uint64_t generation=dcache_generation(sb);
+		mutex_unlock(&sb->namespace_lock);
+		const int found=sb->drv->fs_open(parent,out,name,flags);
+		bool current=false;
+		if(!(r=namespace_lock_killable(sb))){
+			current=dcache_generation(sb)==generation;
+			if(current)r=found?:file_attach_inode(*out);
+			mutex_unlock(&sb->namespace_lock);
+		}
+		// released with no lock held
+		if((r||!current)&&*out){file_unref(*out);*out=NULL;}
+		if(r||current)return r;
+	}
+	// names change too often for that: hold them still, so that this ends
+	r=dcache_open_name_held(parent,out,name,flags);
+	if(r&&*out){file_unref(*out);*out=NULL;}
+	return r;
+}
+
 int dcache_lookup(file*parent,file**out,const char*name,file_flag flags){
 	filesystem*sb=parent->fs;
 	int r;
@@ -217,12 +250,12 @@ int dcache_lookup(file*parent,file**out,const char*name,file_flag flags){
 		 * Where names move, not between the lookup and the attach: the attach
 		 * may give the handle a dentry of its own, which a move would miss.
 		 */
-		if(sb->drv->fs_rename||sb->drv->fs_move)return dcache_open_name(parent,out,name,flags);
+		if(sb->drv->fs_rename||sb->drv->fs_move)return lookup_unlocked(parent,out,name,flags);
 		if(!(r=sb->drv->fs_open(parent,out,name,flags))&&(r=file_attach_inode(*out)))file_unref(*out),*out=NULL;
 		return r;
 	}
 	if((r=file_attach_inode(parent)))return r;
-	for(unsigned attempt=0;attempt<4;attempt++){
+	for(unsigned attempt=0;attempt<LOOKUP_TRIES;attempt++){
 		if((r=namespace_lock_killable(sb)))return r;
 		uint64_t generation=dcache_generation(sb);
 		r=dcache_lookup_locked(parent,out,name,flags,generation);
