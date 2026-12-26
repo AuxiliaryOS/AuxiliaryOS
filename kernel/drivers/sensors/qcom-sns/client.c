@@ -83,7 +83,8 @@ typedef struct sns_wanted{
 	sns_qmi_response lookup_response,attributes_response;
 	unsigned count;
 	sns_suid suid;
-	bool asked,known;
+	/* There was an answer to the lookup; it was asked for attributes; it has told them. */
+	bool answered,asked,known;
 	sns_attributes attributes;
 }sns_wanted;
 
@@ -91,7 +92,10 @@ static struct{
 	work_struct work;
 	delayed_work deadline;
 	qmi_handle*qmi;
-	bool started,told,told_all,stopped;
+	bool started,told,told_all;
+	/* Not listening to this service any more; the next one is another matter. */
+	bool stopped;
+	uint64_t generation;
 	uint64_t answer_by;
 	sns_wanted wanted[2];
 	sns_qmi_request request;
@@ -148,12 +152,16 @@ static void sns_event(void*priv,const sns_suid*from,uint32_t id,const void*paylo
 		for(unsigned i=0;i<ARRAY_SIZE(sns.wanted);i++){
 			sns_wanted*w=&sns.wanted[i];
 			if(strcmp(w->data_type,found.data_type))continue;
-			w->count=found.count;
+			w->count=found.count,w->answered=true;
 			if(!found.count||w->asked)continue;
 			w->suid=found.suid[0];
 			if((r=sns_ask_attributes(w)))
 				log_debug("%s: ask for attributes: %s",w->data_type,strerror(r));
-			else w->asked=true;
+			else{
+				w->asked=true;
+				/* A sensor which came late: nothing else ends this question. */
+				if(sns.told)schedule_delayed_work(&sns.deadline,SNS_ANSWER_MS);
+			}
 		}
 		return;
 	}
@@ -189,8 +197,10 @@ static void sns_start(void){
 	qrtr_service service;
 	int r;
 	sns.started=true;
-	if(!qmi_get_service(sns.qmi,&service))
+	if(!qmi_get_service(sns.qmi,&service)){
+		sns.generation=service.generation;
 		log_debug("service at %u:%u",service.address.node,service.address.port);
+	}
 	for(unsigned i=0;i<ARRAY_SIZE(sns.wanted);i++)
 		if((r=sns_ask_lookup(&sns.wanted[i])))
 			log_debug("%s: look up: %s",sns.wanted[i].data_type,strerror(r));
@@ -206,11 +216,12 @@ static void sns_describe(const sns_wanted*w,char*out,size_t size){
 	if(w->known&&a->rates)snprintf(out,size,"%s %s (%s), %"PRIu64".%03"PRIu64"-%"PRIu64".%03"PRIu64" Hz",
 		w->data_type,a->name,a->vendor,a->rate_min/1000U,a->rate_min%1000U,a->rate_max/1000U,a->rate_max%1000U);
 	else if(w->known)snprintf(out,size,"%s %s (%s)",w->data_type,a->name,a->vendor);
+	else if(w->answered&&!w->count)snprintf(out,size,"no %s",w->data_type);
 	else if(r)snprintf(out,size,"%s: %s",w->data_type,strerror(r==EAGAIN?ETIMEDOUT:r));
 	else if(response->qmi.result||(response->result_valid&&response->result))
 		snprintf(out,size,"%s refused, %u/%u/%u",w->data_type,response->qmi.result,response->qmi.error,response->result);
 	else if(w->asked)snprintf(out,size,"%s found, attributes missing",w->data_type);
-	else snprintf(out,size,"no %s",w->data_type);
+	else snprintf(out,size,"%s: no answer",w->data_type);
 }
 
 /* One line for all of them once they are known, and one if that takes too long. */
@@ -225,20 +236,33 @@ static void sns_tell(uint64_t now){
 	cancel_delayed_work(&sns.deadline);
 	for(unsigned i=0;i<ARRAY_SIZE(sns.wanted);i++)sns_describe(&sns.wanted[i],text[i],sizeof(text[i]));
 	log_info("sensors of the ADSP: %s; %s",text[0],text[1]);
+	/* What was told by a report needs no response, and with no deadline left nobody would end the wait for one. */
+	for(unsigned i=0;i<ARRAY_SIZE(sns.wanted);i++){
+		qmi_txn_cancel(&sns.wanted[i].lookup_txn);
+		qmi_txn_cancel(&sns.wanted[i].attributes_txn);
+	}
+}
+
+/* Whether there is another service than the one which sent what could not be read. */
+static bool sns_replaced(void){
+	qrtr_service service[2];
+	size_t count=ARRAY_SIZE(service);
+	return !qrtr_lookup(SNS_SERVICE,SNS_VERSION,0,service,&count)&&count==1&&service[0].generation!=sns.generation;
 }
 
 static void sns_run(work_struct*work){
 	uint64_t now=timer_read_milliseconds();
 	int r;
 	(void)work;
-	if(sns.stopped)return;
+	if(sns.stopped&&!sns_replaced())return;
+	sns.stopped=false;
 	/* Reset once if the service was replaced, and then look for the one there is now. */
 	if((r=qmi_handle_poll(sns.qmi,now))==ENETRESET){
 		log_debug("service went away");
 		sns_forget();
 		r=qmi_handle_poll(sns.qmi,now);
 	}
-	/* Whoever sends what cannot be read would only do it again. */
+	/* Whoever sends what cannot be read would only do it again, until it was started anew. */
 	if(r&&r!=ENOENT&&r!=EADDRINUSE&&r!=ENETRESET){
 		log_warn("stopped listening to the ADSP's sensors: %s",strerror(r));
 		sns_forget();
@@ -248,6 +272,15 @@ static void sns_run(work_struct*work){
 	if(!r&&!sns.started)sns_start();
 	sns_tell(now);
 }
+
+#if defined(CONFIG_FULL_SELFTEST)&&CONFIG_FULL_SELFTEST
+void qcom_sns_test_state(sns_client_state*out){
+	(void)flush_work(&sns.work);
+	*out=(sns_client_state){.started=sns.started,.told_all=sns.told_all,.stopped=sns.stopped};
+	for(unsigned i=0;i<ARRAY_SIZE(sns.wanted);i++)
+		out->waiting+=(sns.wanted[i].lookup_txn.handle!=NULL)+(sns.wanted[i].attributes_txn.handle!=NULL);
+}
+#endif
 
 /* On any machine: where no such service ever comes, nothing runs after this. */
 static void qcom_sns_init(void){

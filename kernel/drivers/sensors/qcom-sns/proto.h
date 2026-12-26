@@ -82,6 +82,15 @@ typedef struct sns_attributes{
 }sns_attributes;
 extern int sns_attributes_event(const void*data,size_t size,sns_attributes*out);
 
+#if defined(CONFIG_FULL_SELFTEST)&&CONFIG_FULL_SELFTEST
+/* What the client is at, once it did all there is to do now; waiting is how many responses are still to come. */
+typedef struct sns_client_state{
+	bool started,told_all,stopped;
+	unsigned waiting;
+}sns_client_state;
+extern void qcom_sns_test_state(sns_client_state*out);
+#endif
+
 /* The bits of a float that is not negative, times 1000 and rounded down. ERANGE for any other. */
 extern int sns_float_milli(uint32_t bits,uint64_t*out);
 

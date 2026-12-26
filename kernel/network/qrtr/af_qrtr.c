@@ -192,7 +192,7 @@ void qrtr_endpoint_unregister(qrtr_endpoint*ep){
 	qrtr_ns_remove(node);
 	while(node->flows){qrtr_flow*flow=node->flows;node->flows=flow->next;free(flow);}
 	free(node);
-	if(notify)qrtr_notify(true,nid);
+	qrtr_notify(notify,nid);
 }
 
 int qrtr_endpoint_hello(qrtr_endpoint*ep){
@@ -496,7 +496,9 @@ int qrtr_endpoint_post(qrtr_endpoint*ep,const void*data,size_t len){
 		if(type==QRTR_TYPE_EXIT)node->hello=false;
 		notify_down=was_online&&
 			(type==QRTR_TYPE_BYE||type==QRTR_TYPE_EXIT);
-		services=!r&&(type==QRTR_TYPE_NEW_SERVER||type==QRTR_TYPE_DEL_SERVER||type==QRTR_TYPE_DEL_CLIENT);
+		/* Also of a node which leaves without having said hello. */
+		services=!r&&(type==QRTR_TYPE_NEW_SERVER||type==QRTR_TYPE_DEL_SERVER||type==QRTR_TYPE_DEL_CLIENT||
+			type==QRTR_TYPE_BYE||type==QRTR_TYPE_EXIT);
 		down_node=node->nid;
 	}
 	mutex_unlock(&qrtr_lock);
