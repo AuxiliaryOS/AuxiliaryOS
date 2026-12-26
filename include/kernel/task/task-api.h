@@ -115,6 +115,8 @@ extern struct mm_struct*task_mm_reclaim_begin(task*t);
  * it now, and anything else when there is nothing to reclaim from.
  */
 extern struct mm_struct*task_mm_reclaim_begin_wait(task*t,int*error);
+/* The same, once every CPU has left it too; EBUSY when ms passed first. */
+extern struct mm_struct*task_mm_reclaim_begin_offcpu(task*t,uint64_t ms,int*error);
 /* Debug access: a referenced address space and the last user-mode frame. */
 extern struct mm_struct*task_mm_get(pid_t pid);
 extern void task_mm_reclaim_end(struct mm_struct*mm);

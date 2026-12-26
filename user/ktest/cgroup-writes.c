@@ -331,6 +331,7 @@ static int reclaim_times(int go,unsigned times,const char*bytes){
 	if(go>=0&&read(go,&c,1)!=1)return 1;
 	for(unsigned i=0;i<times;i++){
 		int error=write_text(GROUP "/memory.reclaim",bytes);
+		if(error)printf("  memory.reclaim write %u: %s\n",i,strerror(error));
 		if(error)return 10+(error&63);
 	}
 	return 0;

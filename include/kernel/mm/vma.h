@@ -230,6 +230,8 @@ struct mm_struct{
 	size_t swapped_pages;
 	// scheduler has stopped every user of this address space for reclaim
 	bool reclaiming;
+	// reclaimers that wait for every CPU to leave this address space, under sched_lock
+	unsigned reclaim_waiters;
 	// one OOM event already selected this shared address space
 	bool oom_victim;
 	bool nondumpable;

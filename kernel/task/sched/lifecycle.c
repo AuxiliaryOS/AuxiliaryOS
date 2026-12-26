@@ -1931,6 +1931,30 @@ mm_struct*task_mm_reclaim_begin_wait(task*t,int*error){
 	return mm;
 }
 
+mm_struct*task_mm_reclaim_begin_offcpu(task*t,uint64_t ms,int*error){
+	mm_struct*mm=NULL,*target;
+	int r;
+	sched_lock_acquire();
+	if((target=t->mm&&!t->mm_releasing?mm_ref(t->mm):NULL))target->reclaim_waiters++;
+	sched_lock_release();
+	r=wait_event_timeout(&mm_reclaim_wait,
+		(mm=mm_reclaim_begin(t,error))||(*error!=EBUSY&&*error!=EALREADY),ms);
+	if(r)*error=r==ETIMEDOUT?EBUSY:r;
+	if(target){
+		sched_lock_acquire();
+		target->reclaim_waiters--;
+		sched_lock_release();
+		mm_unref(target);
+	}
+	return mm;
+}
+
+/* prev has left its CPU: wake whoever waits for that to reclaim its address space. */
+bool sched_mm_offcpu_locked(const task*prev){
+	return prev->mm&&prev->mm->reclaim_waiters&&
+		wait_queue_wake_all_locked(&mm_reclaim_wait)>0;
+}
+
 void task_mm_reclaim_end(mm_struct*mm){
 	bool notify=false;
 	list*l;

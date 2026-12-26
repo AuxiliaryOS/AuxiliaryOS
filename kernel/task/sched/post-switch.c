@@ -46,6 +46,7 @@ void sched_post_switch(void*cookie){
 		(prev->state==TASK_RUNNING||
 		(prev->state==TASK_READY&&prev->queue_kind==TASK_QUEUE_NONE))
 	)sched_enqueue_locked(prev);
+	woken|=sched_mm_offcpu_locked(prev);
 	if(zombie){
 		sched_reap_note_locked(prev);
 		prev->vfork_exec_done=true;

@@ -83,6 +83,7 @@ extern bool sched_wake_defer_locked(sched_cpu*sc);
 extern bool sched_wake_ipi(unsigned irq,void*arg);
 extern void sched_wake_expired(void);
 extern void sched_reap_note_locked(task*t);
+extern bool sched_mm_offcpu_locked(const task*prev);
 extern bool task_exec_thread_candidate(task*self,task*t);
 extern bool sched_handoff_eligible_locked(task*t,cpu*c);
 extern bool sched_task_eligible_locked(task*t,cpu*c);
