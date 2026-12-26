@@ -43,8 +43,10 @@ static int entered=-1,never=-1;
 static int peer_getattr(const char*path,struct stat*st,struct fuse_file_info*fi){
 	(void)fi;
 	memset(st,0,sizeof(*st));
-	if(both&&(!strcmp(path,"/dir")||!strcmp(path,"/dir/inner")||
-		!strcmp(path,"/d2")||!strcmp(path,"/d2/inner")))st->st_mode=S_IFDIR|0755,st->st_nlink=2;
+	if(both&&!renamed&&(!strcmp(path,"/dir")||!strcmp(path,"/dir/inner")||
+		!strcmp(path,"/d2")||!strcmp(path,"/d2/inner")))
+		// the second folder is told from the first, which may take its name
+		st->st_mode=S_IFDIR|(strncmp(path,"/d2",3)?0755:0700),st->st_nlink=2;
 	else if(!strcmp(path,"/")||!strcmp(path,renamed?"/d2":"/dir")||
 		!strcmp(path,renamed?"/d2/inner":"/dir/inner"))st->st_mode=S_IFDIR|0755,st->st_nlink=2;
 	else if(!strcmp(path,"/a"))st->st_mode=S_IFREG|0644,st->st_nlink=1;
@@ -658,6 +660,30 @@ static void both_end(peer*p){
 	close(p->entered);close(p->never);
 }
 
+/* Whether the mount table has one on at. */
+static bool listed(const char*at){
+	char line[512],target[256];
+	bool found=false;
+	FILE*table=fopen("/proc/self/mounts","r");
+	while(table&&!found&&fgets(line,sizeof(line),table))
+		found=sscanf(line,"%*s %255s",target)==1&&!strcmp(target,at);
+	if(table)fclose(table);
+	return found;
+}
+
+static bool running(pid_t child){
+	struct pollfd ended={.fd=child>0?pidfd_open(child,0):-1,.events=POLLIN};
+	const bool still=ended.fd>=0&&!poll(&ended,1,0);
+	if(ended.fd>=0)close(ended.fd);
+	return still;
+}
+
+static pid_t late_mount(const char*at){
+	const pid_t child=fork();
+	if(!child)_exit(mount("tmpfs",at,"tmpfs",0,"size=64k")?errno:0);
+	return child;
+}
+
 /* No two mounts end up at one path, whatever a server allows. */
 static void collision_case(void){
 	peer p;
@@ -672,20 +698,53 @@ static void collision_case(void){
 	both_end(&p);
 	if(!both_start(&p,true))return;
 	check(marked(B "/dir/inner"),"a mount below the first, by the other path");
-	// the mount below finds this folder cached, and asks the server nothing
 	check(!stat(B "/d2/inner",&st),"walk to the second");
 	const pid_t child=fork();
 	if(!child)_exit(rename(SAME "/dir",SAME "/d2")?errno:0);
 	check(child>0&&read(p.entered,&byte,1)==1,"the server has the rename");
-	const pid_t late=fork();
-	if(!late)_exit(mount("tmpfs",B "/d2/inner","tmpfs",0,"size=64k")?errno:0);
-	(void)ends(late,&status);
-	check(WIFEXITED(status)&&WEXITSTATUS(status)==EBUSY,"nothing is mounted on what it replaces");
+	/*
+	 * A walk there waits for the namespace lock the rename holds, cached or
+	 * not, as in Linux: the mount neither goes there nor returns meanwhile.
+	 */
+	const pid_t late=late_mount(B "/d2/inner");
+	check(others_work(),"mounts elsewhere go on");
+	check(running(late)&&!listed(B "/d2/inner"),"nothing is mounted on what it may replace");
 	check(write(p.never,"f",1)==1,"let it fail");
 	(void)ends(child,&status);
 	check(WIFEXITED(status)&&WEXITSTATUS(status)==EIO,"the rename fails");
-	check(marked(B "/d2/inner")&&!umount(B "/d2/inner"),"and then a mount goes there again");
+	check(ends(late,NULL)&&listed(B "/d2/inner")&&touch(B "/d2/inner/marker")&&seen(B "/d2/inner"),
+		"and then the mount is there, seen at its path");
+	check(!umount(B "/d2/inner"),"unmount it");
 	check(!umount(B "/dir/inner"),"unmount the first");
+	both_end(&p);
+}
+
+/* A mount which waited for a rename that goes through lands on what is there now, or fails. */
+static void arriving_case(void){
+	peer p;
+	struct stat dir,other,now,gone;
+	char byte;
+	int status=0;
+	if(!both_start(&p,true))return;
+	check(!stat(B "/dir",&dir)&&!stat(B "/d2",&other)&&dir.st_mode!=other.st_mode,"two folders, told apart");
+	const pid_t child=fork();
+	if(!child)_exit(rename(SAME "/dir",SAME "/d2")?errno:0);
+	check(child>0&&read(p.entered,&byte,1)==1,"the server has the rename");
+	const pid_t late=late_mount(B "/d2/inner");
+	check(others_work(),"mounts elsewhere go on");
+	check(running(late)&&!listed(B "/d2/inner"),"the mount waits");
+	check(write(p.never,"s",1)==1,"let the rename go through");
+	check(ends(child,NULL),"the rename is done");
+	status=-1;
+	const bool mounted=ends(late,&status);
+	check(mounted||(WIFEXITED(status)&&WEXITSTATUS(status)),"the mount ends");
+	if(mounted){
+		check(listed(B "/d2/inner")&&touch(B "/d2/inner/marker")&&seen(B "/d2/inner"),
+			"it is seen at the path the table gives");
+		check(!umount(B "/d2/inner"),"and is taken down there");
+	}else check(!listed(B "/d2/inner"),"one which failed is not in the table");
+	check(!stat(B "/d2",&now)&&now.st_mode==dir.st_mode&&stat(B "/dir",&gone)&&errno==ENOENT,
+		"the folder there is the renamed one");
 	both_end(&p);
 }
 
@@ -737,6 +796,7 @@ static void paths_cases(void){
 	long_case();
 	failed_case();
 	collision_case();
+	arriving_case();
 	own_move_case();
 	rmdir(A);rmdir(B);rmdir(S);
 }
