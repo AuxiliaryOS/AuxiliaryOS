@@ -4,6 +4,7 @@
 #include <kernel/fs/filesystem.h>
 #include <kernel/ipc/ipcbus.h>
 #include <kernel/task/perm.h>
+#include <kernel/time/timer.h>
 #include "mac-private.h"
 
 static bool field(ipcbus_view event,const char *key,const char *wanted)
@@ -110,6 +111,7 @@ out:
 #define FLOOD_EARLIER_EUID 42423
 #define FLOOD_EUID 42424
 #define FLOOD_DETAILED_MAX 64
+#define FLOOD_WAIT_MS 10000U
 #define REPLAY_PAGE 16
 #define REPLAY_PAGES 64
 #define REPLAY_BYTES (64U*1024U)
@@ -199,11 +201,15 @@ int mac_avc_flood_test(uint32_t source,uint32_t target)
 	task->cap_effective=caps;
 	task->euid=original_euid;
 	security_audit_flush();
-	for(unsigned batch=0;!error&&detailed+limited<FLOOD_DENIALS&&batch<32;batch++){
+	// records from before may still be on their way, one a time, so the time is bounded and not the number of batches
+	const uint64_t deadline=timer_read_milliseconds()+FLOOD_WAIT_MS;
+	while(!error&&detailed+limited<FLOOD_DENIALS){
 		struct ipcbus_recv_ent entries[16];
 		uint32_t handles[16];
 		size_t received=0,held=0,ignored;
-		error=ipcbus_kconn_recv(bus,NULL,0,entries,16,2000,&received);
+		const uint64_t now=timer_read_milliseconds();
+		if(now>=deadline){error=ETIMEDOUT;break;}
+		error=ipcbus_kconn_recv(bus,NULL,0,entries,16,deadline-now,&received);
 		if(!error&&!received)error=ETIMEDOUT;
 		for(size_t i=0;i<received;i++){
 			if(entries[i].off!=IPCBUS_OFF_NONE)handles[held++]=entries[i].handle;
