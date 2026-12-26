@@ -259,6 +259,8 @@ static void test_output_rebuild_view(shell_mobile_view view,bool shade){
 	fake.caps.dpi_x=fake.caps.dpi_y=160;
 	check(gui_window_output_set_transport(&window_fake_ops,&fake)==0,"the output answers the test");
 	shell_prefs_init(&state.prefs);
+	/* The phone layout by choice: by itself the shell takes a turned, wide output for a desktop. */
+	state.prefs.mode=SHELL_PREFS_MODE_MOBILE;
 	state.dpi_auto=true;
 	state.window=aux_lv_window_create(&options);
 	check(state.window!=NULL,"the output test creates a fake shell window");
@@ -288,7 +290,7 @@ static void test_output_rebuild_view(shell_mobile_view view,bool shade){
 		fake.info.width==2400&&fake.info.height==1080,"a turned output rebuilds the shell in its new size");
 	check_output_view(&state,view,shade,"after a turn");
 	lv_obj_update_layout(aux_lv_window_screen(state.window));
-	check(!shade||(!lv_obj_get_y(state.mobile_shade)&&
+	check(!shade||(state.mobile_shade&&!lv_obj_get_y(state.mobile_shade)&&
 		!lv_anim_get(state.mobile_shade,shell_anim_shade_y)),"an open shade is there at once");
 	check(lv_display_is_invalidation_enabled(aux_lv_window_display(state.window)),"the shell goes on drawing");
 	fake.caps.width=1080,fake.caps.height=2400,fake.caps.rotation=0;
