@@ -8145,6 +8145,17 @@ static bool shell_mobile_test_task_menu(lv_obj_t*workspace){
 			shell_task_card_count(state)!=(side<0?3U:2U)||(side>=0&&state->split_right!=(side==1)))goto out;
 		if(side>=0)shell_nav_back(NULL);
 	}
+	/* It is let go of when the row is made anew under the finger, as for one that is gone. */
+	state->task_lift_card=shell_task_card_at(state,0);
+	state->task_drag_start_x=state->task_drag_start_y=100;
+	shell_task_lift_move(state,39,100);
+	if(!state->task_lift_moved)goto out;
+	for(size_t count=ARRAY_SIZE(tasks)-1U;count<=ARRAY_SIZE(tasks);count++){
+		shell_test_window_count=count;
+		shell_refresh_mobile_workspace(state);
+		if(state->task_lift_card||state->task_lift_moved||state->task_lift_zones[0]||state->task_lift_zones[1]||
+			state->split_source_id||shell_task_card_count(state)!=count)goto out;
+	}
 	/* There is nothing to choose once the application is gone, or is the only one. */
 	if(shell_task_menu_run(state,2,2,SHELL_TASK_MENU_SPLIT)<0)goto out;
 	/* One that is to get the right side waits there. */
