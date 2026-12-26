@@ -47,7 +47,7 @@ static bool boot_disk_mark_lowest(gendisk*disk,device**devices,size_t count,unsi
 	device*dma=boot_dma_device(devices,count,disk->controller);
 	log_debug("EFI handoff: booted from %s, its DMA is %s",disk->name,dma?dma->id:"not behind a known IOMMU");
 	if(!dma)return false;
-	__atomic_store_n(&dma->dma_handoff_boot,true,__ATOMIC_RELEASE);
+	device_dma_boot_mark(dma);
 	return true;
 }
 
@@ -64,29 +64,19 @@ static void boot_disk_mark(const efi_execution*image,const efi_image_record*reco
 
 /* The next OS reads the disks its loaders came from: their controllers keep
  * reaching memory after the handoff. So does that of a built-in disk, which the
- * next OS drives with physical addresses even if it came from memory or USB.
- * Needs the providers still callable. Without an image it only takes the marks
- * back. */
+ * next OS drives with physical addresses even if it came from memory or USB;
+ * the IOMMU asks for that itself as it stops. Needs the providers still
+ * callable. Ended by release. */
 static int boot_disks_mark(const efi_execution*image){
 	size_t count;
+	device_dma_boot_begin();
 	device**devices=device_bus_snapshot(&count);
-	if(!devices){
-		int error=errno;
-		if(error&&!image)log_warn("EFI handoff: the boot disk's mark stays until the next handoff: %s",strerror(error));
-		return error;
-	}
-	for(size_t i=0;i<count;i++){
-		bool builtin=image&&__atomic_load_n(&devices[i]->dma_handoff_builtin,__ATOMIC_ACQUIRE);
-		__atomic_store_n(&devices[i]->dma_handoff_boot,builtin,__ATOMIC_RELEASE);
-		if(builtin)log_debug("EFI handoff: %s is a built-in disk's",devices[i]->id);
-	}
-	if(image){
-		boot_disk_mark(image,image->root,devices,count);
-		boot_disk_mark(image,image->current,devices,count);
-		for(unsigned i=0;i<image->call_depth;i++)
-			if(image->calls[i].type==EFI_IMAGE_CALL_START)
-				boot_disk_mark(image,image->calls[i].target,devices,count);
-	}
+	if(!devices)return errno;
+	boot_disk_mark(image,image->root,devices,count);
+	boot_disk_mark(image,image->current,devices,count);
+	for(unsigned i=0;i<image->call_depth;i++)
+		if(image->calls[i].type==EFI_IMAGE_CALL_START)
+			boot_disk_mark(image,image->calls[i].target,devices,count);
 	device_bus_snapshot_put(devices,count);
 	return 0;
 }
@@ -203,8 +193,7 @@ static void release(kexec_plan*plan,void*context){
 	exit->architecture=NULL;
 	if(exit->devices_offline)device_handoff_bring_online();
 	exit->devices_offline=false;
-	/* A mark left here is taken back before the next handoff sets any. */
-	(void)boot_disks_mark(NULL);
+	device_dma_boot_end();
 }
 
 static void commit(kexec_plan*plan,void*context){

@@ -17,6 +17,8 @@ static mutex handoff_lock = mutex_initiator("dma-handoff");
 static device_dma_handoff *handoffs;
 static bool engine_identity;
 static device_dma_handoff_mode handoff_mode;
+/* The handoffs to an OS that boots from disk so far, and the one under way or 0. */
+static uint32_t boot_count, boot_current;
 
 REGISTER_CMDLINE(dma_handoff_engine_identity) {
 	.key = "dma_handoff.engine_identity=",
@@ -41,6 +43,34 @@ bool device_dma_handoff_engine_identity(void)
 
 	return mode == DEVICE_DMA_HANDOFF_IDENTITY ||
 	       (mode == DEVICE_DMA_HANDOFF_DEFAULT && engine_identity);
+}
+
+void device_dma_boot_begin(void)
+{
+	uint32_t next = __atomic_add_fetch(&boot_count, 1, __ATOMIC_RELAXED);
+
+	if (!next)
+		next = __atomic_add_fetch(&boot_count, 1, __ATOMIC_RELAXED);
+	__atomic_store_n(&boot_current, next, __ATOMIC_RELEASE);
+}
+
+void device_dma_boot_end(void)
+{
+	__atomic_store_n(&boot_current, 0, __ATOMIC_RELEASE);
+}
+
+void device_dma_boot_mark(device *dev)
+{
+	__atomic_store_n(&dev->dma_handoff_boot, __atomic_load_n(&boot_current, __ATOMIC_ACQUIRE),
+			 __ATOMIC_RELEASE);
+}
+
+bool device_dma_boot_kept(const device *dev)
+{
+	uint32_t current = __atomic_load_n(&boot_current, __ATOMIC_ACQUIRE);
+
+	return current && (__atomic_load_n(&dev->dma_handoff_boot, __ATOMIC_ACQUIRE) == current ||
+			   __atomic_load_n(&dev->dma_handoff_builtin, __ATOMIC_ACQUIRE));
 }
 
 static int dma_handoff_prepare(device_handoff_participant *participant, void **prepared)

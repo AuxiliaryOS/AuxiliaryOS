@@ -1065,8 +1065,7 @@ static int smmu_handoff_keep_active(arm_smmu_hw *hw, bool retained_only)
 		 * The next OS starts its boot disk with physical addresses. A cold boot
 		 * preserves that stream; one taken from a previous system needs the same.
 		 */
-		bool boot = hw->previous_system && stopped &&
-			__atomic_load_n(&attachment->consumer->dma_handoff_boot, __ATOMIC_ACQUIRE);
+		bool boot = hw->previous_system && stopped && device_dma_boot_kept(attachment->consumer);
 
 		for (unsigned int index = 0; index < attachment->count; index++) {
 			unsigned int slot = attachment->slots[index];
@@ -2114,7 +2113,16 @@ out:
  * ignores the mark. Without a free bank the stop fails instead of faulting it.
  * That the previous system's own streams were cut off before (cut) changes nothing.
  */
-static int smmu_handoff_test_boot_disk(bool previous, bool cut, unsigned int banks, device_dma_handoff_mode mode)
+/* Which of the two disks' controllers have to go on: by a mark, by their driver, or by neither any more. */
+enum smmu_test_disks {
+	SMMU_TEST_MARKED,
+	SMMU_TEST_BUILTIN,
+	SMMU_TEST_BOTH_BUILTIN,
+	SMMU_TEST_ENDED,
+};
+
+static int smmu_handoff_test_disks(bool previous, bool cut, unsigned int banks, device_dma_handoff_mode mode,
+				   enum smmu_test_disks disks)
 {
 	static const arm_smmu_profile qcom_500 = {
 		.version = ARM_SMMU_V2,
@@ -2135,6 +2143,7 @@ static int smmu_handoff_test_boot_disk(bool previous, bool cut, unsigned int ban
 	device *dev = zalloc(sizeof(*dev));
 	device *consumers = calloc(ARRAY_SIZE(streams), sizeof(*consumers));
 	bool full = banks == ARRAY_SIZE(streams);
+	unsigned int kept = disks == SMMU_TEST_BOTH_BUILTIN ? 2U : disks == SMMU_TEST_ENDED ? 0U : 1U;
 	int error = ENOMEM;
 
 	if (!hw || !dev || !consumers)
@@ -2174,7 +2183,19 @@ static int smmu_handoff_test_boot_disk(bool previous, bool cut, unsigned int ban
 		if ((error = smmu_drop_previous(&provider, false)))
 			goto out;
 	}
-	consumers[0].dma_handoff_boot = true;
+	device_dma_boot_begin();
+	if (disks == SMMU_TEST_MARKED || disks == SMMU_TEST_ENDED) {
+		device_dma_boot_mark(&consumers[0]);
+	} else {
+		/* As by a probe that ends after the marks were made. */
+		for (unsigned int i = 0; i < kept; i++)
+			consumers[i].dma_handoff_builtin = true;
+	}
+	if (disks == SMMU_TEST_ENDED) {
+		/* That handoff failed; neither a mark of it nor a built-in disk counts for one to another kernel. */
+		consumers[1].dma_handoff_builtin = true;
+		device_dma_boot_end();
+	}
 	device_dma_handoff_set_mode(mode);
 	error = smmu_handoff_stop(dev);
 	if (full) {
@@ -2193,18 +2214,25 @@ static int smmu_handoff_test_boot_disk(bool previous, bool cut, unsigned int ban
 			    cb < banks && !(smmu_read(hw, smmu_context_base(hw, cb) + SMMU_CB_SCTLR) & SMMU_SCTLR_M);
 		bool shut = !smr && (s2cr & SMMU_S2CR_TYPE_MASK) == SMMU_S2CR_TYPE_FAULT;
 
-		if (previous && !slot ? !open : !shut) {
-			log_error("boot disk: previous %d slot %u has SMR %#x S2CR %#x", previous, slot, smr, s2cr);
+		if (previous && slot < kept ? !open : !shut) {
+			log_error("boot disk %d: previous %d slot %u has SMR %#x S2CR %#x", disks, previous, slot,
+				  smr, s2cr);
 			error = EIO;
 		}
 	}
 out:
+	device_dma_boot_end();
 	if (hw)
 		free(hw->base);
 	free(hw);
 	free(dev);
 	free(consumers);
 	return error;
+}
+
+static int smmu_handoff_test_boot_disk(bool previous, bool cut, unsigned int banks, device_dma_handoff_mode mode)
+{
+	return smmu_handoff_test_disks(previous, cut, banks, mode, SMMU_TEST_MARKED);
 }
 
 static int smmu_handoff_selftest(void)
@@ -2229,8 +2257,12 @@ static int smmu_handoff_selftest(void)
 	failed += smmu_handoff_test_boot_disk(true, true, 8, DEVICE_DMA_HANDOFF_UNMAP) != 0;
 	failed += smmu_handoff_test_boot_disk(true, false, 2, DEVICE_DMA_HANDOFF_DEFAULT) != 0;
 	failed += smmu_handoff_test_boot_disk(false, false, 8, DEVICE_DMA_HANDOFF_DEFAULT) != 0;
+	failed += smmu_handoff_test_disks(true, false, 8, DEVICE_DMA_HANDOFF_DEFAULT, SMMU_TEST_BUILTIN) != 0;
+	failed += smmu_handoff_test_disks(true, false, 8, DEVICE_DMA_HANDOFF_UNMAP, SMMU_TEST_BOTH_BUILTIN) != 0;
+	failed += smmu_handoff_test_disks(false, false, 8, DEVICE_DMA_HANDOFF_DEFAULT, SMMU_TEST_BUILTIN) != 0;
+	failed += smmu_handoff_test_disks(true, false, 8, DEVICE_DMA_HANDOFF_DEFAULT, SMMU_TEST_ENDED) != 0;
 	device_dma_handoff_set_mode(saved);
-	log_info("ARM SMMU handoff self test done: %u passed, %u failed", 17U - failed, failed);
+	log_info("ARM SMMU handoff self test done: %u passed, %u failed", 21U - failed, failed);
 	return failed ? EIO : 0;
 }
 

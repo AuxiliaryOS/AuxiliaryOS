@@ -53,4 +53,17 @@ extern device_dma_handoff_mode device_dma_handoff_get_mode(void);
 extern void device_dma_handoff_set_mode(device_dma_handoff_mode mode);
 extern bool device_dma_handoff_engine_identity(void);
 
+/*
+ * A handoff to an OS which starts its disks with physical addresses, begun and ended. Marks count for the one
+ * they were made in only, so none is left over from another, however that ended.
+ */
+extern void device_dma_boot_begin(void);
+extern void device_dma_boot_end(void);
+extern void device_dma_boot_mark(struct device *dev);
+/*
+ * Whether that OS needs what the device reaches: it was marked, or serves a built-in disk. For the IOMMU's stop:
+ * nothing probes any more then, so a disk's driver that was still starting as the handoff began has said so.
+ */
+extern bool device_dma_boot_kept(const struct device *dev);
+
 #endif
