@@ -101,16 +101,17 @@ static void window_accessibility_test_lock(
 	window_device*windowdev,window_client*application,window_client*assistive
 ){
 	window_client*lock=malloc(sizeof(*lock));
-	window*win=malloc(sizeof(*win));
+	video_lock_screen*screen=video_lock_screen_create();
 	uint64_t generation;
 	unsigned events;
-	if(unlikely(!lock||!win)){
-		free(lock),free(win);
+	if(unlikely(!lock||!screen)){
+		free(lock);
+		video_lock_screen_destroy(screen);
 		check(false,"accessibility lock fixture allocates its lock screen");
 		return;
 	}
-	memzero(win,sizeof(*win));
-	win->visible=true;
+	window*win=screen->win;
+	windowdev->compositor=screen->compositor;
 	window_accessibility_test_client_init(lock,windowdev,804,804,0,AUX_ROLE_SERVICE);
 	lock->win=win;
 	lock->accessibility_snapshot_generation=5;
@@ -124,8 +125,12 @@ static void window_accessibility_test_lock(
 		assistive,application->window_id,generation,
 		application->accessibility_snapshot_generation
 	)==ENOSPC,"a window named like the lock screen locks nothing by being shown");
-	win->visible=false;
-	window_client_set_locked(lock,true);
+	check(!window_set_visible(win,false),"the lock screen is not shown yet");
+	/* Without the lock all that follows would fail for no reason of its own. */
+	if(window_client_set_locked(lock,true)){
+		check(false,"the lock screen locks the output");
+		goto out;
+	}
 	check(window_accessibility_read_call(
 		assistive,lock->window_id,generation,5
 	)==EAGAIN,"a lock leaves no window the place it had");
@@ -165,11 +170,13 @@ static void window_accessibility_test_lock(
 		assistive,application->window_id,windowdev->accessibility_generation,
 		application->accessibility_snapshot_generation
 	)==ENOSPC,"unlocking gives the other trees back");
+out:
 	assistive->event_tail=0,assistive->event_count=0;
 	windowdev->clients=lock->next;
+	windowdev->compositor=NULL;
 	window_device_accessibility_destroy(lock,false);
 	free(lock);
-	free(win);
+	video_lock_screen_destroy(screen);
 }
 
 void test_window_accessibility(void){

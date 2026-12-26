@@ -435,10 +435,17 @@ static void window_clipboard_test_lock(void){
 	headless->has_window=false;
 	windowdev->clients=lock;
 	windowdev->client_count=3;
+	video_lock_screen*screen=video_lock_screen_create();
+	if(!screen)goto out;
+	windowdev->compositor=screen->compositor,lock->win=screen->win;
 	check(!window_clipboard_test_call(app,window_method_clipboard_query,NULL,0,NULL,0)&&
 		window_device_clipboard_set_text(app,"one",3)==0&&headless->event_count==1&&lock->event_count==1,
 		"an unlocked output keeps the clipboard from no one");
-	window_client_set_locked(lock,true);
+	/* Without the lock all that follows would fail for no reason of its own. */
+	if(window_client_set_locked(lock,true)){
+		check(false,"the lock screen locks the output");
+		goto out;
+	}
 	check(window_clipboard_test_call(app,window_method_clipboard_query,NULL,0,NULL,0)==EBUSY&&
 		window_clipboard_test_call(headless,window_method_clipboard_query,NULL,0,NULL,0)==EBUSY,
 		"a client behind the lock learns nothing of the clipboard, its own window or none");
@@ -504,6 +511,8 @@ static void window_clipboard_test_lock(void){
 	check(window_clipboard_test_lock_waits(lock,&windowdev->clipboard_update_lock,true),"nor lock then");
 	window_client_set_locked(lock,false);
 	window_clipboard_test_lock_race(lock,app,headless);
+out:
+	video_lock_screen_destroy(screen);
 	window_device_clipboard_destroy(windowdev);
 	free(clients);
 	free(windowdev);

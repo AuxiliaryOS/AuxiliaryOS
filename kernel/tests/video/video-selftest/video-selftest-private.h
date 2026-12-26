@@ -104,6 +104,17 @@ extern void test_window_visible_busy_state(void);
 extern void test_window_present_busy_retry(void);
 extern void test_window_clipboard(void);
 extern void test_window_accessibility(void);
+/* A lock screen the window code can lock: the one window of a compositor on a display of its own. */
+typedef struct video_lock_screen{
+	display_test_state test;
+	device dev;
+	window_compositor*compositor;
+	window*win;
+	uint8_t output[4*4*4];
+}video_lock_screen;
+/* NULL when it cannot be made, which is also told as a failure. */
+extern video_lock_screen*video_lock_screen_create(void);
+extern void video_lock_screen_destroy(video_lock_screen*screen);
 extern void test_window_device_input(void);
 extern void test_window_input_secure_tag(void);
 extern void test_window_seat_routing(void);

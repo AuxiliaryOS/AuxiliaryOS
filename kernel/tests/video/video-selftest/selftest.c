@@ -1,5 +1,33 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include "video-selftest-private.h"
+#include <stdlib.h>
+
+void video_lock_screen_destroy(video_lock_screen*screen){
+	if(!screen)return;
+	if(screen->win)check(!window_destroy(screen->win),"the lock screen window goes");
+	if(screen->compositor)check(!window_compositor_commit(screen->compositor)&&
+		!window_compositor_destroy(screen->compositor),"and its compositor");
+	display_test_release(&screen->test.display);
+	free(screen);
+}
+
+video_lock_screen*video_lock_screen_create(void){
+	video_lock_screen*screen=calloc(1,sizeof(*screen));
+	const window_config config={.width=1,.height=1,.format=FORMAT_RGB888,.opacity=255,.visible=true};
+	if(screen){
+		screen->test.modes[0]=(display_mode){
+			.width=4,.height=4,.stride=16,.buffer_length=sizeof(screen->output),
+			.format=FORMAT_RGBA8888,.flags=DISPLAY_MODE_PREFERRED,
+		};
+		screen->dev=(device){.driver=&display_test_driver.driver,.data=&screen->test};
+		if(!display_device_init(&screen->test.display,&screen->dev,screen->output,sizeof(screen->output),
+				screen->test.modes,1,0)&&!window_compositor_create(&screen->dev,&screen->compositor)&&
+			!window_create(screen->compositor,&config,&screen->win))return screen;
+		video_lock_screen_destroy(screen);
+	}
+	check(false,"a lock screen to lock behind is made");
+	return NULL;
+}
 
 static int video_selftest(void){
 	passed=0,failed=0;
