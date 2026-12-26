@@ -2048,7 +2048,7 @@ int filesystem_mount_namespace_clone(mnt_namespace*from,mnt_namespace*to){
 	list*l;
 	size_t count=0,seen=0,i;
 	int attempt;
-	if(unlikely(!from||!to||from==to||to->mounts))RET(EINVAL);
+	if(unlikely(!from||!to||from==to||to->mounts||to->mount_reserved))RET(EINVAL);
 	for(attempt=0;attempt<4;attempt++){
 		spinlock_lock(&mount_lock);
 		count=mount_count_locked(from);

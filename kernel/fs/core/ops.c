@@ -228,7 +228,10 @@ typedef struct rename_drop{
 }rename_drop;
 
 static void drop_later(rename_drop*drop,file*fo){
-	if(fo)drop->files[drop->count++]=fo;
+	if(!fo)return;
+	// one too many stays held: it cannot be released here, nor written past the end
+	if(WARN_ON(drop->count>=ARRAYLEN(drop->files)))return;
+	drop->files[drop->count++]=fo;
 }
 
 static void drop_all(rename_drop*drop){

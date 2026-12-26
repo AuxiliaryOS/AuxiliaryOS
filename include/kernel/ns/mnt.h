@@ -40,6 +40,10 @@ struct mount_remove_guard;
 extern int filesystem_mount_clone_begin(mnt_namespace*from,struct mount_remove_guard**out);
 extern void filesystem_mount_clone_end(struct mount_remove_guard*guard);
 /* Filesystem-side table copy and teardown for namespace lifetime. */
+/*
+ * to is a new namespace which nothing else can reach yet: no places are taken
+ * for the entries copied into it, so nothing may be mounted there meanwhile.
+ */
 extern int filesystem_mount_namespace_clone(mnt_namespace*from,mnt_namespace*to);
 extern int mnt_ns_rebind_fs(mnt_namespace*ns,struct fs_context*ctx);
 extern void filesystem_mount_namespace_release(mnt_namespace*ns);
