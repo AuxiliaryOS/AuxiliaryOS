@@ -14,8 +14,12 @@
 #include <kernel/tests/selftest.h>
 #include <kernel/usb/usb.h>
 #include "../../drivers/usb/core/usb-internal.h"
+#include "../../drivers/interaction/input/hid/hid.h"
 
-#define HID_REQ_SET_IDLE     0x0aU
+#ifdef CONFIG_FULL_SELFTEST
+extern void usb_hid_keyboard_set_start_fail_count(unsigned count);
+#endif
+
 #define HID_REQ_SET_PROTOCOL 0x0bU
 
 static unsigned int passed, failed;
@@ -94,6 +98,7 @@ struct hid_mock_hcd {
 struct key_observer {
 	const char *target_name;
 	unsigned int key_a_presses;
+	unsigned int disconnects;
 };
 
 static bool observer_match(input_dev *dev, void *data)
@@ -101,6 +106,14 @@ static bool observer_match(input_dev *dev, void *data)
 	struct key_observer *obs = data;
 
 	return dev && dev->name && strstr(dev->name, obs->target_name) != NULL;
+}
+
+static void observer_disconnect(input_dev *dev, void *data)
+{
+	struct key_observer *obs = data;
+
+	(void)dev;
+	__atomic_add_fetch(&obs->disconnects, 1U, __ATOMIC_RELEASE);
 }
 
 static void observer_event(input_dev *dev, unsigned int type, unsigned int code,
@@ -280,6 +293,7 @@ static void test_keyboard_lifecycle(void)
 	struct key_observer obs = { .target_name = "cafe:0001" };
 	input_handler handler = {
 		.match = observer_match,
+		.disconnect = observer_disconnect,
 		.event = observer_event,
 		.data = &obs,
 	};
@@ -399,7 +413,60 @@ static void test_keyboard_lifecycle(void)
 	check(r == EBUSY && __atomic_load_n(&mock->int_active, __ATOMIC_ACQUIRE) == 0 &&
 	      __atomic_load_n(&mock->int_submits, __ATOMIC_ACQUIRE) == submits_before,
 	      "aborted disconnect does not resurrect a worker intentionally stopped by failed reset");
+
+	/* Recover via clean reset before testing pre_disconnect_abort resume failures. */
+	r = usb_reset_device(udev);
+	check(r == 0 && wait_int_active(mock, submits_before + 1U),
+	      "clean reset restores keyboard worker before rollback-failure tests");
+
+#ifdef CONFIG_FULL_SELFTEST
+	/* SHOULD 2 (transient failure): first resume in pre_disconnect_abort fails; delayed retry recovers. */
+	submits_before = __atomic_load_n(&mock->int_submits, __ATOMIC_ACQUIRE);
+	usb_hid_keyboard_set_start_fail_count(1U);
+	spinlock_lock(&usb_lock);
+	udev->configuration_readers++;
+	udev->configuration_reader_owner = NULL;
+	spinlock_unlock(&usb_lock);
+	r = usb_disconnect_interface(intf);
+	spinlock_lock(&usb_lock);
+	udev->configuration_readers--;
+	spinlock_unlock(&usb_lock);
+	check(r == EBUSY,
+	      "aborted disconnect with transient worker-start failure returns EBUSY");
+	check(wait_int_active(mock, submits_before + 1U),
+	      "delayed retry recovers keyboard worker after transient pre_disconnect_abort resume failure");
+	inject_report(mock, key_a_down, sizeof(key_a_down));
+	selftest_wait_while(__atomic_load_n(&obs.key_a_presses, __ATOMIC_ACQUIRE) < 3U)
+		task_msleep(1);
+	check(__atomic_load_n(&obs.key_a_presses, __ATOMIC_ACQUIRE) == 3U,
+	      "keyboard delivers key events after delayed pre_disconnect_abort retry recovery");
+	inject_report(mock, key_up, sizeof(key_up));
+	check(wait_int_active(mock, submits_before + 3U),
+	      "keyboard settles back to idle wait before persistent rollback-failure test");
+
+	/* SHOULD 2 (persistent failure): retries exhaust and driver explicitly detaches input device. */
+	submits_before = __atomic_load_n(&mock->int_submits, __ATOMIC_ACQUIRE);
+	usb_hid_keyboard_set_start_fail_count(16U);
+	spinlock_lock(&usb_lock);
+	udev->configuration_readers++;
+	udev->configuration_reader_owner = NULL;
+	spinlock_unlock(&usb_lock);
+	r = usb_disconnect_interface(intf);
+	spinlock_lock(&usb_lock);
+	udev->configuration_readers--;
+	spinlock_unlock(&usb_lock);
+	selftest_wait_while(__atomic_load_n(&obs.disconnects, __ATOMIC_ACQUIRE) < 1U)
+		task_msleep(1);
+	usb_hid_keyboard_set_start_fail_count(0U);
+	check(r == EBUSY && __atomic_load_n(&obs.disconnects, __ATOMIC_ACQUIRE) == 1U &&
+	      __atomic_load_n(&mock->int_active, __ATOMIC_ACQUIRE) == 0 &&
+	      __atomic_load_n(&mock->int_submits, __ATOMIC_ACQUIRE) == submits_before,
+	      "persistent pre_disconnect_abort resume failure explicitly detaches keyboard input");
+#endif
 out:
+#ifdef CONFIG_FULL_SELFTEST
+	usb_hid_keyboard_set_start_fail_count(0U);
+#endif
 	if (udev)
 		usb_unregister_device(udev);
 	if (hcd_registered)
@@ -441,6 +508,22 @@ static void test_generic_hid_reset_error(void)
 	check(wait_int_active(mock, 1U),
 	      "hid-generic starts persistent interrupt IN worker");
 
+#ifdef CONFIG_FULL_SELFTEST
+	/* SHOULD 2 (hid-generic transient failure): delayed retry recovers usbhid worker. */
+	submits_before = __atomic_load_n(&mock->int_submits, __ATOMIC_ACQUIRE);
+	usbhid_set_start_fail_count(1U);
+	spinlock_lock(&usb_lock);
+	udev->configuration_readers++;
+	udev->configuration_reader_owner = NULL;
+	spinlock_unlock(&usb_lock);
+	r = usb_disconnect_interface(intf);
+	spinlock_lock(&usb_lock);
+	udev->configuration_readers--;
+	spinlock_unlock(&usb_lock);
+	check(r == EBUSY && wait_int_active(mock, submits_before + 1U),
+	      "hid-generic delayed retry recovers worker after transient pre_disconnect_abort failure");
+#endif
+
 	/* SHOULD 3: usbhid_restart must propagate SET_IDLE error and keep worker stopped. */
 	submits_before = __atomic_load_n(&mock->int_submits, __ATOMIC_ACQUIRE);
 	__atomic_store_n(&mock->set_idle_error, EIO, __ATOMIC_RELEASE);
@@ -452,6 +535,9 @@ static void test_generic_hid_reset_error(void)
 	      __atomic_load_n(&mock->int_submits, __ATOMIC_ACQUIRE) == submits_before,
 	      "hid-generic keeps worker stopped when SET_IDLE fails during reset_complete");
 out:
+#ifdef CONFIG_FULL_SELFTEST
+	usbhid_set_start_fail_count(0U);
+#endif
 	if (udev)
 		usb_unregister_device(udev);
 	if (hcd_registered)

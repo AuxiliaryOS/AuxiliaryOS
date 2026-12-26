@@ -10,6 +10,8 @@
 #include<stddef.h>
 #include<stdbool.h>
 #include<kernel/task/task.h>
+#include<kernel/task/sync.h>
+#include<kernel/task/workqueue.h>
 #include<kernel/usb/usb.h>
 #include<kernel/interaction/input/input.h>
 #include<kernel/interaction/input/hid.h>
@@ -21,6 +23,8 @@
 #define HID_MAX_REPORT_SIZE     256U
 #define HID_MAX_USAGES          512U
 #define HID_POLL_TIMEOUT_MS     100U
+#define HID_RESUME_RETRY_DELAY_MS 20U
+#define HID_RESUME_MAX_RETRIES  5U
 
 #define HID_ITEM_FORMAT_SHORT 0U
 #define HID_ITEM_FORMAT_LONG  1U
@@ -190,6 +194,8 @@ struct hid_device{
 	unsigned collection_count;
 	unsigned collection_capacity;
 	input_dev input;
+	mutex lifecycle_lock;
+	delayed_work resume_work;
 	task*worker;
 	usb_urb input_urb;
 	uint8_t*report_descriptor;
@@ -198,10 +204,13 @@ struct hid_device{
 	size_t input_buffer_length;
 	char name[96];
 	char phys[64];
+	unsigned resume_retries;
 	bool numbered[3];
 	bool stopping;
 	bool input_urb_poisoned;
 	bool pre_disconnect_stopped;
+	bool resume_blocked;
+	bool detached;
 	bool worker_started;
 	bool input_registered;
 	hidraw_device*hidraw;
@@ -231,6 +240,9 @@ extern int usbhid_start(hid_device*hid);
 extern int usbhid_resume(hid_device*hid);
 extern int usbhid_restart(hid_device*hid);
 extern int usbhid_stop(hid_device*hid);
+#ifdef CONFIG_FULL_SELFTEST
+extern void usbhid_set_start_fail_count(unsigned count);
+#endif
 extern void usbhid_release(hid_device*hid);
 extern int usbhid_set_output(hid_device*hid,hid_report*report);
 extern int usbhid_raw_request(

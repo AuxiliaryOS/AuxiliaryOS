@@ -20,6 +20,8 @@
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/task/task.h>
+#include<kernel/task/sync.h>
+#include<kernel/task/workqueue.h>
 #include<kernel/task/handoff.h>
 #include<kernel/usb/usb.h>
 #include<kernel/interaction/input/input.h>
@@ -28,6 +30,8 @@
 #define HID_REQ_SET_PROTOCOL 0x0bU
 #define HID_BOOT_PROTOCOL    0U
 #define HID_POLL_TIMEOUT_MS  100U
+#define HID_RESUME_RETRY_DELAY_MS 20U
+#define HID_RESUME_MAX_RETRIES 5U
 #define HID_POINTER_REPORT_SIZE 8U
 #define QEMU_USB_VENDOR_ID   0x0627U
 #define QEMU_USB_TABLET_PRODUCT_ID 0x0001U
@@ -42,6 +46,8 @@ typedef struct usb_hid_pointer{
 	usb_interface*interface;
 	usb_endpoint*endpoint;
 	input_dev input;
+	mutex lifecycle_lock;
+	delayed_work resume_work;
 	task*worker;
 	usb_urb urb;
 	char name[64];
@@ -49,9 +55,12 @@ typedef struct usb_hid_pointer{
 	uint8_t report[HID_POINTER_REPORT_SIZE];
 	uint8_t buttons;
 	usb_hid_pointer_kind kind;
+	unsigned resume_retries;
 	bool stopping;
 	bool urb_poisoned;
 	bool pre_disconnect_stopped;
+	bool resume_blocked;
+	bool detached;
 	bool worker_started;
 	bool input_registered;
 }usb_hid_pointer;
@@ -270,6 +279,60 @@ static bool usb_hid_pointer_numbered(usb_interface *interface)
 	return numbered;
 }
 
+static void usb_hid_pointer_detach_input_locked(usb_hid_pointer*pointer){
+	if(!pointer->input_registered)return;
+	usb_hid_pointer_release_buttons(pointer);
+	(void)input_unregister_device(&pointer->input);
+	pointer->input_registered=false;
+}
+
+static void usb_hid_pointer_resume_work(work_struct*work){
+	delayed_work*dw=to_delayed_work(work);
+	usb_hid_pointer*pointer=container_of(dw,usb_hid_pointer,resume_work);
+	usb_interface*interface;
+	int r;
+	if(__atomic_load_n(&pointer->resume_blocked,__ATOMIC_ACQUIRE))return;
+	if(mutex_lock_uninterruptible(&pointer->lifecycle_lock)!=0)return;
+	if(__atomic_load_n(&pointer->resume_blocked,__ATOMIC_ACQUIRE)||
+	   pointer->detached||!pointer->pre_disconnect_stopped||
+	   pointer->worker||!pointer->urb_poisoned){
+		mutex_unlock(&pointer->lifecycle_lock);
+		return;
+	}
+	interface=pointer->interface;
+	if(!interface||!interface->udev||!usb_device_is_registered(interface->udev)){
+		pointer->pre_disconnect_stopped=false;
+		mutex_unlock(&pointer->lifecycle_lock);
+		return;
+	}
+	r=usb_hid_pointer_resume(pointer);
+	if(!r){
+		pointer->pre_disconnect_stopped=false;
+		pointer->resume_retries=0;
+		mutex_unlock(&pointer->lifecycle_lock);
+		return;
+	}
+	if(__atomic_load_n(&pointer->resume_blocked,__ATOMIC_ACQUIRE)){
+		mutex_unlock(&pointer->lifecycle_lock);
+		return;
+	}
+	if(++pointer->resume_retries<HID_RESUME_MAX_RETRIES){
+		if(schedule_delayed_work(&pointer->resume_work,HID_RESUME_RETRY_DELAY_MS)||
+		   __atomic_load_n(&pointer->resume_blocked,__ATOMIC_ACQUIRE)){
+			mutex_unlock(&pointer->lifecycle_lock);
+			return;
+		}
+	}
+	pointer->pre_disconnect_stopped=false;
+	pointer->detached=true;
+	log_error(
+		"%s: resume USB HID pointer failed after %u retries (%s); detaching input",
+		interface->udev->name,pointer->resume_retries,strerror(r)
+	);
+	usb_hid_pointer_detach_input_locked(pointer);
+	mutex_unlock(&pointer->lifecycle_lock);
+}
+
 static int usb_hid_pointer_probe(usb_interface*interface,usb_hid_pointer_kind kind){
 	usb_hid_pointer*pointer;
 	usb_device*udev;
@@ -281,6 +344,8 @@ static int usb_hid_pointer_probe(usb_interface*interface,usb_hid_pointer_kind ki
 		return ENODEV;
 	}
 	if(unlikely(!(pointer=zalloc(sizeof(*pointer)))))return ENOMEM;
+	mutex_init(&pointer->lifecycle_lock,"usb-hid-pointer");
+	INIT_DELAYED_WORK(&pointer->resume_work,usb_hid_pointer_resume_work);
 	usb_init_urb(&pointer->urb);
 	pointer->interface=interface,pointer->kind=kind;
 	if(!(pointer->endpoint=usb_hid_pointer_endpoint(interface))||pointer->endpoint->max_packet_size<(kind==USB_HID_QEMU_TABLET?6U:3U)){
@@ -312,33 +377,72 @@ static int usb_hid_pointer_probe(usb_interface*interface,usb_hid_pointer_kind ki
 	log_info("%s: %s ready",udev->name,kind==USB_HID_QEMU_TABLET?"QEMU USB tablet":"USB HID boot mouse");
 	return 0;
 fail:
+	__atomic_store_n(&pointer->resume_blocked,true,__ATOMIC_RELEASE);
+	(void)cancel_delayed_work_sync(&pointer->resume_work);
 	if(pointer->worker)(void)usb_hid_pointer_stop(pointer);
-	if(pointer->input_registered)(void)input_unregister_device(&pointer->input);
+	usb_hid_pointer_detach_input_locked(pointer);
 	free(pointer);
 	return r;
 }
 
 static void usb_hid_pointer_pre_disconnect(usb_interface*interface){
 	usb_hid_pointer*pointer=usb_get_intfdata(interface);
-	if(pointer&&pointer->worker&&usb_hid_pointer_stop(pointer)==0)
+	if(!pointer)return;
+	__atomic_store_n(&pointer->resume_blocked,true,__ATOMIC_RELEASE);
+	(void)cancel_delayed_work_sync(&pointer->resume_work);
+	if(mutex_lock_uninterruptible(&pointer->lifecycle_lock)!=0)return;
+	if(!pointer->detached&&pointer->worker&&usb_hid_pointer_stop(pointer)==0)
 		pointer->pre_disconnect_stopped=true;
+	mutex_unlock(&pointer->lifecycle_lock);
 }
 
 static void usb_hid_pointer_pre_disconnect_abort(usb_interface*interface){
 	usb_hid_pointer*pointer=usb_get_intfdata(interface);
 	int r;
-	if(!pointer||!pointer->pre_disconnect_stopped)return;
-	pointer->pre_disconnect_stopped=false;
-	if(pointer->worker||!pointer->urb_poisoned||
-	   !interface->udev||!usb_device_is_registered(interface->udev))
+	if(!pointer)return;
+	if(mutex_lock_uninterruptible(&pointer->lifecycle_lock)!=0)return;
+	if(!pointer->pre_disconnect_stopped||pointer->detached){
+		pointer->pre_disconnect_stopped=false;
+		mutex_unlock(&pointer->lifecycle_lock);
 		return;
-	if((r=usb_hid_pointer_resume(pointer))!=0)
-		log_warn("%s: resume USB HID pointer failed: %s",interface->udev->name,strerror(r));
+	}
+	if(pointer->worker||!pointer->urb_poisoned||
+	   !interface->udev||!usb_device_is_registered(interface->udev)){
+		pointer->pre_disconnect_stopped=false;
+		mutex_unlock(&pointer->lifecycle_lock);
+		return;
+	}
+	__atomic_store_n(&pointer->resume_blocked,false,__ATOMIC_RELEASE);
+	r=usb_hid_pointer_resume(pointer);
+	if(!r){
+		pointer->pre_disconnect_stopped=false;
+		pointer->resume_retries=0;
+	}else{
+		pointer->resume_retries=0;
+		if(schedule_delayed_work(&pointer->resume_work,HID_RESUME_RETRY_DELAY_MS)){
+			log_warn("%s: resume USB HID pointer failed: %s; scheduling retry",
+				 interface->udev->name,strerror(r));
+		}else{
+			pointer->pre_disconnect_stopped=false;
+			pointer->detached=true;
+			log_error("%s: resume USB HID pointer failed (%s) and retry scheduling failed; detaching input",
+				  interface->udev->name,strerror(r));
+			usb_hid_pointer_detach_input_locked(pointer);
+		}
+	}
+	mutex_unlock(&pointer->lifecycle_lock);
 }
 
 static int usb_hid_pointer_reset_prepare(usb_interface*interface){
 	usb_hid_pointer*pointer=usb_get_intfdata(interface);
-	return pointer?usb_hid_pointer_stop(pointer):0;
+	int r;
+	if(!pointer)return 0;
+	__atomic_store_n(&pointer->resume_blocked,true,__ATOMIC_RELEASE);
+	(void)cancel_delayed_work_sync(&pointer->resume_work);
+	if((r=mutex_lock_uninterruptible(&pointer->lifecycle_lock))!=0)return r;
+	r=usb_hid_pointer_stop(pointer);
+	mutex_unlock(&pointer->lifecycle_lock);
+	return r;
 }
 
 static int usb_hid_pointer_reset_complete(usb_interface*interface,int status){
@@ -346,23 +450,40 @@ static int usb_hid_pointer_reset_complete(usb_interface*interface,int status){
 	usb_device*udev;
 	int r;
 	if(!pointer)return 0;
+	if((r=mutex_lock_uninterruptible(&pointer->lifecycle_lock))!=0)return r;
 	pointer->pre_disconnect_stopped=false;
-	if(pointer->worker)return 0;
+	pointer->resume_retries=0;
+	__atomic_store_n(&pointer->resume_blocked,false,__ATOMIC_RELEASE);
+	if(pointer->detached||pointer->worker){
+		mutex_unlock(&pointer->lifecycle_lock);
+		return 0;
+	}
 	udev=interface->udev;
-	if(status==ENODEV||!udev||!usb_device_is_registered(udev))return 0;
+	if(status==ENODEV||!udev||!usb_device_is_registered(udev)){
+		mutex_unlock(&pointer->lifecycle_lock);
+		return 0;
+	}
 	if(pointer->kind==USB_HID_BOOT_MOUSE){
 		r=usb_control_msg(
 			udev,USB_DIR_OUT|USB_TYPE_CLASS|USB_RECIP_INTERFACE,HID_REQ_SET_PROTOCOL,
 			HID_BOOT_PROTOCOL,interface->number,NULL,0,NULL
 		);
-		if(r&&r!=EPIPE&&r!=ENOTSUP)return r;
+		if(r&&r!=EPIPE&&r!=ENOTSUP){
+			mutex_unlock(&pointer->lifecycle_lock);
+			return r;
+		}
 	}
 	r=usb_control_msg(
 		udev,USB_DIR_OUT|USB_TYPE_CLASS|USB_RECIP_INTERFACE,HID_REQ_SET_IDLE,
 		0,interface->number,NULL,0,NULL
 	);
-	if(r&&r!=EPIPE&&r!=ENOTSUP)return r;
-	return usb_hid_pointer_resume(pointer);
+	if(r&&r!=EPIPE&&r!=ENOTSUP){
+		mutex_unlock(&pointer->lifecycle_lock);
+		return r;
+	}
+	r=usb_hid_pointer_resume(pointer);
+	mutex_unlock(&pointer->lifecycle_lock);
+	return r;
 }
 
 static int usb_hid_mouse_probe(usb_interface*interface,const usb_device_id*id){
@@ -379,16 +500,22 @@ static void usb_hid_pointer_disconnect(usb_interface*interface){
 	usb_hid_pointer*pointer=usb_get_intfdata(interface);
 	int r;
 	if(!pointer)return;
+	__atomic_store_n(&pointer->resume_blocked,true,__ATOMIC_RELEASE);
+	(void)cancel_delayed_work_sync(&pointer->resume_work);
+	if((r=mutex_lock_uninterruptible(&pointer->lifecycle_lock))!=0){
+		log_error("%s: lock USB HID pointer failed: %s",interface->udev->name,strerror(r));
+		return;
+	}
 	pointer->pre_disconnect_stopped=false;
+	pointer->detached=true;
 	if((r=usb_hid_pointer_stop(pointer))!=0){
 		log_error("%s: stop USB HID pointer failed: %s",interface->udev->name,strerror(r));
+		mutex_unlock(&pointer->lifecycle_lock);
 		return;
 	}
 	usb_set_intfdata(interface,NULL);
-	if(pointer->input_registered){
-		usb_hid_pointer_release_buttons(pointer);
-		(void)input_unregister_device(&pointer->input);
-	}
+	usb_hid_pointer_detach_input_locked(pointer);
+	mutex_unlock(&pointer->lifecycle_lock);
 	free(pointer);
 }
 

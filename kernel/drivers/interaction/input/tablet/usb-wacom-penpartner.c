@@ -21,6 +21,8 @@
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/task/task.h>
+#include<kernel/task/sync.h>
+#include<kernel/task/workqueue.h>
 #include<kernel/task/handoff.h>
 #include<kernel/usb/usb.h>
 #include<kernel/interaction/input/input.h>
@@ -42,20 +44,27 @@
 #define PENPARTNER_STYLUS_ID   0x02
 #define PENPARTNER_ERASER_ID   0x0a
 #define PENPARTNER_POLL_TIMEOUT_MS 100U
+#define PENPARTNER_RESUME_RETRY_DELAY_MS 20U
+#define PENPARTNER_RESUME_MAX_RETRIES 5U
 
 typedef struct usb_wacom_penpartner{
 	usb_interface*interface;
 	usb_endpoint*endpoint;
 	input_dev input;
+	mutex lifecycle_lock;
+	delayed_work resume_work;
 	task*worker;
 	usb_urb urb;
 	char name[64];
 	char phys[64];
 	uint8_t report[PENPARTNER_REPORT_SIZE];
 	uint16_t active_tool;
+	unsigned resume_retries;
 	bool stopping;
 	bool urb_poisoned;
 	bool pre_disconnect_stopped;
+	bool resume_blocked;
+	bool detached;
 	bool worker_started;
 	bool input_registered;
 }usb_wacom_penpartner;
@@ -261,6 +270,60 @@ static int penpartner_set_mode(usb_wacom_penpartner*tablet){
 	return 0;
 }
 
+static void penpartner_detach_input_locked(usb_wacom_penpartner*tablet){
+	if(!tablet->input_registered)return;
+	penpartner_release(tablet);
+	(void)input_unregister_device(&tablet->input);
+	tablet->input_registered=false;
+}
+
+static void penpartner_resume_work(work_struct*work){
+	delayed_work*dw=to_delayed_work(work);
+	usb_wacom_penpartner*tablet=container_of(dw,usb_wacom_penpartner,resume_work);
+	usb_interface*interface;
+	int r;
+	if(__atomic_load_n(&tablet->resume_blocked,__ATOMIC_ACQUIRE))return;
+	if(mutex_lock_uninterruptible(&tablet->lifecycle_lock)!=0)return;
+	if(__atomic_load_n(&tablet->resume_blocked,__ATOMIC_ACQUIRE)||
+	   tablet->detached||!tablet->pre_disconnect_stopped||
+	   tablet->worker||!tablet->urb_poisoned){
+		mutex_unlock(&tablet->lifecycle_lock);
+		return;
+	}
+	interface=tablet->interface;
+	if(!interface||!interface->udev||!usb_device_is_registered(interface->udev)){
+		tablet->pre_disconnect_stopped=false;
+		mutex_unlock(&tablet->lifecycle_lock);
+		return;
+	}
+	r=penpartner_resume(tablet);
+	if(!r){
+		tablet->pre_disconnect_stopped=false;
+		tablet->resume_retries=0;
+		mutex_unlock(&tablet->lifecycle_lock);
+		return;
+	}
+	if(__atomic_load_n(&tablet->resume_blocked,__ATOMIC_ACQUIRE)){
+		mutex_unlock(&tablet->lifecycle_lock);
+		return;
+	}
+	if(++tablet->resume_retries<PENPARTNER_RESUME_MAX_RETRIES){
+		if(schedule_delayed_work(&tablet->resume_work,PENPARTNER_RESUME_RETRY_DELAY_MS)||
+		   __atomic_load_n(&tablet->resume_blocked,__ATOMIC_ACQUIRE)){
+			mutex_unlock(&tablet->lifecycle_lock);
+			return;
+		}
+	}
+	tablet->pre_disconnect_stopped=false;
+	tablet->detached=true;
+	log_error(
+		"%s: resume Wacom PenPartner failed after %u retries (%s); detaching input",
+		interface->udev->name,tablet->resume_retries,strerror(r)
+	);
+	penpartner_detach_input_locked(tablet);
+	mutex_unlock(&tablet->lifecycle_lock);
+}
+
 static int penpartner_probe(usb_interface*interface,const usb_device_id*id){
 	usb_wacom_penpartner*tablet;
 	usb_device*udev;
@@ -268,6 +331,8 @@ static int penpartner_probe(usb_interface*interface,const usb_device_id*id){
 	(void)id;
 	if(unlikely(!interface||!(udev=interface->udev)))return EINVAL;
 	if(unlikely(!(tablet=zalloc(sizeof(*tablet)))))return ENOMEM;
+	mutex_init(&tablet->lifecycle_lock,"usb-wacom-penpartner");
+	INIT_DELAYED_WORK(&tablet->resume_work,penpartner_resume_work);
 	usb_init_urb(&tablet->urb);
 	tablet->interface=interface;
 	if(!(tablet->endpoint=penpartner_endpoint(interface))||tablet->endpoint->max_packet_size<PENPARTNER_REPORT_SIZE){
@@ -293,33 +358,72 @@ static int penpartner_probe(usb_interface*interface,const usb_device_id*id){
 	log_info("%s: Wacom PenPartner tablet ready",udev->name);
 	return 0;
 fail:
+	__atomic_store_n(&tablet->resume_blocked,true,__ATOMIC_RELEASE);
+	(void)cancel_delayed_work_sync(&tablet->resume_work);
 	if(tablet->worker)(void)penpartner_stop(tablet);
-	if(tablet->input_registered)(void)input_unregister_device(&tablet->input);
+	penpartner_detach_input_locked(tablet);
 	free(tablet);
 	return r;
 }
 
 static void penpartner_pre_disconnect(usb_interface*interface){
 	usb_wacom_penpartner*tablet=usb_get_intfdata(interface);
-	if(tablet&&tablet->worker&&penpartner_stop(tablet)==0)
+	if(!tablet)return;
+	__atomic_store_n(&tablet->resume_blocked,true,__ATOMIC_RELEASE);
+	(void)cancel_delayed_work_sync(&tablet->resume_work);
+	if(mutex_lock_uninterruptible(&tablet->lifecycle_lock)!=0)return;
+	if(!tablet->detached&&tablet->worker&&penpartner_stop(tablet)==0)
 		tablet->pre_disconnect_stopped=true;
+	mutex_unlock(&tablet->lifecycle_lock);
 }
 
 static void penpartner_pre_disconnect_abort(usb_interface*interface){
 	usb_wacom_penpartner*tablet=usb_get_intfdata(interface);
 	int r;
-	if(!tablet||!tablet->pre_disconnect_stopped)return;
-	tablet->pre_disconnect_stopped=false;
-	if(tablet->worker||!tablet->urb_poisoned||
-	   !interface->udev||!usb_device_is_registered(interface->udev))
+	if(!tablet)return;
+	if(mutex_lock_uninterruptible(&tablet->lifecycle_lock)!=0)return;
+	if(!tablet->pre_disconnect_stopped||tablet->detached){
+		tablet->pre_disconnect_stopped=false;
+		mutex_unlock(&tablet->lifecycle_lock);
 		return;
-	if((r=penpartner_resume(tablet))!=0)
-		log_warn("%s: resume Wacom PenPartner failed: %s",interface->udev->name,strerror(r));
+	}
+	if(tablet->worker||!tablet->urb_poisoned||
+	   !interface->udev||!usb_device_is_registered(interface->udev)){
+		tablet->pre_disconnect_stopped=false;
+		mutex_unlock(&tablet->lifecycle_lock);
+		return;
+	}
+	__atomic_store_n(&tablet->resume_blocked,false,__ATOMIC_RELEASE);
+	r=penpartner_resume(tablet);
+	if(!r){
+		tablet->pre_disconnect_stopped=false;
+		tablet->resume_retries=0;
+	}else{
+		tablet->resume_retries=0;
+		if(schedule_delayed_work(&tablet->resume_work,PENPARTNER_RESUME_RETRY_DELAY_MS)){
+			log_warn("%s: resume Wacom PenPartner failed: %s; scheduling retry",
+				 interface->udev->name,strerror(r));
+		}else{
+			tablet->pre_disconnect_stopped=false;
+			tablet->detached=true;
+			log_error("%s: resume Wacom PenPartner failed (%s) and retry scheduling failed; detaching input",
+				  interface->udev->name,strerror(r));
+			penpartner_detach_input_locked(tablet);
+		}
+	}
+	mutex_unlock(&tablet->lifecycle_lock);
 }
 
 static int penpartner_reset_prepare(usb_interface*interface){
 	usb_wacom_penpartner*tablet=usb_get_intfdata(interface);
-	return tablet?penpartner_stop(tablet):0;
+	int r;
+	if(!tablet)return 0;
+	__atomic_store_n(&tablet->resume_blocked,true,__ATOMIC_RELEASE);
+	(void)cancel_delayed_work_sync(&tablet->resume_work);
+	if((r=mutex_lock_uninterruptible(&tablet->lifecycle_lock))!=0)return r;
+	r=penpartner_stop(tablet);
+	mutex_unlock(&tablet->lifecycle_lock);
+	return r;
 }
 
 static int penpartner_reset_complete(usb_interface*interface,int status){
@@ -327,33 +431,56 @@ static int penpartner_reset_complete(usb_interface*interface,int status){
 	usb_device*udev;
 	int r;
 	if(!tablet)return 0;
+	if((r=mutex_lock_uninterruptible(&tablet->lifecycle_lock))!=0)return r;
 	tablet->pre_disconnect_stopped=false;
-	if(tablet->worker)return 0;
+	tablet->resume_retries=0;
+	__atomic_store_n(&tablet->resume_blocked,false,__ATOMIC_RELEASE);
+	if(tablet->detached||tablet->worker){
+		mutex_unlock(&tablet->lifecycle_lock);
+		return 0;
+	}
 	udev=interface->udev;
-	if(status==ENODEV||!udev||!usb_device_is_registered(udev))return 0;
+	if(status==ENODEV||!udev||!usb_device_is_registered(udev)){
+		mutex_unlock(&tablet->lifecycle_lock);
+		return 0;
+	}
 	r=usb_control_msg(
 		udev,USB_DIR_OUT|USB_TYPE_CLASS|USB_RECIP_INTERFACE,HID_REQ_SET_IDLE,
 		0,tablet->interface->number,NULL,0,NULL
 	);
-	if(r&&r!=EPIPE&&r!=ENOTSUP)return r;
-	if((r=penpartner_set_mode(tablet))!=0)return r;
-	return penpartner_resume(tablet);
+	if(r&&r!=EPIPE&&r!=ENOTSUP){
+		mutex_unlock(&tablet->lifecycle_lock);
+		return r;
+	}
+	if((r=penpartner_set_mode(tablet))!=0){
+		mutex_unlock(&tablet->lifecycle_lock);
+		return r;
+	}
+	r=penpartner_resume(tablet);
+	mutex_unlock(&tablet->lifecycle_lock);
+	return r;
 }
 
 static void penpartner_disconnect(usb_interface*interface){
 	usb_wacom_penpartner*tablet=usb_get_intfdata(interface);
 	int r;
 	if(!tablet)return;
+	__atomic_store_n(&tablet->resume_blocked,true,__ATOMIC_RELEASE);
+	(void)cancel_delayed_work_sync(&tablet->resume_work);
+	if((r=mutex_lock_uninterruptible(&tablet->lifecycle_lock))!=0){
+		log_error("%s: lock Wacom PenPartner failed: %s",interface->udev->name,strerror(r));
+		return;
+	}
 	tablet->pre_disconnect_stopped=false;
+	tablet->detached=true;
 	if((r=penpartner_stop(tablet))!=0){
 		log_error("%s: stop Wacom PenPartner failed: %s",interface->udev->name,strerror(r));
+		mutex_unlock(&tablet->lifecycle_lock);
 		return;
 	}
 	usb_set_intfdata(interface,NULL);
-	if(tablet->input_registered){
-		penpartner_release(tablet);
-		(void)input_unregister_device(&tablet->input);
-	}
+	penpartner_detach_input_locked(tablet);
+	mutex_unlock(&tablet->lifecycle_lock);
 	free(tablet);
 }
 

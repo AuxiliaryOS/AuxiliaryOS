@@ -20,6 +20,8 @@
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/task/task.h>
+#include<kernel/task/sync.h>
+#include<kernel/task/workqueue.h>
 #include<kernel/task/handoff.h>
 #include<kernel/usb/usb.h>
 #include<kernel/interaction/input/input.h>
@@ -30,12 +32,16 @@
 #define HID_OUTPUT_REPORT    0x02U
 #define HID_BOOT_PROTOCOL    0U
 #define HID_POLL_TIMEOUT_MS  100U
+#define HID_RESUME_RETRY_DELAY_MS 20U
+#define HID_RESUME_MAX_RETRIES 5U
 #define HID_KEYBOARD_REPORT_SIZE 8U
 
 typedef struct usb_hid_keyboard{
 	usb_interface*interface;
 	usb_endpoint*endpoint;
 	input_dev input;
+	mutex lifecycle_lock;
+	delayed_work resume_work;
 	task*worker;
 	usb_urb urb;
 	char name[64];
@@ -43,12 +49,35 @@ typedef struct usb_hid_keyboard{
 	uint8_t report[HID_KEYBOARD_REPORT_SIZE];
 	uint8_t previous[HID_KEYBOARD_REPORT_SIZE];
 	uint8_t leds;
+	unsigned resume_retries;
 	bool stopping;
 	bool urb_poisoned;
 	bool pre_disconnect_stopped;
+	bool resume_blocked;
+	bool detached;
 	bool worker_started;
 	bool input_registered;
 }usb_hid_keyboard;
+
+#ifdef CONFIG_FULL_SELFTEST
+static unsigned usb_hid_keyboard_start_fail_count;
+
+extern void usb_hid_keyboard_set_start_fail_count(unsigned count);
+void usb_hid_keyboard_set_start_fail_count(unsigned count){
+	__atomic_store_n(&usb_hid_keyboard_start_fail_count,count,__ATOMIC_RELEASE);
+}
+
+static bool usb_hid_keyboard_should_fail_start(void){
+	unsigned count=__atomic_load_n(&usb_hid_keyboard_start_fail_count,__ATOMIC_ACQUIRE);
+	while(count){
+		if(__atomic_compare_exchange_n(
+			&usb_hid_keyboard_start_fail_count,&count,count-1U,false,
+			__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE
+		))return true;
+	}
+	return false;
+}
+#endif
 
 /* Linux HID keyboard-page translation, including the eight modifiers. */
 static const uint8_t usb_hid_keyboard_map[256]={
@@ -175,6 +204,9 @@ static int usb_hid_keyboard_worker(void*arg){
 static int usb_hid_keyboard_start_worker(usb_hid_keyboard*keyboard){
 	int r;
 	if(!keyboard||keyboard->worker)return 0;
+#ifdef CONFIG_FULL_SELFTEST
+	if(usb_hid_keyboard_should_fail_start())return ENOMEM;
+#endif
 	__atomic_store_n(&keyboard->stopping,false,__ATOMIC_RELEASE);
 	keyboard->worker=task_create_kernel_ex(
 		"usb-hid-keyboard",usb_hid_keyboard_worker,keyboard,TASK_PRIORITY_DEFAULT,false
@@ -258,6 +290,60 @@ static int usb_hid_keyboard_configure(usb_hid_keyboard*keyboard){
 	return input_set_capability(&keyboard->input,EV_LED,LED_SCROLLL);
 }
 
+static void usb_hid_keyboard_detach_input_locked(usb_hid_keyboard*keyboard){
+	if(!keyboard->input_registered)return;
+	usb_hid_keyboard_release_keys(keyboard);
+	(void)input_unregister_device(&keyboard->input);
+	keyboard->input_registered=false;
+}
+
+static void usb_hid_keyboard_resume_work(work_struct*work){
+	delayed_work*dw=to_delayed_work(work);
+	usb_hid_keyboard*keyboard=container_of(dw,usb_hid_keyboard,resume_work);
+	usb_interface*interface;
+	int r;
+	if(__atomic_load_n(&keyboard->resume_blocked,__ATOMIC_ACQUIRE))return;
+	if(mutex_lock_uninterruptible(&keyboard->lifecycle_lock)!=0)return;
+	if(__atomic_load_n(&keyboard->resume_blocked,__ATOMIC_ACQUIRE)||
+	   keyboard->detached||!keyboard->pre_disconnect_stopped||
+	   keyboard->worker||!keyboard->urb_poisoned){
+		mutex_unlock(&keyboard->lifecycle_lock);
+		return;
+	}
+	interface=keyboard->interface;
+	if(!interface||!interface->udev||!usb_device_is_registered(interface->udev)){
+		keyboard->pre_disconnect_stopped=false;
+		mutex_unlock(&keyboard->lifecycle_lock);
+		return;
+	}
+	r=usb_hid_keyboard_resume(keyboard);
+	if(!r){
+		keyboard->pre_disconnect_stopped=false;
+		keyboard->resume_retries=0;
+		mutex_unlock(&keyboard->lifecycle_lock);
+		return;
+	}
+	if(__atomic_load_n(&keyboard->resume_blocked,__ATOMIC_ACQUIRE)){
+		mutex_unlock(&keyboard->lifecycle_lock);
+		return;
+	}
+	if(++keyboard->resume_retries<HID_RESUME_MAX_RETRIES){
+		if(schedule_delayed_work(&keyboard->resume_work,HID_RESUME_RETRY_DELAY_MS)||
+		   __atomic_load_n(&keyboard->resume_blocked,__ATOMIC_ACQUIRE)){
+			mutex_unlock(&keyboard->lifecycle_lock);
+			return;
+		}
+	}
+	keyboard->pre_disconnect_stopped=false;
+	keyboard->detached=true;
+	log_error(
+		"%s: resume USB HID keyboard failed after %u retries (%s); detaching input",
+		interface->udev->name,keyboard->resume_retries,strerror(r)
+	);
+	usb_hid_keyboard_detach_input_locked(keyboard);
+	mutex_unlock(&keyboard->lifecycle_lock);
+}
+
 static int usb_hid_keyboard_probe(usb_interface*interface,const usb_device_id*id){
 	usb_hid_keyboard*keyboard;
 	usb_device*udev;
@@ -265,6 +351,8 @@ static int usb_hid_keyboard_probe(usb_interface*interface,const usb_device_id*id
 	(void)id;
 	if(unlikely(!interface||!(udev=interface->udev)))return EINVAL;
 	if(unlikely(!(keyboard=zalloc(sizeof(*keyboard)))))return ENOMEM;
+	mutex_init(&keyboard->lifecycle_lock,"usb-hid-keyboard");
+	INIT_DELAYED_WORK(&keyboard->resume_work,usb_hid_keyboard_resume_work);
 	usb_init_urb(&keyboard->urb);
 	keyboard->interface=interface;
 	if(!(keyboard->endpoint=usb_hid_keyboard_endpoint(interface))||keyboard->endpoint->max_packet_size<HID_KEYBOARD_REPORT_SIZE){
@@ -294,33 +382,72 @@ static int usb_hid_keyboard_probe(usb_interface*interface,const usb_device_id*id
 	log_info("%s: USB HID boot keyboard ready",udev->name);
 	return 0;
 fail:
+	__atomic_store_n(&keyboard->resume_blocked,true,__ATOMIC_RELEASE);
+	(void)cancel_delayed_work_sync(&keyboard->resume_work);
 	if(keyboard->worker)(void)usb_hid_keyboard_stop(keyboard);
-	if(keyboard->input_registered)(void)input_unregister_device(&keyboard->input);
+	usb_hid_keyboard_detach_input_locked(keyboard);
 	free(keyboard);
 	return r;
 }
 
 static void usb_hid_keyboard_pre_disconnect(usb_interface*interface){
 	usb_hid_keyboard*keyboard=usb_get_intfdata(interface);
-	if(keyboard&&keyboard->worker&&usb_hid_keyboard_stop(keyboard)==0)
+	if(!keyboard)return;
+	__atomic_store_n(&keyboard->resume_blocked,true,__ATOMIC_RELEASE);
+	(void)cancel_delayed_work_sync(&keyboard->resume_work);
+	if(mutex_lock_uninterruptible(&keyboard->lifecycle_lock)!=0)return;
+	if(!keyboard->detached&&keyboard->worker&&usb_hid_keyboard_stop(keyboard)==0)
 		keyboard->pre_disconnect_stopped=true;
+	mutex_unlock(&keyboard->lifecycle_lock);
 }
 
 static void usb_hid_keyboard_pre_disconnect_abort(usb_interface*interface){
 	usb_hid_keyboard*keyboard=usb_get_intfdata(interface);
 	int r;
-	if(!keyboard||!keyboard->pre_disconnect_stopped)return;
-	keyboard->pre_disconnect_stopped=false;
-	if(keyboard->worker||!keyboard->urb_poisoned||
-	   !interface->udev||!usb_device_is_registered(interface->udev))
+	if(!keyboard)return;
+	if(mutex_lock_uninterruptible(&keyboard->lifecycle_lock)!=0)return;
+	if(!keyboard->pre_disconnect_stopped||keyboard->detached){
+		keyboard->pre_disconnect_stopped=false;
+		mutex_unlock(&keyboard->lifecycle_lock);
 		return;
-	if((r=usb_hid_keyboard_resume(keyboard))!=0)
-		log_warn("%s: resume USB HID keyboard failed: %s",interface->udev->name,strerror(r));
+	}
+	if(keyboard->worker||!keyboard->urb_poisoned||
+	   !interface->udev||!usb_device_is_registered(interface->udev)){
+		keyboard->pre_disconnect_stopped=false;
+		mutex_unlock(&keyboard->lifecycle_lock);
+		return;
+	}
+	__atomic_store_n(&keyboard->resume_blocked,false,__ATOMIC_RELEASE);
+	r=usb_hid_keyboard_resume(keyboard);
+	if(!r){
+		keyboard->pre_disconnect_stopped=false;
+		keyboard->resume_retries=0;
+	}else{
+		keyboard->resume_retries=0;
+		if(schedule_delayed_work(&keyboard->resume_work,HID_RESUME_RETRY_DELAY_MS)){
+			log_warn("%s: resume USB HID keyboard failed: %s; scheduling retry",
+				 interface->udev->name,strerror(r));
+		}else{
+			keyboard->pre_disconnect_stopped=false;
+			keyboard->detached=true;
+			log_error("%s: resume USB HID keyboard failed (%s) and retry scheduling failed; detaching input",
+				  interface->udev->name,strerror(r));
+			usb_hid_keyboard_detach_input_locked(keyboard);
+		}
+	}
+	mutex_unlock(&keyboard->lifecycle_lock);
 }
 
 static int usb_hid_keyboard_reset_prepare(usb_interface*interface){
 	usb_hid_keyboard*keyboard=usb_get_intfdata(interface);
-	return keyboard?usb_hid_keyboard_stop(keyboard):0;
+	int r;
+	if(!keyboard)return 0;
+	__atomic_store_n(&keyboard->resume_blocked,true,__ATOMIC_RELEASE);
+	(void)cancel_delayed_work_sync(&keyboard->resume_work);
+	if((r=mutex_lock_uninterruptible(&keyboard->lifecycle_lock))!=0)return r;
+	r=usb_hid_keyboard_stop(keyboard);
+	mutex_unlock(&keyboard->lifecycle_lock);
+	return r;
 }
 
 static int usb_hid_keyboard_reset_complete(usb_interface*interface,int status){
@@ -328,37 +455,60 @@ static int usb_hid_keyboard_reset_complete(usb_interface*interface,int status){
 	usb_device*udev;
 	int r;
 	if(!keyboard)return 0;
+	if((r=mutex_lock_uninterruptible(&keyboard->lifecycle_lock))!=0)return r;
 	keyboard->pre_disconnect_stopped=false;
-	if(keyboard->worker)return 0;
+	keyboard->resume_retries=0;
+	__atomic_store_n(&keyboard->resume_blocked,false,__ATOMIC_RELEASE);
+	if(keyboard->detached||keyboard->worker){
+		mutex_unlock(&keyboard->lifecycle_lock);
+		return 0;
+	}
 	udev=interface->udev;
-	if(status==ENODEV||!udev||!usb_device_is_registered(udev))return 0;
+	if(status==ENODEV||!udev||!usb_device_is_registered(udev)){
+		mutex_unlock(&keyboard->lifecycle_lock);
+		return 0;
+	}
 	r=usb_control_msg(
 		udev,USB_DIR_OUT|USB_TYPE_CLASS|USB_RECIP_INTERFACE,HID_REQ_SET_PROTOCOL,
 		HID_BOOT_PROTOCOL,interface->number,NULL,0,NULL
 	);
-	if(r&&r!=EPIPE&&r!=ENOTSUP)return r;
+	if(r&&r!=EPIPE&&r!=ENOTSUP){
+		mutex_unlock(&keyboard->lifecycle_lock);
+		return r;
+	}
 	r=usb_control_msg(
 		udev,USB_DIR_OUT|USB_TYPE_CLASS|USB_RECIP_INTERFACE,HID_REQ_SET_IDLE,
 		0,interface->number,NULL,0,NULL
 	);
-	if(r&&r!=EPIPE&&r!=ENOTSUP)return r;
-	return usb_hid_keyboard_resume(keyboard);
+	if(r&&r!=EPIPE&&r!=ENOTSUP){
+		mutex_unlock(&keyboard->lifecycle_lock);
+		return r;
+	}
+	r=usb_hid_keyboard_resume(keyboard);
+	mutex_unlock(&keyboard->lifecycle_lock);
+	return r;
 }
 
 static void usb_hid_keyboard_disconnect(usb_interface*interface){
 	usb_hid_keyboard*keyboard=usb_get_intfdata(interface);
 	int r;
 	if(!keyboard)return;
+	__atomic_store_n(&keyboard->resume_blocked,true,__ATOMIC_RELEASE);
+	(void)cancel_delayed_work_sync(&keyboard->resume_work);
+	if((r=mutex_lock_uninterruptible(&keyboard->lifecycle_lock))!=0){
+		log_error("%s: lock USB HID keyboard failed: %s",interface->udev->name,strerror(r));
+		return;
+	}
 	keyboard->pre_disconnect_stopped=false;
+	keyboard->detached=true;
 	if((r=usb_hid_keyboard_stop(keyboard))!=0){
 		log_error("%s: stop USB HID keyboard failed: %s",interface->udev->name,strerror(r));
+		mutex_unlock(&keyboard->lifecycle_lock);
 		return;
 	}
 	usb_set_intfdata(interface,NULL);
-	if(keyboard->input_registered){
-		usb_hid_keyboard_release_keys(keyboard);
-		(void)input_unregister_device(&keyboard->input);
-	}
+	usb_hid_keyboard_detach_input_locked(keyboard);
+	mutex_unlock(&keyboard->lifecycle_lock);
 	free(keyboard);
 }
 

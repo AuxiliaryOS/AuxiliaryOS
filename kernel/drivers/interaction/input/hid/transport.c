@@ -124,9 +124,31 @@ static int usbhid_worker(void*argument){
 	return 0;
 }
 
+#ifdef CONFIG_FULL_SELFTEST
+static unsigned usbhid_start_fail_count;
+
+void usbhid_set_start_fail_count(unsigned count){
+	__atomic_store_n(&usbhid_start_fail_count,count,__ATOMIC_RELEASE);
+}
+
+static bool usbhid_should_fail_start(void){
+	unsigned count=__atomic_load_n(&usbhid_start_fail_count,__ATOMIC_ACQUIRE);
+	while(count){
+		if(__atomic_compare_exchange_n(
+			&usbhid_start_fail_count,&count,count-1U,false,
+			__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE
+		))return true;
+	}
+	return false;
+}
+#endif
+
 static int usbhid_start_worker(hid_device*hid){
 	int r;
 	if(!hid||hid->worker)return 0;
+#ifdef CONFIG_FULL_SELFTEST
+	if(usbhid_should_fail_start())return ENOMEM;
+#endif
 	__atomic_store_n(&hid->stopping,false,__ATOMIC_RELEASE);
 	hid->worker=task_create_kernel_ex("usbhid",usbhid_worker,hid,TASK_PRIORITY_DEFAULT,false);
 	if(!hid->worker)return errno?:ENOMEM;

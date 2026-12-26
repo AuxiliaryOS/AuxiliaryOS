@@ -16,12 +16,67 @@
 #include<kernel/usb/usb.h>
 #include"hid.h"
 
+static void hid_generic_detach_endpoints_locked(hid_device*hid){
+	hid_ipcbus_disconnect(hid);
+	hidinput_disconnect(hid);
+	hidraw_disconnect(hid);
+}
+
+static void hid_generic_resume_work(work_struct*work){
+	delayed_work*dw=to_delayed_work(work);
+	hid_device*hid=container_of(dw,hid_device,resume_work);
+	usb_interface*interface;
+	int r;
+	if(__atomic_load_n(&hid->resume_blocked,__ATOMIC_ACQUIRE))return;
+	if(mutex_lock_uninterruptible(&hid->lifecycle_lock)!=0)return;
+	if(__atomic_load_n(&hid->resume_blocked,__ATOMIC_ACQUIRE)||
+	   hid->detached||!hid->pre_disconnect_stopped||
+	   hid->worker||!hid->input_urb_poisoned){
+		mutex_unlock(&hid->lifecycle_lock);
+		return;
+	}
+	interface=hid->interface;
+	if(!interface||!interface->udev||!usb_device_is_registered(interface->udev)){
+		hid->pre_disconnect_stopped=false;
+		mutex_unlock(&hid->lifecycle_lock);
+		return;
+	}
+	r=usbhid_resume(hid);
+	if(!r){
+		hid->pre_disconnect_stopped=false;
+		hid->resume_retries=0;
+		mutex_unlock(&hid->lifecycle_lock);
+		return;
+	}
+	if(__atomic_load_n(&hid->resume_blocked,__ATOMIC_ACQUIRE)){
+		mutex_unlock(&hid->lifecycle_lock);
+		return;
+	}
+	if(++hid->resume_retries<HID_RESUME_MAX_RETRIES){
+		if(schedule_delayed_work(&hid->resume_work,HID_RESUME_RETRY_DELAY_MS)||
+		   __atomic_load_n(&hid->resume_blocked,__ATOMIC_ACQUIRE)){
+			mutex_unlock(&hid->lifecycle_lock);
+			return;
+		}
+	}
+	hid->pre_disconnect_stopped=false;
+	hid->detached=true;
+	log_error(
+		"%s: resume generic HID worker failed after %u retries (%s); detaching HID endpoints",
+		interface->udev->name,hid->resume_retries,strerror(r)
+	);
+	hid_generic_detach_endpoints_locked(hid);
+	mutex_unlock(&hid->lifecycle_lock);
+}
+
 static int hid_generic_probe(usb_interface*interface,const usb_device_id*id){
 	hid_device*hid;
 	int r;
 	(void)id;
 	if(unlikely(!interface||!interface->udev))return EINVAL;
 	if(unlikely(!(hid=zalloc(sizeof(*hid)))))return ENOMEM;
+	mutex_init(&hid->lifecycle_lock,"hid-generic");
+	INIT_DELAYED_WORK(&hid->resume_work,hid_generic_resume_work);
 	hid->interface=interface;
 	snprintf(
 		hid->name,sizeof(hid->name),"USB HID %04x:%04x",
@@ -38,56 +93,112 @@ static int hid_generic_probe(usb_interface*interface,const usb_device_id*id){
 	log_info("%s: generic HID input ready",interface->udev->name);
 	return 0;
 fail:
+	__atomic_store_n(&hid->resume_blocked,true,__ATOMIC_RELEASE);
+	(void)cancel_delayed_work_sync(&hid->resume_work);
 	if(hid->worker)(void)usbhid_stop(hid);
-	hid_ipcbus_disconnect(hid);
-	hidinput_disconnect(hid),hidraw_disconnect(hid),usbhid_release(hid),free(hid);
+	hid_generic_detach_endpoints_locked(hid),usbhid_release(hid),free(hid);
 	return r;
 }
 
 static void hid_generic_pre_disconnect(usb_interface*interface){
 	hid_device*hid=usb_get_intfdata(interface);
-	if(hid&&hid->worker&&usbhid_stop(hid)==0)
+	if(!hid)return;
+	__atomic_store_n(&hid->resume_blocked,true,__ATOMIC_RELEASE);
+	(void)cancel_delayed_work_sync(&hid->resume_work);
+	if(mutex_lock_uninterruptible(&hid->lifecycle_lock)!=0)return;
+	if(!hid->detached&&hid->worker&&usbhid_stop(hid)==0)
 		hid->pre_disconnect_stopped=true;
+	mutex_unlock(&hid->lifecycle_lock);
 }
 
 static void hid_generic_pre_disconnect_abort(usb_interface*interface){
 	hid_device*hid=usb_get_intfdata(interface);
 	int r;
-	if(!hid||!hid->pre_disconnect_stopped)return;
-	hid->pre_disconnect_stopped=false;
-	if(hid->worker||!hid->input_urb_poisoned||
-	   !interface->udev||!usb_device_is_registered(interface->udev))
+	if(!hid)return;
+	if(mutex_lock_uninterruptible(&hid->lifecycle_lock)!=0)return;
+	if(!hid->pre_disconnect_stopped||hid->detached){
+		hid->pre_disconnect_stopped=false;
+		mutex_unlock(&hid->lifecycle_lock);
 		return;
-	if((r=usbhid_resume(hid))!=0)
-		log_warn("%s: resume generic HID worker failed: %s",interface->udev->name,strerror(r));
+	}
+	if(hid->worker||!hid->input_urb_poisoned||
+	   !interface->udev||!usb_device_is_registered(interface->udev)){
+		hid->pre_disconnect_stopped=false;
+		mutex_unlock(&hid->lifecycle_lock);
+		return;
+	}
+	__atomic_store_n(&hid->resume_blocked,false,__ATOMIC_RELEASE);
+	r=usbhid_resume(hid);
+	if(!r){
+		hid->pre_disconnect_stopped=false;
+		hid->resume_retries=0;
+	}else{
+		hid->resume_retries=0;
+		if(schedule_delayed_work(&hid->resume_work,HID_RESUME_RETRY_DELAY_MS)){
+			log_warn("%s: resume generic HID worker failed: %s; scheduling retry",
+				 interface->udev->name,strerror(r));
+		}else{
+			hid->pre_disconnect_stopped=false;
+			hid->detached=true;
+			log_error("%s: resume generic HID worker failed (%s) and retry scheduling failed; detaching HID endpoints",
+				  interface->udev->name,strerror(r));
+			hid_generic_detach_endpoints_locked(hid);
+		}
+	}
+	mutex_unlock(&hid->lifecycle_lock);
 }
 
 static int hid_generic_reset_prepare(usb_interface*interface){
 	hid_device*hid=usb_get_intfdata(interface);
-	return hid?usbhid_stop(hid):0;
+	int r;
+	if(!hid)return 0;
+	__atomic_store_n(&hid->resume_blocked,true,__ATOMIC_RELEASE);
+	(void)cancel_delayed_work_sync(&hid->resume_work);
+	if((r=mutex_lock_uninterruptible(&hid->lifecycle_lock))!=0)return r;
+	r=usbhid_stop(hid);
+	mutex_unlock(&hid->lifecycle_lock);
+	return r;
 }
 
 static int hid_generic_reset_complete(usb_interface*interface,int status){
 	hid_device*hid=usb_get_intfdata(interface);
+	int r;
 	if(!hid)return 0;
+	if((r=mutex_lock_uninterruptible(&hid->lifecycle_lock))!=0)return r;
 	hid->pre_disconnect_stopped=false;
-	if(hid->worker)return 0;
-	if(status==ENODEV||!interface->udev||!usb_device_is_registered(interface->udev))return 0;
-	return usbhid_restart(hid);
+	hid->resume_retries=0;
+	__atomic_store_n(&hid->resume_blocked,false,__ATOMIC_RELEASE);
+	if(hid->detached||hid->worker||status==ENODEV||
+	   !interface->udev||!usb_device_is_registered(interface->udev)){
+		mutex_unlock(&hid->lifecycle_lock);
+		return 0;
+	}
+	r=usbhid_restart(hid);
+	mutex_unlock(&hid->lifecycle_lock);
+	return r;
 }
 
 static void hid_generic_disconnect(usb_interface*interface){
 	hid_device*hid=usb_get_intfdata(interface);
 	int r;
 	if(!hid)return;
+	__atomic_store_n(&hid->resume_blocked,true,__ATOMIC_RELEASE);
+	(void)cancel_delayed_work_sync(&hid->resume_work);
+	if((r=mutex_lock_uninterruptible(&hid->lifecycle_lock))!=0){
+		log_error("%s: lock generic HID failed: %s",interface->udev->name,strerror(r));
+		return;
+	}
 	hid->pre_disconnect_stopped=false;
+	hid->detached=true;
 	if((r=usbhid_stop(hid))!=0){
 		log_error("%s: stop generic HID worker failed: %s",interface->udev->name,strerror(r));
+		mutex_unlock(&hid->lifecycle_lock);
 		return;
 	}
 	usb_set_intfdata(interface,NULL);
-	hid_ipcbus_disconnect(hid);
-	hidinput_disconnect(hid),hidraw_disconnect(hid),usbhid_release(hid),free(hid);
+	hid_generic_detach_endpoints_locked(hid);
+	mutex_unlock(&hid->lifecycle_lock);
+	usbhid_release(hid),free(hid);
 }
 
 static const usb_device_id hid_generic_ids[]={
