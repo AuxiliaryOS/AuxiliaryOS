@@ -417,8 +417,7 @@ static void test_delegated_apps(void){
 		{"--pause","950","","a window manager pauses its own apps only, and they resume when it goes"},
 		{"--root-pause","root","","a root manager names its display, and its end resumes its apps"},
 		{"--move","950","","a session moves an app to another display whole, or not at all"},
-		{"--root-move","root","  session-scopes: true\n  security:\n    role: service\n",
-			"a root session moves apps and the scopes of its own"},
+		{"--root-move","root","  session-scopes: true\n","a root session moves apps and the scopes of its own"},
 	};
 	char unit[1280];
 	const char*format=
