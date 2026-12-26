@@ -1448,6 +1448,8 @@ typedef struct delegated_process{
 	/* Which display's app or window manager this is; other components are neither. */
 	char display[24];
 	bool app;
+	/* One that pkgd started, which knows it by its group. */
+	bool packaged;
 	bool manager;
 	bool paused;
 	/* The process the pause named, which may be gone before its resume. */
@@ -1708,6 +1710,26 @@ static int delegated_pkgd_prepare_builtin(const char*app){
 	return error;
 }
 
+/* PrepareMove before the first process of an application goes, SettleMove after the last. */
+static int delegated_pkgd_move(const char*method,const char*from,const char*to){
+	ipcbus_writer writer;
+	ipcbus_result reply={0};
+	int bus=ipcbus_create(),error=0;
+	if(bus<0)return errno;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"from");ipcbus_write_string(&writer,from);
+	ipcbus_write_key(&writer,"to");ipcbus_write_string(&writer,to);
+	ipcbus_write_map_end(&writer);
+	if(writer.error)error=writer.error;
+	else if(ipcbus_call_method_writer(bus,"/system/pkgd",method,&writer,&reply)<0)error=errno;
+	else if(reply.status<0)error=-reply.status;
+	ipcbus_result_release(bus,&reply);
+	ipcbus_writer_fini(&writer);
+	ipcbus_destroy(bus);
+	return error;
+}
+
 /* A file the caller opened for writing: the manager opens no path for a component. */
 static bool delegated_output_valid(int fd){
 	struct stat st;
@@ -1781,6 +1803,7 @@ int service_spawn_delegated(const char*role_name,const char*display,
 			return 0;
 		}
 		cgroup_note_populated(cg);
+		process->packaged=true;
 		process->pid=child;
 		process->leader_reaped=true;
 		*handle=process->handle;
@@ -1916,6 +1939,67 @@ int service_pause_delegated(pid_t caller,const char*display,pid_t target,uint64_
 		return 0;
 	}
 	return EPERM;
+}
+
+static bool delegated_managed(const char*display){
+	for(list*l=delegated_processes.head;l;l=list_next(l)){
+		delegated_process*process=container_of(l,delegated_process,node);
+		if(process->manager&&!process->leader_reaped&&!strcmp(process->display,display))return true;
+	}
+	return false;
+}
+
+static int delegated_move(delegated_process*process,cgroup_watch*cg,const char*to){
+	char from[600],path[600];
+	bool killed;
+	int error,settled;
+	strlcpy(from,cgroup_path(process->cg),sizeof(from));
+	strlcpy(path,cgroup_path(cg),sizeof(path));
+	if(process->packaged&&(error=delegated_pkgd_move("PrepareMove",from,path))){
+		cgroup_discard(cg);
+		return error;
+	}
+	/* The manager that stopped it could not continue it any more. */
+	if(process->paused&&!cgroup_signal(process->cg,SIGCONT))process->paused=false;
+	delegated_unbind(process);
+	error=cgroup_move(process->cg,cg,&killed);
+	if(error)cgroup_discard(cg);
+	else{
+		cgroup_close(process->cg);
+		process->cg=cg;
+		strlcpy(process->display,to,sizeof(process->display));
+	}
+	/* pkgd reads the groups itself when it next looks at the application. */
+	if(process->packaged&&(settled=delegated_pkgd_move("SettleMove",from,path)))
+		mgr_log(LOG_WARN,"%s: pkgd was not told of the move from %s: %s",path,from,strerror(settled));
+	return error&&killed?ENOTRECOVERABLE:error;
+}
+
+/*
+ * The app of handle from the group of one display to that of another, as sessions_move.
+ * The session vouches for a manager it runs as root; a delegated one must be there.
+ */
+int service_move_delegated(uint64_t handle,const char*from,const char*to,bool root){
+	char display[24];
+	if(!handle||!delegated_display_identifier(from)||!delegated_display_identifier(to)||
+		!strcmp(from,to))return EINVAL;
+	strlcpy(display,to,sizeof(display));
+	to=display;
+	for(list*l=delegated_processes.head;l;l=list_next(l)){
+		delegated_process*process=container_of(l,delegated_process,node);
+		cgroup_watch*cg;
+		char group[160];
+		int error;
+		if(process->handle!=handle)continue;
+		if(!process->app)return EPERM;
+		if(strcmp(process->display,from))return ESTALE;
+		if(!root&&!delegated_managed(to))return ENODEV;
+		if((size_t)snprintf(group,sizeof(group),"desktop-session/%s/apps%s",to,
+			strrchr(cgroup_path(process->cg),'/'))>=sizeof(group))return ENAMETOOLONG;
+		if(!(cg=cgroup_open(group,&error,delegated_empty,process)))return error?:ENOMEM;
+		return delegated_move(process,cg,to);
+	}
+	return ESRCH;
 }
 
 // start the action of stage, as the main process with main; 0, or an errno

@@ -520,25 +520,27 @@ static int32_t on_signal_delegated(int bus,ipcbus_call*call,
 }
 
 /*
- * MoveApp {from, to, scope}: an open application goes to another display, whose windows
- * alone it may open from then on. That neither display is locked or a kiosk is for the
- * session to see to, and that the other has a window manager.
+ * MoveApp {from, to, handle or scope}: an open application goes to another display, whose
+ * windows alone it may open from then on. That neither display is locked or a kiosk is for
+ * the session to see to, and as root that the other has a window manager.
  */
 static int32_t on_move_app(int bus,ipcbus_call*call,
 	const ipcbus_message*msg,void*userdata){
+	ipcbus_view scope=ipcbus_view_get(msg->value,"scope");
 	const char*from,*to;
-	int64_t scope;
+	int64_t id;
 	int error;
 	(void)userdata;
 	if(!from_desktop_session(bus,call,msg))return 0;
 	from=ipcbus_view_string(ipcbus_view_get(msg->value,"from"),NULL);
 	to=ipcbus_view_string(ipcbus_view_get(msg->value,"to"),NULL);
 	if(!from||!to||ipcbus_view_count(msg->value)!=3||
-		!ipcbus_view_int(ipcbus_view_get(msg->value,"scope"),&scope)||scope<=0)
-		return reply_error(call,EINVAL,"from, to and scope are required");
+		!ipcbus_view_int(scope.at?scope:ipcbus_view_get(msg->value,"handle"),&id)||id<=0)
+		return reply_error(call,EINVAL,"from, to and one of handle and scope are required");
 	/* As CreateScope, which places it. */
-	if(msg->uid)return reply_error(call,EACCES,"only root may move a scope");
-	error=sessions_move((uint64_t)scope,from,to);
+	if(scope.at&&msg->uid)return reply_error(call,EACCES,"only root may move a scope");
+	error=scope.at?sessions_move((uint64_t)id,from,to):
+		service_move_delegated((uint64_t)id,from,to,!msg->uid);
 	return error?reply_error(call,error,NULL):0;
 }
 
