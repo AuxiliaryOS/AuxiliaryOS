@@ -1887,7 +1887,25 @@ static void error_report_test(void){
 	fixture.writeback_error=EIO;
 	check(file_fsync(bad,0,INT64_MAX,false)==EIO&&!file_fsync(good,0,INT64_MAX,false),
 		"a failed fsync of one file is not reported on another");
+	file_writeback_failed(bad,EIO);
+	fixture.writeback_error=EINTR;
+	check(file_fsync(bad,0,INT64_MAX,false)==EINTR,"an interrupted fsync leaves a pending error unread");
+	fixture.writeback_error=ENOTSUP;
+	check(file_fsync(bad,0,INT64_MAX,false)==EIO&&file_fsync(bad,0,INT64_MAX,false)==ENOTSUP,
+		"a pending lost write goes before a refusal");
+	fixture.writeback_error=EROFS;
+	check(file_fsync(bad,0,INT64_MAX,false)==EROFS&&!file_fsync(good,0,INT64_MAX,false),
+		"a read-only refusal is only for the one who asked");
 	fixture.writeback_error=0;
+	file_writeback_failed(good,EIO);
+	filesystem_writeback_failed(each_fs,ENOSPC);
+	check(file_fsync(good,0,INT64_MAX,false)==EIO&&file_fsync(good,0,INT64_MAX,false)==ENOSPC&&
+		!file_fsync(good,0,INT64_MAX,false),
+		"errors of the file and of its file system are reported one a call");
+	(void)file_syncfs(good);
+	filesystem_writeback_failed(each_fs,EROFS);
+	filesystem_writeback_failed(each_fs,EINTR);
+	check(!file_fsync(good,0,INT64_MAX,false)&&!file_syncfs(good),"a refusal of the whole file system is not kept");
 done:
 	if(fs)(void)writeback_global_sync_scope(fs);
 	if(good)file_unref(good);
