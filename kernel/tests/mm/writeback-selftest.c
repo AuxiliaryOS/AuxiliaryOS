@@ -1111,6 +1111,72 @@ static void lazy_detach_admission_test(void){
 	if(mount)file_unref(mount);
 }
 
+typedef struct held_fixture{
+	writeback_entry entry;
+	volatile bool entered,release,fail;
+}held_fixture;
+
+typedef struct held_sync{
+	void*scope;
+	volatile bool done;
+	int result;
+}held_sync;
+
+static int held_write(void*private){
+	held_fixture*fixture=private;
+	__atomic_store_n(&fixture->entered,true,__ATOMIC_RELEASE);
+	while(!__atomic_load_n(&fixture->release,__ATOMIC_ACQUIRE))task_msleep(1);
+	return __atomic_load_n(&fixture->fail,__ATOMIC_ACQUIRE)?EIO:0;
+}
+
+static int held_sync_worker(void*private){
+	held_sync*sync=private;
+	sync->result=writeback_global_sync_scope(sync->scope);
+	__atomic_store_n(&sync->done,true,__ATOMIC_RELEASE);
+	return 0;
+}
+
+static task*held_sync_start(held_sync*sync){
+	task*worker=task_create_kernel_ex("writeback-held",held_sync_worker,sync,TASK_PRIORITY_DEFAULT,false);
+	if(worker&&task_start(worker)){task_free(worker);worker=NULL;}
+	return worker;
+}
+
+static void held_wait(volatile bool*flag,uint64_t ms){
+	const uint64_t deadline=timer_read_milliseconds()+ms;
+	while(!__atomic_load_n(flag,__ATOMIC_ACQUIRE)&&timer_read_milliseconds()<deadline)task_msleep(1);
+}
+
+/* A write under way keeps the sync of its own scope waiting, and no other. */
+static void held_sync_test(void){
+	static held_fixture fixture;
+	static int apart;
+	held_sync first={.scope=&fixture},second={.scope=&fixture},other={.scope=&apart};
+	task*a=NULL,*b=NULL,*c=NULL;
+	fixture=(held_fixture){.fail=true};
+	if(writeback_global_mark_dirty_scope(&fixture.entry,1,held_write,&fixture,&fixture)){
+		check(false,"queue an entry whose write is to hang");
+		return;
+	}
+	a=held_sync_start(&first);
+	if(a)held_wait(&fixture.entered,5000);
+	check(a&&fixture.entered,"one sync has the entry in its write");
+	b=held_sync_start(&second);
+	c=held_sync_start(&other);
+	if(c)held_wait(&other.done,5000);
+	check(c&&__atomic_load_n(&other.done,__ATOMIC_ACQUIRE)&&!other.result,"a sync of another scope does not wait for it");
+	check(b&&!__atomic_load_n(&second.done,__ATOMIC_ACQUIRE),"a second sync of the same scope does");
+	__atomic_store_n(&fixture.release,true,__ATOMIC_RELEASE);
+	if(a)selftest_task_join(a,NULL);
+	if(b)selftest_task_join(b,NULL);
+	if(c)selftest_task_join(c,NULL);
+	/*
+	 * The one whose writes failed reports it. It gave the entry up after its
+	 * retries, so the one behind it finds nothing left to report.
+	 */
+	check(first.result==EIO,"and the failed write is reported");
+}
+
 static void failed_unmount_usable_test(void){
 	file*mount=NULL,*inside=NULL;
 	post_drain_fixture fixture={0};
@@ -1691,6 +1757,7 @@ static int writeback_selftest(void){
 	filesystem_entry_lifetime_test();
 	hung_sync_test();
 	failed_unmount_usable_test();
+	held_sync_test();
 	file_error_path_test();
 	file_async_error_path_test();
 	admission_fallback_test();

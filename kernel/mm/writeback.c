@@ -473,6 +473,18 @@ int writeback_clean(writeback_domain*wb,writeback_entry*entry){
 static int writeback_sync_match(writeback_domain*wb,writeback_match_fn match,void*private){
 	int first=0;
 	if(!wb||!wb->queue)return EINVAL;
+	/*
+	 * A scope with nothing queued, dirty or in its write, does not wait behind
+	 * another sync: an entry stays queued until its write is done with.
+	 */
+	mutex_lock_uninterruptible(&wb->lock);
+	bool queued=false;
+	for(list*node=wb->dirty.head;node&&!queued;node=node->next){
+		writeback_entry*item=container_of(node,writeback_entry,node);
+		queued=item->queued&&match(item,private);
+	}
+	mutex_unlock(&wb->lock);
+	if(!queued)return 0;
 	mutex_lock_uninterruptible(&wb->sync_lock);
 	mutex_lock_uninterruptible(&wb->lock);
 	wb->syncing=true;
