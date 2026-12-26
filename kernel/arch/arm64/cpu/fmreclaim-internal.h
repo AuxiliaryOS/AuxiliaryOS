@@ -29,7 +29,7 @@
 typedef enum fmr_state{
 	FMR_HELD,	/* accessible, holds the pattern */
 	FMR_SHARED,	/* on the old system's list */
-	FMR_DEVICE,	/* in the memory region of a device with no IOMMU */
+	FMR_DEVICE,	/* in the memory region of a device with no IOMMU, or no longer RAM in the physical map */
 	FMR_LENT,	/* a page of it aborted on a read: not in our stage 2 */
 	FMR_READ_ONLY,	/* a page of it aborted on a write only */
 	FMR_NO_EXECUTE,	/* a page of it cannot be run at EL1 or EL0: lent, though we may read and perhaps write it */
@@ -59,7 +59,7 @@ typedef struct fmr_ops{
 	/* Whether the page may be run, by EL1 and by EL0; neither runs nor writes it. Nothing is mapped at window. */
 	fetch_result(*fetch)(void*window,uint64_t phys);
 	void(*clean_invalidate)(void*window,size_t len);
-	/* Makes a zeroed hole RAM like any other. */
+	/* Makes a zeroed hole RAM like any other; EBUSY if it is something else by now, any other error may pass. */
 	int(*take)(uint64_t phys,size_t len);
 }fmr_ops;
 
@@ -80,6 +80,7 @@ typedef struct fmr_run{
 	const previous_region*regions;	/* never to be touched */
 	size_t region_count;
 	const char*stopped;	/* why nothing, or nothing more, was tried */
+	const char*failed;	/* why the last fmr_take() ended early, which the next may not */
 	uint64_t abort_esr;
 	fmr_change changes[FMR_CHANGES];
 	size_t changed;		/* pages, also those past the array */
@@ -107,6 +108,8 @@ extern size_t fmr_take_now(void);
 #ifdef CONFIG_FULL_SELFTEST
 /* test: a hole's pages do not get their mapping */
 extern bool fmr_test_unmapped;
+/* test: called when a hole is mapped, before it is given to the allocator */
+extern void(*fmr_test_before_give)(void);
 #endif
 /* The first enabled IOMMU of the tree that does not serve here, or NULL. */
 extern const char*fmr_unclaimed_iommu(fdt tree);

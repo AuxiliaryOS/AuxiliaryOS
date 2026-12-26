@@ -197,24 +197,33 @@ static bool linear_mapped(uintn_t phys){
 	return (ADDR_FROM_PAGE(desc->page)&~(size-1U))+(virt&(size-1U))==phys;
 }
 
+#ifdef CONFIG_FULL_SELFTEST
+void(*fmr_test_before_give)(void);
+#endif
+
+/* EBUSY when the hole is no longer whole within RAM: a device or a reservation came after it was tried. */
 static int hardware_take(uint64_t phys,size_t len){
 	memory_map part;
 	int r;
 	/* the bank's entry covers its holes: only the mapping and the allocator lack them */
-	if(!mm_lookup_phy_map_item(&part,phys))return ENOENT;
+	if(!mm_lookup_phy_map_item(&part,phys)||(part.type!=MEM_HEAP&&part.type!=MEM_AVAILABLE)||
+		part.flags.bits.nomap||len>part.size-(phys-part.base))return EBUSY;
 	/* nothing marked is ever mapped, so the mark goes first and comes back if this fails */
 	if((r=mm_unusable_release((uintn_t)phys,len)))return r;
 	part.base=phys;
 	part.size=len;
 	mm_mmu_update(&part);
-	for(size_t off=0;off<len;off+=PAGE_SIZE)if(!linear_mapped((uintn_t)phys+off)){
-		part.flags.bits.nomap=true;
-		mm_mmu_update(&part);
-		mm_unusable_restore((uintn_t)phys,len);
-		return EFAULT;
-	}
-	mm_page_add_range((uintn_t)phys,len);
-	return 0;
+	for(size_t off=0;!r&&off<len;off+=PAGE_SIZE)if(!linear_mapped((uintn_t)phys+off))r=EFAULT;
+#ifdef CONFIG_FULL_SELFTEST
+	if(fmr_test_before_give)fmr_test_before_give();
+#endif
+	/* the map may have changed since it was read: this asks it again as it gives */
+	if(!r&&!(r=mm_phy_give_ram((uintn_t)phys,len)))return 0;
+	/* The marks first: whatever came meanwhile gets no new mapping there, as it never does over marked pages. */
+	mm_unusable_restore((uintn_t)phys,len);
+	part.flags.bits.nomap=true;
+	mm_mmu_update(&part);
+	return r;
 }
 
 static const fmr_ops hardware={
@@ -422,6 +431,7 @@ size_t fmr_verify(fmr_run*run){
 
 size_t fmr_take(fmr_run*run){
 	size_t taken=0,held=0,checked=0,cleared=0;
+	run->failed=NULL;
 	if(run->stopped)return 0;
 	/* every hole first, and all of them or none: one that cannot be checked is missing evidence */
 	for(size_t i=0;i<run->count;i++)held+=run->holes[i].state==FMR_HELD;
@@ -439,12 +449,14 @@ size_t fmr_take(fmr_run*run){
 	if(run->stopped&&!run->cleared)for(size_t i=0;i<cleared;i++)
 		if(run->holes[i].state==FMR_HELD)run->holes[i].state=FMR_UNTRIED;
 	if(!run->stopped)run->cleared=true;
-	for(size_t i=0;!run->stopped&&i<run->count;i++){
+	/* one that fails ends this call only: the next checks and takes what is still held, this one too if it may */
+	for(size_t i=0;!run->stopped&&!run->failed&&i<run->count;i++){
 		fmr_hole*hole=&run->holes[i];
+		int r;
 		if(hole->state!=FMR_HELD)continue;
-		if(run->ops->take(hole->base,(size_t)hole->pages*PAGE_SIZE)){
-			hole->state=FMR_UNTRIED;
-			run->stopped="a hole could not be taken back";
+		if((r=run->ops->take(hole->base,(size_t)hole->pages*PAGE_SIZE))){
+			if(r==EBUSY)hole->state=FMR_DEVICE;
+			run->failed=r==EBUSY?"a hole became part of something else":"a hole could not be taken back yet";
 			break;
 		}
 		hole->state=FMR_TAKEN;
@@ -544,7 +556,7 @@ static int read_state(ipcbus_writer*w,const ipcbus_kread*read,void*private){
 	if((r=mutex_trylock(&run_lock))!=0)return r;
 	if((r=ipcbus_write_map_begin(w)))goto out;
 	if((r=ipcbus_write_key(w,"stopped")))goto out;
-	if((r=ipcbus_write_string(w,run->stopped?:"")))goto out;
+	if((r=ipcbus_write_string(w,run->stopped?:run->failed?:"")))goto out;
 	if((r=ipcbus_write_key(w,"syndrome")))goto out;
 	if((r=ipcbus_write_int(w,(int64_t)run->abort_esr)))goto out;
 	if((r=write_states(w,run)))goto out;
@@ -616,7 +628,7 @@ size_t fmr_take_now(void){
 		/* what the tries let the CPUs fetch ahead is not what the next owner writes there */
 		__asm__ volatile("dsb ish\n\tic ialluis\n\tdsb ish\n\tisb":::"memory");
 		taken=fmr_take(run);
-		reason=run->stopped;
+		reason=run->stopped?:run->failed;
 	}
 	if(reason)log_warn("holes stay out of use: %s (%"FMT_S" pages changed)",reason,run->changed);
 	if(taken)log_info("%"FMT_S" pages of small holes taken back",taken);

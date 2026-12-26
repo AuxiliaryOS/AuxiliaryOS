@@ -44,6 +44,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/core/driver.h>
 #include<kernel/mm/memory.h>
+#include<kernel/mm/page.h>
 #include<kernel/core/log.h>
 #include<kernel/mm/inventory.h>
 #include<kernel/mm/inventory-capture.h>
@@ -922,6 +923,25 @@ int mm_phy_unreserve_kernel(uintn_t base,size_t len,const char*name){
 	}
 	r=retype_locked(base,end,name,MEM_KERNEL,&to);
 	mm_inventory_write_end();
+	spinlock_unlock(&map_lock);
+	RET(r);
+}
+
+int mm_phy_give_ram(uintn_t base,size_t len){
+	int r=EBUSY;
+	if(unlikely(!len||base%PAGE_SIZE||len%PAGE_SIZE))RET(EINVAL);
+	spinlock_lock(&map_lock);
+	normalize_if_dirty_locked();
+	for(size_t i=0;i<phy_map_count;i++){
+		const memory_map*item=&phy_map[i];
+		if(base<item->base||base-item->base>=item->size)continue;
+		if((item->type==MEM_AVAILABLE||item->type==MEM_HEAP)&&!item->flags.bits.nomap&&
+			item->flags.bits.readable&&item->flags.bits.writable&&len<=item->size-(base-item->base)){
+			mm_page_add_range(base,len);
+			r=0;
+		}
+		break;
+	}
 	spinlock_unlock(&map_lock);
 	RET(r);
 }

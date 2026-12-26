@@ -7,7 +7,9 @@
 #include<libfdt.h>
 #include<kernel/core/log.h>
 #include<kernel/soc/cpu.h>
+#include<kernel/core/driver.h>
 #include<kernel/task/sync.h>
+#include<kernel/time/timer.h>
 #include<kernel/tests/selftest.h>
 #include"../../arch/arm64/cpu/previous-masters.h"
 
@@ -95,10 +97,14 @@ static uint64_t late_read(previous_sysreg reg){
 
 static void late_cpu(void){
 	const char*why;
+	uint64_t began;
 	completion_init(&late_go,"previous-late-go");
 	completion_init(&late_gone,"previous-late-gone");
+	began=timer_read_milliseconds();
 	why=previous_cpus_check(late_read);
+	began=timer_read_milliseconds()-began;
 	check(why&&!late_gone.done,"a CPU that does not answer in time is not waited for");
+	check(began<2000U,"and all of them together no longer than one");
 	complete_all(&late_go);
 	check(!selftest_wait_completion(&late_gone),"its answer still comes, to nobody");
 	check(!previous_cpus_check(late_read),"and it can be asked again");
@@ -224,10 +230,23 @@ static int one_node(fdt tree,size_t size,const char*name){
 	return fdt_add_subnode(tree,soc,name);
 }
 
-/* Whatever a node is called: a remote processor by what it is compatible with, or by its channel. */
+/* Binds only the node below, which no board has, and never starts one. */
+static int no_probe(device*dev){
+	(void)dev;
+	return ENODEV;
+}
+static of_match remote_matches[]={{"auxiliaryos,previous-masters-test",NULL},{NULL,NULL}};
+static driver remote_driver={
+	.id="previous-masters-test",.name="previous masters test remote processor",.type=DRIVER_REMOTEPROC,
+	.probe=no_probe,.of=remote_matches,
+};
+REGISTER_DRIVER(remote_driver);
+
+/* Whatever a node is called: a remote processor by its driver, by what it is compatible with, or by its channel. */
 static void described(void){
 	static uint64_t storage[128];
-	static const char pas[]="vendor,chip-adsp-pas",two[]="vendor,chip-dsp\0vendor,dsp-pil",info[]="vendor,pil-reloc-info";
+	static const char pas[]="vendor,chip-adsp-pas",two[]="vendor,chip-dsp\0vendor,dsp-pil",info[]="vendor,pil-reloc-info",
+		loader[]="qcom,pil-tz-generic",older[]="vendor,pil-dsp-v1",driven[]="auxiliaryos,previous-masters-test";
 	fdt tree=storage;
 	int node;
 	node=one_node(tree,sizeof(storage),"dsp@1000");
@@ -238,6 +257,11 @@ static void described(void){
 		"one of another name is found by its compatible");
 	check(node>=0&&!fdt_setprop(tree,node,"compatible",two,sizeof(two))&&previous_remotes_check(tree,fake_look),
 		"by any of them");
+	check(node>=0&&!fdt_setprop(tree,node,"compatible",loader,sizeof(loader))&&previous_remotes_check(tree,fake_look)&&
+		!fdt_setprop(tree,node,"compatible",older,sizeof(older))&&previous_remotes_check(tree,fake_look),
+		"also when the kind comes first");
+	check(node>=0&&!fdt_setprop(tree,node,"compatible",driven,sizeof(driven))&&previous_remotes_check(tree,fake_look),
+		"and by a driver for remote processors that has not started it, whatever the words");
 	node=one_node(tree,sizeof(storage),"dsp@1000");
 	check(node>=0&&fdt_add_subnode(tree,node,"glink-edge")>=0&&previous_remotes_check(tree,fake_look),
 		"or by the channel to it");

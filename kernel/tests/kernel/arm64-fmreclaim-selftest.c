@@ -92,10 +92,12 @@ static void fake_clean(void*window,size_t len){
 }
 
 static size_t fake_taken;
-static bool fake_taken_dirty,fake_fail_take;
+static bool fake_taken_dirty;
+static int fake_fail_take;	/* what every hole from this page on gets */
+static unsigned fake_fail_page;
 
 static int fake_take(uint64_t phys,size_t len){
-	if(fake_fail_take)return ENOMEM;
+	if(fake_fail_take&&phys>=FAKE_BASE+fake_fail_page*PAGE_SIZE)return fake_fail_take;
 	fake_taken+=len/PAGE_SIZE;
 	for(size_t i=0;i<len/sizeof(uint64_t);i++)
 		fake_taken_dirty|=fake_memory[(phys-FAKE_BASE)/sizeof(uint64_t)+i]!=0;
@@ -187,7 +189,9 @@ static void fresh(fmr_run*run,fmr_hole*holes,size_t count){
 	memzero(fake_page,sizeof(fake_page));
 	fake_maps=fake_fail_map=0;
 	fake_taken=0;
-	fake_taken_dirty=fake_fail_take=false;
+	fake_taken_dirty=false;
+	fake_fail_take=0;
+	fake_fail_page=0;
 	fake_spoil=0;
 }
 
@@ -361,12 +365,20 @@ static void takes(void){
 	for(size_t i=0;i<ARRAY_SIZE(holes);i++)holes[i].state=FMR_UNTRIED;
 	fresh(&run,holes,ARRAY_SIZE(holes));
 	fmr_try(&run,list,0);
-	fake_fail_take=true;
-	check(!fmr_take(&run)&&run.stopped&&holes[0].state==FMR_UNTRIED&&holes[1].state==FMR_HELD,
-		"a hole that cannot be taken back ends it");
-	check(!fmr_verify(&run)&&(fake_memory[7*WORDS]=1)&&fmr_verify(&run)==1,"the others are cleared, and still checked");
-	holes[2].state=FMR_UNTRIED,run.stopped=NULL,run.changed=0,fake_fail_take=false;
-	check(fmr_take(&run)==2&&fake_taken==2&&!fake_taken_dirty,"and can still be taken back");
+	fake_fail_take=ENOMEM;
+	check(!fmr_take(&run)&&!run.stopped&&run.failed&&holes[0].state==FMR_HELD&&holes[1].state==FMR_HELD,
+		"a hole that cannot be taken back yet ends this try only");
+	check(!fmr_verify(&run)&&(fake_memory[7*WORDS]=1)&&fmr_verify(&run)==1,"all of them are cleared, and still checked");
+	holes[2].state=FMR_UNTRIED,run.changed=0,fake_fail_take=0;
+	check(fmr_take(&run)==5&&fake_taken==5&&!fake_taken_dirty&&!run.failed,"the next try takes them, that one too");
+	for(size_t i=0;i<ARRAY_SIZE(holes);i++)holes[i].state=FMR_UNTRIED;
+	fresh(&run,holes,ARRAY_SIZE(holes));
+	fmr_try(&run,list,0);
+	fake_fail_take=EBUSY,fake_fail_page=4;
+	check(fmr_take(&run)==3&&!run.stopped&&run.failed&&holes[0].state==FMR_TAKEN&&holes[1].state==FMR_DEVICE&&
+		holes[2].state==FMR_HELD,"a hole that became something else ends the try, and is out for good");
+	fake_fail_take=0;
+	check(fmr_take(&run)==1&&fake_taken==4&&holes[1].state==FMR_DEVICE&&!run.failed,"the one after it is taken by the next");
 	/* trying and filling took nine mappings; checking takes one each, twice */
 	for(unsigned bad=10;bad<16;bad++){
 		for(size_t i=0;i<ARRAY_SIZE(holes);i++)holes[i].state=FMR_UNTRIED;
@@ -419,6 +431,26 @@ static void list_changes(fmr_run*run){
 	check(!run->stopped&&!run->changed,"and neither ends the run for good");
 }
 
+#ifdef CONFIG_FULL_SELFTEST
+static uint64_t late_base;
+
+/* A device's memory, entered in the physical map after the hole was found to be RAM. */
+static void late_reservation(void){
+	fmr_test_before_give=NULL;
+	check(!mm_add_phy_mem_simple("fmreclaim-test",MEM_RESERVED,late_base,PAGE_SIZE,MEM_FLAG_RW),"reserve a page of a hole");
+}
+
+/* Whether every page of it is marked, and mapped nowhere. */
+static bool left_alone(const fmr_hole*hole){
+	bool alone=true;
+	for(unsigned p=0;p<hole->pages;p++){
+		uintn_t phys=(uintn_t)hole->base+p*PAGE_SIZE;
+		alone&=mm_range_marked(phys,PAGE_SIZE)&&!mmu_lookup_map(mm_phys_to_virt(phys),NULL);
+	}
+	return alone;
+}
+#endif
+
 /* fmreclaim=2: every hole but the shared one is RAM again, for the allocator and for the next OS's map. */
 static void handover_take(fmr_run*run,size_t pages){
 	size_t before=mm_page_total_count(),taken,left=1;
@@ -430,16 +462,16 @@ static void handover_take(fmr_run*run,size_t pages){
 	fmr_test_unmapped=true;
 	taken=fmr_take_now();
 	fmr_test_unmapped=false;
-	marked=true;
-	for(unsigned p=0;p<first->pages;p++){
-		uintn_t phys=(uintn_t)first->base+p*PAGE_SIZE;
-		marked&=mm_range_marked(phys,PAGE_SIZE)&&!mmu_lookup_map(mm_phys_to_virt(phys),NULL);
-	}
-	check(!taken&&run->stopped&&marked&&mm_page_total_count()==before&&fmr_find(fdt_address,NULL,0)==run->count,
+	check(!taken&&!run->stopped&&run->failed&&first->state==FMR_HELD&&left_alone(first)&&
+		mm_page_total_count()==before&&fmr_find(fdt_address,NULL,0)==run->count,
 		"a hole that does not get its mapping is marked again, unmapped, and nothing is given out");
-	/* go on without that hole */
-	run->stopped=NULL,marked=false;
-	pages-=first->pages,left++;
+	late_base=first->base;
+	fmr_test_before_give=late_reservation;
+	taken=fmr_take_now();
+	check(!fmr_test_before_give&&!taken&&!run->stopped&&run->failed&&first->state==FMR_DEVICE&&left_alone(first)&&
+		mm_page_total_count()==before,"nor is one of which a page was reserved meanwhile");
+	/* it is no small hole in RAM any more, and the others go on without it */
+	pages-=first->pages;
 #endif
 	/* two more are found to be someone else's */
 	static const fmr_state others[]={FMR_NO_EXECUTE,FMR_LENT};
@@ -448,7 +480,7 @@ static void handover_take(fmr_run*run,size_t pages){
 		pages-=run->holes[i].pages,left++;
 	}
 	taken=fmr_take_now();
-	check(taken==pages&&!run->stopped,"every held page of the handover is taken back");
+	check(taken==pages&&!run->stopped&&!run->failed,"every held page of the handover is taken back");
 	check(mm_page_total_count()-before==taken,"the allocator has exactly those more");
 	/* What the next system is told is RAM comes from the marks, and from which pages the allocator has. */
 	bool kept=true;
@@ -470,7 +502,7 @@ static void handover_take(fmr_run*run,size_t pages){
 	check(!marked&&mapped,"they are mapped, and marked no more");
 	check(kept&&refused==ARRAY_SIZE(others),
 		"no page that cannot be run, is lent, shared or a device's is RAM for us or the next system");
-	check(fmr_find(fdt_address,NULL,0)==left,"no small hole is left but those and the one that failed");
+	check(fmr_find(fdt_address,NULL,0)==left,"no small hole is left but those");
 	check(!fmr_take_now(),"nothing is left to take");
 }
 

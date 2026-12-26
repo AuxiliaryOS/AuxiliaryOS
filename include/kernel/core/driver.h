@@ -55,6 +55,7 @@ enum driver_type{
 	DRIVER_MDIO,              // management data bus
 	DRIVER_NET_PHY,           // Ethernet transceiver
 	DRIVER_NET,               // Ethernet MAC
+	DRIVER_REMOTEPROC,        // remote processor
 	DRIVER_MAX = UINT64_MAX,
 };
 #define HAVE_driver_type

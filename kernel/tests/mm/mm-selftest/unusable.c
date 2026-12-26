@@ -190,6 +190,17 @@ static void unusable_queries(void){
 	run=mm_usable_next(&at,PG(FIX_BASE0,20));
 	check(at==PG(FIX_BASE0,2)&&run==2*PAGE_SIZE&&mm_unusable_bytes()==14*PAGE_SIZE,"unusable bitmap: a release can be undone");
 	check(!mm_unusable_check(buf,len),"unusable bitmap: the old system's bits stay as they were");
+	uint8_t other[80];
+	memcpy(other,buf,sizeof(other));
+	other[MM_UNUSABLE_HEADER+2*16]=0x03;	/* pages 4-7 free */
+	unusable_seal(other);
+	check(!mm_unusable_release(PG(FIX_BASE0,4),8*PAGE_SIZE)&&!mm_unusable_test_set(buf,len)&&
+		mm_unusable_bytes()==6*PAGE_SIZE&&!mm_page_unusable(PG(FIX_BASE0,4)>>PAGE_SIZE_BITS),
+		"unusable bitmap: the same one read again keeps what was released");
+	check(!mm_unusable_test_set(other,len)&&mm_unusable_bytes()==10*PAGE_SIZE&&
+		mm_page_unusable(PG(FIX_BASE0,8)>>PAGE_SIZE_BITS),"unusable bitmap: another one does not");
+	check(!mm_unusable_release(PG(FIX_BASE0,8),PAGE_SIZE)&&!mm_page_unusable(PG(FIX_BASE0,8)>>PAGE_SIZE_BITS)&&
+		mm_unusable_bytes()==9*PAGE_SIZE,"unusable bitmap: and what is released next is released of that one");
 	mm_unusable_test_set(NULL,0);
 	/* A bank split does not make an otherwise covered page unusable. */
 	put_be64(buf+MM_UNUSABLE_HEADER+16,PG(FIX_BASE0,20));

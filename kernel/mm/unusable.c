@@ -32,6 +32,7 @@ static uint64_t unusable_marked;
 /* Our copy of the bits, once a page was released: the tree's stay as the old system wrote them. */
 static uint8_t*unusable_copy;
 static size_t unusable_size;
+static uint32_t unusable_crc;
 
 static uint32_t be32(const uint8_t*p){
 	return (uint32_t)p[0]<<24|(uint32_t)p[1]<<16|(uint32_t)p[2]<<8|p[3];
@@ -97,6 +98,21 @@ static void unusable_adopt(const uint8_t*bytes){
 		unusable_marked+=__builtin_popcount(b);
 	}
 	unusable_marked*=PAGE_SIZE;
+}
+
+/*
+ * A checked bitmap of the tree, which may be the one in force at a new place.
+ * What was released of that one is in use and stays so; another one starts
+ * without the copy, which has the old one's size.
+ */
+static void unusable_use(const uint8_t*bytes){
+	uint8_t*copy=unusable_copy;
+	uint32_t crc=be32(bytes+16);
+	if(copy&&crc==unusable_crc)return;
+	unusable_copy=NULL;
+	unusable_crc=crc;
+	unusable_adopt(bytes);
+	if(copy)vfree(copy);
 }
 
 /*
@@ -173,7 +189,7 @@ void mm_unusable_init(bool fatal){
 		return;
 	}
 	bool again=unusable_bits!=NULL;
-	unusable_adopt(data);
+	unusable_use(data);
 	/* again: the tree was mapped anew since; only the pointers change */
 	if(!again)log_info("unusable-memory bitmap: %u ranges, %llu MiB the old system keeps",
 		unusable_count,(unsigned long long)(unusable_marked>>20));
@@ -379,15 +395,15 @@ void mm_unusable_test_refuse(bool refused){
 int mm_unusable_test_set(const void*data,size_t len){
 	uint8_t*copy=unusable_copy;
 	int r;
-	if(data&&(r=mm_unusable_check(data,len)))return r;
-	unusable_copy=NULL;
-	if(data)unusable_adopt(data);
-	else{
-		unusable_bits=NULL;
-		unusable_count=0;
-		unusable_marked=0;
+	if(data){
+		if(!(r=mm_unusable_check(data,len)))unusable_use(data);
+		return r;
 	}
-	vfree(copy);
+	unusable_copy=NULL;
+	unusable_bits=NULL;
+	unusable_count=0;
+	unusable_marked=0;
+	if(copy)vfree(copy);
 	return 0;
 }
 #endif

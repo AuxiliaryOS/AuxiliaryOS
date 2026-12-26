@@ -320,7 +320,7 @@ static driver qcom_pas_driver={
 	.acpi=&qcom_pas_acpi,
 	.id="qcom-q6v5-pas",
 	.name="Qualcomm PAS remote processor",
-	.type=DRIVER_GENERIC,
+	.type=DRIVER_REMOTEPROC,
 	.data_size=sizeof(qcom_pas),
 	.features={.irq=true,.manual_power=true},
 	.probe=qcom_pas_probe,

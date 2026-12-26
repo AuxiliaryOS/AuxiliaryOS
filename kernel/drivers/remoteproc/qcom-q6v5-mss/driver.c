@@ -438,7 +438,7 @@ static of_match mss_matches[]={
 static driver mss_driver={
 	.id="qcom-q6v5-mss",
 	.name="Qualcomm MSS remote processor",
-	.type=DRIVER_GENERIC,
+	.type=DRIVER_REMOTEPROC,
 	.data_size=sizeof(qcom_mss),
 	.features={.mmio=true,.irq=true},
 	.probe=mss_probe,

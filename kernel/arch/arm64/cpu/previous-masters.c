@@ -26,11 +26,14 @@
 #define BUFFER_LIMIT_E BIT(0)
 #define CPU_ANSWER_MS 1000U
 
+enum{TRACE_NOT_ASKED,TRACE_ASKED,TRACE_OFF,TRACE_ON};
+
 typedef struct trace_check{
 	struct kref ref;
 	completion done;
 	previous_sysreg_read read;
-	bool active;
+	unsigned left;	/* the CPUs that have not answered, and one for who asks */
+	uint8_t answer[ARRAYLEN(cpus_virt_map)];
 }trace_check;
 
 bool previous_cpu_traces(previous_sysreg_read read){
@@ -48,61 +51,75 @@ static void trace_check_release(struct kref*ref){
 	free(container_of(ref,trace_check,ref));
 }
 
+static void trace_check_answered(trace_check*check){
+	if(!__atomic_sub_fetch(&check->left,1U,__ATOMIC_ACQ_REL))complete(&check->done);
+}
+
 static int trace_check_task(void*arg){
 	trace_check*check=arg;
-	check->active=previous_cpu_traces(check->read);
-	complete(&check->done);
+	uint8_t answer=previous_cpu_traces(check->read)?TRACE_ON:TRACE_OFF;
+	__atomic_store_n(&check->answer[cpu_get_current()->index],answer,__ATOMIC_RELEASE);
+	trace_check_answered(check);
 	kref_put(&check->ref,trace_check_release);
 	return 0;
 }
 
-/* Asked on the CPU itself. One that does not answer in time may answer later, and then frees the question. */
-static int cpu_ask(size_t index,previous_sysreg_read read,bool*active){
-	trace_check*check=zalloc(sizeof(*check));
-	task*worker;
+/* Asked on the CPU itself. One that does not answer in time may answer later; the last one frees the question. */
+static int cpu_ask(trace_check*check,size_t index){
+	task*worker=task_create_kernel_ex("previous-masters",trace_check_task,check,TASK_PRIORITY_DEFAULT,true);
 	int r;
-	if(!check)return ENOMEM;
-	kref_init(&check->ref);
-	completion_init(&check->done,"previous-masters");
-	check->read=read;
-	if(!(worker=task_create_kernel_ex("previous-masters",trace_check_task,check,TASK_PRIORITY_DEFAULT,true))){
-		r=ENOMEM;
-		goto out;
-	}
+	if(!worker)return ENOMEM;
 	kref_get(&check->ref);
+	__atomic_add_fetch(&check->left,1U,__ATOMIC_RELAXED);
 	if((r=task_bind_cpu(worker,(int)index))||(r=task_start(worker))){
 		task_free(worker);
+		trace_check_answered(check);
 		kref_put(&check->ref,trace_check_release);
-		goto out;
 	}
-	if(!(r=wait_for_completion_uninterruptible_timeout(&check->done,CPU_ANSWER_MS)))*active=check->active;
-out:
-	kref_put(&check->ref,trace_check_release);
 	return r;
 }
 
+/* All of them are asked at once, and have CPU_ANSWER_MS together. */
 const char*previous_cpus_check(previous_sysreg_read read){
-	for(size_t i=0;i<ARRAYLEN(cpus_virt_map);i++){
+	static const char*const unknown="a CPU's trace buffer cannot be checked";
+	trace_check*check=zalloc(sizeof(*check));
+	const char*why=NULL;
+	if(!check)return unknown;
+	kref_init(&check->ref);
+	completion_init(&check->done,"previous-masters");
+	check->read=read;
+	check->left=1U;
+	for(size_t i=0;!why&&i<ARRAYLEN(cpus_virt_map);i++){
 		cpu*c=cpus_virt_map[i];
 		cpu_status status=c?__atomic_load_n(&c->status,__ATOMIC_ACQUIRE):CPU_STOPPED;
-		bool active=true;
 		int r;
 		/* A CPU that is off traces nothing, and comes up with both buffers off. */
 		if(status==CPU_STOPPED)continue;
 		if(status!=CPU_RUNNING){
 			log_warn("CPU %"FMT_S" is neither off nor running",i);
-			return "a CPU's trace buffer cannot be checked";
+			why=unknown;
+			break;
 		}
-		if((r=cpu_ask(i,read,&active))){
+		check->answer[i]=TRACE_ASKED;
+		if((r=cpu_ask(check,i))){
 			log_warn("CPU %"FMT_S" trace buffers not checked: %s",i,strerror(r));
-			return "a CPU's trace buffer cannot be checked";
-		}
-		if(active){
-			log_warn("CPU %"FMT_S" still has a trace buffer on",i);
-			return "a CPU still writes a trace buffer";
+			why=unknown;
 		}
 	}
-	return NULL;
+	trace_check_answered(check);
+	if(!why)(void)wait_for_completion_uninterruptible_timeout(&check->done,CPU_ANSWER_MS);
+	for(size_t i=0;!why&&i<ARRAYLEN(cpus_virt_map);i++)switch(__atomic_load_n(&check->answer[i],__ATOMIC_ACQUIRE)){
+		case TRACE_ASKED:
+			log_warn("CPU %"FMT_S" did not tell of its trace buffers in time",i);
+			why=unknown;
+		break;
+		case TRACE_ON:
+			log_warn("CPU %"FMT_S" still has a trace buffer on",i);
+			why="a CPU still writes a trace buffer";
+		break;
+	}
+	kref_put(&check->ref,trace_check_release);
+	return why;
 }
 
 bool previous_list_whole(const void*list,size_t size){
@@ -196,23 +213,37 @@ static const char*list_check(fdt tree,const remote_list*list,previous_remote_loo
 	return NULL;
 }
 
+static bool ends_in(const char*text,int length,const char*ending){
+	int size=(int)strlen(ending);
+	return length>size&&!strcmp(text+length-size,ending);
+}
+
+/* By the words the bindings use, for one that no driver is built for here. */
+static bool remote_compatible(const char*compatible,int length){
+	static const char*const endings[]={"-pas","-pil","-rproc","-remoteproc"};
+	const char*comma=strchr(compatible,','),*model=comma?comma+1:compatible;
+	/* "pil-tz-generic" loads one; "pil-reloc-info" is only where a loader leaves notes */
+	if(!strncmp(model,"pil-",strlen("pil-")))return !ends_in(compatible,length,"-info");
+	for(unsigned i=0;i<ARRAY_SIZE(endings);i++)if(ends_in(compatible,length,endings[i]))return true;
+	return false;
+}
+
 /*
- * Whether the tree describes a remote processor: by what the bindings call
- * one, by the channel to it, or by the generic name of the node. A node is
- * named as its author likes, so the name alone does not do.
+ * Whether the tree describes a remote processor: by the driver that matches
+ * it, whether or not that got to work, by what the bindings call one, by the
+ * channel to it, or by the generic name of the node. A node is named as its
+ * author likes, so the name alone does not do.
  */
 static bool remote_described(fdt tree,int node,const char*name){
-	static const char*const endings[]={"-pas","-pil","-rproc","-remoteproc"};
 	static const char*const channels[]={"glink-edge","smd-edge"};
+	const driver*matched=driver_find_by_node(tree,node,NULL);
 	const char*compatible;
 	int length;
+	if(matched&&matched->type==DRIVER_REMOTEPROC)return true;
 	if(!strncmp(name,"remoteproc",strlen("remoteproc")))return true;
 	for(unsigned i=0;i<ARRAY_SIZE(channels);i++)if(fdt_subnode_offset(tree,node,channels[i])>=0)return true;
 	for(int at=0;(compatible=fdt_stringlist_get(tree,node,"compatible",at,&length));at++)
-		for(unsigned i=0;i<ARRAY_SIZE(endings);i++){
-			int ending=(int)strlen(endings[i]);
-			if(length>ending&&!strcmp(compatible+length-ending,endings[i]))return true;
-		}
+		if(remote_compatible(compatible,length))return true;
 	return false;
 }
 
