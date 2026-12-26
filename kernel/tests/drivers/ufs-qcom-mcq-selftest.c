@@ -382,6 +382,7 @@ static void mcq_test_handoff_registered(mcq_test*t,device*dev){
 }
 
 static void mcq_test_handoff(mcq_test*t){
+	static const blk_crypto_key key;
 	device*dev=zalloc(sizeof(*dev));
 	if(!dev){
 		mcq_check(t,false,"allocate the UFS handoff device");
@@ -400,6 +401,16 @@ static void mcq_test_handoff(mcq_test*t){
 	mcq_check(t,qcom_ufs_handoff_drain(dev)==EBUSY&&qcom_ufs_handoff_stop(dev)==EBUSY,
 		  "handoff refuses while the RPMB device has a user");
 	t->q.rpmb.users=0;
+	t->q.readonly_key=&key;
+	mcq_check(t,qcom_ufs_handoff_drain(dev)==EBUSY&&qcom_ufs_handoff_stop(dev)==EBUSY,
+		  "handoff refuses while a key is bound which the next OS does not get");
+	t->q.readonly_retained=true;
+	mcq_check(t,qcom_ufs_handoff_drain(dev)==0,"a key retained for the next OS does not hold it up");
+	t->q.readonly_key=NULL,t->q.readonly_retained=false;
+	t->q.readonly_window_open=true;
+	mcq_check(t,qcom_ufs_handoff_drain(dev)==EBUSY&&qcom_ufs_handoff_stop(dev)==EBUSY,
+		  "handoff refuses while the write window is open");
+	t->q.readonly_window_open=false;
 	qcom_ufs_write(&t->q,UFS_REG_CONTROLLER_ENABLE,UFS_HCE_ENABLE);
 	mcq_check(t,qcom_ufs_handoff_drain(dev)==0&&
 		  qcom_ufs_read(&t->q,UFS_REG_CONTROLLER_ENABLE)==UFS_HCE_ENABLE,

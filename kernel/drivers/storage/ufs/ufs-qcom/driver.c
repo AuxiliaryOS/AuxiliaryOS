@@ -266,6 +266,11 @@ int qcom_ufs_start(qcom_ufs*q){
 	return 0;
 }
 
+/* A bound key blocks the handoff unless a published view retains it for the next OS; so does an open write window. */
+static bool qcom_ufs_handoff_held(const qcom_ufs*q){
+	return (q->readonly_key&&!q->readonly_retained)||q->readonly_window_open;
+}
+
 /* Whether the controller has nothing left to do; the caller holds the host lock. */
 static int qcom_ufs_handoff_idle(qcom_ufs*q){
 	if(q->mcq_inflight||q->legacy_inflight)return EBUSY;
@@ -282,7 +287,7 @@ int qcom_ufs_handoff_drain(device*dev){
 	qcom_ufs*q=dev->data;
 	int r;
 	if(unlikely(!q))return EINVAL;
-	if(rpmb_device_busy(&q->rpmb))return EBUSY;
+	if(qcom_ufs_handoff_held(q)||rpmb_device_busy(&q->rpmb))return EBUSY;
 	if(!q->mmio_active)return 0;
 	if(q->host&&mutex_trylock(&q->host->lock))return EBUSY;
 	r=qcom_ufs_handoff_idle(q);
@@ -299,8 +304,7 @@ int qcom_ufs_handoff_stop(device*dev){
 	bool published;
 	int r;
 	if(unlikely(!q))return EINVAL;
-	/* a bound key blocks the stop unless a published view retains it for the next OS */
-	if((q->readonly_key&&!q->readonly_retained)||q->readonly_window_open)return EBUSY;
+	if(qcom_ufs_handoff_held(q))return EBUSY;
 	if(!q->mmio_active)return rpmb_device_unregister(&q->rpmb);
 	if(q->host&&mutex_trylock(&q->host->lock))return EBUSY;
 	published=q->rpmb.registered;
