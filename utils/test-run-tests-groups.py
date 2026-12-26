@@ -143,6 +143,15 @@ class Groups(unittest.TestCase):
                                f'group_runs_case {case} && '
                                '! group_runs_case kconf')
 
+    def test_gui_group_selects_cross_prefix_cases(self):
+        for case in ('ff-focus-buttons', 'ff-tablet-policy', 'emulated-input'):
+            with self.subTest(case=case):
+                self.run_shell(f'RUN_GROUP_LIST=(gui); '
+                               f'group_runs_case {case} && '
+                               '! group_runs_case kconf')
+                groups = self.run_shell(f'case_groups {case}')
+                self.assertIn('gui', groups.splitlines())
+
     def test_unselected_group_alias_does_not_recurse(self):
         self.run_shell('RUN_GROUP_LIST=(gesture2); group_runs_case gesture2')
         result = subprocess.run(

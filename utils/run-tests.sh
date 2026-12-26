@@ -494,7 +494,7 @@ case_groups(){
 	esac
 	case "$name" in
 		ff-stopped-draw|ff-idle-wakeups)printf '%s\n' activity-lifecycle;;
-		ff-focus-buttons)printf '%s\n' gui;;
+		ff-focus-buttons|ff-tablet-policy|emulated-input)printf '%s\n' gui;;
 		# The first table already gave it the registry group.
 		registry-editor)printf '%s\n' recycler;;
 	esac
@@ -852,7 +852,6 @@ group_runs_case(){
 		window-manager|window-caps|window-caps-smp2|window-caps-smp4|window-seat-ime)group_matches_case window;;
 		ff-tablet-split)group_matches_case window;return;;
 		ff-handheld-smoke)group_matches_case ff-handheld;;
-		all-smp1)group_matches_case boot;;
 		all-kernel-smp1)group_matches_case all-smp1||group_matches_case all-kernel;;
 		multiuser-catalog)group_matches_case multiuser;;
 		nettools-smp2|nettools-masquerade)group_matches_case nettools;;
@@ -866,7 +865,7 @@ group_runs_case(){
 			group_matches_case kexec-unusable;;
 		stack-overflow|stack-pages-*)group_matches_case stack;;
 		gui-lvgl|registry-editor|file-manager|log-viewer)group_matches_case recycler; return;;
-		gui-css|gui-window-client|gui-accessibility|ff-focus-buttons|gui-gfx2d|gui-xml|gui-rotation|gui-cutout|ff-tablet-policy)group_matches_case gui;;
+		gui-css|gui-window-client|gui-accessibility|ff-focus-buttons|gui-gfx2d|gui-xml|gui-rotation|gui-cutout|ff-tablet-policy)group_matches_case gui&&return 0;;
 		activity-widgets-portal|activity-widgets-portal-operator|activity-widgets-core|activity-widgets-gui|activity-widgets-activation)group_matches_case activity-widgets;;
 		fork-stress)group_matches_case fork;;
 		gunyah-rpc-smp4|gunyah-backend-smp4)group_matches_case gunyah;;
@@ -891,7 +890,6 @@ group_runs_case(){
 		busctl-scale)group_selected busctl;;
 		adb-usb|adb-reboot)group_matches_case adb;;
 		gesture-seat-ownership)group_matches_case gesture;;
-		gesture2)group_matches_case gesture; return;;
 		memtestdbg)group_matches_case memtest;;
 		uefi-smp4)group_matches_case uefi;;
 		fat-*)group_matches_case fat;;
@@ -913,7 +911,7 @@ group_runs_case(){
 			bootctrl-manual|bootctrl-auto|bootctrl-single|bootctrl-bad-lun|bootctrl-bad-entry|bootctrl-stale-slot)group_matches_case bootctrl;;
 		bootctrl-*)group_matches_case bootctrl;;
 		partmgr-live|partmgr-flock|partmgr-rescan|partmgr-ioctl|partmgr-shrink)group_matches_case partmgr;;
-		emulated-input)group_matches_case gui;;
+		emulated-input)group_matches_case gui&&return 0;;
 		*);;
 	esac
 	# Exact cases can name a producer. Follow that dependency direction only
@@ -928,7 +926,7 @@ group_runs_case(){
 			group_selected irq&&return 0;;
 		gunyah-rpc-smp4|gunyah-backend-smp4)
 			group_selected gunyah-smp4&&return 0;;
-		storage-mgmt-cli)group_runs_case storage-mgmt;;
+		storage-mgmt-cli)group_runs_case storage-mgmt; return;;
 	esac
 	return 1
 }
