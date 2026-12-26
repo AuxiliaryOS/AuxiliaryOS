@@ -1653,11 +1653,9 @@ static bool shell_set_display_on(shell_state*state,bool on){
 	bool lit=on&&!state->display_on;
 	state->display_on=on;
 	shell_lock_set_lit(&state->lock,on);
-	/* A keyboard that could not be opened is tried again when there is somebody to see it, and then at once. */
-	if(state->ime_open_delay_ms){
-		state->ime_poll_after_ms=0;
-		if(lit)state->ime_open_delay_ms=0,state->wm_watch_pending|=SHELL_WM_WATCH_IME;
-	}
+	/* Nobody types in the dark, see shell_follow_ime(): what was missed there is looked up at once with the light. */
+	if(lit||!on)state->ime_open_delay_ms=0,state->ime_poll_after_ms=0;
+	if(lit)state->wm_watch_pending|=SHELL_WM_WATCH_IME;
 	return lit;
 }
 
@@ -1665,7 +1663,7 @@ static void shell_ime_open_failed(shell_state*state,uint64_t now){
 	state->ime_open_delay_ms=state->ime_open_delay_ms?
 		MIN(state->ime_open_delay_ms*2U,SHELL_IME_OPEN_RETRY_MAX_MS):SHELL_IME_OPEN_RETRY_MS;
 	/* Nobody else says again that it is wanted. */
-	state->ime_poll_after_ms=state->display_on?now+state->ime_open_delay_ms:0;
+	state->ime_poll_after_ms=now+state->ime_open_delay_ms;
 }
 
 static void shell_status_changed(
@@ -16370,7 +16368,7 @@ static void shell_replace_dead_windows(shell_state*state){
 		shell_ime_close(&state->ime);
 		/* The manager is asked again whether and for whom one is wanted. */
 		state->wm_watch_pending|=SHELL_WM_WATCH_IME;
-		state->ime_poll_after_ms=0;
+		state->ime_poll_after_ms=0,state->ime_open_delay_ms=0;
 	}
 	if(shell_window_dead(state->launcher_window)){
 		bool open=state->launcher_open;
@@ -16958,13 +16956,18 @@ static int shell_wait(shell_state*state,uint64_t clock_due){
  * A phone always types on the screen; a desktop does while the touchscreen is
  * what was used last. Neither does with a keyboard plugged in, unless called up.
  */
-static void shell_update_ime(shell_state*state,uint64_t now){
+static void shell_follow_ime(shell_state*state,uint64_t now,shell_ime_status_read_fn read,void*opaque){
 	gui_wm_ime_status status;
 	int read_result;
+	/* The light has it looked at again. Left pending it would keep the shell awake. */
+	if(!state->display_on){
+		state->wm_watch_pending&=~SHELL_WM_WATCH_IME;
+		state->ime_poll_after_ms=0;
+		return;
+	}
 	read_result=shell_ime_status_fetch(
 		state->wm_watching,&state->wm_watch_pending,SHELL_WM_WATCH_IME,
-		&state->ime_poll_after_ms,now,
-		shell_ime_status_read,(void*)state->wm_path,&status
+		&state->ime_poll_after_ms,now,read,opaque,&status
 	);
 	if(read_result<=0){
 		if(state->wm_watching&&!state->wm_available&&state->ime.window)shell_ime_hide(&state->ime);
@@ -17009,6 +17012,10 @@ static void shell_update_ime(shell_state*state,uint64_t now){
 		state->ime_open_delay_ms=0;
 		if(state->ime.window)shell_ime_hide(&state->ime);
 	}
+}
+
+static void shell_update_ime(shell_state*state,uint64_t now){
+	shell_follow_ime(state,now,shell_ime_status_read,(void*)state->wm_path);
 }
 
 static void shell_ime_button_event(lv_event_t*event){
@@ -17897,6 +17904,47 @@ int desktop_shell_shade_flick_selftest(unsigned late_ms){
 }
 
 /* What still runs for the time alone under a dark display, or does not come back with the light. */
+/* A manager that wants a keyboard, and counts how often it is asked. */
+static int shell_ime_wanted(void*opaque,gui_wm_ime_status*status){
+	++*(unsigned*)opaque;
+	*status=(gui_wm_ime_status){.visible=true,.touch=true};
+	return 0;
+}
+
+/* A keyboard that cannot be opened: after 1, 2, 4 seconds and so on, not in the dark, and at once with the light. */
+static bool shell_ime_retry_selftest(shell_state*state){
+	const ipcbus_message changed={.type=IPCBUS_MSG_EVENT};
+	uint64_t now=5000;
+	unsigned asked=0,expected=1;
+	bool good=true;
+	/* An output of one row has no room for one. */
+	state->height=1,state->ui_mode=SHELL_MODE_MOBILE,state->wm_watching=true;
+	state->wm_watch_pending=0;
+	(void)shell_set_display_on(state,false);
+	good&=shell_set_display_on(state,true);
+	shell_follow_ime(state,now,shell_ime_wanted,&asked);
+	for(uint32_t delay=1000;delay<100000U;delay*=2U){
+		uint64_t wait=MIN(delay,30000U);
+		good&=asked==expected&&!state->ime.window&&state->ime_poll_after_ms==now+wait;
+		shell_follow_ime(state,now+wait-1U,shell_ime_wanted,&asked);
+		good&=asked==expected++;
+		now+=wait;
+		shell_follow_ime(state,now,shell_ime_wanted,&asked);
+	}
+	expected=asked;
+	good&=!shell_set_display_on(state,false)&&!state->ime_poll_after_ms;
+	for(unsigned i=0;i<3U;i++){
+		shell_wm_changed(-1,-1,&changed,state);
+		good&=(state->wm_watch_pending&SHELL_WM_WATCH_IME)!=0;
+		now+=60000U;
+		shell_follow_ime(state,now,shell_ime_wanted,&asked);
+		good&=asked==expected&&!state->ime_poll_after_ms&&!(state->wm_watch_pending&SHELL_WM_WATCH_IME);
+	}
+	good&=shell_set_display_on(state,true);
+	shell_follow_ime(state,now,shell_ime_wanted,&asked);
+	return good&&asked==expected+1U&&state->ime_poll_after_ms==now+1000U;
+}
+
 unsigned desktop_shell_dark_display_selftest(void){
 	shell_state*state=calloc(1,sizeof(*state));
 	unsigned failed=0;
@@ -17916,19 +17964,7 @@ unsigned desktop_shell_dark_display_selftest(void){
 		shell_set_display_on(state,true)||state->lock.dark)failed|=8U;
 	shell_poll_wallpaper_power(state,1200);
 	if(state->wallpaper_power_poll_ms!=1200U+SHELL_WALLPAPER_POWER_POLL_MS)failed|=8U;
-	/* A keyboard that cannot be opened: after 1, 2, 4 seconds and so on, not in the dark, and at once with the light. */
-	for(uint32_t delay=1000;delay<100000U;delay*=2U){
-		shell_ime_open_failed(state,5000);
-		if(state->ime_poll_after_ms!=5000U+MIN(delay,30000U))failed|=16U;
-	}
-	state->wm_watch_pending=0;
-	if(shell_set_display_on(state,false)||state->ime_poll_after_ms||state->wm_watch_pending)failed|=16U;
-	shell_ime_open_failed(state,6000);
-	if(state->ime_poll_after_ms)failed|=16U;
-	if(!shell_set_display_on(state,true)||!(state->wm_watch_pending&SHELL_WM_WATCH_IME)||
-		state->ime_open_delay_ms)failed|=16U;
-	shell_ime_open_failed(state,7000);
-	if(state->ime_poll_after_ms!=8000U)failed|=16U;
+	if(!shell_ime_retry_selftest(state))failed|=16U;
 	free(state);
 	return failed;
 }
