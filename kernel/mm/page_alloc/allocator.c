@@ -544,12 +544,18 @@ void free_pages(page*p,unsigned order){
 		WARN_ON(true);
 		return;
 	}
-	/* Uncharging can free its charge record and re-enter the allocator. */
-	flags=spinlock_lock_irqsave(&page_lock);
-	bad=(p->flags&(PAGE_FLAG_FREE|PAGE_FLAG_RANGE))||
-		!has_bit(p->flags,PAGE_FLAG_HEAD)||p->order!=order;
-	spinlock_unlock_irqrestore(&page_lock,flags);
-	if(!bad)cgroup_memory_uncharge_page(p);
+	/*
+	 * Uncharging can free its charge record and re-enter the allocator, so
+	 * it happens outside page_lock, for a block found good first. Nothing
+	 * charges a page being given back: an unmarked one needs one look.
+	 */
+	if(__atomic_load_n(&p->charged,__ATOMIC_ACQUIRE)){
+		flags=spinlock_lock_irqsave(&page_lock);
+		bad=(p->flags&(PAGE_FLAG_FREE|PAGE_FLAG_RANGE))||
+			!has_bit(p->flags,PAGE_FLAG_HEAD)||p->order!=order;
+		spinlock_unlock_irqrestore(&page_lock,flags);
+		if(!bad)cgroup_memory_uncharge_page(p);
+	}
 	flags=spinlock_lock_irqsave(&page_lock);
 	if((p->flags&(PAGE_FLAG_FREE|PAGE_FLAG_RANGE))||!has_bit(p->flags,PAGE_FLAG_HEAD)||p->order!=order)bad=true;
 	else{
