@@ -4075,6 +4075,72 @@ out:
 	return r;
 }
 
+static int batch_chunk_case(struct coherent_test *test)
+{
+	device *dev = test->consumer_dev;
+	const uint64_t base = 0x30000000U;
+	const size_t pages = 128U, size = pages * PAGE_SIZE;
+	const uint64_t mid = base + 40U * PAGE_SIZE;
+	dma_addr_t dma = UINT64_MAX, mid_dma = UINT64_MAX;
+	size_t max_irqoff;
+	int r = EIO;
+
+	test->count_only = true;
+	__atomic_store_n(&dma_iommu_test_max_irqoff_pages, 0, __ATOMIC_RELAXED);
+	require(test, !dma_iommu_map_test_range(dev, base, size, UINT64_MAX, PAGE_SIZE,
+						__func__, &dma) && dma == base,
+		"map a 128-page contiguous identity batch");
+	require(test, dma_iommu_unmap_range(dev, dma, size) == DMA_UNMAP_DONE,
+		"unmap the 128-page contiguous batch");
+	dma = UINT64_MAX;
+	max_irqoff = __atomic_load_n(&dma_iommu_test_max_irqoff_pages, __ATOMIC_RELAXED);
+	log_debug("DMA batch map/unmap: max %zu pages per IRQ-off lock section", max_irqoff);
+	require(test, max_irqoff > 0 && max_irqoff <= 32U,
+		"per-page identity batch work bounds IRQ-off sections");
+	require(test, !dma_device_has_mappings(dev),
+		"chunked batch unmap leaves no residual mappings");
+
+	/* Pre-map page 40 so chunk 0 links 0..31 and chunk 1 rolls back to per-page map. */
+	require(test, !dma_iommu_map_test_range(dev, mid, PAGE_SIZE, UINT64_MAX, PAGE_SIZE,
+						__func__, &mid_dma) && mid_dma == mid,
+		"pre-map an interior page in chunk 1");
+	require(test, !dma_iommu_map_test_range(dev, base, size, UINT64_MAX, PAGE_SIZE,
+						__func__, &dma) && dma == base,
+		"chunked batch collision rolls back chunk 0 cleanly and falls back");
+	require(test, dma_iommu_unmap_range(dev, dma, size) == DMA_UNMAP_DONE,
+		"unmap falls back cleanly when an interior page holds a second reference");
+	dma = UINT64_MAX;
+	require(test, dma_iommu_unmap_range(dev, mid_dma, PAGE_SIZE) == DMA_UNMAP_DONE,
+		"release the pre-mapped interior page");
+	mid_dma = UINT64_MAX;
+	require(test, !dma_device_has_mappings(dev),
+		"collision fallback leaves no leaked batch or page entries");
+
+	/* Map a 128-page batch, alias page 40, then unmap so chunk 1 aborts batch unmap. */
+	require(test, !dma_iommu_map_test_range(dev, base, size, UINT64_MAX, PAGE_SIZE,
+						__func__, &dma) && dma == base,
+		"map a 128-page batch before interior alias");
+	require(test, !dma_iommu_map_test_range(dev, mid, PAGE_SIZE, UINT64_MAX, PAGE_SIZE,
+						__func__, &mid_dma) && mid_dma == mid,
+		"bump reference count on an interior batch page in chunk 1");
+	require(test, dma_iommu_unmap_range(dev, dma, size) == DMA_UNMAP_DONE,
+		"chunked batch unmap abort clears chunk 0 changing flags and falls back");
+	dma = UINT64_MAX;
+	require(test, dma_iommu_unmap_range(dev, mid_dma, PAGE_SIZE) == DMA_UNMAP_DONE,
+		"release the interior batch alias");
+	mid_dma = UINT64_MAX;
+	require(test, !dma_device_has_mappings(dev),
+		"aborted batch unmap leaves no leaked entries");
+	r = 0;
+out:
+	test->count_only = false;
+	if (dma != UINT64_MAX)
+		(void)dma_iommu_unmap_range(dev, dma, size);
+	if (mid_dma != UINT64_MAX)
+		(void)dma_iommu_unmap_range(dev, mid_dma, PAGE_SIZE);
+	return r;
+}
+
 static int mapping_batch_alloc_failure_case(struct coherent_test *test)
 {
 	device *dev = test->consumer_dev;
@@ -4327,6 +4393,8 @@ static int coherent_run(unsigned int mode)
 			r = coherent_index_case(test);
 		if (!r)
 			r = bounce_index_case(test);
+		if (!r)
+			r = batch_chunk_case(test);
 		goto out;
 	}
 	if (mode == 10) {

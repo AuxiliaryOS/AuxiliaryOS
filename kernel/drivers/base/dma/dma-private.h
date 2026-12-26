@@ -29,6 +29,8 @@ extern int dma_iommu_map_range(device*dev,uint64_t paddr,size_t size,uint64_t li
 #ifdef CONFIG_SELFTEST
 /* Entries looked at to find, add and remove DMA addresses. */
 extern unsigned long dma_iommu_test_steps;
+/* Largest number of batch pages handled in one IRQ-off dma_iommu_lock section. */
+extern size_t dma_iommu_test_max_irqoff_pages;
 #define dma_count_step() ((void)dma_iommu_test_steps++)
 extern void dma_iommu_test_fail_batch_alloc(device*dev);
 extern int dma_iommu_map_test_range(device*dev,uint64_t paddr,size_t size,
