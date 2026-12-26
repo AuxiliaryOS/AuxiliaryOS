@@ -3153,7 +3153,7 @@ static int wire_backend_oem(void *private, const char *command, char *value,
 	return ENOENT;
 }
 
-static volatile bool wire_stop_requested;
+static bool wire_stop_requested;
 static bool wire_daemon_mode;
 static file *wire_listener, *wire_stream;
 static task *wire_task;
@@ -3321,7 +3321,7 @@ static int fastboot_wire_exact(file *stream, void *data, size_t length,
 	(void)nonblock;
 	(void)deadline;
 	while (done < length) {
-		if (wire_stop_requested)
+		if (__atomic_load_n(&wire_stop_requested, __ATOMIC_ACQUIRE))
 			return ECANCELED;
 		size_t used = 0;
 		int r = file_read(stream, ptr + done, length - done, &used);
@@ -3433,7 +3433,7 @@ static int fastboot_wire_run(composition_model *m, file *stream,
 		void *token = NULL;
 		int claimed;
 		bool progress = false;
-		if (wire_stop_requested) {
+		if (__atomic_load_n(&wire_stop_requested, __ATOMIC_ACQUIRE)) {
 			r = ECANCELED;
 			break;
 		}
@@ -3628,11 +3628,18 @@ static int fastboot_usb_wire_selftest(void)
 	wire_listener = listener;
 	spinlock_unlock(&wire_lock);
 	log_info("fastboot USB relay listening");
-	while (!wire_stop_requested && !wire_backend.done) {
+	while (!__atomic_load_n(&wire_stop_requested, __ATOMIC_ACQUIRE) &&
+	       !wire_backend.done) {
 		file *stream = NULL;
 		r = socket_accept(sock, 0, NULL, &stream);
-		if (r)
+		if (r) {
+			if (__atomic_load_n(&wire_stop_requested, __ATOMIC_ACQUIRE) &&
+			    (r == EINVAL || r == ECANCELED ||
+			     r == ECONNABORTED || r == EPIPE ||
+			     r == ECONNRESET || r == ENOTCONN))
+				r = 0;
 			break;
+		}
 		log_info("fastboot USB relay accepted");
 		spinlock_lock(&wire_lock);
 		wire_stream = stream;
@@ -3657,9 +3664,11 @@ stop:
 		wire_model = NULL;
 	wire_listener = NULL;
 	spinlock_unlock(&wire_lock);
-	if (wire_stop_requested &&
+	if (__atomic_load_n(&wire_stop_requested, __ATOMIC_ACQUIRE) &&
 	    (r == ECANCELED || r == EPIPE || r == ECONNRESET))
 		r = 0;
+	if (wire_daemon_mode && r)
+		log_error("fastboot USB relay failed: %s (%d)", strerror(r), r);
 	check(wire_daemon_mode ? r == 0 :
 	      wire_backend.done && wire_backend.flashed && wire_backend.erased,
 	      "run a standard fastboot download, flash and erase over the USB model");
@@ -3690,7 +3699,7 @@ static int fastboot_wire_start(ipcbus_kcall *call, void *private)
 	if (wire_task)
 		return -EBUSY;
 	wire_daemon_mode = true;
-	wire_stop_requested = false;
+	__atomic_store_n(&wire_stop_requested, false, __ATOMIC_RELEASE);
 	wire_task = task_create_kernel_ex("fastboot-wire", fastboot_wire_worker,
 					  NULL, TASK_PRIORITY_DEFAULT, false);
 	if (!wire_task)
@@ -3715,7 +3724,7 @@ static int fastboot_wire_stop(ipcbus_kcall *call, void *private)
 	(void)gid;
 	if (uid)
 		return -EACCES;
-	wire_stop_requested = true;
+	__atomic_store_n(&wire_stop_requested, true, __ATOMIC_RELEASE);
 	spinlock_lock(&wire_lock);
 	if (wire_listener)
 		listener = file_ref(wire_listener);
@@ -3732,7 +3741,6 @@ static int fastboot_wire_stop(ipcbus_kcall *call, void *private)
 	}
 	if (wire_task) {
 		join = task_join(wire_task, &code);
-		task_free(wire_task);
 		wire_task = NULL;
 		if (join)
 			return -join;
