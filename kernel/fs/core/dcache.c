@@ -229,26 +229,26 @@ int dcache_lookup(file*parent,file**out,const char*name,file_flag flags){
 	return ESTALE;
 }
 
-/* Open a name past the cache, once whoever changes names there is done with it. */
-int dcache_open_name(file*parent,file**out,const char*name,file_flag flags){
+static int open_name(file*parent,file**out,const char*name,file_flag flags,bool killable){
 	filesystem*sb=parent->fs;
-	int r=mutex_lock_uninterruptible(&sb->namespace_lock);
+	int r=killable?namespace_lock_killable(sb):mutex_lock_uninterruptible(&sb->namespace_lock);
 	if(r)return r;
 	r=sb->drv->fs_open(parent,out,name,flags);
 	// as any other handle, so that a folder it goes over is marked as removed
 	int attached=r?0:file_attach_inode(*out);
 	mutex_unlock(&sb->namespace_lock);
-	if(attached){file_unref(*out);*out=NULL;r=attached;}
+	return attached?:r;
+}
+
+/* Open a name past the cache, once whoever changes names there is done with it. */
+int dcache_open_name(file*parent,file**out,const char*name,file_flag flags){
+	int r=open_name(parent,out,name,flags,false);
+	if(r&&*out){file_unref(*out);*out=NULL;}
 	return r;
 }
 
-int dcache_open_name_killable(file*parent,file**out,const char*name,file_flag flags){
-	filesystem*sb=parent->fs;
-	int r=namespace_lock_killable(sb);
-	if(r)return r;
-	r=sb->drv->fs_open(parent,out,name,flags);
-	mutex_unlock(&sb->namespace_lock);
-	return r;
+int dcache_open_name_held(file*parent,file**out,const char*name,file_flag flags){
+	return open_name(parent,out,name,flags,true);
 }
 
 static size_t dcache_shrink_count(void*private){

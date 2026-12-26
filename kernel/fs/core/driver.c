@@ -1021,7 +1021,8 @@ struct mount_move_plan{
 	mount_move_mark mark;
 };
 
-static void mount_move_plan_free(mount_move_plan*plan){
+/* Ends what the plan holds back; its references stay until it is released. */
+static void mount_move_plan_settle(mount_move_plan*plan){
 	if(unlikely(!plan))return;
 	if(plan->rename.replaces){
 		mount_rename**at;
@@ -1029,8 +1030,13 @@ static void mount_move_plan_free(mount_move_plan*plan){
 		for(at=&mount_renames;*at!=&plan->rename;at=&(*at)->next);
 		*at=plan->rename.next;
 		spinlock_unlock(&mount_lock);
+		plan->rename.replaces=false;
 	}
 	mount_move_end(&plan->mark);
+}
+
+void filesystem_mount_move_release(mount_move_plan*plan){
+	if(!plan)return;
 	for(size_t index=0;index<plan->namespace_count;index++)
 		ns_put(&plan->namespaces[index]->ns);
 	free(plan->namespaces);
@@ -1038,7 +1044,7 @@ static void mount_move_plan_free(mount_move_plan*plan){
 }
 
 void filesystem_mount_move_cancel(mount_move_plan*plan){
-	mount_move_plan_free(plan);
+	mount_move_plan_settle(plan);
 }
 
 int filesystem_mount_move_prepare(
@@ -1145,7 +1151,9 @@ int filesystem_mount_move_prepare(
 	return 0;
 fail:
 	ns_put(&current->ns);
-	mount_move_plan_free(plan);
+	// a namespace in the snapshot may be gone but for this, so the caller releases it
+	mount_move_plan_settle(plan);
+	*out=plan;
 	return r;
 }
 
@@ -1190,7 +1198,7 @@ void filesystem_mount_move_commit(mount_move_plan*plan){
 		}while((l=list_next(l)));
 	}
 	spinlock_unlock(&mount_lock);
-	mount_move_plan_free(plan);
+	mount_move_plan_settle(plan);
 	if(changed)filesystem_mount_notify_change();
 }
 

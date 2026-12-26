@@ -283,6 +283,53 @@ static void tree_race(filesystem *fs, file *root)
 	fs->drv = driver;
 }
 
+static fs_driver *closing_driver;
+static unsigned int closes, locked_closes;
+
+/* A server may want either lock before it answers a close or a forget. */
+static int watched_close(file *fo)
+{
+	closes++;
+	if (mutex_is_locked(&fo->fs->rename_mutex) || mutex_is_locked(&fo->fs->namespace_lock))
+		locked_closes++;
+	return closing_driver->fs_close(fo);
+}
+
+/* What a move or a rename replaces, and looks at, is closed after its locks. */
+static void tree_release(filesystem *fs, file *root)
+{
+	fs_driver *driver = fs->drv, watched = *fs->drv;
+	file *dir = NULL, *moved = NULL, *renamed = NULL, *taken = NULL;
+
+	if (!check(!file_mkdir(root, &dir, "release", 0700) &&
+			   !file_create(root, &moved, "m", FILE_RW, 0600) &&
+			   !file_create(dir, &taken, "m", FILE_RW, 0600) &&
+			   !file_create(root, &renamed, "r", FILE_RW, 0600),
+		   "make files to replace"))
+		goto out;
+	file_unref(taken), taken = NULL;
+	if (!check(!file_create(root, &taken, "s", FILE_RW, 0600), "make a rename target"))
+		goto out;
+	file_unref(taken), taken = NULL;
+	closing_driver = driver;
+	watched.fs_close = watched_close;
+	closes = locked_closes = 0;
+	fs->drv = &watched;
+	check(!file_move(moved, dir), "move over a file");
+	check(!file_rename(renamed, root, "s"), "rename over a file");
+	fs->drv = driver;
+	check(closes && !locked_closes, "no file is closed under a rename lock");
+	(void)file_remove(moved);
+	(void)file_remove(renamed);
+out:
+	if (dir)
+		(void)file_remove(dir);
+	file_unref(taken);
+	file_unref(moved);
+	file_unref(renamed);
+	file_unref(dir);
+}
+
 static void tree_nomem(filesystem *fs, file *root)
 {
 	size_t count = dentry_count(fs);
@@ -321,6 +368,7 @@ static int dentry_selftest(void)
 	tree_moved(root);
 	tree_jail(root);
 	tree_race(fs, root);
+	tree_release(fs, root);
 	tree_nomem(fs, root);
 	(void)writeback_global_sync_scope(fs);
 	/* Cache entries keep the names they stand for. */

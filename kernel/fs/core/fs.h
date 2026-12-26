@@ -248,11 +248,13 @@ extern int file_mount_writer_get(file*fo);
 extern void file_mount_writer_put(file*fo);
 
 typedef struct mount_move_plan mount_move_plan;
+/* *plan is to be released even on failure; commit or cancel only one which succeeded. */
 extern int filesystem_mount_move_prepare(
 	file*folder,const char*name,const char*from,const char*to,
 	bool exchange,mount_move_plan**plan
 );
 extern void filesystem_mount_move_commit(mount_move_plan*plan);
 extern void filesystem_mount_move_cancel(mount_move_plan*plan);
+extern void filesystem_mount_move_release(mount_move_plan*plan);
 
 #endif
