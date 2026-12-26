@@ -249,10 +249,12 @@ static bool all_zero(const unsigned char*data,ssize_t length){
 
 /* Whole blocks of zeros become holes, and what lies between them is written at once. */
 static int copy_sparse_fd(int in,int out,off_t size){
-	unsigned char small[2048],*large=malloc(COPY_BYTES),*buffer=large?large:small;
-	size_t capacity=large?COPY_BYTES:sizeof(small);
+	size_t capacity=COPY_BYTES;
+	unsigned char*buffer=malloc(capacity);
 	off_t written=0;
 	int status=-1,saved;
+	/* Never less than what a hole is judged by. */
+	if(!buffer&&!(buffer=malloc(capacity=SPARSE_BLOCK)))return -1;
 	for(;;){
 		ssize_t length=read(in,buffer,capacity);
 		if(length<0&&errno==EINTR)continue;
@@ -271,7 +273,7 @@ static int copy_sparse_fd(int in,int out,off_t size){
 	}
 	status=ftruncate(out,size<0?written:size);
 	out:
-	saved=errno;free(large);errno=saved;
+	saved=errno;free(buffer);errno=saved;
 	return status;
 }
 

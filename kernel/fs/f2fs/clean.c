@@ -29,9 +29,10 @@ int f2fs_tx_evacuate(f2fs_tx*tx,uint32_t seg){
 		if(r==ENOENT)continue;
 		if(r)return r;
 		if((unsigned)owner.log>=F2FS_LOG_COUNT)return EUCLEAN;
-		if(owner.pinned)return ETXTBSY;
 		/* Preserve ciphertext without requiring the file key. */
-		if(move&&(r=f2fs_tx_relocate_raw(tx,base+off,&owner)))return r;
+		r=owner.pinned?ETXTBSY:move?f2fs_tx_relocate_raw(tx,base+off,&owner):0;
+		/* Pinned since the first look: some of them were moved, and none of that may be committed. */
+		if(r)return move&&r==ETXTBSY?EBUSY:r;
 	}
 	return 0;
 }

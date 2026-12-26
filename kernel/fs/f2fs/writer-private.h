@@ -117,7 +117,8 @@ extern int f2fs_tx_relocate_raw_data(f2fs_tx*tx,uint32_t block,
 	const f2fs_block_owner*owner);
 extern int f2fs_tx_relocate_raw(f2fs_tx*tx,uint32_t block,
 	const f2fs_block_owner*owner);
-/* Move every live block of the segment into the logs. ETXTBSY when a pinned file has data in it: then none was moved. */
+/* Move every live block of the segment into the logs. ETXTBSY when a pinned file has data in it: then none was moved.
+ * After any other error the transaction may only be aborted. */
 extern int f2fs_tx_evacuate(f2fs_tx*tx,uint32_t seg);
 /* Empty segments when few are free for a write of so many bytes. Takes write_lock. */
 extern void f2fs_make_room(optical_super*super,size_t bytes);
