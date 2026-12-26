@@ -154,7 +154,10 @@ int scsi_remove_host(scsi_host*h){
 	}
 	h->next=NULL,h->registered=false;
 	spinlock_unlock(&hosts_lock);
+	/* Either lock is enough to walk the devices. */
+	scsi_lock_for_remove(&h->lock);
 	d=h->devices,h->devices=NULL,h->device_count=0;
+	mutex_unlock(&h->lock);
 	mutex_unlock(&h->scan_lock);
 	while(d){
 		next=d->next;
@@ -239,9 +242,11 @@ int scsi_remove_target(scsi_host*h,unsigned target,unsigned lun){
 		mutex_unlock(&h->scan_lock);
 		return r;
 	}
+	scsi_lock_for_remove(&h->lock);
 	*at=d->next;
 	d->next=NULL;
 	if(h->device_count)h->device_count--;
+	mutex_unlock(&h->lock);
 	spinlock_lock(&d->ref_lock);
 	d->users=0;
 	spinlock_unlock(&d->ref_lock);

@@ -327,6 +327,42 @@ static int view_without_firewall_test(void){
 	return failed?EIO:0;
 }
 
+typedef struct bind_race{
+	gendisk*disk;
+	const blk_crypto_key*key;
+	bool entered;
+}bind_race;
+
+static int bind_race_task(void*data){
+	bind_race*race=data;
+	__atomic_store_n(&race->entered,true,__ATOMIC_RELEASE);
+	return qcom_ufs_readonly_bind_fbe(race->disk,race->key);
+}
+
+/* A key which is bound as the view ends: whoever comes second must not leave it behind. */
+static bool bind_race_refused(qcom_ufs*q,gendisk*disk,const blk_crypto_key*key){
+	static const blk_crypto_key metadata;
+	bind_race race={.disk=disk,.key=key};
+	task*worker=task_create_kernel_ex("ufs-bind-race",bind_race_task,&race,TASK_PRIORITY_DEFAULT,false);
+	int status=0;
+	bool refused;
+	if(!worker)return false;
+	q->readonly_bound=true,q->readonly_finished=false,q->readonly_key=&metadata,q->readonly_fbe_count=0;
+	(void)mutex_lock_uninterruptible(&q->host->lock);
+	if(task_start(worker)){
+		mutex_unlock(&q->host->lock);
+		return false;
+	}
+	while(!__atomic_load_n(&race.entered,__ATOMIC_ACQUIRE))task_yield();
+	for(unsigned i=0;i<100;i++)task_yield();
+	/* As a finish leaves it. */
+	q->readonly_finished=true,q->readonly_key=NULL;
+	mutex_unlock(&q->host->lock);
+	refused=!task_join(worker,&status)&&status==EROFS&&!q->readonly_fbe_count&&!q->readonly_fbe_keys[0];
+	q->readonly_bound=q->readonly_finished=false;
+	return refused;
+}
+
 static int storage_readonly_selftest(void){
 	readonly_fake*f=zalloc(sizeof(*f));
 	qcom_ufs*q=zalloc(sizeof(*q));
@@ -763,7 +799,8 @@ static int storage_readonly_selftest(void){
 		scsi_device*devices=q->host->devices;
 		unit=(scsi_device){.host=q->host,.sector_size=4096,.online=true,
 			.disk={.capacity=1024,.logical_block_size=4096,.readonly_policy=&f->policy}};
-		q->host->devices=&unit,f->part.parent=&unit.disk;
+		bool online=q->host->online;
+		q->host->devices=&unit,f->part.parent=&unit.disk,q->host->online=true;
 		q->crypto_profile.ll_ops=qcom_ufs_crypto_ops,q->crypto_profile.private=q;
 		f->queue.crypto_profile=&q->crypto_profile;
 		q->readonly.enabled=q->readonly_bound=false,q->readonly_key=NULL,q->readonly_fbe_count=0;
@@ -787,11 +824,26 @@ static int storage_readonly_selftest(void){
 			!qcom_ufs_readonly_finish(&f->part,&f->view.key),"without a firewall a key needs no leave of it");
 		check(!q->readonly_bound&&!q->readonly_key&&!q->readonly_retained&&!q->readonly_fbe_count&&!q->readonly_finished,
 			"and leaves no trace in it");
+		for(unsigned mutation=0;mutation<4;mutation++){
+			if(mutation==0)unit.online=false;
+			if(mutation==1)q->host->online=false;
+			if(mutation==2)unit.disk.gone=true;
+			if(mutation==3)f->part.gone=true;
+			check(qcom_ufs_readonly_bind_fbe(&f->part,&f->view.key)==EROFS&&
+				qcom_ufs_readonly_retain(&f->part,&f->view.key)==EINVAL&&
+				!qcom_ufs_readonly_finish(&f->part,&f->view.key),
+				"a disk which was taken away gets no key, but what it had can still end");
+			unit.online=q->host->online=true,unit.disk.gone=f->part.gone=false;
+		}
 		f->view.key.size=32;
 		check(qcom_ufs_readonly_bind_fbe(&f->part,&f->view.key)==EROFS,"but it must be a wrapped key all the same");
 		f->view.key.size=100;
 		q->readonly.enabled=true;
 		check(qcom_ufs_readonly_bind_fbe(&f->part,&f->view.key)==EROFS,"nor does a disk without one pass for a guarded one");
+		unit.disk.readonly_policy=&q->readonly;
+		check(bind_race_refused(q,&f->part,&f->view.key),
+			"a key that waited for the end of the view is refused, and not kept");
+		q->host->online=online;
 		q->crypto_profile.ll_ops=kept,q->crypto_profile.private=f;
 		q->host->devices=devices,f->part.parent=&f->parent;
 		f->queue.crypto_profile=&f->profile;
