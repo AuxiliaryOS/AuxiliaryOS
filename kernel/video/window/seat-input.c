@@ -263,6 +263,13 @@ static window_seat_touch*window_seat_gesture_touch_locked(
 	window_seat*seat,window_seat_source*source,unsigned slot
 );
 
+/* A contact whose end has been told keeps no window once its finger is up. */
+static void window_seat_gesture_lifted(window_seat_touch*touch){
+	if(touch->active)return;
+	touch->target_valid=false;
+	touch->target_id=WINDOW_SEAT_TARGET_NONE;
+}
+
 static void window_seat_gesture_cancel_prefix_locked(
 	window_seat*seat,window_seat_batch*batch
 ){
@@ -305,9 +312,29 @@ static void window_seat_gesture_cancel_prefix_locked(
 			touch->terminal_pending=false;
 			touch->delivered_gesture=0;
 			touch->delivered_gesture_source=NULL;
+			window_seat_gesture_lifted(touch);
 			if(seat->active_touches)seat->active_touches--;
 		}
 	}
+}
+
+/*
+ * A contact which is being cancelled has ended: what the stream holds of it is not to be told when the stream
+ * passes, nor cancelled again when it is claimed.
+ */
+void window_seat_gesture_forget_contact_locked(
+	window_seat*seat,const window_seat_source*source,unsigned slot
+){
+	if(!seat->gesture.active)return;
+	const uint64_t generation=source->touches[slot].contact_generation;
+	unsigned kept=0;
+	for(unsigned index=0;index<seat->gesture.prefix_count;index++){
+		const window_seat_event*event=&seat->gesture.prefix[index];
+		if(event->gesture_source==source->device&&event->source_slot==slot&&
+			event->contact_generation==generation)continue;
+		seat->gesture.prefix[kept++]=*event;
+	}
+	seat->gesture.prefix_count=kept;
 }
 
 void window_seat_gesture_reset_locked(
@@ -999,9 +1026,12 @@ static void window_seat_touch_flush_locked(
 			if(seat->gesture.active&&seat->gesture.claimed&&!seat->gesture.slots)
 				window_seat_gesture_clear_locked(seat);
 			touch->active=false;
-			if(!touch->terminal_pending)touch->delivered=false;
-			touch->target_valid=false;
-			touch->target_id=WINDOW_SEAT_TARGET_NONE;
+			/* While its lift is held back the app still has the contact, on the same window. */
+			if(!touch->terminal_pending){
+				touch->delivered=false;
+				touch->target_valid=false;
+				touch->target_id=WINDOW_SEAT_TARGET_NONE;
+			}
 			touch->tracking_id=-1;
 			touch->x_valid=false;
 			touch->y_valid=false;
@@ -1127,6 +1157,7 @@ static void window_seat_gesture_pass_locked(
 			touch->terminal_pending=false;
 			touch->delivered_gesture=0;
 			touch->delivered_gesture_source=NULL;
+			window_seat_gesture_lifted(touch);
 			if(seat->active_touches)seat->active_touches--;
 			continue;
 		}

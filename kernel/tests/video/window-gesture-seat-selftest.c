@@ -194,6 +194,11 @@ static void __attribute__((noinline)) window_gesture_test_slot_reuse(
 		window_gesture_reset(state);
 		r=window_gesture_contact(seat,touch,0,30+(int)index*2,20,200);
 		if(!r)r=window_gesture_contact(seat,touch,0,-1,20,200);
+		window_gesture_check(
+			!r&&!state->cancel&&seat->sources[0].touches[0].target_valid&&
+				seat->sources[0].touches[0].target_id!=WINDOW_SEAT_TARGET_NONE,
+			"a tap held back keeps the window it is on"
+		);
 		if(!r)r=window_gesture_contact(seat,touch,0,31+(int)index*2,x,200);
 		window_gesture_check(
 			!r&&state->begin==1&&state->down==2&&!state->up&&seat->gesture.active&&
@@ -220,6 +225,19 @@ static void __attribute__((noinline)) window_gesture_test_slot_reuse(
 			"the contact after a held tap ends once and leaves nothing behind"
 		);
 	}
+	/* The held tap is cancelled before it is settled: its lift is told no more. */
+	(void)window_seat_set_gesture_regions(seat,region,1,true,owner);
+	window_gesture_reset(state);
+	int r=window_gesture_contact(seat,touch,0,40,20,200);
+	uint64_t stream=state->stream;
+	window_seat_event held=state->last_touch;
+	if(!r)r=window_gesture_contact(seat,touch,0,-1,20,200);
+	if(!r)r=window_seat_gesture_target_overflow(seat,&held);
+	window_gesture_check(!r&&state->cancel==1&&!state->up,"a tap held back is cancelled once");
+	r=window_seat_resolve_gesture(seat,stream,false,owner);
+	(void)window_seat_get_state(seat,&now);
+	window_gesture_check(!r&&state->down==1&&state->cancel==1&&!state->up&&!now.active_touches,
+		"passing a stream tells no lift of a contact already cancelled");
 }
 
 static int __attribute__((noinline)) window_gesture_selftest(void){

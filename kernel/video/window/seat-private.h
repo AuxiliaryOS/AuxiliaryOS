@@ -398,6 +398,9 @@ extern void window_seat_validate_stylus_locked(
 	window_seat*seat,bool desktop_changed,
 	const input_event_data*input,window_seat_batch*batch
 );
+extern void window_seat_gesture_forget_contact_locked(
+	window_seat*seat,const window_seat_source*source,unsigned slot
+);
 extern void window_seat_cancel_touch_locked(
 	window_seat*seat,window_seat_source*source,unsigned slot,
 	const input_event_data*input,window_seat_batch*batch

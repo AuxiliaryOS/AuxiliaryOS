@@ -327,6 +327,7 @@ void window_seat_cancel_touch_locked(
 	);
 	event.manager_only=touch->manager_only;
 	(void)window_seat_batch_add(batch,&event);
+	window_seat_gesture_forget_contact_locked(seat,source,slot);
 	touch->manager_only=false;
 	touch->delivered=false;
 	touch->terminal_pending=false;
@@ -757,7 +758,8 @@ int window_seat_cancel_touches(window_seat*seat,window*win){
 		for(unsigned slot=0;slot<ARRAY_SIZE(current->touches);slot++){
 			window_seat_touch*touch=&current->touches[slot];
 			window_seat_event event;
-			if(!touch->delivered||touch->manager_only||touch->target_id!=win->id)continue;
+			/* Only fingers which are down; a lifted tap still held back is not on anything. */
+			if(!touch->active||!touch->delivered||touch->manager_only||touch->target_id!=win->id)continue;
 			if(touch->delivered_gesture){
 				window_seat_cancel_touch_locked(seat,current,slot,NULL,&batch);
 				continue;
