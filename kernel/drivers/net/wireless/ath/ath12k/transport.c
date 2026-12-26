@@ -274,7 +274,7 @@ static int step(struct ath12k_transport*t,uint64_t now){
 			if((r=response(t)))return r;
 			if((r=ath12k_ce_start(t)))return r;
 			t->running=true;
-			if((r=ath12k_qmi_wlan_mode(qmi)))return r;
+			if((r=ath12k_qmi_wlan_mode(qmi,ATH12K_MODE_MISSION)))return r;
 			t->state=ATH12K_TRANSPORT_MODE;
 			break;
 		case ATH12K_TRANSPORT_MODE:
@@ -449,6 +449,32 @@ int ath12k_transport_destroy(struct ath12k_pci*ar){
 	ar->transport=NULL;
 	kvfree(t);
 	return 0;
+}
+
+/*
+ * Linux ath12k_qmi_firmware_stop: a firmware in mission mode does not answer
+ * the MHI reset. The driver's work is stopped by now, so this looks for the
+ * answer itself. Without one the caller goes on as before.
+ */
+void ath12k_transport_mode_off(struct ath12k_pci*ar){
+	struct ath12k_transport*t=ar->transport;
+	uint64_t start=timer_read_milliseconds(),now=start;
+	bool mission;
+	int r;
+	if(!t||!ar->qmi.handle||mutex_lock_uninterruptible(&t->lock))return;
+	mission=t->running&&!t->failed&&t->state>ATH12K_TRANSPORT_MODE&&t->state<=ATH12K_TRANSPORT_READY;
+	mutex_unlock(&t->lock);
+	if(!mission)return;
+	r=ath12k_qmi_wlan_mode(&ar->qmi,ATH12K_MODE_OFF);
+	while(!r){
+		if((r=mhi_process_events(&ar->mhi)))break;
+		if((r=qmi_handle_poll(ar->qmi.handle,now)))break;
+		if((r=response(t))!=EAGAIN||now-start>=ATH12K_MODE_OFF_MS)break;
+		r=0;
+		task_msleep(2);
+		now=timer_read_milliseconds();
+	}
+	dev_debug(ar->qmi.dev,"ath12k firmware mode off after %"FMT_U64" ms: %s",now-start,r?strerror(r):"done");
 }
 
 bool ath12k_transport_ready(struct ath12k_pci*ar){

@@ -120,7 +120,10 @@ extern int ath12k_ce_free(struct ath12k_transport*t,bool dma_stopped);
 extern int ath12k_control_event(struct ath12k_transport*t,const void*data,size_t length,bool*handled);
 extern int ath12k_qmi_wlan_ini(struct ath12k_qmi*qmi);
 extern int ath12k_qmi_wlan_config(struct ath12k_qmi*qmi,const struct ath12k_ce_config*config);
-extern int ath12k_qmi_wlan_mode(struct ath12k_qmi*qmi);
+#define ATH12K_MODE_MISSION 0U
+#define ATH12K_MODE_OFF 4U
+#define ATH12K_MODE_OFF_MS 300U
+extern int ath12k_qmi_wlan_mode(struct ath12k_qmi*qmi,uint32_t mode);
 extern void ath12k_census_tick(struct ath12k_transport*t,uint64_t now);
 extern void ath12k_census_dump(struct ath12k_transport*t,const char*phase);
 extern bool ath12k_census_htt(struct ath12k_transport*t,const void*data,size_t length);

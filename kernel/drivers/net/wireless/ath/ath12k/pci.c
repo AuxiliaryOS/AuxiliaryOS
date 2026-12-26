@@ -175,7 +175,9 @@ static int stop_mhi(struct ath12k_pci*ar){
 }
 
 static int stop_transport(struct ath12k_pci*ar){
-	int r=ath12k_transport_quiesce(ar,false);
+	int r;
+	if(ath12k_pci_run_state(ar)==ATH12K_PCI_RUNNING)ath12k_transport_mode_off(ar);
+	r=ath12k_transport_quiesce(ar,false);
 	if(r&&r!=EBUSY)return r;
 	ath12k_radio_quiesce(ar);
 	SHUTDOWN_STEP(ar,MHI_STOP);

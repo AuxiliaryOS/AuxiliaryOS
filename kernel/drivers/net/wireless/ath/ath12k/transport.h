@@ -45,6 +45,8 @@ extern int ath12k_transport_step(struct ath12k_pci*ar,uint64_t now);
 extern void ath12k_transport_rx_report(struct ath12k_pci*ar);
 extern void ath12k_transport_census_start(struct ath12k_pci*ar,unsigned phy,unsigned frequency);
 extern void ath12k_transport_discard(struct ath12k_pci*ar,unsigned service,const void*data,size_t length);
+/* Have a running firmware leave mission mode, before the MHI is stopped. */
+extern void ath12k_transport_mode_off(struct ath12k_pci*ar);
 extern int ath12k_transport_quiesce(struct ath12k_pci*ar,bool dma_stopped);
 extern int ath12k_transport_destroy(struct ath12k_pci*ar);
 extern bool ath12k_transport_ready(struct ath12k_pci*ar);

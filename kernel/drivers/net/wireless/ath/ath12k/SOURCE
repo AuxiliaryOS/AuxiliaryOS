@@ -33,8 +33,9 @@ Secure memory and MLO requests are rejected until their dependencies exist.
 
 PCI startup requires ath12k_start=1 before endpoint register accesses.
 Shutdown follows pci.c ath12k_pci_shutdown/ath12k_pci_power_down, mhi.c
-ath12k_mhi_stop and pm.c mhi_power_down: graceful MHI stop for a running
-firmware, forced without MHI reset in RDDM or SYS_ERR, then IRQ/MSI release,
+ath12k_mhi_stop and pm.c mhi_power_down: qmi.c ath12k_qmi_firmware_stop (WLFW
+mode off, without which the firmware leaves the MHI reset unanswered), then a
+graceful MHI stop for a running firmware, forced without MHI reset in RDDM or SYS_ERR, then IRQ/MSI release,
 bus master off and ath12k_pci_sw_reset's SoC global and MHICTRL reset, which
 leaves PBL. A never-started chip is left as found, as without INIT_DONE. The
 chip stays powered and linked: the PCIe handoff keeps PERST and supplies.

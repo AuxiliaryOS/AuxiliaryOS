@@ -58,10 +58,9 @@ int ath12k_qmi_wlan_ini(struct ath12k_qmi*qmi){
 	return ath12k_qmi_send(qmi,0x2f,7,ei,&logging,response_ei,&qmi->response);
 }
 
-int ath12k_qmi_wlan_mode(struct ath12k_qmi*qmi){
+int ath12k_qmi_wlan_mode(struct ath12k_qmi*qmi,uint32_t mode){
 	static const qmi_elem_info ei[]={
 		{QMI_UNSIGNED_4_BYTE,1,4,NO_ARRAY,1,0,NULL},END,
 	};
-	uint32_t mode=0;
 	return ath12k_qmi_send(qmi,0x22,11,ei,&mode,response_ei,&qmi->response);
 }
