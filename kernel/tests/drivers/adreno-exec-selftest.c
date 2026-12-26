@@ -1074,6 +1074,10 @@ static int adreno_exec_selftest(void){
 		REQUIRE(!adreno_exec_irq(&m->exec)&&m->exec.fault_record_retry_pending&&
 			delayed_work_pending(&m->exec.fault_retry_work),
 			"arm CP fault record retry before a failed stop and handoff");
+		/* The record alone stays out of reach: a stop polls registers past it. */
+		size_t above=(AD_CP_FAULT_RECORD+1U)*4U;
+		m->cfg.mmio[1]=(adreno_mmio){.base=m->cfg.mmio[0].base+above,.offset=above,.size=saved_mmio_size-above};
+		m->cfg.mmio_count=2U;
 		m->regs[AD_GMU_BUSY]=BIT(23);
 		REQUIRE(adreno_exec_stop(&m->exec)==ETIMEDOUT&&
 			m->exec.state==ADRENO_EXEC_RUNNING&&
@@ -1086,6 +1090,7 @@ static int adreno_exec_selftest(void){
 			delayed_work_pending(&m->exec.fault_retry_work),
 			"a failed handoff keeps the pending CP fault record retry alive");
 		m->regs[AD_GMU_BUSY]=0U;
+		m->cfg.mmio_count=1U;
 		m->cfg.mmio[0].size=saved_mmio_size;
 		(void)flush_delayed_work(&m->exec.fault_retry_work);
 		REQUIRE(m->exec.irq_error==BIT(19)&&m->exec.fault_count&&
