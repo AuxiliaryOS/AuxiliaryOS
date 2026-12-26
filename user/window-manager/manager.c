@@ -7207,6 +7207,7 @@ int32_t wm_on_show_modal(int bus,ipcbus_call*call,const ipcbus_message*message,v
 			return wm_bus_error(call,errno);
 		state->lock_id=id;
 		state->lock_birth=window.birth;
+		state->lock_wanted=false;
 		if(wm_manager_activate(state,id,false)<0){
 			int saved=errno;
 			wm_lock_forget(state);
@@ -7239,6 +7240,21 @@ int32_t wm_on_show_modal(int bus,ipcbus_call*call,const ipcbus_message*message,v
 	}
 	wm_border_resize_cancel(state,state->border_drag.slot);
 	wm_gesture_abort(state);
+	return 0;
+}
+
+/*
+ * The session has windows of a locked output to bring here. The shell shows
+ * the lock screen, and Windows tells when it is up.
+ */
+static int32_t wm_on_lock(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	wm_state*state=userdata;
+	if(!wm_supervisor_caller(bus,state,message))return wm_bus_error(call,EACCES);
+	if(state->kiosk.active)return wm_bus_error(call,EPERM);
+	wm_lock_verify(state);
+	if(state->lock_id||state->lock_wanted)return 0;
+	state->lock_wanted=true;
+	state->scene_dirty=true;
 	return 0;
 }
 
@@ -8623,6 +8639,7 @@ int wm_bus_open(wm_state*state){
 		{"SetTransient",wm_on_set_transient,true,false,3},
 		{"ShowModal",wm_on_show_modal,false,false,1},
 		{"HideModal",wm_on_hide_modal,false,false,1},
+		{"Lock",wm_on_lock,false,false,0},
 		{"LockSurface",wm_on_lock_surface,false,false,2},
 		{"Minimize",wm_on_minimize,true,false,1},
 		{"ToggleMaximize",wm_on_toggle_maximize,false,true,2},
@@ -8747,6 +8764,7 @@ int wm_bus_open(wm_state*state){
 			methods[index].callback==wm_on_arm_kiosk||
 			methods[index].callback==wm_on_enter_kiosk||
 			methods[index].callback==wm_on_exit_kiosk||
+			methods[index].callback==wm_on_lock||
 			methods[index].callback==wm_on_authorize_shell||
 			methods[index].callback==wm_on_authorize_touchpad||
 			methods[index].callback==wm_on_attach_shell;

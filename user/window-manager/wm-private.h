@@ -601,6 +601,8 @@ struct wm_state{
 	/* The lock screen this manager shows, 0 when it has none. */
 	uint32_t lock_id;
 	uint64_t lock_birth;
+	/* The session asked for a lock, and no lock screen has come up since. */
+	bool lock_wanted;
 	/* The lock screen this manager locked the output behind, shown or not. */
 	wm_window_ref lock_holder;
 	/* The lock screen unlocked last, until it is out of sight. */

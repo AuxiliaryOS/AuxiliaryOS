@@ -12,7 +12,8 @@
  * The window manager of display N, on IPCBUS at WM_BUS_PREFIX "N":
  *
  *   Scene                      read-only output, task and focus snapshot for the bound shell
- *   Windows                    property for the session: {windows:[{id, birth, tgid,
+ *   Windows                    property for the session: {truncated, locked,
+ *                              lockShown, kiosk, windows:[{id, birth, tgid,
  *                              desktop, rect, placement, minimized}]}, those of
  *                              applications, on every desktop and while locked;
  *                              there once the manager has looked at them
@@ -31,6 +32,8 @@
  *                              and a matching HandheldLifecycle channel event
  *   HandheldLifecycleAck {id, method, channel, contract, generation}
  *   SetTransient {id, parent, modal}
+ *   Lock                       the session's: the shell is to show the lock screen;
+ *                              lockShown in Windows tells when it is up
  *   LockSurface {id, enabled}: lease this output to the caller's lock window.
  *   RestoreOrMinimize {id}     {minimized}
  *   Split {left,right,ratio}   place two tasks side by side

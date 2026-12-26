@@ -41,6 +41,9 @@ struct wm_window_list{
 	size_t count;
 	/* There are more than it has room for. */
 	bool truncated;
+	/* The lock screen is up as well, not only the output locked. */
+	bool lock_shown;
+	bool locked,kiosk;
 	wm_listed_window windows[WM_SCENE_TASK_MAX];
 };
 
@@ -131,7 +134,9 @@ static int scene_collect(wm_state*state,wm_scene*scene){
 	scene->desktop=desktop.id;
 	scene->mobile=state->mobile_layout;
 	scene->locked=state->locked;
-	scene->lock_pending=state->output_locked&&!state->lock_id;
+	/* A kiosk takes no lock, and what was asked for before it is not wanted after. */
+	if(state->kiosk.active)state->lock_wanted=false;
+	scene->lock_pending=(state->output_locked||state->lock_wanted)&&!state->lock_id;
 	if(scene->locked)return 0;
 	if(state->mobile_layout){
 		scene->top=state->status_h;
@@ -252,6 +257,9 @@ static void window_list_write(ipcbus_writer*w,const wm_window_list*list){
 	ipcbus_writer_init(w,NULL,0);
 	ipcbus_write_map_begin(w);
 	scene_bool(w,"truncated",list->truncated);
+	scene_bool(w,"locked",list->locked);
+	scene_bool(w,"lockShown",list->lock_shown);
+	scene_bool(w,"kiosk",list->kiosk);
 	ipcbus_write_key(w,"windows");
 	ipcbus_write_array_begin(w);
 	for(size_t i=0;i<list->count;i++){
@@ -274,16 +282,22 @@ static void window_list_write(ipcbus_writer*w,const wm_window_list*list){
 /*
  * The session keeps where each window was when an output goes. Unlike the Scene
  * this hides none, and is not there before the windows have been looked at: a
- * manager started again does not say that all are closed.
+ * manager started again does not say that all are closed. Off a locked output one
+ * is moved only behind another's lock screen, and to or off a kiosk not at all.
  */
 int wm_windows_publish(wm_state*state){
+	const bool locked=state->locked||state->output_locked,kiosk=state->kiosk.active;
+	const bool lock_shown=state->output_locked&&state->lock_id;
 	wm_window_list*list;
 	ipcbus_writer writer;
 	int r;
-	if(!state->windows_dirty||!state->scene)return 0;
+	if(!state->scene||(!state->windows_dirty&&(!state->windows_told||
+		(state->window_list->locked==locked&&state->window_list->lock_shown==lock_shown&&
+			state->window_list->kiosk==kiosk))))return 0;
 	if(!state->window_list&&!(state->window_list=calloc(2,sizeof(*state->window_list))))return -1;
 	list=state->window_list+1;
 	memset(list,0,sizeof(*list));
+	list->locked=locked,list->lock_shown=lock_shown,list->kiosk=kiosk;
 	if(window_list_collect(state,list)<0)return -1;
 	if(state->windows_told&&!memcmp(state->window_list,list,sizeof(*list))){
 		state->windows_dirty=false;
