@@ -2383,9 +2383,11 @@ int f2fs_ns_link(const f2fs_ns_store_ops*ops,uint32_t parent,
 	if(!S_ISDIR(parent_inode.mode)){r=ENOTDIR;goto fail;}
 	if((r=ops->inode_get(ops->ctx,source,&inode)))goto fail;
 	if(!inode.links){r=ENOENT;goto fail;}
-	if((r=ns_context_permitted(ops,&parent_inode,&inode)))goto fail;
 	if(S_ISDIR(inode.mode)){r=EPERM;goto fail;}
 	if((r=ns_name(ops,parent,name,length,&prepared)))goto fail;
+	/* Match Linux __fscrypt_prepare_link(): nokey names may not be linked. */
+	if(prepared.no_key){r=ENOKEY;goto fail;}
+	if((r=ns_context_permitted(ops,&parent_inode,&inode)))goto fail;
 	if((r=ns_dir_find_prepared(ops,parent,&prepared,NULL))!=ENOENT){
 		if(!r)r=EEXIST;
 		goto fail;
@@ -2480,6 +2482,8 @@ int f2fs_ns_rename_expected_target(const f2fs_ns_store_ops*ops,
 	if(!S_ISDIR(old_dir.mode)||!S_ISDIR(new_dir.mode)){r=ENOTDIR;goto fail;}
 	if((r=ns_name(ops,old_parent,old_name,old_length,&old_prepared)))goto fail;
 	if((r=ns_name(ops,new_parent,new_name,new_length,&new_prepared)))goto fail;
+	/* Match Linux __fscrypt_prepare_rename(): nokey names may not be renamed. */
+	if(old_prepared.no_key||new_prepared.no_key){r=ENOKEY;goto fail;}
 	if((r=ns_dir_find_prepared(ops,old_parent,&old_prepared,&source_entry)))goto fail;
 	if(expected_ino&&source_entry.ino!=expected_ino){r=ESTALE;goto fail;}
 	if((r=ops->inode_get(ops->ctx,source_entry.ino,&source)))goto fail;

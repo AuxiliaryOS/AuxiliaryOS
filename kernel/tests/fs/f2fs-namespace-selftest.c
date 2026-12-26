@@ -14,13 +14,16 @@ typedef struct f2fs_ns_symlink_fixture{
 	fscrypt_context_info parent_context,child_context;
 	fscrypt_policy_geometry geometry;
 	fscrypt_inode_info*parent_crypto,*child_crypto;
-	uint8_t uuid[16],directory[128],plain_directory[512],payload[F2FS_NS_BLOCK_SIZE];
+	uint8_t uuid[16],directory[256],plain_directory[512],enc_subdir_directory[128];
+	uint8_t payload[F2FS_NS_BLOCK_SIZE];
 	uint8_t target[257];
+	uint8_t saved_context[FSCRYPT_CONTEXT_V2_SIZE];
+	char nokey_token[FSCRYPT_NOKEY_NAME_MAX+1U];
 	size_t payload_size;
-	f2fs_ns_inode parent,child,plain_parent,plain_child;
+	f2fs_ns_inode parent,child,plain_parent,plain_child,enc_subdir;
 	f2fs_ns_name name;
 	bool transaction,context_staged,inline_data_disabled,encoded_written;
-	bool committed;
+	bool committed,drop_key;
 }f2fs_ns_symlink_fixture;
 
 static int f2fs_ns_symlink_test_begin(void*ctx){
@@ -52,6 +55,7 @@ static int f2fs_ns_symlink_test_inode_get(void*ctx,uint32_t ino,
 	else if(ino==fixture->child.ino&&fixture->child.ino)*inode=fixture->child;
 	else if(ino==fixture->plain_parent.ino&&fixture->plain_parent.ino)*inode=fixture->plain_parent;
 	else if(ino==fixture->plain_child.ino&&fixture->plain_child.ino)*inode=fixture->plain_child;
+	else if(ino==fixture->enc_subdir.ino&&fixture->enc_subdir.ino)*inode=fixture->enc_subdir;
 	else return ENOENT;
 	return 0;
 }
@@ -80,6 +84,7 @@ static int f2fs_ns_symlink_test_inode_write(void*ctx,
 				(F2FS_INLINE_DATA|F2FS_DATA_EXIST));
 	}else if(inode->ino==fixture->plain_parent.ino)fixture->plain_parent=*inode;
 	else if(inode->ino==fixture->plain_child.ino)fixture->plain_child=*inode;
+	else if(inode->ino==fixture->enc_subdir.ino)fixture->enc_subdir=*inode;
 	else return EINVAL;
 	return 0;
 }
@@ -102,6 +107,8 @@ static int f2fs_ns_symlink_test_dir_info(void*ctx,uint32_t ino,
 		*info=(f2fs_ns_dir_info){.inline_dir=true,.inline_bytes=sizeof(fixture->directory)};
 	else if(ino==fixture->plain_parent.ino)
 		*info=(f2fs_ns_dir_info){.inline_dir=true,.inline_bytes=sizeof(fixture->plain_directory)};
+	else if(ino==fixture->enc_subdir.ino)
+		*info=(f2fs_ns_dir_info){.inline_dir=true,.inline_bytes=sizeof(fixture->enc_subdir_directory)};
 	else return EINVAL;
 	return 0;
 }
@@ -114,6 +121,8 @@ static int f2fs_ns_symlink_test_dir_read(void*ctx,uint32_t ino,
 		memcpy(data,fixture->directory,bytes);
 	else if(ino==fixture->plain_parent.ino&&bytes==sizeof(fixture->plain_directory))
 		memcpy(data,fixture->plain_directory,bytes);
+	else if(ino==fixture->enc_subdir.ino&&bytes==sizeof(fixture->enc_subdir_directory))
+		memcpy(data,fixture->enc_subdir_directory,bytes);
 	else return EINVAL;
 	return 0;
 }
@@ -126,6 +135,8 @@ static int f2fs_ns_symlink_test_dir_write(void*ctx,uint32_t ino,
 		memcpy(fixture->directory,data,bytes);
 	else if(ino==fixture->plain_parent.ino&&bytes==sizeof(fixture->plain_directory))
 		memcpy(fixture->plain_directory,data,bytes);
+	else if(ino==fixture->enc_subdir.ino&&bytes==sizeof(fixture->enc_subdir_directory))
+		memcpy(fixture->enc_subdir_directory,data,bytes);
 	else return EINVAL;
 	return 0;
 }
@@ -169,7 +180,21 @@ static int f2fs_ns_symlink_test_prepare_name(void*ctx,uint32_t dir,
 	if(!prepared)return EINVAL;
 	if((r=f2fs_ns_prepare_name(name,length,prepared)))return r;
 	if(dir==fixture->plain_parent.ino)return 0;
+	if(dir==fixture->enc_subdir.ino&&((length==1U&&name[0]=='.')||
+		(length==2U&&name[0]=='.'&&name[1]=='.')))return 0;
 	if(dir!=fixture->parent.ino)return EINVAL;
+	if(fixture->drop_key){
+		fscrypt_nokey_name nokey;
+		if((r=fscrypt_fname_from_nokey((const char*)name,length,&nokey)))return ENOKEY;
+		memset(prepared,0,sizeof(*prepared));
+		memcpy(prepared->bytes,name,length);
+		prepared->length=length;
+		prepared->hash=nokey.hash&~F2FS_HASH_COL_BIT;
+		prepared->nokey=nokey;
+		prepared->encrypted=true;
+		prepared->no_key=true;
+		return 0;
+	}
 	if((r=fscrypt_fname_encrypt(fixture->parent_crypto,name,length,ciphertext,
 		sizeof(ciphertext),&ciphertext_length)))return r;
 	if((r=f2fs_ns_hash_name(ciphertext,ciphertext_length,&hash)))return r;
@@ -330,20 +355,64 @@ static __attribute__((noinline)) void f2fs_ns_encrypted_symlink_selftest(fscrypt
 		F2FS_NS_XATTR_INDEX_ENCRYPTION,(const uint8_t*)"policy",6);
 	check(r==EPERM,"generic xattr remove cannot use the encryption namespace");
 	{
+		size_t token_len=0;
 		fixture->plain_parent=(f2fs_ns_inode){
 			.ino=3U,.mode=S_IFDIR|0700U,.links=2U,.encrypted=false,
 		};
 		fixture->plain_child=(f2fs_ns_inode){
 			.ino=4U,.mode=S_IFREG|0600U,.links=1U,.encrypted=false,
 		};
+		fixture->enc_subdir=(f2fs_ns_inode){
+			.ino=5U,.mode=S_IFDIR|0700U,.links=2U,.parent_ino=fixture->parent.ino,.encrypted=true,
+		};
 		r=f2fs_ns_dir_view_init(&view,fixture->plain_directory,
 			sizeof(fixture->plain_directory),true);
 		if(!r)r=f2fs_ns_dir_insert(&view,fixture->plain_parent.ino,2U,&dot,NULL);
 		if(!r)r=f2fs_ns_dir_insert(&view,fixture->plain_parent.ino,2U,&dotdot,NULL);
+		if(!r)r=f2fs_ns_dir_view_init(&view,fixture->enc_subdir_directory,
+			sizeof(fixture->enc_subdir_directory),true);
+		if(!r)r=f2fs_ns_dir_insert(&view,fixture->enc_subdir.ino,2U,&dot,NULL);
+		if(!r)r=f2fs_ns_dir_insert(&view,fixture->parent.ino,2U,&dotdot,NULL);
+		if(!r)r=f2fs_ns_symlink_test_prepare_name(fixture,fixture->parent.ino,
+			(const uint8_t*)"enc-sub",7U,&dot);
+		if(!r)r=f2fs_ns_dir_view_init(&view,fixture->directory,
+			sizeof(fixture->directory),true);
+		if(!r)r=f2fs_ns_dir_insert(&view,fixture->enc_subdir.ino,2U,&dot,NULL);
+		if(!r)fixture->parent.links++;
+		if(!r)r=f2fs_ns_dir_view_init(&view,fixture->plain_directory,
+			sizeof(fixture->plain_directory),true);
 		if(!r)r=f2fs_ns_prepare_name((const uint8_t*)"plain",5U,&dot);
 		if(!r)r=f2fs_ns_dir_insert(&view,fixture->plain_child.ino,1U,&dot,NULL);
-		check(!r,"prepare plaintext target directory for encrypted rename checks");
+		if(!r)r=fscrypt_context_encode(&fixture->child_context,
+			fixture->saved_context,sizeof(fixture->saved_context));
+		if(!r)r=fscrypt_fname_to_nokey(committed_name.bytes,committed_name.length,
+			committed_name.hash,0,fixture->nokey_token,sizeof(fixture->nokey_token));
+		if(!r)token_len=strlen(fixture->nokey_token);
+		check(!r,"prepare plaintext target directory and nokey token for encrypted rename checks");
 		if(!r){
+			fixture->drop_key=true;
+			r=f2fs_ns_rename(&ops,fixture->parent.ino,
+				(const uint8_t*)fixture->nokey_token,token_len,
+				fixture->plain_parent.ino,(const uint8_t*)"nokey-moved",11U);
+			check(r==ENOKEY,
+				"renaming a nokey encrypted dentry into a plaintext directory returns ENOKEY");
+			r=f2fs_ns_link(&ops,fixture->parent.ino,
+				(const uint8_t*)fixture->nokey_token,token_len,fixture->child.ino);
+			check(r==ENOKEY,
+				"linking with a nokey target name in an encrypted directory returns ENOKEY");
+			r=f2fs_ns_dir_view_init(&view,fixture->directory,
+				sizeof(fixture->directory),true);
+			if(!r)r=f2fs_ns_dir_lookup_prepared(&view,&committed_name,NULL,NULL,false,&entry);
+			check(!r&&entry.ino==fixture->child.ino,
+				"failed nokey rename leaves the original encrypted dentry intact");
+			r=f2fs_ns_dir_view_init(&view,fixture->plain_directory,
+				sizeof(fixture->plain_directory),true);
+			if(!r)r=f2fs_ns_prepare_name((const uint8_t*)"nokey-moved",11U,&dot);
+			if(!r)r=f2fs_ns_dir_lookup_prepared(&view,&dot,NULL,NULL,false,&entry);
+			check(r==ENOENT,
+				"failed nokey rename creates no entry in the plaintext directory");
+			fixture->drop_key=false;
+
 			r=f2fs_ns_rename(&ops,fixture->plain_parent.ino,
 				(const uint8_t*)"plain",5U,fixture->parent.ino,
 				(const uint8_t*)"into-enc",8U);
@@ -363,6 +432,10 @@ static __attribute__((noinline)) void f2fs_ns_encrypted_symlink_selftest(fscrypt
 			check(!r&&fixture->child.encrypted,
 				"moving an encrypted file into a plaintext directory succeeds");
 			if(!r){
+				r=fscrypt_context_encode(&fixture->child_context,context_wire,
+					sizeof(context_wire));
+				check(!r&&!memcmp(context_wire,fixture->saved_context,sizeof(context_wire)),
+					"encrypted context xattr bytes remain unchanged after move into plaintext dir");
 				r=f2fs_ns_dir_view_init(&view,fixture->plain_directory,
 					sizeof(fixture->plain_directory),true);
 				if(!r)r=f2fs_ns_prepare_name((const uint8_t*)"moved-plain",11U,&dot);
@@ -374,6 +447,26 @@ static __attribute__((noinline)) void f2fs_ns_encrypted_symlink_selftest(fscrypt
 				if(!r)r=f2fs_ns_dir_lookup_prepared(&view,&committed_name,NULL,NULL,false,&entry);
 				check(r==ENOENT,
 					"moved encrypted file is removed from the encrypted source directory");
+			}
+			r=f2fs_ns_rename(&ops,fixture->parent.ino,
+				(const uint8_t*)"enc-sub",7U,fixture->plain_parent.ino,
+				(const uint8_t*)"moved-dir",9U);
+			check(!r&&fixture->enc_subdir.encrypted&&
+				fixture->enc_subdir.parent_ino==fixture->plain_parent.ino&&
+				fixture->plain_parent.links==3U&&fixture->parent.links==2U,
+				"moving an encrypted directory into a plaintext directory updates parent and links");
+			if(!r){
+				r=f2fs_ns_dir_view_init(&view,fixture->enc_subdir_directory,
+					sizeof(fixture->enc_subdir_directory),true);
+				if(!r)r=f2fs_ns_dir_lookup_prepared(&view,&dotdot,NULL,NULL,false,&entry);
+				check(!r&&entry.ino==fixture->plain_parent.ino,
+					"moved encrypted directory updates its .. entry to the plaintext parent");
+				r=f2fs_ns_dir_view_init(&view,fixture->plain_directory,
+					sizeof(fixture->plain_directory),true);
+				if(!r)r=f2fs_ns_prepare_name((const uint8_t*)"moved-dir",9U,&dot);
+				if(!r)r=f2fs_ns_dir_lookup_prepared(&view,&dot,NULL,NULL,false,&entry);
+				check(!r&&entry.ino==fixture->enc_subdir.ino,
+					"moved encrypted directory appears under its plaintext name");
 			}
 		}
 	}

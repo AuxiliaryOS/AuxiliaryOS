@@ -304,9 +304,12 @@ static int hardware_key_page(optical_super*super,uint32_t ino){
 }
 
 /* The handle that was renamed names the file where it went. */
-static int renamed_handle(file*root){
-	file*dir=NULL,*vault=NULL,*plain=NULL,*enc=NULL,*reopened=NULL;
+static int renamed_handle(file*root,const uint8_t*key,size_t key_len,const uint8_t id[16]){
+	file*dir=NULL,*vault=NULL,*plain=NULL,*enc=NULL,*nokey=NULL,*reopened=NULL;
 	uint8_t payload[64],readback[64];
+	char nokey_name[FILE_NAME_MAX]={0};
+	size_t pos=0;
+	bool key_removed=false;
 	for(unsigned i=0;i<sizeof(payload);i++)payload[i]=(uint8_t)(i*13U+7U);
 	int r=file_mkdir(root,&dir,"moved",0700);
 	if(!r)r=file_create(root,&plain,"plain",FILE_RW,0600);
@@ -320,6 +323,26 @@ static int renamed_handle(file*root){
 	}
 	if(!r)r=file_create(vault,&enc,"movable",FILE_RW,0600);
 	if(!r)r=file_pwrite(enc,0,payload,sizeof(payload));
+	if(!r){
+		r=f2fs_fscrypt_key_remove(root->fs->userdata,id);
+		if(!r)key_removed=true;
+		if(!r)r=file_readdir(vault,&pos,nokey_name,sizeof(nokey_name));
+		if(!r)r=file_open(vault,&nokey,nokey_name,FILE_READ);
+		if(!r&&file_rename(nokey,dir,"nokey-moved")!=ENOKEY){
+			log_error("F2FS allowed moving a nokey dentry into a plaintext directory");
+			r=EIO;
+		}
+		if(!r&&file_link(nokey,dir,"nokey-link")!=ENOKEY){
+			log_error("F2FS allowed linking a nokey dentry into a plaintext directory");
+			r=EIO;
+		}
+		if(nokey){file_unref(nokey);nokey=NULL;}
+		if(key_removed){
+			int add_r=f2fs_fscrypt_key_add(root->fs->userdata,key,key_len,id,NULL);
+			if(!add_r)key_removed=false;
+			else if(!r)r=add_r;
+		}
+	}
 	if(!r)r=file_rename(enc,dir,"moved-enc");
 	if(!r)r=file_open(dir,&reopened,"moved-enc",FILE_READ);
 	if(!r)r=file_pread(reopened,0,readback,sizeof(readback));
@@ -330,6 +353,7 @@ static int renamed_handle(file*root){
 	if(reopened)file_unref(reopened);
 	if(enc)file_unref(enc);
 	if(!r)r=file_remove_name_kernel(dir,"moved-enc");
+	if(nokey)file_unref(nokey);
 	if(vault)file_unref(vault);
 	if(plain)file_unref(plain);
 	if(dir)file_unref(dir);
@@ -418,7 +442,7 @@ static int relocate_fixture(void){
 	}
 	log_info("F2FS encrypted file read/write verified");
 	uint32_t other_ino=0,other=0,head=0;
-	if((r=renamed_handle(root))||(r=file_sync(child))||
+	if((r=renamed_handle(root,key,sizeof(key),id))||(r=file_sync(child))||
 		(r=encrypted_file(root,&other_ino))||
 		(r=page_address(fs->userdata,other_ino,1,&other))||
 		(r=page_address(fs->userdata,ino,0,&head))||
