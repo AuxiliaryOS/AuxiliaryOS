@@ -30,6 +30,9 @@
 #define AUX_LV_CONFIGURE_RETRIES 4U
 #define AUX_LV_PRESENT_TIMEOUT_LIMIT 8U
 #define AUX_LV_PRESENT_LOG_MS 1000U
+/* How long a dialog that is made again may take for its first frame, and how often it is tried. */
+#define AUX_LV_REVEAL_LIMIT_MS 2000U
+#define AUX_LV_REVEAL_MS 16
 /* Defer accessibility tree republish while rapid input is still streaming. */
 #define AUX_LV_ACCESSIBILITY_INPUT_QUIET_MS 80U
 #define AUX_LV_ACCESSIBILITY_HOLD_MS 500U
@@ -89,6 +92,8 @@ struct aux_lv_window{
 	bool transient_wm_managed;
 	/* It was as large as its parent when both were lost, and is again. */
 	bool covers_parent;
+	/* Made again and not shown yet, as its first frame is not out: until when that may take. */
+	uint64_t reveal_until;
 	bool keyboard_focused;
 	lv_display_t*display;
 	lv_draw_buf_t direct;
@@ -305,6 +310,7 @@ static bool aux_lv_window_focused_scrollable(aux_lv_window*window);
 static void aux_lv_window_rotary(aux_lv_window*window,int32_t value);
 static int aux_lv_direct_buffer(aux_lv_window*window);
 static bool aux_lv_window_lose(aux_lv_window*window);
+static bool aux_lv_window_reveal_transients(aux_lv_window*parent);
 
 static uint64_t aux_lv_now_ns(void){
 	struct timespec ts;
@@ -3092,11 +3098,17 @@ static int aux_lv_dispatch_transient_events(aux_lv_window*parent){
 
 static int aux_lv_present_transients(aux_lv_window*parent,unsigned depth){
 	if(depth>=64U){errno=ELOOP;return -1;}
-	for(aux_lv_window*entry=aux_lv_windows;entry;entry=entry->next)
-		if(entry->alive&&entry->transient_parent==parent){
-			if(aux_lv_window_present(entry)<0||
-				aux_lv_present_transients(entry,depth+1U)<0)return -1;
+	for(aux_lv_window*entry=aux_lv_windows,*next;entry;entry=next){
+		next=entry->next;
+		if(!entry->alive||entry->transient_parent!=parent)continue;
+		if(entry->reveal_until){
+			/* All of it, as nothing is there yet; one that fails for good is not the program's end. */
+			if(aux_lv_window_present_full(entry)<0)entry->reveal_until=1;
+			continue;
 		}
+		if(aux_lv_window_present(entry)<0||
+			aux_lv_present_transients(entry,depth+1U)<0)return -1;
+	}
 	return 0;
 }
 
@@ -3174,6 +3186,12 @@ static bool aux_lv_window_paused(const aux_lv_window*window){
 
 int aux_lv_window_wait_limit(const aux_lv_window*window,int timeout_ms){
 	if(!window||!window->alive)return timeout_ms;
+	for(const aux_lv_window*entry=aux_lv_windows;entry;entry=entry->next){
+		const aux_lv_window*under=entry;
+		if(!entry->alive||!entry->reveal_until)continue;
+		while(under&&under!=window)under=under->transient_parent;
+		if(under&&(timeout_ms<0||timeout_ms>AUX_LV_REVEAL_MS))timeout_ms=AUX_LV_REVEAL_MS;
+	}
 	if(window->needs_present){
 		if(timeout_ms<0||timeout_ms>(int)AUX_LV_IDLE_WAIT_MS)
 			timeout_ms=(int)AUX_LV_IDLE_WAIT_MS;
@@ -3389,6 +3407,7 @@ static void aux_lv_window_detach(aux_lv_window*window){
 	window->click_pending=window->motion_pending=window->keyboard_focused=false;
 	window->ui_probe_pending=window->ui_probe_resync=window->ui_expired=false;
 	window->needs_present=false,window->present_timeouts=0;
+	window->reveal_until=0;
 	/* What moved, was typed or held back the tree did so on the old output. */
 	window->accessibility_suspended=window->accessibility_held=window->last_input_valid=false;
 	gui_ime_request_forget(&window->ime);
@@ -3482,9 +3501,54 @@ int aux_lv_window_reopen(aux_lv_window*window,const struct aux_lv_window_place*p
 	return aux_lv_window_attach(window,place);
 }
 
+/* Shows a dialog made again, once its first frame is out: before that nobody knows what is in its buffer. */
+static int aux_lv_window_reveal(aux_lv_window*window){
+	char path[GUI_WINDOW_PATH_MAX];
+	/* An activity has no buffer to fill before the manager shows it. */
+	if((!window->client.activity||window->client.mapping)&&
+		(window->needs_present||!window->present_at_valid))return 0;
+	window->reveal_until=0;
+	if(window->transient_wm_managed&&(
+		gui_wm_client_path(window->client.caps.output_index,path,sizeof(path))<0||
+		gui_wm_client_activate(path,window->window_id,0)<0))return -1;
+	aux_lv_window_become_default(window);
+	aux_lv_window_reopen_transients(window);
+	return 0;
+}
+
+/* A dialog that cannot be shown again is cancelled, or its parent would take no input any more. */
+static void aux_lv_window_cancel_transient(aux_lv_window*window,aux_lv_window*parent){
+	/* The new output may be gone as well: all wait for another then. */
+	if(aux_lv_window_lose(parent))return;
+	fprintf(stderr,"lvgl-window: dialog of window %u: %s\n",parent->window_id,strerror(errno));
+	aux_lv_window_destroy(window);
+}
+
+/*
+ * The turn of the dialogs whose first frame an output that was busy did not
+ * take. True once one was shown or cancelled: any window may have gone then,
+ * and the rest have the next turn.
+ */
+static bool aux_lv_window_reveal_transients(aux_lv_window*parent){
+	for(aux_lv_window*window=aux_lv_windows;window;window=window->next){
+		if(!window->alive||window->transient_parent!=parent)continue;
+		if(!window->reveal_until){
+			if(aux_lv_window_reveal_transients(window))return true;
+			continue;
+		}
+		if(aux_lv_window_reveal(window)<0)aux_lv_window_cancel_transient(window,parent);
+		else if(window->reveal_until){
+			if(aux_lv_now_ms()<window->reveal_until)continue;
+			errno=ETIMEDOUT;
+			aux_lv_window_cancel_transient(window,parent);
+		}
+		return true;
+	}
+	return false;
+}
+
 /* As aux_lv_dialog_show() does it for a new one; AUX_LV_WINDOW_DESTROYED when its observer ended it. */
 static int aux_lv_window_reopen_transient(aux_lv_window*window,aux_lv_window*parent){
-	char path[GUI_WINDOW_PATH_MAX];
 	struct aux_lv_window_place place;
 	gui_window_info info;
 	int r;
@@ -3503,9 +3567,8 @@ static int aux_lv_window_reopen_transient(aux_lv_window*window,aux_lv_window*par
 	lv_refr_now(window->display);
 	if((r=aux_lv_window_present_full(window)))return r;
 	if(window->lost){errno=ENODEV;return -1;}
-	if(!window->transient_wm_managed)return 0;
-	return gui_wm_client_path(place.output,path,sizeof(path))<0?-1:
-		gui_wm_client_activate(path,window->window_id,0);
+	window->reveal_until=aux_lv_now_ms()+AUX_LV_REVEAL_LIMIT_MS;
+	return aux_lv_window_reveal(window);
 }
 
 void aux_lv_window_reopen_transients(aux_lv_window*window){
@@ -3515,16 +3578,8 @@ void aux_lv_window_reopen_transients(aux_lv_window*window){
 		for(child=aux_lv_windows;child&&(child->transient_parent!=window||
 			!child->lost||child->destroying);child=child->next);
 		if(!child)return;
-		if((r=aux_lv_window_reopen_transient(child,window))==AUX_LV_WINDOW_DESTROYED)continue;
-		if(r<0){
-			/* The new output may be gone as well: all wait for another then. */
-			if(aux_lv_window_lose(window))return;
-			fprintf(stderr,"lvgl-window: dialog of window %u: %s\n",window->window_id,strerror(errno));
-			aux_lv_window_destroy(child);
-			continue;
-		}
-		aux_lv_window_become_default(child);
-		aux_lv_window_reopen_transients(child);
+		r=aux_lv_window_reopen_transient(child,window);
+		if(r<0)aux_lv_window_cancel_transient(child,window);
 	}
 }
 
@@ -3681,6 +3736,13 @@ static int aux_lv_window_poll_alive(aux_lv_window*window,int timeout_ms){
 		if((ready=aux_lv_window_present(window))<0)return -1;
 		if(ready==AUX_LV_WINDOW_DESTROYED)return AUX_LV_WINDOW_DESTROYED;
 		if(aux_lv_present_transients(window,0)<0)return -1;
+		/* The end of a dialog may be the end of its window. */
+		window->callers++;
+		(void)aux_lv_window_reveal_transients(window);
+		ready=window->destroying?AUX_LV_WINDOW_DESTROYED:0;
+		if(!--window->callers&&ready)free(window);
+		if(ready)return ready;
+		if(!window->alive)return 0;
 		/* Nothing is drawn while paused, and animations stopped by the frozen tick never end. */
 		if(!paused&&aux_lv_request_frame(window,next_timer)<0)return -1;
 		if(window->client.mapping_stale)continue;

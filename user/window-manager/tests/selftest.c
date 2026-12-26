@@ -866,11 +866,11 @@ static void wm_test_watched(int bus,int watch,const ipcbus_message*message,void*
 }
 
 /*
- * Reads and watches a property of the manager as uid with its own gid, as
- * programs run, and with group besides unless that is 0: 0 or the refusal.
+ * Reads and watches a property of the manager as uid and gid, and with group
+ * besides unless that is 0: 0 or the refusal.
  */
 static void wm_test_property_reader(
-	wm_state*state,const char*name,uid_t uid,gid_t group,int expected,const char*phase
+	wm_state*state,const char*name,uid_t uid,gid_t gid,gid_t group,int expected,const char*phase
 ){
 	pid_t child=fork();
 	int status;
@@ -878,7 +878,7 @@ static void wm_test_property_reader(
 		ipcbus_result result={.timeout_ms=2000};
 		int bus,watch,got,watched;
 		if(prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_NONE,0,0,0)<0||
-			setgroups(group?1:0,&group)<0||setgid(uid)<0||setuid(uid)<0||
+			setgroups(group?1:0,&group)<0||setgid(gid)<0||setuid(uid)<0||
 			(bus=ipcbus_create())<0){
 			printf("FAIL: property reader %u credentials or bus: %s\n",uid,strerror(errno));
 			fflush(stdout);
@@ -8656,11 +8656,13 @@ static void test_keys_of_new_window(void){
 			"the application's, and not the shell's own");
 		ipcbus_result_release(reader,&told);
 		if(reader>=0)ipcbus_destroy(reader);
-		wm_test_property_reader(&state,"Windows",1000,0,-EACCES,
+		wm_test_property_reader(&state,"Windows",1000,1000,0,-EACCES,
 			"an ordinary program reads no list of the windows");
-		wm_test_property_reader(&state,"Windows",1000,WINDOW_GUI_CLIENT_GID,-EACCES,
+		wm_test_property_reader(&state,"Windows",1000,1000,WINDOW_GUI_CLIENT_GID,-EACCES,
 			"nor does one that may open windows");
-		wm_test_property_reader(&state,"Windows",953,WINDOW_SESSION_GID,0,
+		wm_test_property_reader(&state,"Windows",1000,WINDOW_GUI_CLIENT_GID,0,-EACCES,
+			"with that for its own group either");
+		wm_test_property_reader(&state,"Windows",953,953,WINDOW_SESSION_GID,0,
 			"the session's own parts do");
 	}
 	close(state.trust.shell_fd);close(state.trust.supervisor_fd);

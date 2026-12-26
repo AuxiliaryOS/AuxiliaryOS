@@ -3430,6 +3430,8 @@ static __attribute__((noinline)) void test_lost_window(void){
 		"where it was told to, hidden, and with its last title");
 	check(!strcmp(lv_label_get_text(label),"typed")&&
 		lv_display_get_dpi(aux_lv_window_display(window))==200,"with what was in it, at the new density");
+	check(client->info.navigation_revision==mock.info.navigation_revision,
+		"the navigation can be set once more with what is known of it");
 	check(mock.info.navigation_immersive&&!mock.info.navigation_handle_visible&&
 		mock.info.navigation_back_handler,"and navigated as it was, before anybody sees it");
 	check(mock.accessibility_sets>sets,"its tree is published there at once, held back or not before");
@@ -3463,6 +3465,59 @@ static __attribute__((noinline)) void test_lost_window(void){
 	check(aux_lv_window_set_movable(window,false)==0&&present_gone(window,&mock)<0&&
 		!aux_lv_window_lost(window),"a window that is not movable fails as before");
 	aux_lv_window_destroy(window);
+}
+
+static void count_destroyed(void*opaque){
+	++*(unsigned*)opaque;
+}
+
+/* A dialog made again on a busy output is shown with its first frame, not before. */
+static __attribute__((noinline)) void test_reopened_dialog_waits(void){
+	const struct aux_lv_window_place place={.output=1,.width=320,.height=240};
+	aux_lv_window*window,*child,*nested;
+	unsigned cancelled=0,polls=0;
+	mock_reset();
+	window_fake_init(&transient_child_mock,320,240);
+	window_fake_init(&transient_nested_mock,320,240);
+	if(!(window=movable_window(&mock,NULL)))return;
+	child=movable_window(&transient_child_mock,window);
+	nested=movable_window(&transient_nested_mock,child);
+	if(!child||!nested)goto out;
+	check(aux_lv_window_set_destroy_observer(child,count_destroyed,&cancelled)==0,"the dialog's end is told");
+	transient_child_mock.hook=transient_nested_mock.hook=output_gone;
+	check(present_gone(window,&mock)==0&&aux_lv_window_lost(nested),"a window, its dialog and that one's are lost");
+	mock.hook=transient_child_mock.hook=transient_nested_mock.hook=NULL;
+	transient_child_mock.fail_method="Present",transient_child_mock.fail_errno=EBUSY;
+	transient_child_mock.fail_count=4;
+	check(aux_lv_window_reopen(window,&place)==0,"the window is made again");
+	aux_lv_window_reopen_transients(window);
+	check(aux_lv_window_alive(child)&&aux_lv_window_needs_present(child)&&aux_lv_window_lost(nested),
+		"a dialog whose frame the output did not take is not shown, nor what is over it");
+	check(aux_lv_window_wait_limit(window,1000)<=16,"the window comes back to it soon");
+	while(aux_lv_window_lost(nested)&&polls++<20U)
+		if(aux_lv_window_poll(window,0)<0)break;
+	check(polls>1U&&polls<10U&&!aux_lv_window_needs_present(child)&&aux_lv_window_alive(nested)&&
+		transient_child_mock.last_present_full,"it is shown with the first frame that goes out, a whole one");
+	check(aux_lv_window_wait_limit(window,1000)>16,"and nothing is waited for any more");
+
+	transient_child_mock.hook=transient_nested_mock.hook=output_gone;
+	check(present_gone(window,&mock)==0&&aux_lv_window_lost(child),"all are lost once more");
+	mock.hook=transient_child_mock.hook=transient_nested_mock.hook=NULL;
+	transient_child_mock.fail_method="Present",transient_child_mock.fail_errno=EAGAIN;
+	transient_child_mock.fail_count=100000;
+	check(aux_lv_window_reopen(window,&place)==0,"and the window is made again");
+	aux_lv_window_reopen_transients(window);
+	for(polls=0;polls<300U;polls++)
+		if(aux_lv_window_poll(window,0)<0)break;
+	check(!cancelled&&aux_lv_window_alive(child),"many turns in a short time are not a long time");
+	for(polls=0;!cancelled&&polls<1000U;polls++)
+		if(aux_lv_window_poll(window,20)<0)break;
+	check(cancelled==1&&aux_lv_window_alive(window)&&aux_lv_window_poll(window,0)==0,
+		"a dialog that never gets a frame out is cancelled, and the window goes on without it");
+out:
+	aux_lv_window_destroy(window);
+	window_fake_fini(&transient_nested_mock);
+	window_fake_fini(&transient_child_mock);
 }
 
 static void test_present_timeouts(void){
@@ -4878,6 +4933,7 @@ int main(int argc,char**argv){
 	test_present_observer_lifetime();
 	test_ime_request();
 	test_lost_window();
+	test_reopened_dialog_waits();
 	test_manager_path();
 	test_present_timeouts();
 	test_active_poll_waits();

@@ -281,7 +281,7 @@ static int window_fake_create(window_fake*fake,ipcbus_view args,gui_window_answe
 	if(window_fake_arg_bool(args,"noKeyboardFocus",&flag)&&flag)fake->info.flags|=WINDOW_CREATE_NO_KEYBOARD_FOCUS;
 	if(window_fake_arg_bool(args,"secureInput",&flag)&&flag)fake->info.flags|=WINDOW_CREATE_SECURE_INPUT;
 	window_fake_set_size(fake,(uint32_t)width,(uint32_t)height);
-	fake->info.generation=1;
+	fake->info.generation=fake->info.navigation_revision=1;
 	fake->created=true,fake->live_windows++;
 	fake->creates++;
 	return window_fake_answer_buffer(fake,answer);

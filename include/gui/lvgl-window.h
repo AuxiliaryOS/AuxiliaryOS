@@ -116,7 +116,11 @@ extern int aux_lv_window_set_title(aux_lv_window*window,const char*title);
  * which are places in the old window.
  */
 extern int aux_lv_window_reopen(aux_lv_window*window,const struct aux_lv_window_place*place);
-/* Its dialogs after it, once it is shown; one that cannot be made again is cancelled. */
+/*
+ * Its dialogs after it, once it is shown. Each is shown when its first frame is
+ * out, which the poll of the window sees to while the output is busy; one that
+ * cannot be made again, or never gets a frame out, is cancelled.
+ */
 extern void aux_lv_window_reopen_transients(aux_lv_window*window);
 extern gui_window_client*aux_lv_window_client(aux_lv_window*window);
 extern aux_lv_window*aux_lv_window_for_display(void*display);

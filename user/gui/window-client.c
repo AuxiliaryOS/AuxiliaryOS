@@ -2511,6 +2511,13 @@ int gui_window_client_set_navigation(
 	gui_window_arg_bool(&args,"handleVisible",handle_visible);
 	gui_window_arg_bool(&args,"backHandler",back_handler);
 	if(gui_window_call_plain(client,"SetNavigation",&args)<0)return -1;
+	/* What is known of the window goes on with the output, which counts no zero. */
+	if(client->info_valid){
+		client->info.navigation_revision=expected_revision+1U?:1U;
+		client->info.navigation_immersive=immersive;
+		client->info.navigation_handle_visible=handle_visible;
+		client->info.navigation_back_handler=back_handler;
+	}
 	client->navigation_set=true;
 	client->navigation_immersive=immersive;
 	client->navigation_handle_visible=handle_visible;
