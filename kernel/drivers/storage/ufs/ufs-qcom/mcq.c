@@ -203,6 +203,12 @@ uint32_t qcom_ufs_mcq_read(qcom_ufs *q, unsigned int region, unsigned int offset
 
 void qcom_ufs_mcq_write(qcom_ufs *q, unsigned int region, unsigned int offset, uint32_t value)
 {
+#ifdef CONFIG_FULL_SELFTEST
+	if (q->test_write) {
+		q->test_write(q, qcom_ufs_mcq_reg(q, region, offset), value);
+		return;
+	}
+#endif
 	mmio_write32(qcom_ufs_mcq_reg(q, region, offset), value);
 }
 

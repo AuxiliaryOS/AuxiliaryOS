@@ -203,8 +203,8 @@ static int qcom_ufs_complete_mcq(qcom_ufs*q,unsigned direction,size_t length){
 	uint32_t status,tail;
 	uintn_t flags;
 	int r;
-	uint64_t deadline=timer_is_initialized()?timer_read_milliseconds()+QCOM_UFS_COMMAND_TIMEOUT_MS:0;
-	uint64_t spins=(uint64_t)QCOM_UFS_COMMAND_TIMEOUT_MS*100000U;
+	uint64_t deadline=timer_is_initialized()?timer_read_milliseconds()+qcom_ufs_command_timeout(q):0;
+	uint64_t spins=(uint64_t)qcom_ufs_command_timeout(q)*100000U;
 	for(;;){
 		tail = qcom_ufs_mcq_read(q, QCOM_UFS_MCQ_CQD, sizeof(uint32_t));
 		if(tail%sizeof(*q->mcq_cq)||tail>=q->mcq_depth*sizeof(*q->mcq_cq))return EPROTO;
@@ -285,7 +285,7 @@ static int qcom_ufs_issue(
 	mem_barrier();
 	q->legacy_inflight=true;
 	qcom_ufs_write(q,UFS_REG_UTRL_DOORBELL,BIT(0));
-	if((r=qcom_ufs_wait(q,UFS_REG_UTRL_DOORBELL,BIT(0),0,QCOM_UFS_COMMAND_TIMEOUT_MS))!=0){
+	if((r=qcom_ufs_wait(q,UFS_REG_UTRL_DOORBELL,BIT(0),0,qcom_ufs_command_timeout(q)))!=0){
 		qcom_ufs_write(q,UFS_REG_UTRL_CLEAR,~(uint32_t)BIT(0));
 		/* Slot zero cannot be reused while the controller can still DMA. */
 		if(qcom_ufs_wait(q,UFS_REG_UTRL_DOORBELL,BIT(0),0,1000)!=0)

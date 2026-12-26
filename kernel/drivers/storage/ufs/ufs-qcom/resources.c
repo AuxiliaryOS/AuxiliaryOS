@@ -43,6 +43,12 @@ uint32_t qcom_ufs_read(qcom_ufs*q,unsigned offset){
 }
 
 void qcom_ufs_write(qcom_ufs*q,unsigned offset,uint32_t value){
+#ifdef CONFIG_FULL_SELFTEST
+	if(q->test_write){
+		q->test_write(q,q->base+offset,value);
+		return;
+	}
+#endif
 	mmio_write32(q->base+offset,value);
 }
 

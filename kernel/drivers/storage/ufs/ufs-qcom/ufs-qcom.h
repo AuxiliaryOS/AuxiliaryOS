@@ -440,6 +440,9 @@ typedef struct qcom_ufs{
 #ifdef CONFIG_FULL_SELFTEST
 	unsigned report_luns_test_fail_alloc;
 	unsigned rpmb_test_fail_alloc;
+	/* A fake controller takes every register write in place of the MMIO. */
+	void(*test_write)(struct qcom_ufs*q,uint8_t*address,uint32_t value);
+	unsigned test_timeout_ms;
 #endif
 	qcom_ice*ice;
 	blk_crypto_profile crypto_profile;
@@ -531,6 +534,14 @@ static inline uint32_t ufs_be32(uint32_t value){
 #else
 	return __builtin_bswap32(value);
 #endif
+}
+
+static inline unsigned qcom_ufs_command_timeout(const qcom_ufs*q){
+#ifdef CONFIG_FULL_SELFTEST
+	if(q->test_timeout_ms)return q->test_timeout_ms;
+#endif
+	(void)q;
+	return QCOM_UFS_COMMAND_TIMEOUT_MS;
 }
 
 extern const qcom_ufs_bw qcom_ufs_bw_table[QCOM_UFS_BW_MAX+1][QCOM_UFS_MAX_GEAR+1][QCOM_UFS_MAX_LANE+1];
