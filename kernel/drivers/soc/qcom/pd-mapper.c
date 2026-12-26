@@ -319,6 +319,7 @@ static const struct qcom_pdm_soc_match qcom_pdm_soc_table[]={
 	{"qcom,sm8550",sm8550_domains},
 	{"qcom,sm8650",sm8550_domains},
 	{"qcom,sm8750",sm8550_domains},
+	{"qcom,sun",sm8550_domains},
 	{"qcom,qcs8750",sm8550_domains},
 	{"qcom,sc7280",sc7280_domains},
 	{"qcom,qcm6490",sc7280_domains},
