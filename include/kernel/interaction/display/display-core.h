@@ -293,6 +293,10 @@ struct display_device{
 	unsigned fenced_slot;
 	/* The turn their pictures were drawn for. */
 	uint32_t fenced_rotation;
+	/* Counts the changes of rotation: a scene drawn before one is not shown after it. */
+	uint32_t turns;
+	/* Turned scenes in a row which did not reach the output. */
+	unsigned fenced_failures;
 	uint64_t fenced_generation;
 	size_t fenced_width,fenced_height,fenced_stride;
 	color_format fenced_format;

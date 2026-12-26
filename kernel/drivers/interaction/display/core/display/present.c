@@ -13,6 +13,8 @@ struct display_present{
 	area damage;
 	uint64_t id,cookie,generation,target,eligible;
 	unsigned refs;
+	/* The turn a scene was drawn for. */
+	uint32_t turns;
 	int cancel_error;
 	bool submitted,missed,debt,kernel_scene,exhausted;
 };
@@ -179,7 +181,8 @@ static int present_commit(display_present*p,display_frame_state*state,bool*enter
 	bool mark_flushing=!p->kernel_scene;
 	uintn_t flags=spinlock_lock_irqsave(&access.screen->lock);
 	if(display->unregistering)r=ENODEV;
-	/* The output may have turned since submit: it then only shows what the compositor drew. */
+	/* The output may have turned since submit. It then shows only what the compositor drew for this turn. */
+	else if(p->kernel_scene&&p->turns!=display->turns)r=ESTALE;
 	else if(display->rotation&&!p->kernel_scene)r=ENOTSUP;
 	else if(access.screen->changing||
 		((access.screen->flushing||display->composing)&&!p->kernel_scene))r=EAGAIN;
@@ -190,6 +193,8 @@ static int present_commit(display_present*p,display_frame_state*state,bool*enter
 	if(!r){
 		r=display_frame_get(access.device,state);
 		if(!r&&state->generation!=p->generation)r=ESTALE;
+		/* A turned output that is dark is drawn whole again once it is lit. */
+		if(!r&&p->kernel_scene&&display->rotation&&!state->power_on)r=ECANCELED;
 		if(!r){
 			r=driver->ops->present(access.device,p->bo,&p->damage,state,entered);
 		}
@@ -492,6 +497,8 @@ static int display_present_submit_int(display_present_queue*q,uint64_t generatio
 	}
 	p->refs=1,p->queue=q,p->generation=generation,p->cookie=cookie,p->damage=*damage;
 	p->kernel_scene=kernel_scene;
+	/* The compositor holds the screen as it submits, so the output cannot turn here. */
+	if(kernel_scene)p->turns=display_from_device(q->dev)->turns;
 	p->bo=bo,p->acquire=acquire;
 	gfx_bo_get(bo),display_fence_get(acquire);
 	__atomic_add_fetch(&q->refs,1,__ATOMIC_RELAXED);

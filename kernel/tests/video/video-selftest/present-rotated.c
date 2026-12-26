@@ -25,6 +25,11 @@ typedef struct rotated_fixture{
 	unsigned turns;
 	int error;
 	bool torn;
+	/* A pixel which must not be shown any more, and whether it was. */
+	uint32_t old;
+	bool old_shown;
+	/* How many frames the output is to refuse, and was asked for. */
+	unsigned refuse,asked;
 }rotated_fixture;
 
 static int rotated_test_exec(gfx2d_engine*engine,const gfx2d_op*op,void*src,void*dst){
@@ -55,13 +60,18 @@ static int rotated_test_commit(device*dev,gfx_bo*bo,const area*dirty,display_fra
 	rotated_fixture*t=container_of(
 		container_of((display_test_state*)dev->data,rotated_output,display),rotated_fixture,f);
 	(void)dirty;
+	t->asked++;
+	if(t->refuse){t->refuse--;return EIO;}
 	*retained=true;
 	if(t->f.delay){
 		complete(&t->f.entered);
 		(void)wait_for_completion(&t->f.finish);
 	}
 	memcpy(t->shown,bo->cpu,sizeof(t->shown));
-	for(unsigned i=0;i<ARRAY_SIZE(t->shown);i++)t->torn|=t->shown[i]==ROTATED_JUNK;
+	for(unsigned i=0;i<ARRAY_SIZE(t->shown);i++){
+		t->torn|=t->shown[i]==ROTATED_JUNK;
+		t->old_shown|=t->old&&(t->shown[i]&0xffffffU)==t->old;
+	}
 	t->f.commits++;
 	display_frame_done(dev,display_frame_now_ns(),0);
 	(void)display_frame_get(dev,state);
@@ -125,6 +135,109 @@ static int rotated_test_draw(rotated_fixture*t,const area*dirty){
 		task_msleep(1);
 	}
 	return t->f.commits==commits?ETIMEDOUT:0;
+}
+
+/* Draw until the panel shows the picture: frames sent before may still come first. */
+static int rotated_test_settle(rotated_fixture*t,const uint32_t*picture){
+	area full={{0,0},{2,3}};
+	int r=rotated_test_draw(t,&full);
+	for(unsigned i=0;!r&&i<200&&!rotated_test_shows(t,picture);i++)r=rotated_test_draw(t,&full);
+	return r?:rotated_test_shows(t,picture)?0:ETIMEDOUT;
+}
+
+/* Whether a frame comes to the panel without being asked for, and is the picture. */
+static bool rotated_test_redrawn(rotated_fixture*t,const uint32_t*picture){
+	unsigned commits=t->f.commits;
+	for(unsigned i=0;i<200&&t->f.commits==commits;i++){
+		rotated_test_pulse(t);
+		flush_workqueue(system_wq);
+		task_msleep(1);
+	}
+	return t->f.commits!=commits&&rotated_test_shows(t,picture);
+}
+
+/* One frame held on its way to the panel, and one behind it with value+1 as its second pixel. */
+static int rotated_test_hold(rotated_fixture*t,uint32_t*picture,uint32_t value){
+	area full={{0,0},{2,3}};
+	int r;
+	display_present_queue_flush(t->f.display.display.present_queue);
+	t->f.delay=true;
+	picture[1]=0xff000000U|value;
+	r=screen_refresh_replace(&t->f.display.display.screen,&full);
+	if(!r&&selftest_wait_completion(&t->f.entered))r=ETIMEDOUT;
+	picture[1]=0xff000000U|(value+1U);
+	if(!r)r=screen_refresh_replace(&t->f.display.display.screen,&full);
+	return r;
+}
+
+static void rotated_test_let_go(rotated_fixture*t){
+	t->f.delay=false;
+	complete(&t->f.finish);
+}
+
+static void rotated_test_races(rotated_fixture*t,uint32_t*picture,gfx2d_engine*engine,bool*registered){
+	display_device*display=&t->f.display.display;
+	area full={{0,0},{2,3}};
+	bool hardware=true;
+	unsigned commits,asked;
+	int r,turned,fallback=0;
+
+	r=rotated_test_hold(t,picture,0x401U);
+	t->old=0x402U,t->old_shown=false;
+	picture[1]=0xff000000U|0x403U;
+	turned=display_set_rotation_override(&t->f.dev,true,270);
+	rotated_test_let_go(t);
+	if(!r)r=rotated_test_draw(t,&full);
+	if(!r)r=display_set_rotation_override(&t->f.dev,true,90);
+	if(!r)r=rotated_test_settle(t,picture);
+	check(!r&&!turned&&!t->old_shown,"a frame queued before the output turned is dropped, and the picture drawn again");
+
+	r=rotated_test_hold(t,picture,0x501U);
+	gfx2d_engine_unregister(engine);
+	*registered=false;
+	picture[1]=0xff000000U|0x503U;
+	turned=screen_refresh_replace(&display->screen,&full);
+	rotated_test_let_go(t);
+	if(!r)r=rotated_test_settle(t,picture);
+	check(!r&&!turned&&!display_rotation_last_turn(display,&hardware,&fallback)&&!hardware&&fallback==ENOTSUP,
+		"without its engine the picture follows the frames on their way, turned by the CPU");
+	commits=t->f.commits;
+	for(unsigned i=0;i<8;i++){
+		rotated_test_pulse(t);
+		flush_workqueue(system_wq);
+	}
+	check(rotated_test_shows(t,picture)&&!rotated_test_draw(t,&full)&&t->f.commits!=commits&&
+		rotated_test_shows(t,picture),"no older frame comes after it, and its buffers are free again");
+	*registered=gfx2d_engine_register(engine)==0;
+
+	check(!display_frame_power_set(&t->f.dev,false),"the turned output goes dark");
+	commits=t->f.commits;
+	picture[1]=0xff000000U|0x601U;
+	r=screen_refresh_replace(&display->screen,&full);
+	for(unsigned i=0;i<8;i++){
+		rotated_test_pulse(t);
+		flush_workqueue(system_wq);
+	}
+	check(!r&&t->f.commits==commits,"a dark output is sent no frames, and nobody waits for it");
+	check(!display_frame_power_set(&t->f.dev,true)&&rotated_test_redrawn(t,picture),
+		"and gets the whole picture once it is lit");
+
+	t->refuse=1;
+	picture[1]=0xff000000U|0x701U;
+	r=screen_refresh_replace(&display->screen,&full);
+	check(!r&&rotated_test_redrawn(t,picture),"a frame the output refused is sent again");
+	t->refuse=UINT_MAX;
+	asked=t->asked;
+	picture[1]=0xff000000U|0x702U;
+	r=screen_refresh_replace(&display->screen,&full);
+	for(unsigned i=0;i<50;i++){
+		rotated_test_pulse(t);
+		flush_workqueue(system_wq);
+		task_msleep(1);
+	}
+	check(!r&&t->asked-asked<=8U,"but not for ever by an output which refuses them all");
+	t->refuse=0;
+	check(!rotated_test_settle(t,picture),"and the next change is shown when it takes them again");
 }
 
 void test_display_rotated_present(void){
@@ -226,6 +339,7 @@ void test_display_rotated_present(void){
 			r=rotated_test_draw(t,&full);
 		check(!r&&!t->torn&&rotated_test_shows(t,picture),"and is shown once a buffer is free");
 	}
+	rotated_test_races(t,picture,&engine,&engine_registered);
 	{
 		bool same=true;
 		(void)display_layer_destroy(layer);

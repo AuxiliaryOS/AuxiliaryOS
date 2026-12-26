@@ -92,7 +92,12 @@ typedef struct display_fenced_redraw{
 	display_fence_callback callback;
 	display_device*display;
 	display_fence*drawn;
+	/* A turned scene: drawn is its present fence. */
+	bool turned;
 }display_fenced_redraw;
+
+/* A driver which fails every scene is not asked for them for ever. */
+#define DISPLAY_FENCED_RETRIES 3U
 
 /* Taken after whatever lock a compose event is raised under, and takes none. */
 static spinlock display_redraw_lock=spinlock_initiator;
@@ -147,8 +152,18 @@ void display_redraw_later(display_device*display){
 static void display_fenced_redraw_signal(display_fence_callback*callback){
 	display_fenced_redraw*redraw=container_of(callback,display_fenced_redraw,callback);
 	display_fence_state state={0};
+	bool again;
 	display_fence_get_state(redraw->drawn,&state);
-	if(state.error){
+	again=state.error!=0;
+	if(redraw->turned){
+		unsigned*failures=&redraw->display->fenced_failures;
+		/* Taken back: whoever did that draws again. Of another turn or power state: this one did nothing wrong. */
+		if(state.error==ECANCELED)again=false;
+		else if(!state.error)__atomic_store_n(failures,0U,__ATOMIC_RELAXED);
+		else if(state.error!=ESTALE)
+			again=__atomic_add_fetch(failures,1U,__ATOMIC_RELAXED)<=DISPLAY_FENCED_RETRIES;
+	}
+	if(again){
 		display_fenced_redraw_owe(redraw->display);
 		display_fenced_redraw_queue(redraw->display);
 	}
@@ -828,6 +843,8 @@ struct display_rotated{
 	bool valid;
 	/* The output shows a retained buffer, and the screen buffer lacks what was turned there. */
 	bool retained;
+	/* The output does not take retained buffers. */
+	bool refused;
 	/* How the last turn ran, kept to log each change once. */
 	bool turned,hardware;
 	int fallback;
@@ -916,6 +933,7 @@ static int display_rotation_apply(display_device*display){
 		}
 		if(!r){
 			display->rotation=degrees;
+			display->turns++;
 			display_geometry_publish(display);
 			/*
 			 * A turn to the opposite side keeps the picture's size, so it is
@@ -1742,8 +1760,12 @@ free_arrays:
 	return r;
 }
 
+/* Where a turned picture goes when it is no retained buffer: to the screen buffer, or nowhere as the output is dark. */
+#define DISPLAY_SLOT_SCREEN (-1)
+#define DISPLAY_SLOT_DARK (-2)
+
 static int display_rotated_take(display_device*display,int*slot);
-static int display_rotated_present(display_device*display,unsigned slot,const area*logical);
+static int display_rotated_present(display_device*display,int slot,const area*logical);
 
 static int display_scanout_flush(display_device*display,const area*dirty){
 	const display_driver*driver;
@@ -1760,7 +1782,7 @@ static int display_scanout_flush(display_device*display,const area*dirty){
 			RET(0);
 		}
 		CHKRET(display_rotated_take(display,&slot));
-		if(slot>=0)return display_rotated_present(display,(unsigned)slot,dirty);
+		if(slot!=DISPLAY_SLOT_SCREEN)return display_rotated_present(display,slot,dirty);
 		CHKRET(display_rotate_to_scanout(display,dirty,&clipped));
 		if(!driver->ops||!driver->ops->flush)RET(0);
 		display->scanout_frame=true;
@@ -1912,7 +1934,6 @@ static int display_fenced_take(display_device*display,unsigned*slot){
 	const display_driver*driver=(const display_driver*)display->dev->driver;
 	if(!driver||!driver->ops||!driver->ops->present||!driver->ops->present_check)
 		return ENOTSUP;
-	if(!gfx2d_hardware_available())return ENOTSUP;
 	if(!display->dev||!display->dev->of.fdt)return ENOTSUP;
 	if(!display->endpoint)return ENOTSUP;
 	CHKRET(display_fenced_prepare(display));
@@ -1941,38 +1962,68 @@ static void display_fenced_shown(display_device*display,unsigned slot,const area
 	display->fenced_slot=(slot+1)%ARRAYLEN(display->fenced_present);
 }
 
+/* No scene is still on its way: one flushed from the screen buffer now is not covered by an older one. */
+static bool display_fenced_settled(display_device*display){
+	display_fenced_release_completed(display);
+	for(unsigned i=0;i<ARRAYLEN(display->fenced_present);i++){
+		display_fence_state state;
+		display_fence*fence;
+		if(!display->fenced_present[i])continue;
+		fence=display_present_fence(display->fenced_present[i],false);
+		display_fence_get_state(fence,&state);
+		display_fence_put(fence);
+		if(!state.complete)return false;
+	}
+	return true;
+}
+
 /*
- * A free retained buffer for the turned picture, or -1 when it goes to the screen buffer: no engine turns
- * pictures here. EBUSY while all are in use. An engine which fails later leaves the turn to the CPU, and
- * the buffers stay, since the CPU would draw on the screen buffer while it is shown.
+ * A free retained buffer for the turned picture. The first needs an engine that turns pictures; from then on
+ * all go there, and the CPU turns those the engine does not, so that there is one queue to the output and no
+ * drawing on what it shows. Else the screen buffer, after the last scene. EBUSY to wait for either.
  */
 static int display_rotated_take(display_device*display,int*slot){
-	screen*picture=&display->rotated->picture;
-	area full={{0,0},{picture->width,picture->height}},scanout;
+	struct display_rotated*rotated=display->rotated;
+	area full={{0,0},{rotated->picture.width,rotated->picture.height}},scanout;
+	display_frame_state clock;
 	gfx2d_op op;
 	unsigned taken;
-	int r;
-	*slot=-1;
-	if(!display->rotated->bo||!display_hardware_layers(display))return 0;
-	r=display_fenced_take(display,&taken);
-	if(r==EBUSY)return r;
-	if(r||display_rotated_op(display,display->rotated->bo,display->fenced_bo[taken],&full,&scanout,&op))
+	if(display->fenced_gfx_queue&&!display_frame_get(display->dev,&clock)&&!clock.power_on){
+		*slot=DISPLAY_SLOT_DARK;
 		return 0;
-	if(display->rotated->retained||!gfx2d_check_batch(&op,1))*slot=(int)taken;
-	return 0;
+	}
+	*slot=DISPLAY_SLOT_SCREEN;
+	if(rotated->bo&&!rotated->refused&&display_hardware_layers(display)&&
+		(rotated->retained||gfx2d_hardware_available())){
+		int r=display_fenced_take(display,&taken);
+		if(r==EBUSY)return r;
+		if(!r&&!display_rotated_op(display,rotated->bo,display->fenced_bo[taken],&full,&scanout,&op)&&
+			(rotated->retained||!gfx2d_check_batch(&op,1))){
+			*slot=(int)taken;
+			return 0;
+		}
+	}
+	return display_fenced_settled(display)?0:EBUSY;
 }
 
 /* Turn what the buffer in slot lacks of the picture onto it, wait for the engine, and show it. */
-static int display_rotated_present(display_device*display,unsigned slot,const area*logical){
-	gfx_bo*picture=display->rotated->bo,*bo=display->fenced_bo[slot];
+static int display_rotated_present(display_device*display,int slot,const area*logical){
+	gfx_bo*picture=display->rotated->bo,*bo;
 	area full={{0,0},{display->screen.width,display->screen.height}},frame,lacking,source;
 	display_fence_state ready={0};
 	display_present_queue*queue;
 	display_present*present=NULL;
-	display_fence*acquire;
+	display_fenced_redraw*redraw;
+	display_fence*acquire,*shown;
 	display_frame_state clock;
 	gfx2d_op op;
 	int r;
+	if(slot==DISPLAY_SLOT_DARK){
+		/* The picture is kept, and turned whole once the output is lit. */
+		display_fenced_stale(display);
+		return 0;
+	}
+	bo=display->fenced_bo[slot];
 	if(!display_area_to_scanout(display,logical,&frame))RET(ERANGE);
 	lacking=frame;
 	if(display->fenced_dirty_valid[slot])display_area_union(&lacking,&display->fenced_dirty[slot]);
@@ -1982,15 +2033,18 @@ static int display_rotated_present(display_device*display,unsigned slot,const ar
 	r=gfx2d_accelerate(&op);
 	display_rotate_note(display,!r,r);
 	if(r){
-		/* An engine may have left anything in the buffer, which nothing shows yet: draw it whole. */
+		bool junk=__atomic_exchange_n(&bo->cpu_error,0,__ATOMIC_ACQ_REL)!=0;
 		__atomic_store_n(&picture->cpu_error,0,__ATOMIC_RELEASE);
-		__atomic_store_n(&bo->cpu_error,0,__ATOMIC_RELEASE);
-		if(!display_area_from_scanout(display,&full,&source))RET(ERANGE);
-		CHKRET(display_rotated_op(display,picture,bo,&source,&lacking,&op));
+		/* An engine that failed may have left anything in the buffer, which nothing shows yet: draw it whole. */
+		if(junk||(r!=ENOTSUP&&r!=EBUSY)){
+			if(!display_area_from_scanout(display,&full,&source))RET(ERANGE);
+			CHKRET(display_rotated_op(display,picture,bo,&source,&lacking,&op));
+		}
 		CHKRET(gfx_bo_cpu_acquire(bo));
 		CHKRET(gfx2d_cpu_exec(&op));
 	}
-	if(!(acquire=display_fence_create()))RET(ENOMEM);
+	if(!(redraw=calloc(1,sizeof(*redraw))))RET(ENOMEM);
+	if(!(acquire=display_fence_create())){free(redraw);RET(ENOMEM);}
 	(void)display_fence_signal(acquire,&ready);
 	queue=display_present_queue_get_display(display);
 	if(!queue)r=errno?:ENODEV;
@@ -2001,9 +2055,18 @@ static int display_rotated_present(display_device*display,unsigned slot,const ar
 		display_present_queue_put(queue);
 	}
 	display_fence_put(acquire);
-	if(r)return EBUSY;
+	if(r){
+		free(redraw);
+		/* It never will: the next goes to the screen buffer. */
+		if(r==ENOTSUP||r==EINVAL)display->rotated->refused=true;
+		return EBUSY;
+	}
 	display->fenced_present[slot]=present;
-	display_fenced_shown(display,slot,&frame);
+	redraw->turned=true;
+	shown=display_present_fence(present,false);
+	display_fenced_redraw_watch(display,present,shown,redraw);
+	display_fence_put(shown);
+	display_fenced_shown(display,(unsigned)slot,&frame);
 	display->rotated->retained=true;
 	return 0;
 }
@@ -2024,6 +2087,7 @@ static int display_fenced_flush(display_device*display,
 	uint64_t sequence=0,handed=0;
 	unsigned slot=0;
 	int r;
+	if(!gfx2d_hardware_available())return ENOTSUP;
 	CHKRET(display_fenced_take(display,&slot));
 	bo=display->fenced_bo[slot];
 	hold=calloc(1,sizeof(*hold));
@@ -2571,7 +2635,7 @@ static int display_screen_flush(screen*scr,const area*dirty){
 		bool direct_scanout=false;
 		bool rotated=display->rotation!=0;
 		bool hardware=!rotated&&display_hardware_layers(display);
-		int slot=-1;
+		int slot=DISPLAY_SLOT_SCREEN;
 		screen*output=scr;
 		if(rotated){
 			bool fresh;
@@ -2653,13 +2717,13 @@ static int display_screen_flush(screen*scr,const area*dirty){
 		if(begin)composed_at=timer_read_tick();
 		scanout=composed;
 		if(!r&&rotated){
-			if(slot>=0)r=display_rotated_present(display,(unsigned)slot,&composed);
+			if(slot!=DISPLAY_SLOT_SCREEN)r=display_rotated_present(display,slot,&composed);
 			else r=display_rotate_to_scanout(display,&composed,&scanout);
 			if(!r&&composed.s.x==0&&composed.s.y==0&&
 				composed.d.x>=output->width&&composed.d.y>=output->height)
 				display->rotated->valid=true;
 		}
-		if(!r&&slot<0){
+		if(!r&&slot==DISPLAY_SLOT_SCREEN){
 			if(display_get_safe_area_snapshot(display->dev,&safe_area,
 				&safe_width,&safe_height)!=0)r=ENODEV;
 			else{
@@ -2667,7 +2731,7 @@ static int display_screen_flush(screen*scr,const area*dirty){
 					&scanout,safe_width,safe_height);
 			}
 		}
-		if(!r&&slot<0&&driver->ops&&driver->ops->flush){
+		if(!r&&slot==DISPLAY_SLOT_SCREEN&&driver->ops&&driver->ops->flush){
 			/* A software or rotated frame is in the scanout buffer; a hardware one is not. */
 			display->scanout_frame=!hardware;
 			r=driver->ops->flush(display->dev,&scanout);
