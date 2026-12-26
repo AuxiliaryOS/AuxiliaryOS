@@ -122,6 +122,9 @@ extern int ipack_request_irq(
 	ipack_device*dev,ipack_irq_handler handler,void*arg
 );
 extern int ipack_free_irq(ipack_device*dev);
+#if defined(CONFIG_FULL_SELFTEST)&&defined(CONFIG_IPACK_TPCI200)
+extern int tpci200_selftest_irqsave(void);
+#endif
 
 #ifdef __cplusplus
 }

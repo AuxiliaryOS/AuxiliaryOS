@@ -39,6 +39,12 @@ static int ipack_selftest(void){
 		log_error("FAIL: release IPack device after remove retry");
 		return r?:EIO;
 	}
+#ifdef CONFIG_IPACK_TPCI200
+	if((r=tpci200_selftest_irqsave())!=0){
+		log_error("FAIL: TPCI-200 lock must mask interrupts across all sites");
+		return r;
+	}
+#endif
 	return 0;
 }
 

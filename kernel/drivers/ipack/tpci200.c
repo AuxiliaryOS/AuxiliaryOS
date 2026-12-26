@@ -82,14 +82,29 @@ static void tpci200_write_reg(tpci200*board,unsigned offset,uint16_t value){
 	mmio_write16(board->interface+offset,value);
 }
 
+#ifdef CONFIG_FULL_SELFTEST
+typedef void(*tpci200_lock_hook)(void*arg);
+static tpci200_lock_hook tpci200_test_hook;
+static void*tpci200_test_hook_arg;
+
+static inline void tpci200_notify_lock_hook(void){
+	tpci200_lock_hook hook=tpci200_test_hook;
+	if(hook)hook(tpci200_test_hook_arg);
+}
+#else
+static inline void tpci200_notify_lock_hook(void){}
+#endif
+
 static void tpci200_slot_mask(tpci200*board,unsigned slot,uint16_t mask,bool set){
 	uint16_t value;
+	uintn_t flags;
 	if(slot>=TPCI200_SLOT_COUNT)return;
-	spinlock_lock(&board->lock);
+	flags=spinlock_lock_irqsave(&board->lock);
+	tpci200_notify_lock_hook();
 	value=tpci200_read_reg(board,TPCI200_CONTROL_BASE+slot*2U);
 	value=set?value|mask:value&~mask;
 	tpci200_write_reg(board,TPCI200_CONTROL_BASE+slot*2U,value);
-	spinlock_unlock(&board->lock);
+	spinlock_unlock_irqrestore(&board->lock,flags);
 }
 
 static bool tpci200_irq(unsigned irq,void*arg){
@@ -105,11 +120,13 @@ static bool tpci200_irq(unsigned irq,void*arg){
 		uint16_t bits=(uint16_t)(3U<<(slot*2U));
 		ipack_irq_handler handler;
 		void*handler_arg;
+		uintn_t flags;
 		if(!(status&bits))continue;
 		handled=true;
-		spinlock_lock(&board->lock);
+		flags=spinlock_lock_irqsave(&board->lock);
+		tpci200_notify_lock_hook();
 		handler=entry->handler,handler_arg=entry->arg;
-		spinlock_unlock(&board->lock);
+		spinlock_unlock_irqrestore(&board->lock,flags);
 		if(handler)handler(handler_arg);
 		else tpci200_slot_mask(board,slot,TPCI200_INT0_ENABLE|TPCI200_INT1_ENABLE,false);
 	}
@@ -126,12 +143,17 @@ static int tpci200_request_irq(
 ){
 	tpci200*board=tpci200_from_device(dev);
 	tpci200_slot*slot;
+	uintn_t flags;
 	if(!board||!handler||dev->slot>=TPCI200_SLOT_COUNT)RET(EINVAL);
 	slot=&board->slots[dev->slot];
-	spinlock_lock(&board->lock);
-	if(slot->handler){spinlock_unlock(&board->lock);RET(EBUSY);}
+	flags=spinlock_lock_irqsave(&board->lock);
+	tpci200_notify_lock_hook();
+	if(slot->handler){
+		spinlock_unlock_irqrestore(&board->lock,flags);
+		RET(EBUSY);
+	}
 	slot->device=dev,slot->handler=handler,slot->arg=arg;
-	spinlock_unlock(&board->lock);
+	spinlock_unlock_irqrestore(&board->lock,flags);
 	tpci200_slot_mask(board,dev->slot,
 		TPCI200_INT0_ENABLE|TPCI200_INT1_ENABLE,true);
 	return 0;
@@ -139,14 +161,16 @@ static int tpci200_request_irq(
 
 static int tpci200_free_irq(ipack_device*dev){
 	tpci200*board=tpci200_from_device(dev);
+	uintn_t flags;
 	if(!board||dev->slot>=TPCI200_SLOT_COUNT)RET(EINVAL);
 	tpci200_slot_mask(board,dev->slot,
 		TPCI200_INT0_ENABLE|TPCI200_INT1_ENABLE,false);
-	spinlock_lock(&board->lock);
+	flags=spinlock_lock_irqsave(&board->lock);
+	tpci200_notify_lock_hook();
 	board->slots[dev->slot].device=NULL;
 	board->slots[dev->slot].handler=NULL;
 	board->slots[dev->slot].arg=NULL;
-	spinlock_unlock(&board->lock);
+	spinlock_unlock_irqrestore(&board->lock,flags);
 	return 0;
 }
 
@@ -161,14 +185,16 @@ static int tpci200_clockrate(ipack_device*dev){
 static int tpci200_set_clockrate(ipack_device*dev,int megahertz){
 	tpci200*board=tpci200_from_device(dev);
 	uint16_t value;
+	uintn_t flags;
 	if(!board||dev->slot>=TPCI200_SLOT_COUNT)RET(ENODEV);
 	if(megahertz!=8&&megahertz!=32)RET(EINVAL);
-	spinlock_lock(&board->lock);
+	flags=spinlock_lock_irqsave(&board->lock);
+	tpci200_notify_lock_hook();
 	value=tpci200_read_reg(board,TPCI200_CONTROL_BASE+dev->slot*2U);
 	if(megahertz==32)value|=TPCI200_CLOCK_32MHZ;
 	else value&=~TPCI200_CLOCK_32MHZ;
 	tpci200_write_reg(board,TPCI200_CONTROL_BASE+dev->slot*2U,value);
-	spinlock_unlock(&board->lock);
+	spinlock_unlock_irqrestore(&board->lock,flags);
 	return 0;
 }
 
@@ -323,3 +349,80 @@ static pci_driver tpci200_driver={
 };
 
 REGISTER_PCI_DRIVER(tpci200_driver);
+
+#ifdef CONFIG_FULL_SELFTEST
+typedef struct tpci200_lock_probe{
+	unsigned calls;
+	unsigned unmasked;
+}tpci200_lock_probe;
+
+typedef struct tpci200_irq_probe{
+	unsigned calls;
+	bool irq_was_enabled;
+}tpci200_irq_probe;
+
+static void tpci200_probe_lock(void*arg){
+	tpci200_lock_probe*probe=arg;
+	probe->calls++;
+	if(irq_enabled())probe->unmasked++;
+}
+
+static bool tpci200_probe_slot_irq(void*arg){
+	tpci200_irq_probe*probe=arg;
+	probe->calls++;
+	probe->irq_was_enabled=irq_enabled();
+	return true;
+}
+
+int tpci200_selftest_irqsave(void){
+	tpci200*board;
+	ipack_bus bus={0};
+	ipack_device dev={0};
+	uint16_t regs[16]={0};
+	tpci200_lock_probe lock_probe={0};
+	tpci200_irq_probe irq_probe={0};
+	uintn_t outer;
+	bool ok=true,nested_ok;
+	if(!irq_enabled())return EIO;
+	if(!(board=zalloc(sizeof(*board))))return ENOMEM;
+	board->interface=(uint8_t*)regs;
+	spinlock_init(&board->lock);
+	bus.slots=TPCI200_SLOT_COUNT;
+	bus.ops=&tpci200_bus_ops;
+	bus.private_data=board;
+	dev.bus=&bus;
+	dev.slot=0;
+	tpci200_test_hook=tpci200_probe_lock;
+	tpci200_test_hook_arg=&lock_probe;
+	ok=ok&&tpci200_request_irq(&dev,tpci200_probe_slot_irq,&irq_probe)==0&&
+		irq_enabled()&&
+		(regs[TPCI200_CONTROL_BASE/2U]&
+			(TPCI200_INT0_ENABLE|TPCI200_INT1_ENABLE))==
+		(TPCI200_INT0_ENABLE|TPCI200_INT1_ENABLE);
+	ok=ok&&tpci200_request_irq(&dev,tpci200_probe_slot_irq,&irq_probe)==EBUSY&&
+		irq_enabled();
+	ok=ok&&tpci200_set_clockrate(&dev,32)==0&&tpci200_clockrate(&dev)==32&&
+		irq_enabled();
+	ok=ok&&tpci200_set_clockrate(&dev,8)==0&&tpci200_clockrate(&dev)==8&&
+		irq_enabled();
+	regs[TPCI200_STATUS/2U]=0x0001U;
+	ok=ok&&tpci200_irq(0,board)&&irq_enabled()&&
+		irq_probe.calls==1&&irq_probe.irq_was_enabled;
+	ok=ok&&tpci200_free_irq(&dev)==0&&irq_enabled()&&
+		!(regs[TPCI200_CONTROL_BASE/2U]&
+			(TPCI200_INT0_ENABLE|TPCI200_INT1_ENABLE));
+	regs[TPCI200_STATUS/2U]=0x0001U;
+	ok=ok&&tpci200_irq(0,board)&&irq_enabled()&&irq_probe.calls==1;
+	outer=irq_save();
+	nested_ok=!irq_enabled();
+	nested_ok=nested_ok&&tpci200_set_clockrate(&dev,32)==0&&!irq_enabled();
+	irq_restore(outer);
+	nested_ok=nested_ok&&irq_enabled();
+	tpci200_test_hook=NULL;
+	tpci200_test_hook_arg=NULL;
+	free(board);
+	if(!ok||!nested_ok||lock_probe.calls!=11U||lock_probe.unmasked!=0U)
+		return EIO;
+	return 0;
+}
+#endif
