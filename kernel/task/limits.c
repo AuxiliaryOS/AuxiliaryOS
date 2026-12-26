@@ -165,6 +165,8 @@ int task_account_fork(task*child,task*parent){
 		__atomic_add_fetch(&child->account->tasks,1,__ATOMIC_ACQ_REL);
 		if(account_over(child,parent->rlimits[TASK_RLIMIT_NPROC].cur)&&!account_privileged(parent))return EAGAIN;
 	}
+	// as Linux, the child still answers for it in its execve
+	child->nproc_exceeded=parent->nproc_exceeded;
 	parent->nproc_exceeded=false;
 	return 0;
 }

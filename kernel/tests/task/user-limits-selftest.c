@@ -88,6 +88,13 @@ static int user_limits_selftest(void){
 	user_account_put(account);
 	account=NULL;
 	CHECK(t->nproc_exceeded&&task_account_exec(t)==EAGAIN);
+	/* A privileged fork hands that on to the child. */
+	CHECK(!task_nsproxy_install(t,saved_proxy));
+	saved_proxy=NULL,swapped=false;
+	CHECK(!task_account_fork(child,t)&&!t->nproc_exceeded&&child->nproc_exceeded);
+	CHECK(task_account_exec(child)==EAGAIN);
+	task_account_release(child);
+	child->nproc_exceeded=false;
 	t->rlimits[TASK_RLIMIT_NPROC].cur=1;
 	CHECK(!task_account_exec(t)&&!t->nproc_exceeded);
 out:
