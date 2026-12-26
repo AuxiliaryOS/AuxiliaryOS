@@ -520,14 +520,20 @@ static int write_changes(ipcbus_writer*w,const fmr_run*run){
 	return r?:ipcbus_write_array_end(w);
 }
 
-/* The devices behind an IOMMU that none here attached: iommu_drop_previous() cut their streams. */
+/*
+ * The devices behind an IOMMU that none here attached: iommu_drop_previous()
+ * cut their streams. A PCI host names the streams of the devices on its bus,
+ * which attach themselves once it has started.
+ */
 static int write_cut(ipcbus_writer*w,fdt tree){
 	int depth=0,r=ipcbus_write_array_begin(w);
 	for(int node=fdt_next_node(tree,-1,&depth);!r&&node>=0;node=fdt_next_node(tree,node,&depth)){
+		bool own=fdt_getprop(tree,node,"iommus",NULL)!=NULL;
 		device*dev;
-		if(!fdt_getprop(tree,node,"iommus",NULL)||!fdt_is_enabled(tree,node))continue;
+		if((!own&&!fdt_getprop(tree,node,"iommu-map",NULL))||!fdt_is_enabled(tree,node))continue;
 		dev=device_find_by_node(tree,node);
-		if(!dev||!iommu_device_is_attached(dev))r=ipcbus_write_string(w,fdt_get_name(tree,node,NULL));
+		if(!dev||(own?!iommu_device_is_attached(dev):dev->status!=DEVICE_STARTED))
+			r=ipcbus_write_string(w,fdt_get_name(tree,node,NULL));
 	}
 	return r?:ipcbus_write_array_end(w);
 }
@@ -702,7 +708,7 @@ static fmr_run*create_run(void){
 	return run;
 }
 
-fmr_run*fmr_measure_now(void){
+static void measure(void){
 	const void*shared=NULL;
 	uint32_t shared_count=0;
 	fmr_run*run;
@@ -720,15 +726,35 @@ fmr_run*fmr_measure_now(void){
 	report(run);
 out:
 	mutex_unlock(&run_lock);
-	return run;
 }
 
 static void measure_work(work_struct*work){
 	(void)work;
-	while(kernel_boot_wait_completed(60000)==ETIMEDOUT);
-	(void)fmr_measure_now();
+	measure();
 }
-static DECLARE_WORK(measure_later,measure_work);
+static DECLARE_WORK(measure_asked,measure_work);
+
+/*
+ * Never in the caller's own context: a task may have an upper page table
+ * root that keeps EL0 out of all of the kernel's mappings, and the tries
+ * fetch for EL0 through one. A worker has the kernel's root.
+ */
+fmr_run*fmr_measure_now(void){
+	fmr_run*run;
+	(void)schedule_work(&measure_asked);
+	(void)flush_work(&measure_asked);
+	mutex_lock_uninterruptible(&run_lock);
+	run=current_run;
+	mutex_unlock(&run_lock);
+	return run;
+}
+
+static void measure_boot_work(work_struct*work){
+	(void)work;
+	while(kernel_boot_wait_completed(60000)==ETIMEDOUT);
+	measure();
+}
+static DECLARE_WORK(measure_later,measure_boot_work);
 
 static void fmreclaim_init(void){
 	if(fmreclaim_on&&mm_unusable_active())schedule_work(&measure_later);
