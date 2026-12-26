@@ -4,6 +4,7 @@
 #include<fcntl.h>
 #include<stdio.h>
 #include<string.h>
+#include<sys/auxv.h>
 #include<sys/wait.h>
 #include<time.h>
 #include<unistd.h>
@@ -160,7 +161,26 @@ static void test_secure(void){
 		WEXITSTATUS(status)==0,"a secure process ignores caller TZDIR and TZ");
 }
 
-int main(void){
+/* The program the kernel starts as init is a secure one and ignores TZ; one it runs in turn is not. */
+static int run_in_child(const char*program){
+	char*arguments[]={(char*)program,"--child",NULL};
+	int status=0;
+	pid_t child=fork();
+	if(!child){
+		execv(program,arguments);
+		perror(program);
+		_exit(127);
+	}
+	if(child<0||waitpid(child,&status,0)!=child){
+		perror("libc-tz-selftest");
+		return 1;
+	}
+	return WIFEXITED(status)?WEXITSTATUS(status):1;
+}
+
+int main(int argc,char**argv){
+	if(getauxval(AT_SECURE)&&(argc<2||strcmp(argv[1],"--child")))return run_in_child(argv[0]);
+	check(!getauxval(AT_SECURE),"the test runs as a program that reads TZ");
 	test_fixed();
 	test_northern();
 	test_southern();
