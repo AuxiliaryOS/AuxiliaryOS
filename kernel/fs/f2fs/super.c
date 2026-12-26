@@ -445,7 +445,7 @@ static int f2fs_resize_apply_framework(gendisk*disk,uint64_t target,
 
 static fs_driver f2fs_driver={
 	.name="f2fs",.sign=F2FS_MAGIC,.supports_acl=true,
-	.requires_device=true,.accepts_options=true,
+	.requires_device=true,.accepts_options=true,.commits_each_write=true,
 	.write_gate=&f2fs_write_gate,
 	.fs_probe=f2fs_identify,.fs_mount=f2fs_mount,.fs_umount=f2fs_umount,
 	.fs_resize_probe=f2fs_resize_probe_framework,

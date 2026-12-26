@@ -14,8 +14,9 @@ static int bounce_io(file*fo,struct iov_iter*iter,off_t*pos,bool write){
 	if(fo->type==FILE_BLOCK&&has_bit(fo->flags,FILE_DIRECT)&&fo->ops&&
 		fo->ops->direct_alignment)
 		buffer_size=MAX(buffer_size,fo->ops->direct_alignment(fo));
-	/* A disk takes one large request much faster than many of a page. */
-	size_t large=fo->type==FILE_BLOCK?MIN(iov_iter_count(iter),(size_t)BLOCK_BOUNCE_BYTES):0;
+	/* A disk takes one large request much faster than many of a page, and so does a commit. */
+	bool commits=write&&fo->type==FILE_NORMAL&&!fo->ops&&drv&&drv->commits_each_write;
+	size_t large=fo->type==FILE_BLOCK||commits?MIN(iov_iter_count(iter),(size_t)BLOCK_BOUNCE_BYTES):0;
 	void*buffer=large>buffer_size?malloc(large):NULL;
 	int r=0;
 	if(buffer)buffer_size=large;
@@ -35,6 +36,11 @@ static int bounce_io(file*fo,struct iov_iter*iter,off_t*pos,bool write){
 			if(!want){r=EFAULT;break;}
 			if(fo->ops)r=fo->ops->write(fo,buffer,want,&used,positioned?&offset:NULL);
 			else r=drv->fs_write(fo,buffer,want,&used,positioned?&offset:NULL);
+			/* What still fits goes in by the page. */
+			if(commits&&r==ENOSPC&&!used&&buffer_size>PAGE_SIZE){
+				buffer_size=PAGE_SIZE;r=0;
+				continue;
+			}
 			if(used>want){r=EIO;break;}
 			iov_iter_advance(iter,used);
 		}else{

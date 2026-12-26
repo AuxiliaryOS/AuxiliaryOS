@@ -325,6 +325,8 @@ struct fs_driver{
 	bool is_pipe;
 	bool buffered_direct_io;
 	bool supports_acl;
+	/* fs_write makes each call durable by itself, whole or not at all: give it more than a page at a time. */
+	bool commits_each_write;
 	/* Independent filesystem write gate; NULL keeps block mounts read-only. */
 	const fs_write_gate*write_gate;
 	/* Identify media without acquiring a filesystem claim or writing it. */
