@@ -30,20 +30,25 @@ def main():
     initramfs = args.work / "initramfs.cpio"
     initramfs.write_bytes(recovery.cpio_newc([("init", 0o100755, binary.read_bytes())]))
     accel = os.environ.get("QEMU_ACCEL", "kvm")
-    log = args.work / "guest.log"
-    output = recovery.run([
-        os.environ.get("QEMU", "qemu-system-aarch64"),
-        "-machine", "virt,virtualization=off", "-accel", accel,
-        "-cpu", "host" if accel == "kvm" else "cortex-a72",
-        "-m", "512", "-smp", "1", "-nographic", "-monitor", "none",
-        "-no-reboot", "-nic", "none", "-kernel", str(args.build.resolve() / "kernel.kern"),
-        "-initrd", str(initramfs),
-        "-append", "console=ttyAMA0 loglevel=3 rdinit=/init panic=-1 usb_gadget_functions=adb",
-    ], log, timeout=1800)
-    if "FAULT-COST-DONE" not in output or "FAULT-COST-FAIL" in output:
-        raise RuntimeError(f"guest failed, see {log}")
+    outputs = []
+    for cpus in (1, 8):
+        log = args.work / f"guest-smp{cpus}.log"
+        output = recovery.run([
+            os.environ.get("QEMU", "qemu-system-aarch64"),
+            "-machine", "virt,virtualization=off", "-accel", accel,
+            "-cpu", "host" if accel == "kvm" else "cortex-a72",
+            "-m", "1024", "-smp", str(cpus), "-nographic", "-monitor", "none",
+            "-no-reboot", "-nic", "none", "-kernel", str(args.build.resolve() / "kernel.kern"),
+            "-initrd", str(initramfs),
+            "-append", "console=ttyAMA0 loglevel=3 rdinit=/init panic=-1 usb_gadget_functions=adb",
+        ], log, timeout=1800)
+        if "FAULT-COST-DONE" not in output or "FAULT-COST-FAIL" in output:
+            raise RuntimeError(f"guest failed, see {log}")
+        outputs.append(output)
+    single, shared = outputs
     print("fault-cost (best round): " + " ".join(
-        f"{name}={best(output, name):g}" for name in ("syscall_ns", "anon_ns", "file_ns", "fork_exec_us")))
+        f"{name}={best(single, name):g}" for name in ("syscall_ns", "anon_ns", "file_ns", "fork_exec_us"))
+        + f" smp8_contended_ns={best(shared, 'contended_ns'):g}")
 
 
 if __name__ == "__main__":

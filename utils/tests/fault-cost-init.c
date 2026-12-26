@@ -46,10 +46,44 @@ static uint64_t touch(int fd,int flags,long*faults){
 	return spent;
 }
 
+/*
+ * One process for each CPU faulting anonymous pages in and giving them back at
+ * the same time: what the page allocator's locks cost when shared.
+ */
+static void contention(unsigned cpus){
+	enum{ROUNDS=50};
+	for(int repeat=0;repeat<3;repeat++){
+		uint64_t start=now();
+		for(unsigned i=0;i<cpus;i++){
+			pid_t child=fork();
+			if(child)continue;
+			long faults=0;
+			for(int round=0;round<ROUNDS;round++)
+				if(!touch(-1,MAP_PRIVATE|MAP_ANONYMOUS,&faults))_exit(1);
+			_exit(0);
+		}
+		for(unsigned i=0;i<cpus;i++){
+			int status=0;
+			if(wait(&status)<0||status)printf("FAULT-COST-FAIL: a faulting process\n");
+		}
+		/* each process reads PAGES pages ROUNDS times over */
+		printf("FAULT-COST cpus=%u contended_ns=%llu\n",cpus,
+			(unsigned long long)((now()-start)/(ROUNDS*PAGES)));
+	}
+}
+
 int main(int argc,char**argv){
 	static char page[4096];
 	(void)argv;
 	if(argc>1)return 0;
+	long cpus=sysconf(_SC_NPROCESSORS_ONLN);
+	if(cpus>1){
+		contention((unsigned)cpus);
+		printf("FAULT-COST-DONE\n");
+		fflush(stdout);
+		syscall(SYS_reboot,LINUX_REBOOT_MAGIC1,LINUX_REBOOT_MAGIC2,LINUX_REBOOT_CMD_POWER_OFF,NULL);
+		_exit(1);
+	}
 	mkdir("/tmp",0755);
 	mount("tmpfs","/tmp","tmpfs",0,NULL);
 	int fd=open("/tmp/file",O_CREAT|O_RDWR,0644);
