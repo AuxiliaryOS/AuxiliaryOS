@@ -3800,11 +3800,91 @@ out:
 	return r;
 }
 
+static int scattered_scaling_steps(struct coherent_test *test, uint8_t *cpu, unsigned int count,
+				   struct coherent_steps *steps)
+{
+	static device direct = {.dma_mask = UINT64_MAX};
+	device *dev = test->consumer_dev;
+	void **buffers = calloc(count, sizeof(*buffers));
+	dma_addr_t *addresses = calloc(count, sizeof(*addresses));
+	unsigned int made = 0;
+	int r = EIO;
+
+	require(test, buffers && addresses, "allocate the scattered coherent buffer ledger");
+	for (; made < count; made++) {
+		buffers[made] = dma_alloc_noncontiguous(dev, PAGE_SIZE, &addresses[made]);
+		require(test, buffers[made], "allocate noncontiguous coherent buffers");
+	}
+	steps->direct = streaming_life_steps(&direct, cpu);
+	steps->alias = streaming_life_steps(dev, buffers[0]);
+	steps->release = dma_iommu_test_steps;
+	require(test, !dma_free_coherent_checked(dev, PAGE_SIZE, buffers[0], addresses[0]),
+		"free the oldest noncontiguous coherent buffer");
+	steps->release = dma_iommu_test_steps - steps->release;
+	buffers[0] = NULL;
+	r = 0;
+out:
+	for (unsigned int i = 0; i < made; i++)
+		dma_free_coherent(dev, PAGE_SIZE, buffers[i], addresses[i]);
+	free(buffers);
+	free(addresses);
+	return r;
+}
+
+static int scattered_pcp_case(struct coherent_test *test)
+{
+	device *dev = test->consumer_dev;
+	dma_addr_t dma = UINT64_MAX;
+	void *cpu = NULL;
+	page *order0[16] = { 0 };
+	page *backing[2] = { 0 };
+	int r = EIO;
+
+	require(test, PAGE_FLAG_DMA_COHERENT != PAGE_FLAG_PCP,
+		"DMA coherent page tag is distinct from PAGE_FLAG_PCP");
+	for (unsigned int i = 0; i < ARRAY_SIZE(order0); i++) {
+		order0[i] = alloc_pages(0);
+		require(test, order0[i], "allocate order-0 pages to warm per-CPU caches");
+	}
+	for (unsigned int i = 0; i < ARRAY_SIZE(order0); i++) {
+		free_page(order0[i]);
+		/* A cached order-0 page carries PAGE_FLAG_PCP, never the DMA tag. */
+		require(test, !(__atomic_load_n(&order0[i]->flags, __ATOMIC_ACQUIRE) & PAGE_FLAG_DMA_COHERENT),
+			"freed order-0 pages never carry PAGE_FLAG_DMA_COHERENT");
+	}
+	cpu = dma_alloc_noncontiguous(dev, 2 * PAGE_SIZE, &dma);
+	require(test, cpu && dma != UINT64_MAX,
+		"allocate a noncontiguous coherent buffer with PCP warmed");
+	for (unsigned int i = 0; i < ARRAY_SIZE(backing); i++) {
+		uint64_t phys = iommu_iova_to_phys_device(dev, dma + i * PAGE_SIZE);
+
+		require(test, phys != UINT64_MAX, "resolve noncontiguous backing page");
+		backing[i] = phys_to_page(phys);
+		uint32_t flags = backing[i] ? __atomic_load_n(&backing[i]->flags, __ATOMIC_ACQUIRE) : 0;
+
+		require(test, backing[i] &&
+			(flags & PAGE_FLAG_DMA_COHERENT) && !(flags & PAGE_FLAG_PCP),
+			"live scattered coherent pages carry DMA_COHERENT and never PCP");
+	}
+	r = dma_free_coherent_checked(dev, 2 * PAGE_SIZE, cpu, dma);
+	require(test, !r, "free the noncontiguous coherent buffer cleanly");
+	cpu = NULL;
+	for (unsigned int i = 0; i < ARRAY_SIZE(backing); i++)
+		require(test, !(__atomic_load_n(&backing[i]->flags, __ATOMIC_ACQUIRE) & PAGE_FLAG_DMA_COHERENT),
+			"freed scattered coherent pages clear DMA_COHERENT before reuse");
+	r = 0;
+out:
+	if (cpu)
+		dma_free_coherent(dev, 2 * PAGE_SIZE, cpu, dma);
+	return r;
+}
+
 static int coherent_index_case(struct coherent_test *test)
 {
 	static device direct = {.dma_mask = UINT64_MAX};
 	uint8_t *cpu = mm_mem_alloc_align(PAGE_SIZE, PAGE_SIZE);
 	struct coherent_steps few = {0}, many = {0};
+	struct coherent_steps scattered_few = {0}, scattered_many = {0};
 	int r;
 
 	if (!cpu)
@@ -3815,6 +3895,14 @@ static int coherent_index_case(struct coherent_test *test)
 		r = equal_alias_unmap_case(test, &direct);
 	if (!r)
 		r = coherent_overlap_case(test);
+	if (!r) {
+		/* It looks the pages up again, so the provider has to track them. */
+		test->count_only = false;
+		test->scattered = true;
+		r = scattered_pcp_case(test);
+		test->scattered = false;
+		test->count_only = true;
+	}
 #ifdef CONFIG_FULL_SELFTEST
 	if (!r)
 		r = coherent_compare_case(test);
@@ -3823,6 +3911,10 @@ static int coherent_index_case(struct coherent_test *test)
 		r = coherent_scaling_steps(test, cpu, 64, &few);
 	if (!r)
 		r = coherent_scaling_steps(test, cpu, 2048, &many);
+	if (!r)
+		r = scattered_scaling_steps(test, cpu, 64, &scattered_few);
+	if (!r)
+		r = scattered_scaling_steps(test, cpu, 512, &scattered_many);
 	test->count_only = false;
 	if (r)
 		goto out;
@@ -3832,10 +3924,17 @@ static int coherent_index_case(struct coherent_test *test)
 		  few.alias, many.alias);
 	log_debug("DMA coherent free: %lu steps beside 64 buffers, %lu beside 2048",
 		  few.release, many.release);
+	log_debug("DMA scattered: direct %lu/%lu, alias %lu/%lu, free %lu/%lu beside 64/512 buffers",
+		  scattered_few.direct, scattered_many.direct,
+		  scattered_few.alias, scattered_many.alias,
+		  scattered_few.release, scattered_many.release);
 	r = EIO;
 	require(test, few.direct && many.direct < 3 * few.direct &&
 		few.alias && many.alias < 3 * few.alias &&
-		few.release && many.release < 3 * few.release,
+		few.release && many.release < 3 * few.release &&
+		scattered_few.direct && scattered_many.direct < 3 * scattered_few.direct &&
+		scattered_few.alias && scattered_many.alias < 3 * scattered_few.alias &&
+		scattered_few.release && scattered_many.release < 3 * scattered_few.release,
 		"DMA addresses are found as fast beside many coherent buffers");
 	r = 0;
 out:

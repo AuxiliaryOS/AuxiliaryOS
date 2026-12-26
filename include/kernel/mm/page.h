@@ -71,6 +71,21 @@ typedef bool(*page_memory_reclaim_fn)(struct page*page,bool from_cache);
 #define PAGE_FLAG_MIGRATING BIT(7) // a user page migration is in progress
 #define PAGE_FLAG_FILECACHE BIT(9) // order-0 folio, including detached read pins
 #define PAGE_FLAG_PCP BIT(11) // free, held by a per-CPU cache and in no free list
+#define PAGE_FLAG_DMA_COHERENT BIT(12) // noncontiguous coherent DMA backing page
+
+/* BIT(5) and BIT(10) are reserved for PAGE_FLAG_RANGE and PAGE_FLAG_QUARANTINE in page-range.h. */
+_Static_assert(
+	(PAGE_FLAG_FREE | PAGE_FLAG_SLAB | PAGE_FLAG_HEAD | PAGE_FLAG_VMALLOC |
+	 PAGE_FLAG_FREE_TAIL | BIT(5) | PAGE_FLAG_UNCACHED | PAGE_FLAG_MIGRATING |
+	 PAGE_FLAG_PRIVATE_FILE_DIRTY | PAGE_FLAG_FILECACHE | BIT(10) |
+	 PAGE_FLAG_PCP | PAGE_FLAG_DMA_COHERENT) ==
+	(PAGE_FLAG_FREE + PAGE_FLAG_SLAB + PAGE_FLAG_HEAD + PAGE_FLAG_VMALLOC +
+	 PAGE_FLAG_FREE_TAIL + BIT(5) + PAGE_FLAG_UNCACHED + PAGE_FLAG_MIGRATING +
+	 PAGE_FLAG_PRIVATE_FILE_DIRTY + PAGE_FLAG_FILECACHE + BIT(10) +
+	 PAGE_FLAG_PCP + PAGE_FLAG_DMA_COHERENT),
+	"PAGE_FLAG_* bits must be distinct"
+);
+_Static_assert(PAGE_FLAG_DMA_COHERENT <= UINT32_MAX, "PAGE_FLAG_DMA_COHERENT must fit in page.flags");
 
 // properties survive allocation/free cycles
 #define PAGE_PROP_HOTPLUG BIT(0) // dynamically added memory
@@ -144,6 +159,9 @@ struct page{
 			uint32_t buffer_valid,buffer_dirty;
 			/* Deferred raw-write invalidation, one bit per sector. */
 			uint32_t buffer_invalidate,buffer_invalidate_keep_dirty;
+		};
+		struct{
+			void*dma_coherent;
 		};
 	};
 	// exclusive user mapping, NULL for kernel, free, or shared pages
