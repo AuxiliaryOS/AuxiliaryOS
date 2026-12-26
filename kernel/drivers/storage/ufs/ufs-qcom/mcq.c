@@ -280,6 +280,18 @@ static int qcom_ufs_mcq_runtime_views(qcom_ufs *q, uint32_t config_offset,
 				.offset = (uint32_t)offset,
 			};
 		}
+		/* The SQ cleanup registers follow the head and tail, where the window has them. */
+		if (i)
+			continue;
+		if (resource) {
+			struct qcom_ufs_mcq_region wide;
+
+			if (!qcom_ufs_mcq_resource_view(q, resource, (uint32_t)offset,
+							UFS_MCQ_SQD_SIZE, &wide))
+				q->mcq_regions[i + 1] = wide;
+		} else if (qcom_ufs_region_contains(q->length, offset, UFS_MCQ_SQD_SIZE)) {
+			q->mcq_regions[i + 1].length = UFS_MCQ_SQD_SIZE;
+		}
 	}
 	return 0;
 }

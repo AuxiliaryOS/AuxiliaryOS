@@ -27,7 +27,11 @@ typedef struct fake_ufs{
 	/* Behaviour: how many commands are still swallowed, and whether clearing works. */
 	unsigned hang;
 	bool clear_fails;
-	unsigned issued;
+	/* The next task management requests: ignored, refused abort, or a completion racing the query. */
+	bool tm_dead,abort_refused,late;
+	/* A reset leaves the logical unit with a UNIT ATTENTION to report once. */
+	bool attention;
+	unsigned issued,queries,aborts,lun_resets;
 }fake_ufs;
 
 typedef struct fake_test{
@@ -63,6 +67,14 @@ static void fake_respond(fake_ufs*f){
 		default:
 			q->response[0]=UFS_UPIU_RESPONSE;
 			q->response[2]=q->request[2];
+			if(!f->attention)break;
+			f->attention=false;
+			q->response[7]=UFS_SCSI_STATUS_CHECK_CONDITION;
+			q->response[11]=20;
+			q->response[QCOM_UFS_RESPONSE_DATA_OFFSET+1U]=18;
+			q->response[QCOM_UFS_SENSE_DATA_OFFSET]=0x70;
+			q->response[QCOM_UFS_SENSE_DATA_OFFSET+2U]=0x06;
+			q->response[QCOM_UFS_SENSE_DATA_OFFSET+7U]=10;
 			break;
 	}
 }
@@ -89,15 +101,73 @@ static bool fake_accept(fake_ufs*f){
 	return true;
 }
 
+static void fake_complete(fake_ufs*f){
+	qcom_ufs*q=&f->q;
+	fake_respond(f);
+	if(q->mcq_enabled)fake_post_cqe(f,UFS_OCS_SUCCESS);
+	else{
+		q->utrd->header[8]=UFS_OCS_SUCCESS;
+		fake_set(f,UFS_REG_UTRL_DOORBELL,0);
+	}
+}
+
+static void fake_task_management(fake_ufs*f){
+	uint8_t*utmrd=(uint8_t*)f->q.descriptors+QCOM_UFS_UTMRD_OFFSET;
+	uint8_t response=UFS_TM_COMPLETE;
+	switch(utmrd[QCOM_UFS_UTMRD_REQUEST+5U]){
+		case UFS_TM_QUERY_TASK:
+			f->queries++;
+			if(f->late)f->late=false,fake_complete(f);
+			else response=UFS_TM_SUCCEEDED;
+			break;
+		case UFS_TM_ABORT_TASK:
+			f->aborts++;
+			if(f->abort_refused)response=0x05;
+			break;
+		case UFS_TM_LOGICAL_RESET:
+			f->lun_resets++;
+			f->attention=true;
+			break;
+	}
+	utmrd[8]=UFS_OCS_SUCCESS;
+	utmrd[QCOM_UFS_UTMRD_RESPONSE]=UFS_UPIU_TASK_RSP;
+	utmrd[QCOM_UFS_UTMRD_RESPONSE+15U]=response;
+}
+
+static void fake_sq_control(fake_ufs*f,unsigned sqd,uint32_t value){
+	uint32_t status=0;
+	if(value&UFS_MCQ_SQ_STOP)status|=UFS_MCQ_SQ_STOPPED;
+	if(value&UFS_MCQ_SQ_CLEANUP){
+		status|=UFS_MCQ_SQ_CLEANED;
+		if(!f->clear_fails)fake_post_cqe(f,0x06);
+	}
+	fake_set(f,sqd+UFS_MCQ_SQ_RTS,status);
+}
+
 static void fake_write(qcom_ufs*q,uint8_t*address,uint32_t value){
 	fake_ufs*f=container_of(q,fake_ufs,q);
 	unsigned offset=(unsigned)(address-f->registers);
-	if(q->mcq_enabled&&offset==q->mcq_regions[QCOM_UFS_MCQ_SQD].offset+4U){
-		fake_set(f,offset,value);
-		if(fake_accept(f))fake_post_cqe(f,UFS_OCS_SUCCESS);
-		return;
+	if(q->mcq_enabled){
+		unsigned sqd=q->mcq_regions[QCOM_UFS_MCQ_SQD].offset;
+		if(offset==sqd+UFS_MCQ_SQ_TAIL){
+			/* Fetched at once. */
+			fake_set(f,sqd+UFS_MCQ_SQ_HEAD,value);
+			fake_set(f,offset,value);
+			if(fake_accept(f))fake_post_cqe(f,UFS_OCS_SUCCESS);
+			return;
+		}
+		if(offset==sqd+UFS_MCQ_SQ_RTC)fake_sq_control(f,sqd,value);
 	}
 	switch(offset){
+		case UFS_REG_UTMRL_DOORBELL:
+			if(!f->tm_dead){
+				fake_task_management(f);
+				value=0;
+			}
+			break;
+		case UFS_REG_UTMRL_CLEAR:
+			fake_set(f,UFS_REG_UTMRL_DOORBELL,fake_get(f,UFS_REG_UTMRL_DOORBELL)&value);
+			return;
 		case UFS_REG_UTRL_DOORBELL:
 			if(fake_accept(f)){
 				q->utrd->header[8]=UFS_OCS_SUCCESS;
@@ -195,9 +265,36 @@ static void fake_test_basic(fake_test*t,bool mcq){
 	fake_free(f);
 }
 
+static void fake_test_abort(fake_test*t,bool mcq){
+	fake_ufs*f=fake_new(mcq);
+	if(!f){
+		fake_check(t,false,"set up the fake controller",mcq);
+		return;
+	}
+	f->hang=1;
+	fake_check(t,!fake_read(f)&&f->issued==2U&&f->queries==1U&&f->aborts==1U&&!f->lun_resets,
+		"a timed out read is aborted and issued again",mcq);
+	f->hang=1,f->late=true,f->issued=f->aborts=0;
+	fake_check(t,!fake_read(f)&&f->issued==1U&&!f->aborts,"a completion racing the timeout is kept",mcq);
+	f->hang=1,f->abort_refused=true,f->issued=0;
+	fake_check(t,!fake_read(f)&&f->lun_resets==1U&&f->issued==3U,
+		"a refused abort resets the logical unit and eats its UNIT ATTENTION",mcq);
+	f->abort_refused=false,f->hang=3,f->issued=0;
+	fake_check(t,fake_read(f)==EIO&&f->issued==3U,"the number of repeats is bounded",mcq);
+	f->hang=1,f->tm_dead=true,f->issued=0;
+	fake_check(t,fake_read(f)==EIO&&f->issued==1U,"an unanswered task management request fails the read",mcq);
+	memset(f->q.request,0xa5,32);
+	fake_check(t,fake_read(f)==EBUSY&&f->issued==1U&&f->q.request[0]==0xa5,
+		"the slot that was never given back is not reused",mcq);
+	fake_free(f);
+}
+
 static int ufs_recovery_selftest(void){
 	fake_test t={0};
-	for(unsigned mode=0;mode<2;mode++)fake_test_basic(&t,!!mode);
+	for(unsigned mode=0;mode<2;mode++){
+		fake_test_basic(&t,!!mode);
+		fake_test_abort(&t,!!mode);
+	}
 	log_info("=== Qualcomm UFS recovery self test: %u passed, %u failed ===",t.passed,t.failed);
 	return t.failed?EIO:0;
 }

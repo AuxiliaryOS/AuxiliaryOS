@@ -259,6 +259,30 @@ static inline uint32_t ufs_uic_mib(uint32_t attribute){
 #define UFS_MCQ_REG_CQUBA                 0x28U
 #define UFS_MCQ_REG_CQDAO                 0x2cU
 #define UFS_MCQ_REG_CQISAO                0x30U
+/* Registers of one submission queue's operation window. */
+#define UFS_MCQ_SQ_HEAD                   0x00U
+#define UFS_MCQ_SQ_TAIL                   0x04U
+#define UFS_MCQ_SQ_RTC                    0x08U
+#define UFS_MCQ_SQ_CTI                    0x0cU
+#define UFS_MCQ_SQ_RTS                    0x10U
+#define UFS_MCQ_SQD_SIZE                  0x14U
+#define UFS_MCQ_SQ_STOP                   BIT(0)
+#define UFS_MCQ_SQ_CLEANUP                BIT(1)
+#define UFS_MCQ_SQ_STOPPED                BIT(0)
+#define UFS_MCQ_SQ_CLEANED                BIT(1)
+
+#define UFS_REG_UTMRL_CLEAR               0x7cU
+#define UFS_UPIU_TASK_REQ                 0x04U
+#define UFS_UPIU_TASK_RSP                 0x24U
+#define UFS_TM_ABORT_TASK                 0x01U
+#define UFS_TM_LOGICAL_RESET              0x08U
+#define UFS_TM_QUERY_TASK                 0x80U
+#define UFS_TM_COMPLETE                   0x00U
+#define UFS_TM_SUCCEEDED                  0x08U
+#define QCOM_UFS_UTMRD_SIZE               80U
+#define QCOM_UFS_UTMRD_REQUEST            16U
+#define QCOM_UFS_UTMRD_RESPONSE           48U
+#define QCOM_UFS_TM_TIMEOUT_MS            100U
 #define QCOM_UFS_COMMAND_TIMEOUT_MS      30000U
 #define QCOM_UFS_QUERY_RETRIES           3U
 #define QCOM_UFS_REPORT_LUNS_RETRIES     3U
@@ -601,6 +625,13 @@ extern uint32_t qcom_ufs_mcq_read(qcom_ufs *q, unsigned int region, unsigned int
 extern void qcom_ufs_mcq_write(qcom_ufs *q, unsigned int region, unsigned int offset,
 			       uint32_t value);
 extern int qcom_ufs_setup_lists(qcom_ufs*q);
+extern bool qcom_ufs_slot_busy(qcom_ufs*q);
+extern void qcom_ufs_sync_for_cpu(qcom_ufs*q,unsigned direction,size_t length);
+extern bool qcom_ufs_reap(qcom_ufs*q,unsigned direction,size_t length,int*result);
+extern int qcom_ufs_clear_slot(qcom_ufs*q,unsigned lun);
+extern int qcom_ufs_tm(qcom_ufs*q,uint8_t function,uint8_t lun,uint8_t*response);
+extern int qcom_ufs_recover(qcom_ufs*q,const scsi_command*cmd,unsigned direction,int*result,bool*completed);
+extern void qcom_ufs_readonly_retry_locked(qcom_ufs*q);
 extern int qcom_ufs_prepare_utrd(
 	qcom_ufs*q,unsigned command_type,unsigned direction,size_t length,
 	blk_crypto_keyslot*keyslot,const uint64_t dun[BLK_CRYPTO_DUN_ARRAY_SIZE]

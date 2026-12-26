@@ -558,6 +558,13 @@ void qcom_ufs_readonly_complete_locked(qcom_ufs*q,const scsi_command*c,int resul
 	if(c->device->lun==0xc4&&(c->cdb[0]==0xa2||result||c->resid))q->readonly_rpmb_count=0;
 }
 
+/* The admitted command goes to the controller once more after a recovery. */
+void qcom_ufs_readonly_retry_locked(qcom_ufs*q){
+	if(!q->readonly.enabled)return;
+	q->readonly_completed++,q->readonly_queued++;
+	if(q->readonly_window_open)q->readonly_window_completed++,q->readonly_window_queued++;
+	q->readonly_pending=true;
+}
 int qcom_ufs_readonly_queue(qcom_ufs*q,const scsi_command*c){
 	int r=mutex_lock(&q->host->lock);
 	if(r)return r;
