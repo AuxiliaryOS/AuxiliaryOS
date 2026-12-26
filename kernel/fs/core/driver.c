@@ -1509,9 +1509,10 @@ int filesystem_mount_path_move_begin(file*fo,const char*from,const char*to,mount
 }
 
 /* Whether a move other than by guard's task is in the way, inside: below path only. */
-static bool mount_move_in_way_locked(const mount_remove_guard*guard,bool inside){
+static bool mount_move_in_way_locked(const mount_remove_guard*guard,bool inside,bool past_mounts){
 	for(mount_remove_guard*other=mount_remove_guards;other;other=other->next){
 		if(other->kind!=MOUNT_GUARD_MOVE||other->owner==guard->owner)continue;
+		if(past_mounts&&other->mounting)continue;
 		if(inside){
 			if((mount_path_contains(guard->path,other->path)||
 				mount_path_contains(guard->path,other->other))&&
@@ -1521,7 +1522,21 @@ static bool mount_move_in_way_locked(const mount_remove_guard*guard,bool inside)
 	return false;
 }
 
-int filesystem_mount_path_pin(const char*path,const char*other,bool refuse,mount_remove_guard*guard){
+/*
+ * Whether a recursive bind under way is copying what is at or below path, which
+ * is not to go from under it. "/" is pinned by those which unmount nothing.
+ */
+static bool mount_bind_source_locked(const mount_remove_guard*guard){
+	if(!strcmp(guard->path,"/"))return false;
+	for(mount_remove_guard*other=mount_remove_guards;other;other=other->next)
+		if(other->mounting&&other->owner!=guard->owner&&mount_paths_overlap(guard->path,other->other)&&
+			mount_identity_overlaps_locked(guard,other))return true;
+	return false;
+}
+
+int filesystem_mount_path_pin(
+	const char*path,const char*other,bool refuse,bool past_mounts,mount_remove_guard*guard
+){
 	int r=0;
 	if(unlikely(!path||!guard))RET(EINVAL);
 	*guard=(mount_remove_guard){.owner=task_current(),.path=path,.other=other,.kind=MOUNT_GUARD_PIN};
@@ -1529,8 +1544,9 @@ int filesystem_mount_path_pin(const char*path,const char*other,bool refuse,mount
 	uintn_t flags=spinlock_lock_irqsave(&mount_lock);
 	// linked before waiting, so that new moves cannot keep it waiting for ever
 	guard->next=mount_remove_guards,mount_remove_guards=guard;
-	while(!r&&mount_move_in_way_locked(guard,false)){
-		if(refuse&&mount_move_in_way_locked(guard,true))r=EBUSY;
+	if(past_mounts&&mount_bind_source_locked(guard))r=EBUSY;
+	while(!r&&mount_move_in_way_locked(guard,false,past_mounts)){
+		if(refuse&&mount_move_in_way_locked(guard,true,past_mounts))r=EBUSY;
 		else r=wait_queue_wait_guarded_irqsave_killable(&mount_remove_queue,&mount_lock,&flags);
 	}
 	spinlock_unlock_irqrestore(&mount_lock,flags);
@@ -1547,7 +1563,8 @@ static bool mount_clone_misses_locked(mnt_namespace*from){
 	const mount_remove_guard copy={.ns=from,.kind=MOUNT_GUARD_PIN};
 	list*l;
 	for(const mount_remove_guard*move=mount_remove_guards;move;move=move->next){
-		if(move->kind!=MOUNT_GUARD_MOVE||!mount_identity_overlaps_locked(move,&copy))continue;
+		/* A mount under way moves nothing: a copy takes its entry as it is, without waiting. */
+		if(move->kind!=MOUNT_GUARD_MOVE||move->mounting||!mount_identity_overlaps_locked(move,&copy))continue;
 		if((l=list_first(from->mounts)))do{
 			container_val(entry,l,mount_entry,list);
 			if(mount_path_contains(move->path,entry->path)||
@@ -2321,7 +2338,7 @@ static int mount_path_enter(
 			r=ENAMETOOLONG;
 			break;
 		}
-		if((r=filesystem_mount_path_pin(target_path,source?source_path:NULL,false,guard)))break;
+		if((r=filesystem_mount_path_pin(target_path,source?source_path:NULL,false,false,guard)))break;
 		// renamed before the pin was there
 		if(!file_get_path(target,now,FILE_PATH_MAX)||strcmp(now,target_path)||
 			(source&&(!file_get_path(source,now,FILE_PATH_MAX)||strcmp(now,source_path))))moved=true;
@@ -2354,6 +2371,7 @@ static void mount_guard_hold(mount_remove_guard*guard,filesystem*covered){
 	spinlock_lock(&mount_lock);
 	guard->fs=covered;
 	guard->kind=MOUNT_GUARD_MOVE;
+	guard->mounting=true;
 	spinlock_unlock(&mount_lock);
 	filesystem_mount_path_end();
 }
@@ -2363,6 +2381,7 @@ static void mount_guard_resume(mount_remove_guard*guard){
 	(void)filesystem_mount_path_begin();
 	spinlock_lock(&mount_lock);
 	guard->kind=MOUNT_GUARD_PIN;
+	guard->mounting=false;
 	guard->fs=NULL;
 	mount_remove_count++;
 	spinlock_unlock(&mount_lock);
@@ -2686,8 +2705,11 @@ int filesystem_pivot_root(file*new_root,file*put_old){
 	}
 	new_path=storage,old_path=new_path+FILE_PATH_MAX;
 	put_path=old_path+FILE_PATH_MAX,cwd_path=put_path+FILE_PATH_MAX;
-	/* Every path changes under it: all moves are waited for. */
-	if((r=filesystem_mount_path_pin("/",NULL,false,&guard))!=0)goto done;
+	/*
+	 * Every path changes under it: all moves are waited for. Not mounts under
+	 * way: one at what it works on is EBUSY by the checks below.
+	 */
+	if((r=filesystem_mount_path_pin("/",NULL,false,true,&guard))!=0)goto done;
 	pinned=true;
 	old_root=task_get_root(tsk);
 	if(!old_root&&filesystem_get_root())old_root=file_ref(filesystem_get_root());
@@ -3152,7 +3174,7 @@ static int mount_pin_file(file*at,char*path,bool wait_inside,mount_remove_guard*
 			r=EINVAL;
 			break;
 		}
-		if((r=filesystem_mount_path_pin(path,NULL,!wait_inside,guard)))break;
+		if((r=filesystem_mount_path_pin(path,NULL,!wait_inside,true,guard)))break;
 		if(file_get_path(at,now,FILE_PATH_MAX)&&!strcmp(now,path))break;
 		filesystem_mount_path_remove_end(guard);
 	}
@@ -3438,11 +3460,12 @@ int filesystem_umount2(file*at,unsigned flags){
 		}
 		spinlock_lock(&mount_lock);
 		e=mount_lookup_locked(ns,base);
-		const bool mounted=e&&mount_entry_matches_file_locked(e,at);
+		/* Not of one still being mounted: it is busy, as for any unmount. */
+		r=e&&mount_entry_matches_file_locked(e,at)?(e->mounting?EBUSY:0):EINVAL;
 		spinlock_unlock(&mount_lock);
-		if(unlikely(!mounted)){
+		if(unlikely(r)){
 			ns_put(&ns->ns);
-			RET(EINVAL);
+			return r;
 		}
 		at->fs->drv->fs_abort(at->fs);
 	}

@@ -1054,6 +1054,17 @@ static void hung_mount_test(bool bind){
 		waiting=bounded_task_start(&below,hung_mount_worker,&under);
 		check(waiting&&!bounded_task_ends(&below,50),"one on its target waits, without an error");
 	}
+	/* An unmount of what is being mounted is told so at once, lazy or not; so is one of a bind's source. */
+	for(unsigned lazy=0;elsewhere&&lazy<(bind?3U:2U);lazy++){
+		static umount_worker_fixture busy;
+		static bounded_task unmounter;
+		busy=(umount_worker_fixture){.mount=lazy==2?source:a,.detach=lazy==1};
+		unmounter.worker=NULL;
+		check(bounded_task_start(&unmounter,umount_worker,&busy)&&bounded_task_ends(&unmounter,5000)&&
+			busy.result==EBUSY,"an unmount does not wait for the mount");
+		/* One which does wait is left for the end of the mount. */
+		if(unmounter.worker&&!bounded_task_join(&unmounter))return;
+	}
 	__atomic_store_n(&hook.release,true,__ATOMIC_RELEASE);
 	bool ended=bounded_task_join(&mounter);
 	ended=bounded_task_join(&other)&&ended;
@@ -2074,6 +2085,7 @@ static int writeback_selftest(void){
 	ops_write_path_test();
 	filesystem_sync_path_test();
 	filesystem_entry_lifetime_test();
+#ifdef CONFIG_FULL_SELFTEST
 	hung_sync_test(false);
 	hung_sync_test(true);
 	hung_mount_test(false);
@@ -2081,6 +2093,7 @@ static int writeback_selftest(void){
 	parallel_umount_test();
 	failed_unmount_usable_test();
 	held_sync_test();
+#endif
 	file_error_path_test();
 	file_async_error_path_test();
 	error_report_test();

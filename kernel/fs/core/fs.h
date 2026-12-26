@@ -103,15 +103,21 @@ typedef struct mount_remove_guard{
 	uint64_t ino,parent_ino;
 	file_type type;
 	mount_guard_kind kind;
+	/* A move guard of a mount waiting for its file system: unmounts do not wait for it. */
+	bool mounting;
 }mount_remove_guard;
 
 extern int filesystem_mount_path_remove_begin(file*fo,const char*path,mount_remove_guard*guard);
 extern int filesystem_mount_path_move_begin(file*fo,const char*from,const char*to,mount_remove_guard*guard);
 /*
  * Pins the paths, then waits for the moves already there. With refuse, one below
- * path is EBUSY at once, as for the unmount of what is being renamed in.
+ * path is EBUSY at once, as for the unmount of what is being renamed in. With
+ * past_mounts, for unmounts and pivot_root, a mount under way is not waited for:
+ * its entry in the table answers, and the source of a bind under way is EBUSY.
  */
-extern int filesystem_mount_path_pin(const char*path,const char*other,bool refuse,mount_remove_guard*guard);
+extern int filesystem_mount_path_pin(
+	const char*path,const char*other,bool refuse,bool past_mounts,mount_remove_guard*guard
+);
 /* Ends a guard of any kind. */
 extern void filesystem_mount_path_remove_end(mount_remove_guard*guard);
 extern bool filesystem_mount_remove_file_blocked(file*fo);
