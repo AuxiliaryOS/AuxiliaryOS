@@ -26,7 +26,6 @@ int qcom_ufs_release(qcom_ufs *q)
 	r = rpmb_device_unregister(&q->rpmb);
 	if (r != 0)
 		return r;
-	q->online = false;
 	qcom_ufs_irq_release(q);
 	if (q->host) {
 		if (q->host->registered) {
@@ -39,6 +38,8 @@ int qcom_ufs_release(qcom_ufs *q)
 			q->host = NULL;
 		}
 	}
+	/* Only now: the host removal above writes out what the disks still hold. */
+	q->online = false;
 	r = qcom_ufs_quiesce(q);
 	if (!qcom_ufs_release_dma_safe(r)) {
 		if (!first)

@@ -82,7 +82,6 @@ static int ufs_pci_quiesce(pci_dev*pdev){
 	qcom_ufs*q=pci_get_drvdata(pdev);
 	int r;
 	if(!q)return 0;
-	q->online=false;
 	if((r=qcom_ufs_release(q))!=0)return r;
 	pci_clear_master(pdev);
 	return 0;
