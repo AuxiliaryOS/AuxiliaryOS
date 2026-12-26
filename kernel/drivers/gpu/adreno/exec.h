@@ -100,6 +100,9 @@ struct adreno_exec{
 	unsigned fence_missed;
 	/* what fault_record held as this start began: a fault of before, which nothing clears */
 	uint32_t fault_seen;
+	unsigned fault_record_retries;
+	bool fault_record_retry_pending;
+	delayed_work fault_retry_work;
 	bool pixel_validated,render_validated;
 	bool gmu_active;
 	uint64_t activity_seq;

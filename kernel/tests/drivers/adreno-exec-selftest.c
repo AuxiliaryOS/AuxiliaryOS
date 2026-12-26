@@ -1044,6 +1044,36 @@ static int adreno_exec_selftest(void){
 		!adreno_exec_wait(&m->exec,after_fault,10U)&&!adreno_exec_irq(&m->exec)&&!m->exec.irq_error&&
 		!adreno_exec_stop(&m->exec),"a record left by the system before is no fault of this one");
 	m->regs[AD_CP_FAULT_RECORD]=0U;
+	{
+		size_t saved_mmio_size=m->cfg.mmio[0].size;
+		REQUIRE(!adreno_exec_start(&m->exec),"start for an unreadable CP fault record retry");
+		m->regs[m->cfg.info->backend->int_status]=0U;
+		m->regs[AD_CP_FAULT_RECORD]=BIT(18);
+		m->cfg.mmio[0].size=AD_CP_FAULT_RECORD*4U;
+		REQUIRE(!adreno_exec_irq(&m->exec)&&!m->exec.irq_error&&
+			m->exec.fault_record_retry_pending&&m->exec.fault_record_retries==1U&&
+			delayed_work_pending(&m->exec.fault_retry_work),
+			"schedule an event-driven retry when CP fault record cannot be read");
+		m->cfg.mmio[0].size=saved_mmio_size;
+		(void)flush_delayed_work(&m->exec.fault_retry_work);
+		REQUIRE(m->exec.irq_error==BIT(18)&&m->exec.fault_count&&
+			m->exec.fault_regs[0].reg==AD_CP_FAULT_RECORD&&
+			m->exec.fault_regs[0].value==BIT(18)&&
+			!m->exec.fault_record_retry_pending&&!m->exec.fault_record_retries&&
+			!m->regs[m->cfg.info->backend->int_mask],
+			"deferred CP fault record retry captures the fault once readable");
+		REQUIRE(!adreno_exec_recover(&m->exec),"recover after deferred CP fault record capture");
+		m->cfg.mmio[0].size=AD_CP_FAULT_RECORD*4U;
+		REQUIRE(!adreno_exec_irq(&m->exec)&&m->exec.fault_record_retry_pending,
+			"arm bounded retries for a persistently unreadable CP fault record");
+		for(unsigned step=0;step<16U&&delayed_work_busy(&m->exec.fault_retry_work);step++)
+			(void)flush_delayed_work(&m->exec.fault_retry_work);
+		REQUIRE(!m->exec.fault_record_retry_pending&&!delayed_work_busy(&m->exec.fault_retry_work)&&
+			!m->exec.irq_error,"stop retrying once the CP fault record retry budget is exhausted");
+		m->cfg.mmio[0].size=saved_mmio_size;
+		REQUIRE(!adreno_exec_stop(&m->exec),"stop after bounded CP fault record retry test");
+		m->regs[AD_CP_FAULT_RECORD]=0U;
+	}
 	REQUIRE(!adreno_exec_start(&m->exec),"start a fault containment fixture");
 	m->regs[m->cfg.info->backend->int_status]=BIT(9);
 	REQUIRE(adreno_exec_irq(&m->exec)&&m->exec.irq_error==BIT(9)&&

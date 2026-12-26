@@ -87,8 +87,12 @@ uint64_t adreno_now(adreno_exec*exec){
 /* Re-check period of a sleeping waiter: bounds a fence IRQ that never latched. */
 #define ADRENO_FENCE_RECHECK_MS 2U
 #define ADRENO_GMU_IDLE_MS 100U
+#define ADRENO_FAULT_RECORD_RETRIES 8U
+#define ADRENO_FAULT_RECORD_RETRY_MS 2U
+#define ADRENO_FAULT_RECORD_RETRY_MAX_MS 64U
 static int lock_exec(adreno_exec*exec);
 static int shutdown(adreno_exec*exec,bool force);
+static bool exec_irq_check(adreno_exec*exec,bool from_retry);
 /*
  * Stop every interrupt source: the handlers leave a failed GPU alone, so a
  * level-triggered line would storm. Ring lock held, GPU powered. The GMU ones
@@ -134,6 +138,17 @@ static void gmu_idle_work(work_struct*work){
 		}
 	}
 	mutex_unlock(&exec->lock);
+}
+static void fault_record_retry_work(work_struct*work){
+	adreno_exec*exec=container_of_work(to_delayed_work(work),adreno_exec,fault_retry_work.work);
+	if(!exec||!exec->config)return;
+	uintn_t flags=spinlock_lock_irqsave(&exec->ring_lock);
+	bool active=exec->state==ADRENO_EXEC_RUNNING&&exec->power_on&&
+		exec->fault_record_retry_pending&&
+		!__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE);
+	spinlock_unlock_irqrestore(&exec->ring_lock,flags);
+	if(!active)return;
+	(void)exec_irq_check(exec,true);
 }
 static void fence_sleep(adreno_exec*exec,uint64_t ms){
 	if(exec->config->ops->sleep)exec->config->ops->sleep(exec->config->context,&exec->fence_wait,ms);
@@ -200,6 +215,7 @@ int adreno_exec_init(adreno_exec*exec,const adreno_exec_config*cfg){
 	spinlock_init(&exec->ring_lock);
 	exec->fence_wait=(wait_queue)wait_queue_initiator("adreno-fence");
 	INIT_DELAYED_WORK(&exec->idle_work,gmu_idle_work);
+	INIT_DELAYED_WORK(&exec->fault_retry_work,fault_record_retry_work);
 	for(unsigned i=0;i<backend->required_count;i++)
 		if(!reg_address(exec,backend->required[i]))return ERANGE;
 	return 0;
@@ -289,6 +305,8 @@ static int start(adreno_exec*exec){
 	uintn_t flags=spinlock_lock_irqsave(&exec->ring_lock);
 	if(exec->start_fault)stage="interrupt",error=EIO;
 	else{
+		exec->fault_record_retry_pending=false;
+		exec->fault_record_retries=0U;
 		__atomic_store_n(&exec->irq_error,0U,__ATOMIC_RELEASE);
 		exec->state=ADRENO_EXEC_RUNNING;
 	}
@@ -404,9 +422,13 @@ static bool fence_look(adreno_exec*exec,bool captured,uint32_t*done){
 	__atomic_store_n(&exec->completed,*done,__ATOMIC_RELEASE);
 	return true;
 }
-bool adreno_exec_irq(adreno_exec*exec){
+static bool exec_irq_check(adreno_exec*exec,bool from_retry){
 	uint32_t status=0,record=0,done=0,submitted=0;
 	bool handled=false,bad=false,first_fault=false;
+	bool schedule_retry=false,exhausted=false;
+	uint64_t retry_delay_ms=0;
+	int record_error=0;
+	unsigned retries=0;
 	uintn_t flags;
 	if(!exec||!exec->config)return false;
 	const adreno_backend*backend=exec->config->info->backend;
@@ -423,8 +445,37 @@ bool adreno_exec_irq(adreno_exec*exec){
 		__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE)||
 		adreno_read(exec,backend->int_status,&status))goto out;
 	/* Gen8 raises the line and reads as an empty status: what the CP keeps of its faults tells one from a fence. */
-	if(!status&&backend->fault_record&&!adreno_read(exec,backend->fault_record,&record))record&=~exec->fault_seen;
-	else record=0;
+	if(!status&&backend->fault_record){
+		record_error=adreno_read(exec,backend->fault_record,&record);
+		if(!record_error){
+			record&=~exec->fault_seen;
+			exec->fault_record_retry_pending=false;
+			exec->fault_record_retries=0U;
+		}else{
+			record=0;
+			if(from_retry||!exec->fault_record_retry_pending){
+				if(exec->fault_record_retries<ADRENO_FAULT_RECORD_RETRIES){
+					exec->fault_record_retries++;
+					exec->fault_record_retry_pending=true;
+					retry_delay_ms=MIN(
+						(uint64_t)ADRENO_FAULT_RECORD_RETRY_MS<<(exec->fault_record_retries-1U),
+						(uint64_t)ADRENO_FAULT_RECORD_RETRY_MAX_MS
+					);
+					schedule_retry=true;
+				}else if(from_retry){
+					exec->fault_record_retry_pending=false;
+					retries=exec->fault_record_retries;
+					exhausted=true;
+				}
+			}
+		}
+	}else{
+		record=0;
+		if(status){
+			exec->fault_record_retry_pending=false;
+			exec->fault_record_retries=0U;
+		}
+	}
 	if(!status&&!record){
 		handled=fence_look(exec,false,&done);
 		submitted=exec->submitted,bad=done>submitted;
@@ -452,12 +503,18 @@ bool adreno_exec_irq(adreno_exec*exec){
 	if(first_fault)__atomic_store_n(&exec->irq_error,status?:record,__ATOMIC_RELEASE);
 	handled=true;
 out:
+	if(schedule_retry)(void)queue_delayed_work(system_wq,&exec->fault_retry_work,retry_delay_ms);
 	spinlock_unlock_irqrestore(&exec->ring_lock,flags);
+	if(exhausted)log_warn("adreno: CP fault record %#x unreadable after %u retries: %s",
+		backend->fault_record,retries,strerror(record_error));
 	if(first_fault)log_err("adreno: fault IRQ %#x, CP record %#x, fence %u/%u",
 		status,record,exec->completed,exec->submitted);
 	if(bad)log_err("adreno: fence IRQ %#x returned %u beyond submitted %u",status,done,submitted);
 	if(handled)(void)wait_queue_wake_all(&exec->fence_wait);
 	return handled;
+}
+bool adreno_exec_irq(adreno_exec*exec){
+	return exec_irq_check(exec,false);
 }
 bool adreno_exec_gmu_irq(adreno_exec*exec,bool hfi){
 	uint32_t status,faults=hfi?BIT(23):(BIT(0)|BIT(3)|BIT(5));
@@ -590,8 +647,11 @@ static int shutdown(adreno_exec*exec,bool force){
 	/* Stopping the GMU masks the GPU, once it knows that the graphics domain is on. */
 	if(exec->config->info->backend->gmu_stop)mask_gmu_irqs(exec);
 	else mask_irqs(exec);
+	exec->fault_record_retry_pending=false;
+	exec->fault_record_retries=0U;
 	exec->state=ADRENO_EXEC_FAULT;
 	spinlock_unlock_irqrestore(&exec->ring_lock,flags);
+	cancel_delayed_work_sync(&exec->fault_retry_work);
 	int gmu_error=adreno_gmu_stop(exec,force);
 	if(gmu_error&&!force)return gmu_error;
 	if((error=exec->config->ops->power(exec->config->context,false))!=0)return gmu_error?:error;
@@ -630,6 +690,7 @@ int adreno_exec_zap_release(adreno_exec*exec){
 int adreno_exec_handoff(adreno_exec*exec){
 	int error;
 	if(!exec||!exec->config)return EINVAL;
+	cancel_delayed_work_sync(&exec->fault_retry_work);
 	if(!exec->config->emulated)cancel_delayed_work_sync(&exec->idle_work);
 	if((error=lock_exec(exec)))return error;
 	error=shutdown(exec,false);
@@ -649,6 +710,7 @@ int adreno_exec_start(adreno_exec*exec){
 static int stop(adreno_exec*exec,bool force){
 	int error;
 	if(!exec||!exec->config)return EINVAL;
+	cancel_delayed_work_sync(&exec->fault_retry_work);
 	if(!exec->config->emulated)cancel_delayed_work_sync(&exec->idle_work);
 	if((error=lock_exec(exec)))return error;
 	error=shutdown(exec,force);
@@ -660,6 +722,7 @@ int adreno_exec_abort(adreno_exec*exec){return stop(exec,true);}
 int adreno_exec_recover(adreno_exec*exec){
 	int error;
 	if(!exec||!exec->config)return EINVAL;
+	cancel_delayed_work_sync(&exec->fault_retry_work);
 	if(!exec->config->emulated)cancel_delayed_work_sync(&exec->idle_work);
 	if((error=lock_exec(exec)))return error;
 	error=recover(exec);
