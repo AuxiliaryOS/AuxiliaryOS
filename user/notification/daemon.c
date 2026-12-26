@@ -288,9 +288,10 @@ static int32_t notification_on_submit(int bus,ipcbus_call*call,const ipcbus_mess
 	uint32_t output,id;
 	size_t policy_count;
 	bool added_waiter=false,prepared,wait,popup;
-	(void)bus;
 	if(notification_message_read(request->value,&message)<0)return notification_reply_error(call,errno);
-	if(!notification_caller_owns_app(daemon,request->uid,message.app))
+	if(!strcmp(message.app,NOTIFICATION_APP_SESSION)?
+		request->uid&&!ipcbus_peer_in_unit(bus,request,NOTIFICATION_APP_SESSION):
+		!notification_caller_owns_app(daemon,request->uid,message.app))
 		return notification_reply_error(call,EACCES);
 	if(notification_request_replace_owner(daemon,request->uid,message.replace_id)<0)
 		return notification_reply_error(call,errno);

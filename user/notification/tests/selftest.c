@@ -980,6 +980,10 @@ static int test_auth_child(void){
 			!strcmp(items[index].title,"Foreign notification"))failed|=262144;
 	errno=0;
 	if(notification_client_submit(bus,TEST_BUS_PATH,&message,&id)==0||errno!=EACCES)failed|=128;
+	/* What the session says is the session's alone. */
+	strlcpy(message.app,NOTIFICATION_APP_SESSION,sizeof(message.app));
+	errno=0;
+	if(notification_client_submit(bus,TEST_BUS_PATH,&message,&id)==0||errno!=EACCES)failed|=128;
 	if(notification_client_read_policy(bus,TEST_BUS_PATH,&policy)<0||
 		notification_policy_find_channel(&policy,"other","auth.forged"))failed|=256;
 	if(notification_client_list(bus,TEST_BUS_PATH,49,items,4,&after)<0||after!=before)failed|=512;

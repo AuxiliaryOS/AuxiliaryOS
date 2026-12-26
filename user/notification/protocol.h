@@ -47,6 +47,8 @@
 #include<stdint.h>
 
 #define NOTIFICATION_BUS_PATH "/desktop/notifications"
+/* What the desktop session itself has to say: no program may speak as it. */
+#define NOTIFICATION_APP_SESSION "desktop-session"
 #define NOTIFICATION_TITLE_MAX 128U
 #define NOTIFICATION_BODY_MAX 512U
 #define NOTIFICATION_APP_MAX 64U
