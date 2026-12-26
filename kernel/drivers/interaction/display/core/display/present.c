@@ -179,8 +179,8 @@ static int present_commit(display_present*p,display_frame_state*state,bool*enter
 	bool mark_flushing=!p->kernel_scene;
 	uintn_t flags=spinlock_lock_irqsave(&access.screen->lock);
 	if(display->unregistering)r=ENODEV;
-	/* The output may have turned since submit: it then only shows composed layers. */
-	else if(display->rotation)r=ENOTSUP;
+	/* The output may have turned since submit: it then only shows what the compositor drew. */
+	else if(display->rotation&&!p->kernel_scene)r=ENOTSUP;
 	else if(access.screen->changing||
 		((access.screen->flushing||display->composing)&&!p->kernel_scene))r=EAGAIN;
 	else if(!driver->ops||!driver->ops->present)r=ENOTSUP;

@@ -291,6 +291,8 @@ struct display_device{
 	area fenced_dirty[DISPLAY_FENCED_SLOTS];
 	bool fenced_dirty_valid[DISPLAY_FENCED_SLOTS];
 	unsigned fenced_slot;
+	/* The turn their pictures were drawn for. */
+	uint32_t fenced_rotation;
 	uint64_t fenced_generation;
 	size_t fenced_width,fenced_height,fenced_stride;
 	color_format fenced_format;
