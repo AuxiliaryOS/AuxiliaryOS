@@ -149,7 +149,7 @@ int f2fs_tx_read_data(f2fs_tx*tx,uint32_t ino,uint32_t logical,
 	if(addr==F2FS_COMPRESS_ADDR)return EOPNOTSUPP;
 	f2fs_write_page*p=f2fs_tx_page(tx,F2FS_TX_DATA,addr,false);
 	if(p&&!p->removed){memcpy(page,p->raw,F2FS_BLOCK_SIZE);return 0;}
-	if((r=f2fs_valid_block(tx->super,addr)))return r;
+	if((r=f2fs_tx_stable_block(tx,addr)))return r;
 	return f2fs_tx_crypt_io(tx,BIO_READ,addr,page,crypto);
 }
 

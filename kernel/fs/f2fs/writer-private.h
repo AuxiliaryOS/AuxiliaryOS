@@ -30,6 +30,15 @@ typedef struct f2fs_log {
 	uint8_t summary[F2FS_BLOCK_SIZE];
 } f2fs_log;
 
+#define F2FS_TX_CACHE_BUCKETS 64U
+#define F2FS_TX_CACHE_MAX 1024U
+
+typedef struct f2fs_cached_block {
+	struct f2fs_cached_block*next;
+	uint32_t block;
+	uint8_t raw[F2FS_BLOCK_SIZE];
+} f2fs_cached_block;
+
 struct f2fs_tx {
 	optical_super*super;
 	f2fs_volume*v;
@@ -45,6 +54,9 @@ struct f2fs_tx {
 	int error;
 	/* The key of queued encrypted pages, held until commit or abort. */
 	f2fs_inode_crypt_ref*crypt;
+	/* SIT, NAT and SSA blocks as they are on disk: nothing changes those before the commit. */
+	f2fs_cached_block*cache[F2FS_TX_CACHE_BUCKETS];
+	unsigned cached;
 };
 
 header_func uint32_t f2fs_orphan_page_count(size_t count){
@@ -66,6 +78,10 @@ header_func void f2fs_put64(uint8_t*p,uint64_t x){
 }
 extern f2fs_write_page*f2fs_tx_page(f2fs_tx*tx,f2fs_page_kind kind,uint32_t key,bool create);
 extern int f2fs_tx_read_block(f2fs_tx*tx,uint32_t block,void*data);
+extern void f2fs_tx_drop_cache(f2fs_tx*tx);
+/* What the last checkpoint says, as f2fs_sit_lookup and f2fs_valid_block. */
+extern int f2fs_tx_stable_sit(f2fs_tx*tx,uint32_t segno,f2fs_sit_entry*entry);
+extern int f2fs_tx_stable_block(f2fs_tx*tx,uint32_t block);
 extern int f2fs_tx_submit_block(f2fs_tx*tx,uint32_t block,const void*data);
 extern int f2fs_tx_crypt_io(f2fs_tx*tx,bio_op op,uint32_t block,
 	void*page,const bio_crypt_ctx*crypto);

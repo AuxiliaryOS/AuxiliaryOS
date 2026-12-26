@@ -18,8 +18,29 @@ int f2fs_ns_store_init(f2fs_ns_store*store,optical_super*super,
 }
 
 int f2fs_tx_read_block(f2fs_tx*tx,uint32_t block,void*data){
+	bool table=block>=tx->v->sit_blkaddr&&block<tx->v->main_blkaddr;
+	f2fs_cached_block**bucket=&tx->cache[block%F2FS_TX_CACHE_BUCKETS],*cached;
 	if(block>=tx->v->block_count)return EIO;
-	return optical_read(tx->super,(uint64_t)block*F2FS_BLOCK_SIZE,data,F2FS_BLOCK_SIZE);
+	if(table)for(cached=*bucket;cached;cached=cached->next)if(cached->block==block){
+		memcpy(data,cached->raw,F2FS_BLOCK_SIZE);
+		return 0;
+	}
+	int r=optical_read(tx->super,(uint64_t)block*F2FS_BLOCK_SIZE,data,F2FS_BLOCK_SIZE);
+	if(!r&&table&&tx->cached<F2FS_TX_CACHE_MAX&&(cached=malloc(sizeof(*cached)))){
+		cached->block=block;cached->next=*bucket;
+		memcpy(cached->raw,data,F2FS_BLOCK_SIZE);
+		*bucket=cached;tx->cached++;
+	}
+	return r;
+}
+
+void f2fs_tx_drop_cache(f2fs_tx*tx){
+	for(unsigned i=0;i<F2FS_TX_CACHE_BUCKETS;i++)while(tx->cache[i]){
+		f2fs_cached_block*cached=tx->cache[i];
+		tx->cache[i]=cached->next;
+		f2fs_free(cached,sizeof(*cached));
+	}
+	tx->cached=0;
 }
 
 int f2fs_tx_submit_block(f2fs_tx*tx,uint32_t block,const void*data){
@@ -99,6 +120,7 @@ void f2fs_tx_abort(f2fs_tx*tx){
 		tx->pages=p->next;
 		f2fs_free(p,sizeof(*p));
 	}
+	f2fs_tx_drop_cache(tx);
 	f2fs_inode_crypt_put(tx->crypt);
 	free(tx->orphans);
 	free(tx->reserved_segments);

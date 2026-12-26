@@ -130,7 +130,7 @@ static int rotate(f2fs_tx*tx,unsigned type){
 		int r=f2fs_tx_get_sit(tx,seg,&live);
 		if(r)return r;
 		if(live.vblocks&F2FS_SIT_VBLOCKS_MASK)continue;
-		if((r=f2fs_sit_lookup(tx->super,seg,&stable)))return r;
+		if((r=f2fs_tx_stable_sit(tx,seg,&stable)))return r;
 		if(stable.vblocks&F2FS_SIT_VBLOCKS_MASK)continue;
 		uint32_t base=v->main_blkaddr+seg*F2FS_BLOCKS_PER_SEG;
 		if(tx->super->write_context){
@@ -201,7 +201,7 @@ int f2fs_tx_allocate(f2fs_tx*tx,const f2fs_block_owner*owner,uint32_t*address){
 	f2fs_sit_entry entry;
 	if((r=f2fs_tx_get_sit(tx,log->segno,&entry)))return r;
 	f2fs_sit_entry stable;
-	if((r=f2fs_sit_lookup(tx->super,log->segno,&stable)))return r;
+	if((r=f2fs_tx_stable_sit(tx,log->segno,&stable)))return r;
 	if(f2fs_test_bit(log->next,stable.valid))return EUCLEAN;
 	if(f2fs_test_bit(log->next,entry.valid))return EUCLEAN;
 	if((entry.vblocks&F2FS_SIT_VBLOCKS_MASK)&&entry.vblocks>>10!=type)return EUCLEAN;

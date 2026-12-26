@@ -70,6 +70,36 @@ int f2fs_tx_get_sit(f2fs_tx*tx,uint32_t segno,f2fs_sit_entry*entry){
 	return r;
 }
 
+int f2fs_tx_stable_sit(f2fs_tx*tx,uint32_t segno,f2fs_sit_entry*entry){
+	f2fs_volume*v=tx->v;
+	uint32_t idx=segno/F2FS_SIT_ENTRY_PER_BLOCK;
+	if(v->sit_journal_count)return f2fs_sit_lookup(tx->super,segno,entry);
+	if(segno>=v->segment_count_main||idx>=v->sit_blocks)return EIO;
+	uint8_t*page=malloc(F2FS_BLOCK_SIZE);
+	if(!page)return ENOMEM;
+	int r=f2fs_tx_read_block(tx,v->sit_blkaddr+idx+(f2fs_test_bit(idx,v->sit_bitmap)?v->sit_blocks:0),page);
+	if(!r){
+		const uint8_t*p=page+(segno%F2FS_SIT_ENTRY_PER_BLOCK)*F2FS_SIT_ENTRY_SIZE;
+		unsigned count=0;
+		entry->vblocks=optical_le16(p);
+		memcpy(entry->valid,p+2,sizeof(entry->valid));
+		entry->mtime=optical_le64(p+66);
+		for(size_t i=0;i<sizeof(entry->valid);i++)count+=__builtin_popcount(entry->valid[i]);
+		if(count!=(entry->vblocks&F2FS_SIT_VBLOCKS_MASK))r=EIO;
+	}
+	f2fs_free(page,F2FS_BLOCK_SIZE);
+	return r;
+}
+
+int f2fs_tx_stable_block(f2fs_tx*tx,uint32_t block){
+	f2fs_volume*v=tx->v;
+	f2fs_sit_entry entry;
+	if(block<v->main_blkaddr||block>=v->block_count)return EIO;
+	uint32_t index=block-v->main_blkaddr;
+	int r=f2fs_tx_stable_sit(tx,index/F2FS_BLOCKS_PER_SEG,&entry);
+	return r?r:f2fs_test_bit(index%F2FS_BLOCKS_PER_SEG,entry.valid)?0:EIO;
+}
+
 int f2fs_tx_set_sit(f2fs_tx*tx,uint32_t segno,const f2fs_sit_entry*entry){
 	uint8_t*p;
 	if(segno>=MAX(tx->v->segment_count_main,tx->geometry.main_segments))return EIO;

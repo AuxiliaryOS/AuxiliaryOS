@@ -17,7 +17,7 @@ typedef struct clean_victim{
 
 int f2fs_tx_evacuate(f2fs_tx*tx,uint32_t seg){
 	f2fs_sit_entry entry;
-	int r=f2fs_sit_lookup(tx->super,seg,&entry);
+	int r=f2fs_tx_stable_sit(tx,seg,&entry);
 	if(r||!(entry.vblocks&F2FS_SIT_VBLOCKS_MASK))return r;
 	uint32_t base=tx->v->main_blkaddr+seg*F2FS_BLOCKS_PER_SEG;
 	/* First look at all of them, then move. */
@@ -47,7 +47,7 @@ static int choose(f2fs_tx*tx,const uint8_t*skip,clean_victim*victims,unsigned*fo
 	for(uint32_t seg=0;seg<tx->v->segment_count_main;seg++){
 		f2fs_sit_entry entry;
 		if(in_log(tx,seg)||f2fs_test_bit(seg,skip))continue;
-		int r=f2fs_sit_lookup(tx->super,seg,&entry);
+		int r=f2fs_tx_stable_sit(tx,seg,&entry);
 		if(r)return r;
 		unsigned live=entry.vblocks&F2FS_SIT_VBLOCKS_MASK,at=count;
 		if(!live||live>CLEAN_MAX_LIVE)continue;

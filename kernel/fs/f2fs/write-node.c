@@ -1,6 +1,15 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include "writer-private.h"
 
+/* As f2fs_node_read, for a node this transaction has not placed anew. */
+static int read_node(f2fs_tx*tx,uint32_t nid,const f2fs_nat_entry*entry,uint8_t*raw){
+	if(tx->recovery)return f2fs_node_read(tx->super,nid,raw);
+	int r=f2fs_tx_stable_block(tx,entry->block);
+	if(r||(r=f2fs_tx_read_block(tx,entry->block,raw)))return r;
+	return optical_le32(raw+F2FS_NODE_FOOTER_OFFSET)==nid&&entry->ino&&entry->ino<tx->v->max_nid&&
+		optical_le32(raw+F2FS_NODE_FOOTER_OFFSET+4)==entry->ino?0:EIO;
+}
+
 int f2fs_tx_node(f2fs_tx*tx,uint32_t nid,uint8_t**raw){
 	if(!tx||!raw||nid<tx->v->root_ino||nid>=tx->v->max_nid)return EINVAL;
 	f2fs_write_page*p=f2fs_tx_page(tx,F2FS_TX_NODE,nid,false);
@@ -10,7 +19,7 @@ int f2fs_tx_node(f2fs_tx*tx,uint32_t nid,uint8_t**raw){
 		if(r)return r;
 		if(!entry.block)return ENOENT;
 		if(!(p=f2fs_tx_page(tx,F2FS_TX_NODE,nid,true)))return ENOMEM;
-		if((r=f2fs_node_read(tx->super,nid,p->raw)))return tx->error=r;
+		if((r=read_node(tx,nid,&entry,p->raw)))return tx->error=r;
 		p->ino=entry.ino;
 	}
 	if(p->removed)return ENOENT;

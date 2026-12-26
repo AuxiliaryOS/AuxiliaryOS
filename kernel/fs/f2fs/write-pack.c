@@ -71,6 +71,7 @@ static int pack(f2fs_tx*tx,const uint8_t*sb,uint32_t old_crc){
 		&summaries,&total,&required);
 	if(r)return r;
 	if(required>F2FS_BLOCKS_PER_SEG)return ENOSPC;
+	f2fs_tx_drop_cache(tx);
 	uint32_t flags=(v->cp_flags&F2FS_CP_LARGE_NAT_BITMAP)|F2FS_CP_UMOUNT|0x40U;
 	if(orphan_pages)flags|=2;
 	f2fs_put64(tx->cp,optical_le64(v->cp)+1);
