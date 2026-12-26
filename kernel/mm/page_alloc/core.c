@@ -140,6 +140,27 @@ static bool reclaiming_shrinkers;
  */
 spinlock refcount_lock=spinlock_initiator;
 
+/*
+ * A page's owner and the address it has it at change together, under a lock
+ * chosen by the frame, so that faults in unrelated pages do not meet. Taken
+ * after refcount_lock where both are.
+ */
+#define PAGE_OWNER_LOCKS 64U
+static spinlock owner_locks[PAGE_OWNER_LOCKS]={[0 ... PAGE_OWNER_LOCKS-1]=spinlock_initiator};
+
+static spinlock*owner_lock(const page*p){
+	return &owner_locks[p->pfn%PAGE_OWNER_LOCKS];
+}
+
+/* The owner of a page being shared or dropped, gone if it is mm at va, or whoever it is for a NULL mm. */
+static void owner_forget(page*p,struct mm_struct*mm,uintn_t va){
+	/* Without one there is nothing to forget, and no lock to take. */
+	if(!__atomic_load_n(&p->owner_mm,__ATOMIC_RELAXED))return;
+	uintn_t flags=spinlock_lock_irqsave(owner_lock(p));
+	if(!mm||(p->owner_mm==mm&&p->owner_va==va))p->owner_mm=NULL,p->owner_va=0;
+	spinlock_unlock_irqrestore(owner_lock(p),flags);
+}
+
 int page_ref_inc(page*p){
 	int r;
 	uintn_t flags;
@@ -176,19 +197,19 @@ int page_ref_read(page*p){
 void page_owner_set(page*p,struct mm_struct*mm,uintn_t va){
 	uintn_t flags;
 	if(unlikely(!p))return;
-	flags=spinlock_lock_irqsave(&refcount_lock);
+	flags=spinlock_lock_irqsave(owner_lock(p));
 	p->owner_mm=mm;
 	p->owner_va=mm?va:0;
-	spinlock_unlock_irqrestore(&refcount_lock,flags);
+	spinlock_unlock_irqrestore(owner_lock(p),flags);
 }
 
 void page_owner_clear(page*p,struct mm_struct*mm,uintn_t va){
 	uintn_t flags;
 	if(unlikely(!p))return;
-	flags=spinlock_lock_irqsave(&refcount_lock);
+	flags=spinlock_lock_irqsave(owner_lock(p));
 	if(p->owner_mm==mm&&p->owner_va==va)
 		p->owner_mm=NULL,p->owner_va=0;
-	spinlock_unlock_irqrestore(&refcount_lock,flags);
+	spinlock_unlock_irqrestore(owner_lock(p),flags);
 }
 
 size_t page_share_run(page*const*pages,size_t count){
@@ -204,7 +225,7 @@ size_t page_share_run(page*const*pages,size_t count){
 				break;
 			}
 			p->refcount++;
-			p->owner_mm=NULL,p->owner_va=0;
+			owner_forget(p,NULL,0);
 		}
 		spinlock_unlock_irqrestore(&refcount_lock,flags);
 	}
@@ -218,8 +239,8 @@ void page_drop_run(page**pages,size_t count,struct mm_struct*mm,uintn_t va){
 		for(;at<end;at++){
 			page*p=pages[at];
 			if(!p)continue;
-			if(p->owner_mm==mm&&p->owner_va==va+at*PAGE_SIZE)
-				p->owner_mm=NULL,p->owner_va=0;
+			/* Only a space's own entry: a NULL mm forgets none here. */
+			if(mm)owner_forget(p,mm,va+at*PAGE_SIZE);
 			if(unlikely(p->refcount<=0)||--p->refcount)pages[at]=NULL;
 		}
 		spinlock_unlock_irqrestore(&refcount_lock,flags);
@@ -230,11 +251,12 @@ bool page_owner_read(page*p,struct mm_struct**mm,uintn_t*va){
 	bool owned;
 	uintn_t flags;
 	if(unlikely(!p))return false;
-	flags=spinlock_lock_irqsave(&refcount_lock);
-	owned=p->refcount==1&&p->owner_mm!=NULL;
+	flags=spinlock_lock_irqsave(owner_lock(p));
+	/* The count may move at once: callers check again under mm->lock. */
+	owned=__atomic_load_n(&p->refcount,__ATOMIC_ACQUIRE)==1&&p->owner_mm!=NULL;
 	if(mm)*mm=owned?p->owner_mm:NULL;
 	if(va)*va=owned?p->owner_va:0;
-	spinlock_unlock_irqrestore(&refcount_lock,flags);
+	spinlock_unlock_irqrestore(owner_lock(p),flags);
 	return owned;
 }
 
@@ -242,11 +264,11 @@ bool page_owner_peek(page*p,struct mm_struct**mm,uintn_t*va){
 	bool owned;
 	uintn_t flags;
 	if(unlikely(!p))return false;
-	flags=spinlock_lock_irqsave(&refcount_lock);
+	flags=spinlock_lock_irqsave(owner_lock(p));
 	owned=p->owner_mm!=NULL;
 	if(mm)*mm=owned?p->owner_mm:NULL;
 	if(va)*va=owned?p->owner_va:0;
-	spinlock_unlock_irqrestore(&refcount_lock,flags);
+	spinlock_unlock_irqrestore(owner_lock(p),flags);
 	return owned;
 }
 
