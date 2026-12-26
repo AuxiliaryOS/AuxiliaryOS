@@ -7,6 +7,7 @@
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/mm/writeback.h>
 #include<kernel/task/task-api.h>
+#include<kernel/task/wait-event.h>
 #include<kernel/time/timer.h>
 #include<string.h>
 
@@ -271,6 +272,11 @@ static int writeback_one(writeback_domain*wb,writeback_entry*entry,bool*terminal
 	if(*terminal&&writeback_may_warn(&dropped_warn_at,now))
 		log_warn("writeback given up after %u attempts: %s",WRITEBACK_MAX_RETRIES,strerror(error));
 	if(release)release(release_private);
+	/* After the release, so that a sync which waited returns with the owner let go. */
+	mutex_lock_uninterruptible(&wb->lock);
+	__atomic_add_fetch(&wb->finished,1,__ATOMIC_RELEASE);
+	mutex_unlock(&wb->lock);
+	(void)wait_queue_wake_all(&wb->written);
 	return error;
 }
 
@@ -315,7 +321,7 @@ int writeback_init(writeback_domain*wb){
 	if(ensure_queue())return ENOMEM;
 	*wb=(writeback_domain){.lock=mutex_initiator("writeback-domain"),
 		.dirty=list_queue_initiator,.queue=writeback_queue,
-		.sync_lock=mutex_initiator("writeback-sync")};
+		.written=wait_queue_initiator("writeback-written")};
 	INIT_DELAYED_WORK(&wb->work,writeback_work);
 	mutex_lock_uninterruptible(&domains_lock);
 	list_obj_add(&domains,&wb->registry);
@@ -376,7 +382,7 @@ int writeback_destroy(writeback_domain*wb){
 	if(!wb||!wb->queue)return EINVAL;
 	mutex_lock_uninterruptible(&domains_lock);
 	mutex_lock_uninterruptible(&wb->lock);
-	bool busy=!list_queue_empty(&wb->dirty);
+	bool busy=!list_queue_empty(&wb->dirty)||wb->syncers;
 	mutex_unlock(&wb->lock);
 	if(busy){
 		mutex_unlock(&domains_lock);
@@ -487,8 +493,10 @@ static int writeback_sync_match(writeback_domain*wb,writeback_match_fn match,voi
 	int first=0;
 	if(!wb||!wb->queue)return EINVAL;
 	/*
-	 * A scope with nothing queued, dirty or in its write, does not wait behind
-	 * another sync: an entry stays queued until its write is done with.
+	 * Syncs run side by side, no lock held over a write: an entry's writing flag
+	 * gives it to one of them, so a write which hangs holds up only the syncs of
+	 * its own scope. A scope with nothing queued, dirty or in its write, returns
+	 * at once: an entry stays queued until its write is done with.
 	 */
 	mutex_lock_uninterruptible(&wb->lock);
 	bool queued=false;
@@ -496,11 +504,11 @@ static int writeback_sync_match(writeback_domain*wb,writeback_match_fn match,voi
 		writeback_entry*item=container_of(node,writeback_entry,node);
 		queued=item->queued&&match(item,private);
 	}
-	mutex_unlock(&wb->lock);
-	if(!queued)return 0;
-	mutex_lock_uninterruptible(&wb->sync_lock);
-	mutex_lock_uninterruptible(&wb->lock);
-	wb->syncing=true;
+	if(!queued){
+		mutex_unlock(&wb->lock);
+		return 0;
+	}
+	wb->syncers++;
 	/* An explicit sync is also the production recovery point for terminal I/O. */
 	uint64_t retry_now=timer_read_milliseconds();
 	for(list*node=wb->dirty.head;node;node=node->next){
@@ -530,12 +538,14 @@ static int writeback_sync_match(writeback_domain*wb,writeback_match_fn match,voi
 				else if(match(item,private)&&item->last_error&&!first)
 					first=item->last_error;
 			}
-			writeback_entry*entry=!writing?pick_entry_locked(
-				wb,timer_read_milliseconds(),true,match,private):NULL;
+			/* Another's write does not stop this sync from doing the rest meanwhile. */
+			writeback_entry*entry=pick_entry_locked(
+				wb,timer_read_milliseconds(),true,match,private);
 			if(entry){
 				entry->writing=true;
 				entry->writing_pages=entry->pages;
 			}
+			const uint64_t finished=wb->finished;
 			mutex_unlock(&wb->lock);
 			if(terminal&&!first)first=terminal;
 			if(entry){
@@ -546,7 +556,8 @@ static int writeback_sync_match(writeback_domain*wb,writeback_match_fn match,voi
 				continue;
 			}
 			if(writing){
-				task_msleep(1);
+				(void)wait_event_uninterruptible(&wb->written,
+					__atomic_load_n(&wb->finished,__ATOMIC_ACQUIRE)!=finished);
 				continue;
 			}
 			break;
@@ -580,11 +591,10 @@ static int writeback_sync_match(writeback_domain*wb,writeback_match_fn match,voi
 			continue;
 		}
 		/* No dirty or in-flight entry was added during this barrier. */
-		wb->syncing=false;
+		wb->syncers--;
 		mutex_unlock(&wb->lock);
 		break;
 	}
-	mutex_unlock(&wb->sync_lock);
 	return first;
 }
 

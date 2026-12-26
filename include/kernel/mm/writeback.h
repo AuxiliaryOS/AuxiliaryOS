@@ -40,12 +40,15 @@ typedef struct writeback_domain{
 	unsigned dirty_pages;
 	workqueue*queue;
 	delayed_work work;
-	mutex sync_lock;
+	/* Woken as a write ends, finished counting them: what a sync waits on for another's write. */
+	wait_queue written;
+	uint64_t finished;
 	uint64_t error_seq;
 	uint64_t generation;
 	uint64_t armed_generation;
 	int last_error;
-	bool syncing;
+	/* Syncs under way; the domain stays while there is one. */
+	unsigned syncers;
 	bool registered;
 }writeback_domain;
 
