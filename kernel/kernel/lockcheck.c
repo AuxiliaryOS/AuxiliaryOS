@@ -82,6 +82,11 @@ static bool full_reported;
 static spinlock checker_lock;
 static lock_cpu cpus[CPU_MAX_COUNT];
 
+// not every architecture has an arch_spin_lock()
+static void checker_enter(void){
+	while(arch_spin_trylock(&checker_lock))cpu_relax();
+}
+
 static bool reaches(unsigned a,unsigned b){
 	return __atomic_load_n(&after[a][b/64U],__ATOMIC_RELAXED)&(UINT64_C(1)<<(b%64U));
 }
@@ -166,7 +171,7 @@ void lockcheck_acquire(const spinlock*s,bool trylock,void*at){
 	int found=class_of(s->site);
 	if(found<0){
 		if(!__atomic_exchange_n(&full_reported,true,__ATOMIC_RELAXED)){
-			arch_spin_lock(&checker_lock);
+			checker_enter();
 			report(REPORT_FULL,0,0,at);
 			arch_spin_unlock(&checker_lock);
 		}
@@ -183,7 +188,7 @@ void lockcheck_acquire(const spinlock*s,bool trylock,void*at){
 		else if(!trylock&&!reaches(lc->held[i].cls,cls))news=true;
 	}
 	if(news||(nested&&!classes[cls].nested_reported)){
-		arch_spin_lock(&checker_lock);
+		checker_enter();
 		add_usage(cls,used,at);
 		// nor does a trylock wait for what is held, so it orders nothing
 		if(!trylock)for(unsigned i=0;i<lc->depth;i++)
@@ -210,7 +215,7 @@ static void print_reports(void){
 	lock_cpu*lc=&cpus[c->index];
 	lc->busy=true;
 	uintn_t flags=arch_local_irq_save();
-	arch_spin_lock(&checker_lock);
+	checker_enter();
 	count=report_count;
 	memcpy(found,reports,count*sizeof(found[0]));
 	__atomic_store_n(&report_count,0,__ATOMIC_RELEASE);
