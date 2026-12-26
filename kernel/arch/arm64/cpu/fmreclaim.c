@@ -538,6 +538,13 @@ static int write_cut(ipcbus_writer*w,fdt tree){
 	return r?:ipcbus_write_array_end(w);
 }
 
+static int write_unclear(ipcbus_writer*w,fdt tree){
+	int depth=0,r=ipcbus_write_array_begin(w);
+	for(int node=fdt_next_node(tree,-1,&depth);!r&&node>=0;node=fdt_next_node(tree,node,&depth))
+		if(previous_firmware_unclear(tree,node))r=ipcbus_write_string(w,fdt_get_name(tree,node,NULL));
+	return r?:ipcbus_write_array_end(w);
+}
+
 /* What was given out, to compare the address of a later fault with. */
 static int write_taken(ipcbus_writer*w,const fmr_run*run){
 	size_t left=FMR_TAKEN_SHOWN;
@@ -573,6 +580,8 @@ static int read_state(ipcbus_writer*w,const ipcbus_kread*read,void*private){
 	if(run->tried){
 		if((r=ipcbus_write_key(w,"cut")))goto out;
 		if((r=write_cut(w,fdt_address)))goto out;
+		if((r=ipcbus_write_key(w,"unclear")))goto out;
+		if((r=write_unclear(w,fdt_address)))goto out;
 	}
 	r=ipcbus_write_map_end(w);
 out:

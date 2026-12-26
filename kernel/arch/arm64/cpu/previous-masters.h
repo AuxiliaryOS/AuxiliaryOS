@@ -78,6 +78,12 @@ typedef struct previous_region{
 	uint64_t base,size;
 }previous_region;
 extern const char*previous_regions_find(fdt tree,previous_region*regions,size_t*count);
+/*
+ * Whether the device runs firmware, but is no remote processor, and the tree
+ * tells neither an IOMMU before it nor memory for it: only to be shown. If an
+ * IOMMU is there after all, it was cut off with every other stream.
+ */
+extern bool previous_firmware_unclear(fdt tree,int node);
 /* All of them, on this machine. Only to be asked after a handover. May sleep. */
 extern const char*previous_masters_running(void);
 #endif

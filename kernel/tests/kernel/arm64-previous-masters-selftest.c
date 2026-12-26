@@ -267,6 +267,28 @@ static void described(void){
 		"or by the channel to it");
 }
 
+/* A device that runs firmware, of which the tree tells nothing more, and each thing that it may tell. */
+static void unclear(void){
+	static uint64_t storage[128];
+	const fdt32_t cell=cpu_to_fdt32(7),place[]={cpu_to_fdt32(0x1000),cpu_to_fdt32(0x100)};
+	fdt tree=storage;
+	int node=one_node(tree,sizeof(storage),"dsp@1000"),bank;
+	bool made=node>=0&&!fdt_setprop(tree,node,"reg",place,sizeof(place));
+	check(made&&!previous_firmware_unclear(tree,node),"a device without firmware is not shown");
+	made=made&&!fdt_setprop(tree,node,"fw-pas-id",&cell,sizeof(cell));
+	check(made&&previous_firmware_unclear(tree,node),"one that has some, and nothing else, is");
+	check(made&&!fdt_setprop(tree,node,"memory-region",&cell,sizeof(cell))&&!previous_firmware_unclear(tree,node)&&
+		!fdt_delprop(tree,node,"memory-region"),"not with memory of its own");
+	check(made&&!fdt_setprop(tree,node,"iommus",&cell,sizeof(cell))&&!previous_firmware_unclear(tree,node)&&
+		!fdt_delprop(tree,node,"iommus"),"nor behind an IOMMU");
+	made=made&&(bank=fdt_add_subnode(tree,node,"bank"))>=0&&!fdt_setprop(tree,bank,"iommus",&cell,sizeof(cell));
+	check(made&&!previous_firmware_unclear(tree,node),"whose streams may be told below it");
+	node=one_node(tree,sizeof(storage),"remoteproc@1000");
+	check(node>=0&&!fdt_setprop(tree,node,"reg",place,sizeof(place))&&
+		!fdt_setprop(tree,node,"firmware-name",&cell,sizeof(cell))&&!previous_firmware_unclear(tree,node),
+		"and a remote processor is asked for elsewhere");
+}
+
 static bool fake_driver;
 
 static bool fake_driven(fdt tree,int node){
@@ -381,6 +403,7 @@ static int previous_masters_selftest(void){
 	late_cpu();
 	remotes();
 	described();
+	unclear();
 	engines();
 	regions();
 	why=previous_masters_running();

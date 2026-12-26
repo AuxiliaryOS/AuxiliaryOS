@@ -260,6 +260,28 @@ static bool behind_iommu(fdt tree,int node){
 	return false;
 }
 
+/* Some bindings give each stream of a device a node below it. */
+static bool streams_below(fdt tree,int node){
+	int depth=0;
+	for(int at=fdt_next_node(tree,node,&depth);at>=0&&depth>0;at=fdt_next_node(tree,at,&depth))
+		if(fdt_getprop(tree,at,"iommus",NULL))return true;
+	return false;
+}
+
+bool previous_firmware_unclear(fdt tree,int node){
+	static const char*const words[]={"pas-id","firmware-name","fw-name","fw_name"};
+	const char*name=fdt_get_name(tree,node,NULL);
+	bool firmware=false;
+	if(!name||!fdt_is_enabled(tree,node)||!fdt_getprop(tree,node,"reg",NULL)||
+		fdt_getprop(tree,node,"memory-region",NULL))return false;
+	for(int at=fdt_first_property_offset(tree,node);at>=0&&!firmware;at=fdt_next_property_offset(tree,at)){
+		const char*property=NULL;
+		if(!fdt_getprop_by_offset(tree,at,&property,NULL)||!property)continue;
+		for(unsigned i=0;i<ARRAY_SIZE(words);i++)firmware|=strstr(property,words[i])!=NULL;
+	}
+	return firmware&&!behind_iommu(tree,node)&&!streams_below(tree,node)&&!remote_described(tree,node,name);
+}
+
 static const char*region_add(previous_region*regions,size_t*count,uint64_t base,uint64_t size){
 	for(size_t i=0;i<*count;i++)if(regions[i].base==base&&regions[i].size==size)return NULL;
 	if(!size||size>UINT64_MAX-base)return "a device's memory region cannot be read";
