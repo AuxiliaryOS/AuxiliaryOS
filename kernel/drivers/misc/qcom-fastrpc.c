@@ -1875,7 +1875,11 @@ static int fastrpc_context_add(fastrpc_context *context)
 		else if (channel->contexts[i]->user == context->user)
 			own++;
 	}
-	/* One user is not to have all of them. */
+	/* One user is not to have all of them. Those the DSP never answered keep their memory, and count. */
+	for (const fastrpc_context *at = channel->quarantine; at;
+	     at = at->next_quarantine)
+		if (at->user == context->user)
+			own++;
 	if (slot == ARRAY_SIZE(channel->contexts) ||
 	    own >= FASTRPC_MAX_USER_CONTEXTS) {
 		spinlock_unlock_irqrestore(&channel->lock, flags);
@@ -2081,7 +2085,11 @@ static fastrpc_context *fastrpc_context_take_user(fastrpc_user *user)
 	return NULL;
 }
 
-/* A successful DSP release makes every pending payload safe to drop. */
+/*
+ * A successful DSP release makes every pending payload safe to drop. Nobody
+ * waits for any of them: this is the close of the file, and a system call
+ * holds a reference to its file for as long as it runs.
+ */
 static void fastrpc_context_drop_user(fastrpc_user *user, bool dsp_released)
 {
 	fastrpc_context *context;
@@ -2327,6 +2335,53 @@ int fastrpc_test_context_lifetime(void)
 	channel->timed_out = 0;
 	channel->refs = 1;
 	fastrpc_channel_put(channel);
+	return r;
+}
+
+/* The calls of a user which were never answered count like those under way. */
+int fastrpc_test_user_limit(void)
+{
+	enum { LOST = 5U };
+	fastrpc_channel *channel = zalloc(sizeof(*channel));
+	fastrpc_context *all =
+		calloc(FASTRPC_MAX_USER_CONTEXTS + 1U, sizeof(*all));
+	fastrpc_user user = {0}, other = {0};
+	fastrpc_context another = {0};
+	int r = 0;
+
+	if (!channel || !all) {
+		free(all);
+		free(channel);
+		return ENOMEM;
+	}
+	channel->lock = (spinlock)spinlock_initiator;
+	channel->rpdev = (rpmsg_device *)(uintptr_t)1;
+	user.channel = other.channel = channel;
+	for (unsigned int i = 0; i <= FASTRPC_MAX_USER_CONTEXTS; i++) {
+		int expected = i < FASTRPC_MAX_USER_CONTEXTS ? 0 : EBUSY;
+
+		all[i].channel = channel;
+		all[i].user = &user;
+		if (fastrpc_context_add(&all[i]) != expected)
+			r = EIO;
+		if (i < LOST)
+			fastrpc_context_timeout(&all[i]);
+	}
+	if (channel->timed_out != LOST)
+		r = EIO;
+	another.channel = channel;
+	another.user = &other;
+	if (fastrpc_context_add(&another))
+		r = EIO;
+	/* One of them is answered after all, and leaves its place. */
+	uint64_t flags = spinlock_lock_irqsave(&channel->lock);
+
+	fastrpc_context_unquarantine_locked(&all[0]);
+	spinlock_unlock_irqrestore(&channel->lock, flags);
+	if (fastrpc_context_add(&all[FASTRPC_MAX_USER_CONTEXTS]))
+		r = EIO;
+	free(all);
+	free(channel);
 	return r;
 }
 
