@@ -270,6 +270,7 @@ static int charge_page_to(
 	charge->reclaim_active_put=NULL;
 	charge->reclaim_generation=0;
 	list_queue_push(page_charge_bucket(page),&charge->node);
+	__atomic_store_n(&page->charged,1,__ATOMIC_RELEASE);
 	add_locked(cg,PAGE_SIZE,kind);
 	spinlock_unlock(&cgroup_lock);
 	/* The charge record owns the reference taken by cgroup_current(). */
@@ -354,12 +355,17 @@ void cgroup_memory_uncharge_page(page*page){
 	enum cgroup_memory_kind kind=CGROUP_MEMORY_ANON;
 	void(*reclaim_put)(void*)=NULL;
 	void*reclaim_data=NULL;
-	if(!page)return;
+	/*
+	 * Every page freed comes here, most never charged. Nothing charges a
+	 * page that is being given back, so an unmarked one needs no lock.
+	 */
+	if(!page||!__atomic_load_n(&page->charged,__ATOMIC_ACQUIRE))return;
 	spinlock_lock(&cgroup_lock);
 	charge=page_charge_locked(page);
 	if(charge){
 		cg=charge->cg;
 		kind=charge->kind;
+		__atomic_store_n(&page->charged,0,__ATOMIC_RELEASE);
 		list_queue_remove(page_charge_bucket(page),&charge->node);
 		sub_locked(cg,PAGE_SIZE,kind);
 	}
@@ -380,8 +386,10 @@ void cgroup_memory_transfer_page(page*from,page*to){
 	charge=page_charge_locked(from);
 	if(charge&&!page_charge_locked(to)){
 		list_queue_remove(page_charge_bucket(from),&charge->node);
+		__atomic_store_n(&from->charged,0,__ATOMIC_RELEASE);
 		charge->page=to;
 		list_queue_push(page_charge_bucket(to),&charge->node);
+		__atomic_store_n(&to->charged,1,__ATOMIC_RELEASE);
 	}
 	spinlock_unlock(&cgroup_lock);
 }

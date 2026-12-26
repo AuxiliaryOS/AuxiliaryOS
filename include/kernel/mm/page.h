@@ -118,7 +118,8 @@ struct page{
 	uint16_t inuse;
 	// slab: objects this page can hold
 	uint16_t objects;
-	uint16_t reserved16;
+	// a memory cgroup holds a charge for this page; written under its lock
+	uint16_t charged;
 	union{
 		struct{
 			kmem_cache*cache;
