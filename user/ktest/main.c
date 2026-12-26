@@ -20718,6 +20718,7 @@ int main(int argc,char**argv){
 #endif
 	extern void test_s2idle(void);
 	extern void test_s2idle_unsupported(void);
+	extern void test_open_bench(void);
 	// --only GROUP[,GROUP]...: those groups alone, for a quicker look at one area
 	if(argc==3&&!strcmp(argv[1],"--only")){
 		static const struct{
@@ -20725,6 +20726,7 @@ int main(int argc,char**argv){
 			void(*run)(void);
 		}groups[]={
 			{"syscall-benchmark",test_syscall_benchmark},
+			{"open-bench",test_open_bench},
 			{ "sched-yield", test_sched_yield },
 			{"mbsnrtowcs",test_mbsnrtowcs},
 			{"wide-offset",test_wide_offsets},
