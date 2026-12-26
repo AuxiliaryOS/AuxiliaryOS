@@ -361,8 +361,12 @@ struct gui_window_client{
 	bool hangup;
 	/* Alt state of this window's own key stream, for reserved shortcuts. */
 	bool alt_held;
-	/* The last title set, open or not, for a window that is made again. */
+	/* What the output last took of these, for a window that is made again. */
 	char title[WINDOW_TITLE_MAX];
+	bool navigation_set;
+	bool navigation_immersive;
+	bool navigation_handle_visible;
+	bool navigation_back_handler;
 	gui_window_caps caps;
 	gui_window_info info;
 	gui_window_info mapped_info;
@@ -423,6 +427,10 @@ extern int gui_window_client_resolve_display_endpoint(
  * it was unplugged; not so for a window that was only closed. Asks the output.
  */
 extern bool gui_window_client_gone(gui_window_client*client);
+/* The title of the window that a client which is not open makes next. */
+extern int gui_window_client_keep_title(gui_window_client*client,const char*title);
+/* Sets the navigation of the window made last as that of the one before it was, if it was set. */
+extern int gui_window_client_restore_navigation(gui_window_client*client);
 /* Waits for anything the transport brings, also for a client that is not open. */
 extern int gui_window_client_wait_any(gui_window_client*client,int wake_fd,int timeout_ms,bool*woken);
 /* The descriptor to poll for the client's events: the process's bus. */

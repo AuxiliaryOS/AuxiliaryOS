@@ -2418,15 +2418,25 @@ int gui_window_client_set_desktop(gui_window_client*client,uint32_t id){
 
 int gui_window_client_set_title(gui_window_client*client,const char*title){
 	ipcbus_writer args;
-	if(!client||!title){errno=EINVAL;return -1;}
+	if(!title){errno=EINVAL;return -1;}
+	if(!gui_window_client_is_open(client)){errno=EBADF;return -1;}
 	if(strlen(title)>=WINDOW_TITLE_MAX){errno=ENAMETOOLONG;return -1;}
 	if(!gui_window_utf8_valid(title,strlen(title))){errno=EILSEQ;return -1;}
-	if(title!=client->title)strcpy(client->title,title);
-	if(!gui_window_client_is_open(client)){errno=EBADF;return -1;}
 	gui_window_args(client,&args);
 	ipcbus_write_key(&args,"title");
 	ipcbus_write_string(&args,title);
-	return gui_window_call_plain(client,"SetTitle",&args);
+	if(gui_window_call_plain(client,"SetTitle",&args)<0)return -1;
+	if(title!=client->title)strcpy(client->title,title);
+	return 0;
+}
+
+int gui_window_client_keep_title(gui_window_client*client,const char*title){
+	if(!client||!title){errno=EINVAL;return -1;}
+	if(client->id){errno=EBUSY;return -1;}
+	if(strlen(title)>=WINDOW_TITLE_MAX){errno=ENAMETOOLONG;return -1;}
+	if(!gui_window_utf8_valid(title,strlen(title))){errno=EILSEQ;return -1;}
+	if(title!=client->title)strcpy(client->title,title);
+	return 0;
 }
 
 int gui_window_client_set_solid(gui_window_client*client,const uint32_t*argb){
@@ -2500,7 +2510,23 @@ int gui_window_client_set_navigation(
 	gui_window_arg_bool(&args,"immersive",immersive);
 	gui_window_arg_bool(&args,"handleVisible",handle_visible);
 	gui_window_arg_bool(&args,"backHandler",back_handler);
-	return gui_window_call_plain(client,"SetNavigation",&args);
+	if(gui_window_call_plain(client,"SetNavigation",&args)<0)return -1;
+	client->navigation_set=true;
+	client->navigation_immersive=immersive;
+	client->navigation_handle_visible=handle_visible;
+	client->navigation_back_handler=back_handler;
+	return 0;
+}
+
+int gui_window_client_restore_navigation(gui_window_client*client){
+	gui_window_info info;
+	if(gui_window_client_require_window(client)<0)return -1;
+	if(!client->navigation_set)return 0;
+	/* Every window counts its own from the start. */
+	if(gui_window_client_get_info(client,&info)<0)return -1;
+	return gui_window_client_set_navigation(client,client->navigation_immersive,
+		client->navigation_handle_visible,client->navigation_back_handler,
+		info.navigation_epoch,info.navigation_revision);
 }
 
 int gui_window_client_complete_back(

@@ -3368,6 +3368,19 @@ static __attribute__((noinline)) void test_lost_window(void){
 	lv_refr_now(aux_lv_window_display(window));
 	check(aux_lv_window_present(window)==0&&!aux_lv_window_lost(window)&&mock.accessibility_sets,
 		"it draws and is read as any other");
+	check(gui_window_client_set_navigation(client,true,false,true,1,1)==0&&
+		aux_lv_window_set_solid(window,&(uint32_t){0xff102030})==0&&mock.solid,
+		"it takes Back in full screen and is one colour");
+	mock.fail_method="SetTitle",mock.fail_errno=EIO;
+	check(gui_window_client_set_title(client,"Refused")<0&&!strcmp(client->title,"movable"),
+		"a title the output did not take is not kept");
+	check(aux_lv_window_set_accessibility_suspended(window,true)==0,"its tree is held back for a while");
+	sets=mock.accessibility_sets;
+	lv_label_set_text(label,"moving");
+	usleep(AUX_LV_TEST_SETTLE_MS*1000U);
+	lv_refr_now(aux_lv_window_display(window));
+	check(aux_lv_window_present(window)==0&&mock.accessibility_sets==sets,"and is, on its output");
+	lv_label_set_text(label,"typed");
 
 	transient_child_mock.hook=output_gone;
 	check(present_gone(window,&mock)==0&&aux_lv_window_lost(window)&&!aux_lv_window_alive(window)&&
@@ -3376,13 +3389,16 @@ static __attribute__((noinline)) void test_lost_window(void){
 	check(aux_lv_window_lost(child),"so are its dialogs");
 	check(aux_lv_window_poll(window,0)==0&&aux_lv_window_poll(window,1)==0&&aux_lv_window_lost(window),
 		"it can be waited with");
-	check(gui_window_client_set_title(client,"Renamed")<0&&errno==EBADF,"it has no title to change now");
+	check(gui_window_client_set_title(client,"Unheard")<0&&errno==EBADF,"it has no title to change now");
+	check(aux_lv_window_set_title(window,"\xff")<0&&errno==EILSEQ&&
+		aux_lv_window_set_title(window,"Renamed")==0,"but one to have on the next output");
 
 	mock.hook=NULL,mock.caps.output_index=1,mock.create_id=77;
 	mock.fail_method="Create",mock.fail_errno=EACCES;
 	check(aux_lv_window_reopen(window,&place)<0&&errno==EACCES&&aux_lv_window_lost(window)&&
 		!gui_window_client_is_open(client),"it stays lost where it may not be");
 	sets=mock.accessibility_sets;
+	mock.solid=false;
 	check(aux_lv_window_reopen(window,&place)==0&&aux_lv_window_alive(window)&&!aux_lv_window_lost(window)&&
 		aux_lv_window_id(window)==77&&!strcmp(mock.path,"/kernel/window/1"),"it is made again on another output");
 	check(mock.info.x==30&&mock.info.y==40&&mock.info.width==320&&mock.info.height==240&&
@@ -3390,8 +3406,11 @@ static __attribute__((noinline)) void test_lost_window(void){
 		"where it was told to, hidden, and with its last title");
 	check(!strcmp(lv_label_get_text(label),"typed")&&
 		lv_display_get_dpi(aux_lv_window_display(window))==200,"with what was in it, at the new density");
-	check(aux_lv_window_present(window)==0&&mock.accessibility_sets>sets,
-		"it draws again, and the same tree is published there too");
+	check(mock.info.navigation_immersive&&!mock.info.navigation_handle_visible&&
+		mock.info.navigation_back_handler,"and navigated as it was, before anybody sees it");
+	check(mock.accessibility_sets>sets,"its tree is published there at once, held back or not before");
+	check(aux_lv_window_present(window)==0&&mock.solid&&mock.solid_argb==0xff102030,
+		"it draws again, in its one colour");
 
 	transient_child_mock.hook=NULL;
 	check(aux_lv_window_lost(child),"its dialog waits until it is shown");

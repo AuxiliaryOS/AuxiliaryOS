@@ -865,7 +865,10 @@ static void wm_test_watched(int bus,int watch,const ipcbus_message*message,void*
 	(void)bus,(void)watch,(void)message,(void)userdata;
 }
 
-/* Reads and watches a property of the manager as uid, in group or in none: 0 or the refusal. */
+/*
+ * Reads and watches a property of the manager as uid with its own gid, as
+ * programs run, and with group besides unless that is 0: 0 or the refusal.
+ */
 static void wm_test_property_reader(
 	wm_state*state,const char*name,uid_t uid,gid_t group,int expected,const char*phase
 ){

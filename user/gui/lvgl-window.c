@@ -3389,6 +3389,8 @@ static void aux_lv_window_detach(aux_lv_window*window){
 	window->click_pending=window->motion_pending=window->keyboard_focused=false;
 	window->ui_probe_pending=window->ui_probe_resync=window->ui_expired=false;
 	window->needs_present=false,window->present_timeouts=0;
+	/* What moved, was typed or held back the tree did so on the old output. */
+	window->accessibility_suspended=window->accessibility_held=window->last_input_valid=false;
 	gui_ime_request_forget(&window->ime);
 	/* The program sees a window that is not shown, and saves what it saves then. */
 	if(activity&&window->event_observer)window->event_observer(window->event_opaque,window,&stopped);
@@ -3420,6 +3422,12 @@ bool aux_lv_window_lost(const aux_lv_window*window){
 	return window&&window->lost;
 }
 
+int aux_lv_window_set_title(aux_lv_window*window,const char*title){
+	if(!window){errno=EINVAL;return -1;}
+	return window->lost?gui_window_client_keep_title(&window->client,title):
+		gui_window_client_set_title(&window->client,title);
+}
+
 static int aux_lv_window_attach(aux_lv_window*window,const struct aux_lv_window_place*place){
 	gui_window_create_options*create=&window->create;
 	const char*title=window->client.title;
@@ -3429,6 +3437,7 @@ static int aux_lv_window_attach(aux_lv_window*window,const struct aux_lv_window_
 	create->flags&=~(uint32_t)(WINDOW_CREATE_VISIBLE|WINDOW_CREATE_SECURE_INPUT);
 	if(window->secure_input)create->flags|=WINDOW_CREATE_SECURE_INPUT;
 	if(aux_lv_window_connect(window,place->output,title[0]?title:NULL)<0||
+		gui_window_client_restore_navigation(&window->client)<0||
 		(window->eink_policy&&gui_window_client_set_output_eink(&window->client,true)<0))goto fail;
 	window->secure_input_unsynced=false;
 	window->screen_on=false;
@@ -3454,6 +3463,9 @@ static int aux_lv_window_attach(aux_lv_window*window,const struct aux_lv_window_
 	}
 	aux_lv_window_set_refresh(window,window->refresh_requested);
 	if(window->ime.wanted)(void)aux_lv_window_sync_ime(window,true);
+	/* Readers need not wait for a frame; one that cannot be told now is with that. */
+	lv_obj_update_layout(lv_display_get_screen_active(window->display));
+	aux_lv_window_sync_accessibility(window);
 	return 0;
 fail:
 	saved=errno;
@@ -3470,11 +3482,12 @@ int aux_lv_window_reopen(aux_lv_window*window,const struct aux_lv_window_place*p
 	return aux_lv_window_attach(window,place);
 }
 
-/* As aux_lv_dialog_show() does it for a new one. */
+/* As aux_lv_dialog_show() does it for a new one; AUX_LV_WINDOW_DESTROYED when its observer ended it. */
 static int aux_lv_window_reopen_transient(aux_lv_window*window,aux_lv_window*parent){
 	char path[GUI_WINDOW_PATH_MAX];
 	struct aux_lv_window_place place;
 	gui_window_info info;
+	int r;
 	if(gui_window_client_get_info(&parent->client,&info)<0)return -1;
 	place=(struct aux_lv_window_place){
 		.output=parent->client.caps.output_index,
@@ -3488,8 +3501,8 @@ static int aux_lv_window_reopen_transient(aux_lv_window*window,aux_lv_window*par
 		aux_lv_window_tell_transient(window,parent,window->transient_modal)<0)return -1;
 	lv_obj_invalidate(lv_display_get_screen_active(window->display));
 	lv_refr_now(window->display);
-	if(gui_window_client_present(&window->client,true,++window->present_cookie,NULL)<0&&
-		errno!=EINPROGRESS)return -1;
+	if((r=aux_lv_window_present_full(window)))return r;
+	if(window->lost){errno=ENODEV;return -1;}
 	if(!window->transient_wm_managed)return 0;
 	return gui_wm_client_path(place.output,path,sizeof(path))<0?-1:
 		gui_wm_client_activate(path,window->window_id,0);
@@ -3497,11 +3510,13 @@ static int aux_lv_window_reopen_transient(aux_lv_window*window,aux_lv_window*par
 
 void aux_lv_window_reopen_transients(aux_lv_window*window){
 	aux_lv_window*child;
+	int r;
 	while(window&&window->alive){
 		for(child=aux_lv_windows;child&&(child->transient_parent!=window||
 			!child->lost||child->destroying);child=child->next);
 		if(!child)return;
-		if(aux_lv_window_reopen_transient(child,window)<0){
+		if((r=aux_lv_window_reopen_transient(child,window))==AUX_LV_WINDOW_DESTROYED)continue;
+		if(r<0){
 			/* The new output may be gone as well: all wait for another then. */
 			if(aux_lv_window_lose(window))return;
 			fprintf(stderr,"lvgl-window: dialog of window %u: %s\n",window->window_id,strerror(errno));

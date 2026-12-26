@@ -106,10 +106,14 @@ extern void aux_lv_window_destroy(aux_lv_window*window);
  */
 extern int aux_lv_window_set_movable(aux_lv_window*window,bool movable);
 extern bool aux_lv_window_lost(const aux_lv_window*window);
+/* Also while it is lost, for the window it becomes. */
+extern int aux_lv_window_set_title(aux_lv_window*window,const char*title);
 /*
- * Makes a lost window again, hidden, with another id. On failure it stays
- * lost, and may be reopened elsewhere. Sizes made for another density are the
- * caller's to make again, as is what it set on the client but the title.
+ * Makes a lost window again, hidden, with another id, and with the title and
+ * the navigation it had: gestures or buttons, the handle, and whether it takes
+ * Back. On failure it stays lost, and may be reopened elsewhere. Sizes made for
+ * another density are the caller's to make again, as are gesture exclusions,
+ * which are places in the old window.
  */
 extern int aux_lv_window_reopen(aux_lv_window*window,const struct aux_lv_window_place*place);
 /* Its dialogs after it, once it is shown; one that cannot be made again is cancelled. */
@@ -145,7 +149,10 @@ extern int aux_lv_window_set_wake_fd(aux_lv_window *window, int fd);
  * read it. Take it back with NULL before drawing anything else.
  */
 extern int aux_lv_window_set_solid(aux_lv_window*window,const uint32_t*argb);
-/* Suppress accessibility snapshots while a retained compositor transform moves. */
+/*
+ * Suppress accessibility snapshots while a retained compositor transform moves.
+ * That is one of the window on its output: a reopened window is not suspended.
+ */
 extern int aux_lv_window_set_accessibility_suspended(
 	aux_lv_window*window,bool suspended
 );
