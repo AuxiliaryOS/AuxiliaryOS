@@ -2,6 +2,7 @@
 
 #define TAG "efi-hii-string-test"
 #include"../../uefi/providers/hii/string-private.h"
+#include"efi-region-selftest.h"
 #include<kernel/tests/selftest.h>
 
 static unsigned passed,failed;
@@ -102,7 +103,7 @@ static void native(void){
 	efi_domain_info before,after;
 	(void)efi_domain_query(domain,&before);
 	size_t regions=0;
-	for(list*l=list_first(domain->regions);l;l=list_next(l))regions++;
+	if(!check(efi_test_temporary_regions(domain,&regions),"snapshot non-persistent regions before HII String probe"))goto done;
 	char*argv[]={"/efi/hii-string-probe.efi",NULL};
 	task*child=user_task_create_format_args("efi-hii-string",argv[0],argv,NULL,"efi-arm64",efi_domain_ref(domain),release);
 	if(!check(child!=NULL,"load actual native five-method String fixture"))goto done;
@@ -118,10 +119,10 @@ static void native(void){
 	task_put(pin);
 	(void)efi_domain_query(domain,&after);
 	size_t remaining=0;
-	for(list*l=list_first(domain->regions);l;l=list_next(l))remaining++;
+	bool valid=efi_test_temporary_regions(domain,&remaining);
 	check(
 		after.state==EFI_DOMAIN_LIVE&&efi_domain_info_used_pages(&after)==efi_domain_info_used_pages(&before)&&
-		regions==remaining&&!domain->provider_calls,
+		valid&&regions==remaining&&!domain->provider_calls,
 		"all text buffers, font output pools, notify argument mappings and guest stacks return to baseline"
 	);
 	efi_hii_database*state=efi_provider_state(domain,EFI_PROVIDER_HII_DATABASE);

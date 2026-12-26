@@ -3,6 +3,7 @@
 #define TAG "efi-extraction-test"
 #include"../../uefi/providers/decompress/decompress-private.h"
 #include"../../uefi/execution/execution-private.h"
+#include"efi-region-selftest.h"
 #include<kernel/tests/selftest.h>
 #include<kernel/firmware/efi-volume.h>
 #include"../../../utils/efi-fixtures/extraction-contract.h"
@@ -143,7 +144,8 @@ static void native(const void*bytes,size_t size,extraction_native_kind kind){
 	}
 	efi_domain_info before={0},after={0};
 	(void)efi_domain_query(domain,&before);
-	list*regions=domain->regions;
+	size_t regions=0;
+	if(!check(efi_test_temporary_regions(domain,&regions),"snapshot non-persistent regions before extraction probe"))goto done;
 	char*argv[]={kind==EXTRACTION_NATIVE_FAULT?"/efi/extraction-fault.efi":
 		kind==EXTRACTION_NATIVE_REMOVED?"/efi/extraction-removed.efi":"/efi/extraction-probe.efi",NULL};
 	task*child=user_task_create_format_args("efi-extraction",argv[0],argv,NULL,"efi-arm64",efi_domain_ref(domain),release_context);
@@ -173,7 +175,9 @@ static void native(const void*bytes,size_t size,extraction_native_kind kind){
 			"callback fault unwinds pending extraction, immutable snapshots and all Runtime mappings");
 	}else if(kind==EXTRACTION_NATIVE_NORMAL){
 		(void)efi_domain_query(domain,&after);
-		check(after.state==EFI_DOMAIN_LIVE&&efi_domain_info_used_pages(&before)==efi_domain_info_used_pages(&after)&&domain->regions==regions,
+		size_t remaining=0;
+		bool valid=efi_test_temporary_regions(domain,&remaining);
+		check(after.state==EFI_DOMAIN_LIVE&&efi_domain_info_used_pages(&before)==efi_domain_info_used_pages(&after)&&valid&&remaining==regions,
 			"all successful/failed decoder outputs, argument pages and source mappings return to baseline");
 	}
 done:

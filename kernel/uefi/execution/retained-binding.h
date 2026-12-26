@@ -27,5 +27,12 @@ extern void efi_execution_retained_release(efi_retained_binding*binding);
 /* Allocation-free and lock-free. Only the committing machine handoff owner
  * may activate, after all competing EFI writers have stopped. */
 extern bool efi_execution_retained_activate(efi_retained_binding*binding);
+#ifdef CONFIG_SELFTEST
+struct efi_memory_region;
+/* Caller holds domain->lock (e.g., via efi_arm64_cpu_begin). */
+extern bool efi_execution_retained_owns_region_locked(
+	efi_domain*domain,const struct efi_memory_region*region,bool*valid
+);
+#endif
 
 #endif

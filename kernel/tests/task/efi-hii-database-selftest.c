@@ -2,6 +2,7 @@
 
 #define TAG "efi-hii-database-test"
 #include"../../uefi/providers/hii/database-private.h"
+#include"efi-region-selftest.h"
 #include<kernel/tests/selftest.h>
 
 static unsigned passed,failed;
@@ -25,7 +26,7 @@ static void execute(bool fault){
 	efi_domain_info before={0},after={0};
 	(void)efi_domain_query(domain,&before);
 	size_t regions=0;
-	for(list*l=list_first(domain->regions);l;l=list_next(l))regions++;
+	if(!check(efi_test_temporary_regions(domain,&regions),"snapshot non-persistent regions before HII Database probe"))goto done;
 	char*argv[]={fault?"/efi/hii-database-fault.efi":"/efi/hii-database-probe.efi",NULL};
 	task*child=user_task_create_format_args("efi-hii-database",argv[0],argv,NULL,"efi-arm64",efi_domain_ref(domain),context_release);
 	if(!check(child!=NULL,"load actual native EFI HII Database method and notification fixtures"))goto done;
@@ -55,10 +56,10 @@ static void execute(bool fault){
 	}else{
 		(void)efi_domain_query(domain,&after);
 		size_t remaining=0;
-		for(list*l=list_first(domain->regions);l;l=list_next(l))remaining++;
+		bool valid=efi_test_temporary_regions(domain,&remaining);
 		check(
 			after.state==EFI_DOMAIN_LIVE&&efi_domain_info_used_pages(&before)==efi_domain_info_used_pages(&after)&&
-			regions==remaining&&!domain->provider_calls,
+			valid&&regions==remaining&&!domain->provider_calls,
 			"successful and rejected HII operations return every temporary guest mapping and callback stack");
 		check(!database->bytes,"removed HII lists retain no copied package payload");
 		bool live=false;

@@ -164,6 +164,26 @@ uintn_t efi_execution_retained_vectors(const efi_retained_binding*binding){
 	return binding?efi_retained_vectors(binding->runtime):0;
 }
 
+#ifdef CONFIG_SELFTEST
+bool efi_execution_retained_owns_region_locked(
+	efi_domain*domain,const efi_memory_region*region,bool*valid
+){
+	if(!domain||!region)return false;
+	for(list*l=list_first(domain->attachments);l;l=list_next(l)){
+		container_val(attachment,l,efi_domain_attachment,node);
+		if(attachment->key!=&retained_key)continue;
+		efi_retained_binding*binding=container_of(attachment,efi_retained_binding,attachment);
+		for(size_t i=0;i<ARRAY_SIZE(binding->regions);i++){
+			if(binding->regions[i]!=region)continue;
+			if(valid)*valid&=region->type==efi_rs_code||region->type==efi_rs_data;
+			return true;
+		}
+		return false;
+	}
+	return false;
+}
+#endif
+
 efi_status efi_execution_retained_hold(efi_domain*domain,kexec_plan*plan,efi_retained_binding**out){
 	if(!domain||!plan||!out)return EFI_INVALID_PARAMETER;
 	*out=NULL;

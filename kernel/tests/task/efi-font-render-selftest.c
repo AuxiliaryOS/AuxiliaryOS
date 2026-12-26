@@ -2,6 +2,7 @@
 
 #define TAG "efi-font-render-test"
 #include"../../uefi/providers/hii/font-render-private.h"
+#include"efi-region-selftest.h"
 #include<kernel/tests/selftest.h>
 
 static unsigned passed,failed;
@@ -164,7 +165,7 @@ static void native(bool fault){
 	efi_domain_info before,after;
 	(void)efi_domain_query(domain,&before);
 	size_t regions=0;
-	for(list*l=list_first(domain->regions);l;l=list_next(l))regions++;
+	if(!check(efi_test_temporary_regions(domain,&regions),"snapshot non-persistent regions before Font rendering"))goto done;
 	char*argv[]={fault?"/efi/font-render-fault.efi":"/efi/font-render-probe.efi",NULL};
 	task*child=user_task_create_format_args("efi-font-render",argv[0],argv,NULL,"efi-arm64",efi_domain_ref(domain),release);
 	if(!check(child!=NULL,"load native Font enumeration/glyph/text/GOP fixture"))goto done;
@@ -198,10 +199,10 @@ static void native(bool fault){
 	}else{
 		(void)efi_domain_query(domain,&after);
 		size_t remaining=0;
-		for(list*l=list_first(domain->regions);l;l=list_next(l))remaining++;
+		bool valid=efi_test_temporary_regions(domain,&remaining);
 		check(
 			after.state==EFI_DOMAIN_LIVE&&efi_domain_info_used_pages(&after)==efi_domain_info_used_pages(&before)&&
-			regions==remaining&&!domain->provider_calls,
+			valid&&regions==remaining&&!domain->provider_calls,
 			"successful Font operations return all row/glyph/output Pools and temporary screen mappings"
 		);
 		efi_hii_database*state=efi_provider_state(domain,EFI_PROVIDER_HII_DATABASE);

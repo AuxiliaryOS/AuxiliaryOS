@@ -3,6 +3,7 @@
 #define TAG "efi-fv2-test"
 #include"../../uefi/providers/firmware-volume/volume-private.h"
 #include"../../uefi/execution/execution-private.h"
+#include"efi-region-selftest.h"
 #include<kernel/tests/selftest.h>
 #include<kernel/fs/filesystem.h>
 #include"../../../utils/efi-fixtures/fv2-contract.h"
@@ -167,7 +168,8 @@ static void native(const void*bytes,size_t size,bool fault){
 	snapshot=NULL;
 	efi_domain_info before={0},after={0};
 	(void)efi_domain_query(domain,&before);
-	list*first_region=domain->regions;
+	size_t regions=0;
+	if(!check(efi_test_temporary_regions(domain,&regions),"snapshot non-persistent regions before FV2 probe"))goto done;
 	char*argv[]={fault?"/efi/fv2-fault.efi":"/efi/fv2-probe.efi",NULL};
 	task*child=user_task_create_format_args("efi-fv2-probe",argv[0],argv,NULL,"efi-arm64",efi_domain_ref(domain),release_context);
 	if(!check(child!=NULL,"load actual native FV2/driver-hook/LoadImage fixture"))goto done;
@@ -196,7 +198,9 @@ static void native(const void*bytes,size_t size,bool fault){
 			"actual callback fault unwinds the whole Runtime before external test cleanup");
 	}else{
 		(void)efi_domain_query(domain,&after);
-		check(after.state==EFI_DOMAIN_LIVE&&efi_domain_info_used_pages(&before)==efi_domain_info_used_pages(&after)&&domain->regions==first_region,
+		size_t remaining=0;
+		bool valid=efi_test_temporary_regions(domain,&remaining);
+		check(after.state==EFI_DOMAIN_LIVE&&efi_domain_info_used_pages(&before)==efi_domain_info_used_pages(&after)&&valid&&remaining==regions,
 			"successful, malformed and changed FV sources release all transient mappings and pools");
 	}
 done:

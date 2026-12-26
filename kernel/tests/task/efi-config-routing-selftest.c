@@ -2,6 +2,7 @@
 
 #define TAG "efi-config-routing-test"
 #include"../../uefi/providers/hii/config-private.h"
+#include"efi-region-selftest.h"
 #include<kernel/tests/selftest.h>
 
 static unsigned passed,failed;
@@ -66,7 +67,7 @@ static void native(unsigned fault){
 	efi_domain_info before,after;
 	(void)efi_domain_query(domain,&before);
 	size_t regions=0;
-	for(list*l=list_first(domain->regions);l;l=list_next(l))regions++;
+	if(!check(efi_test_temporary_regions(domain,&regions),"snapshot non-persistent regions before ConfigRouting probe"))goto done;
 	char*argv[]={fault==2?"/efi/config-routing-route-fault.efi":fault?"/efi/config-routing-fault.efi":"/efi/config-routing-probe.efi",NULL};
 	task*child=user_task_create_format_args("efi-config-routing",argv[0],argv,NULL,"efi-arm64",efi_domain_ref(domain),release);
 	if(!check(child!=NULL,"load actual resident ConfigAccess DXE and native caller"))goto done;
@@ -100,10 +101,10 @@ static void native(unsigned fault){
 	}else{
 		(void)efi_domain_query(domain,&after);
 		size_t remaining=0;
-		for(list*l=list_first(domain->regions);l;l=list_next(l))remaining++;
+		bool valid=efi_test_temporary_regions(domain,&remaining);
 		check(
 		after.state==EFI_DOMAIN_LIVE&&efi_domain_info_used_pages(&after)==efi_domain_info_used_pages(&before)&&
-		regions==remaining&&!domain->provider_calls&&!domain->loaded_images,
+		valid&&regions==remaining&&!domain->provider_calls&&!domain->loaded_images,
 			"success/error/protocol-removal/unload paths return all temporary guest memory and callbacks"
 		);
 		efi_hii_database*state=efi_provider_state(domain,EFI_PROVIDER_HII_DATABASE);
