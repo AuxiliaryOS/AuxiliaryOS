@@ -1699,6 +1699,46 @@ static void test_once(void){
 	check(!call("Stop","test-once")&&reaches("test-once","stopped",3000)&&!exists("/run/test-once"),"its stop action runs when it stops");
 }
 
+static void test_once_per_boot(void){
+	const char*marks="/run/esysmgr/once",*link="/run/esysmgr/once/test-once-per-boot-link";
+	const char*unit="/etc/esysmgr/units/test-once-refused.yaml";
+	/* What the unit says besides the key, and why it is not loaded then. */
+	static const char*const refused[][4]={
+		{"restart: {mode: always, limit: 0}\n","","needs restart: none","one that is started again by itself is refused"},
+		{"restart: failed\n","","needs restart: none","also if only after a failure"},
+		{"","    restart: {execute: [/bin/true], user: root}\n","allows no restart action","so is one with a restart action"},
+		{"restart: none\n","","needs a trusted unit","and one in a file that can be written"},
+	};
+	char text[512],error[256];
+	struct stat st;
+	check(!call("Start","test-once-per-boot")&&reaches("test-once-per-boot","started",3000)&&
+		exists("/run/test-once-per-boot"),"a service that starts once in a boot does so");
+	check(!call("Stop","test-once-per-boot")&&reaches("test-once-per-boot","stopped",3000),"and is stopped");
+	unlink("/run/test-once-per-boot");
+	check(call("Start","test-once-per-boot")<0&&field_has("test-once-per-boot","reason","in this boot already")&&
+		!exists("/run/test-once-per-boot"),"a second start fails, and nothing of it runs");
+	check(!call("DaemonReload",NULL)&&call("Start","test-once-per-boot")<0&&!exists("/run/test-once-per-boot"),
+		"also after its unit was loaded again");
+	check(!lstat(marks,&st)&&S_ISDIR(st.st_mode)&&!st.st_uid&&!(st.st_mode&0077),"the marks are root's alone");
+	check(!lstat("/run/esysmgr/once/test-once-per-boot",&st)&&S_ISREG(st.st_mode)&&!st.st_uid&&
+		(st.st_mode&07777)==0400&&!st.st_size,"a mark is an empty file that root alone reads");
+	/* A link where the mark is to be is not followed, and is no mark either. */
+	unlink("/run/test-once-target");
+	check(!symlink("/run/test-once-target",link),"put a link in the place of a mark");
+	check(call("Start","test-once-per-boot-link")<0&&lstat("/run/test-once-target",&st)<0&&errno==ENOENT&&
+		!exists("/run/test-once-per-boot-link"),"it makes the start fail, and nothing where it points");
+	check(!lstat(link,&st)&&S_ISLNK(st.st_mode),"and is still there");
+	unlink(link);
+	for(size_t i=0;i<sizeof(refused)/sizeof(*refused);i++){
+		snprintf(text,sizeof(text),"name: test-once-refused\ntype: service\n%sservice:\n  mode: once\n"
+			"  once-per-boot: true\n  actions:\n    start: {execute: [/bin/true], user: root}\n%s",refused[i][0],refused[i][1]);
+		check(!write_file(unit,text)&&call_error("DaemonReload",NULL,error,sizeof(error))==-EINVAL&&
+			strstr(error,refused[i][2])&&call("Start","test-once-refused")==-ENOENT,refused[i][3]);
+	}
+	unlink(unit);
+	check(!call("DaemonReload",NULL),"and the units are loaded without it");
+}
+
 static void test_ready(void){
 	uint64_t start=now_ms();
 	char status[32];
@@ -3935,6 +3975,7 @@ void test_esysmgr(void){
 	test_foreground();
 	test_restart_limit();
 	test_once();
+	test_once_per_boot();
 	test_ready();
 	test_ready_watch_failure();
 	test_requires();

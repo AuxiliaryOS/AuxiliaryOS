@@ -28,6 +28,7 @@ kifs-libraries += libext4 libmkfs
 kifs-test-units := test-firmware-access test-battstats test-link-abi role-probe \
 	test-role-service test-role-power test-role-usb test-role-device \
 	test-role-admin test-role-userns \
+	test-once-per-boot test-once-per-boot-link \
 	test-role-admin-drop test-role-untrusted test-role-pending-admin-drop \
 	test-role-accessibility test-role-accessibility-other \
 	test-role-service-egid test-role-accessibility-egid \

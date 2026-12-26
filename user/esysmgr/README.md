@@ -59,6 +59,14 @@ names another group for the prefixes alone, for a service whose own group is
 also held by others, such as applications. A group that does not resolve leaves
 the prefixes to root and is logged; the action's group is not used instead.
 
+A service with `once-per-boot: true` is started once, and any later start in
+the same boot fails, whoever asks and however the first one ended. Before
+anything of it runs the empty file `/run/esysmgr/once/NAME` is made, which
+nobody removes; if that cannot be done, the service does not start. `/run` is
+memory, so a new boot has a new try. Only units of the system image may use it,
+with `restart: none` and without a `restart` action; others are refused when
+they are loaded.
+
 Foreground and daemon services may opt in to connection leases with
 `service.lease-idle`, a duration in seconds, and a `bus-own` entry naming an
 `/apps/<package>` path. Each client

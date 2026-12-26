@@ -1,0 +1,10 @@
+name: test-once-per-boot
+type: service
+after: [base]
+service:
+  mode: once
+  once-per-boot: true
+  actions:
+    start:
+      execute: [/bin/touch, /run/test-once-per-boot]
+      user: root

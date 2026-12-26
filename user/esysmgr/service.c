@@ -16,6 +16,9 @@
  *     capabilities: [net_raw, ...]          carried through exec and kept
  *     limits: {nofile: N | [soft, hard], core: ..., ...}
  *     session-scopes: bool                 may make scopes for user processes
+ *     once-per-boot: bool                   a second start in a boot fails,
+ *                                           however the first one ended;
+ *                                           trusted units only
  *     bus-activate: [/ipcbus/prefix]        started when a method under one
  *                                           is called and nobody serves it
  *     bus-prefix: [/ipcbus/prefix]          published by it, not started for
@@ -63,6 +66,7 @@
 #include"delegated-args.h"
 #include"esysmgr.h"
 
+#define ONCE_DIR "/run/esysmgr/once"
 #define LIFETIME_READY "/run/esysmgr-lifetime-ready"
 #define LIFETIME_GO "/run/esysmgr-lifetime-go"
 #define LIFETIME_ACK "/run/esysmgr-lifetime-ack"
@@ -164,6 +168,8 @@ typedef struct service{
 	char*bus_group;
 	// this service starts processes for users and may make session scopes
 	bool session_scopes;
+	// one start is all it gets until the machine is started anew
+	bool once_per_boot;
 	char**bus_own;
 	bool bus_lease;
 	bool lease_managed;
@@ -691,6 +697,8 @@ static int service_parse(unit*u,const cfg*c,char*error,size_t len){
 			if(!cfg_bool(v,&s->session_scopes))FAIL("%s: session-scopes is true or false",u->name);
 		}else if(!strcmp(key,"bus-own")){
 			if(!(s->bus_own=cfg_strings(v))||!s->bus_own[0])FAIL("%s: bus-own is a nonempty path list",u->name);
+		}else if(!strcmp(key,"once-per-boot")){
+			if(!cfg_bool(v,&s->once_per_boot))FAIL("%s: once-per-boot is true or false",u->name);
 		}else if(!strcmp(key,"bus-lease")){
 			if(!cfg_bool(v,&s->bus_lease))FAIL("%s: bus-lease is true or false",u->name);
 		} else if (!strcmp(key, "lease-idle")) {
@@ -794,6 +802,12 @@ static int service_parse(unit*u,const cfg*c,char*error,size_t len){
 		}
 	if((s->lease_uid_count||s->lease_gid_count||s->lease_capabilities)&&!s->lease_managed)
 		FAIL("%s: lease-allow requires lease-idle",u->name);
+	if(s->once_per_boot){
+		// it would be tried for ever, or run its restart action again
+		if(u->restart!=RESTART_NONE)FAIL("%s: once-per-boot needs restart: none",u->name);
+		if(s->actions[ST_RESTART])FAIL("%s: once-per-boot allows no restart action",u->name);
+		if(!service_role_path_valid(u->source,u->name))FAIL("%s: once-per-boot needs a trusted unit",u->name);
+	}
 	if(s->console==CON_PATH&&!s->console_path&&!(s->console_path=strdup("/dev/console")))return ENOMEM;
 	return 0;
 }
@@ -2809,6 +2823,25 @@ bool service_client_bound(uint64_t owner)
 
 /* ---------------------------------------------------------------- the ops */
 
+/*
+ * The mark that u was started in this boot, made before anything of it runs:
+ * whatever became of that start, and of this process, there is no second one.
+ * Nobody removes it, and any doubt about it is an error.
+ */
+static int once_claim(unit*u){
+	struct stat st;
+	int dir,fd,e;
+	if(!u->name[0]||u->name[0]=='.'||strchr(u->name,'/'))return EINVAL;
+	if(mkdir(ONCE_DIR,0700)<0&&errno!=EEXIST)return errno;
+	if((dir=open(ONCE_DIR,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC))<0)return errno;
+	if(fstat(dir,&st)<0)e=errno;
+	else if(st.st_uid||(st.st_mode&0077))e=EPERM;
+	else if((fd=openat(dir,u->name,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0400))<0)e=errno;
+	else close(fd),e=0;
+	close(dir);
+	return e;
+}
+
 static int service_start(unit*u){
 	service*s=SVC(u);
 	int error=0;
@@ -2825,6 +2858,11 @@ static int service_start(unit*u){
 	s->term_timer.ctx=u;
 	s->watchdog_timer.fn=watchdog_deadline;
 	s->watchdog_timer.ctx=u;
+	if(s->once_per_boot&&(error=once_claim(u))){
+		unit_set_reason(u,error==EEXIST?"was started in this boot already: %s":
+			"cannot note that it is started: %s",strerror(error));
+		return error;
+	}
 	if(!s->cg&&s->test_fail==FAIL_CGROUP_CREATE)error=EPERM;
 	else if(!s->cg)s->cg=cgroup_open(u->name,&error,on_empty,u);
 	if(!s->cg){
