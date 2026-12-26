@@ -159,3 +159,17 @@ int file_get_parent(file*fo,file**out){
 		r=parent_once(fo,out);
 	return r==ESTALE?ENOENT:r;
 }
+
+/*
+ * Where fo is now, which its handle does not say after a rename by another:
+ * a reference of its folder, NULL without one, and its name in there. The
+ * caller keeps renames away, or the two may not belong together.
+ */
+int file_get_place(file*fo,file**parent,char name[FILE_NAME_MAX]){
+	int r;
+	*parent=NULL;
+	if(fo->parent&&(r=file_get_parent(fo,parent)))return r;
+	if(fo->parent&&fo->dentry&&!file_is_mount_root(fo))dentry_name(fo->dentry,name);
+	else strlcpy(name,fo->name,FILE_NAME_MAX);
+	return 0;
+}

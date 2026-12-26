@@ -325,6 +325,12 @@ struct fs_dentry*dentry_ref_parent(struct fs_dentry*d){
 	return parent;
 }
 
+void dentry_name(struct fs_dentry*d,char out[FILE_NAME_MAX]){
+	spinlock_lock(&tree_lock);
+	strlcpy(out,d->name,FILE_NAME_MAX);
+	spinlock_unlock(&tree_lock);
+}
+
 bool dentry_named(struct fs_dentry*d,const struct fs_dentry*parent,const char*name){
 	spinlock_lock(&tree_lock);
 	struct dentry_bucket*b=dentry_lock(d);

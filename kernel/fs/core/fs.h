@@ -225,6 +225,7 @@ extern int file_create_finish(file*fo,file*parent);
 extern bool file_is_mount_root(file*fo);
 /* The first such of fo and the folders above its handle, NULL for a circle. */
 extern file*file_mount_top(file*fo);
+extern int file_get_place(file*fo,file**parent,char name[FILE_NAME_MAX]);
 extern int namespace_add_begin(file*dir);
 typedef void(*file_create_failed_test_hook)(void*,file*);
 extern void file_create_set_failed_test_hook(

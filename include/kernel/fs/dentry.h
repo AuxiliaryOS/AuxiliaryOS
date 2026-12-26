@@ -67,6 +67,8 @@ extern int dentry_within(
 );
 /* A reference of the folder d is in, NULL for a root. */
 extern struct fs_dentry*dentry_ref_parent(struct fs_dentry*d);
+/* Copies the name d has now. */
+extern void dentry_name(struct fs_dentry*d,char out[FILE_NAME_MAX]);
 /* Whether a lookup of name in parent finds d. */
 extern bool dentry_named(struct fs_dentry*d,const struct fs_dentry*parent,const char*name);
 /* Dentries of fs which are still referenced. */
