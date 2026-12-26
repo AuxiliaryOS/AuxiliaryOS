@@ -62,9 +62,8 @@ extern void iput_deferred(struct inode*node);
 extern void file_writeback_sample(file*fo);
 /* Whether error means that data was lost; only such an error is recorded. */
 extern bool sync_lost_data(int error);
-/* A failed write of one file, or one of the whole file system. */
+/* A failed write of one file; filesystem.h has the one of the whole file system. */
 extern void file_writeback_failed(file*fo,int error);
-extern void filesystem_writeback_failed(filesystem*fs,int error);
 /* A positive errno fo has not been told of yet, for fsync or for syncfs; one a call. */
 extern int file_writeback_check(file*fo);
 extern int filesystem_writeback_check(file*fo);

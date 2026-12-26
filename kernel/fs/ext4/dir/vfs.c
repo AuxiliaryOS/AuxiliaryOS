@@ -408,6 +408,15 @@ static int ext_sync_cb(filesystem*fs){
 	mutex_lock_uninterruptible(&sb->lock);
 	r=ext_super_sync(sb,false);
 	if(!r&&(!sb->read_only||sb->error_seen))r=ext_flush_media(sb);
+	/*
+	 * An error made the volume read-only: it was told to that caller alone, and
+	 * metadata still dirty is never written. Record it for every open file, here
+	 * and not as this call's result, which an unmount would fail over.
+	 */
+	if(sb->fallback_untold&&sb->read_only&&!sb->fallback_read_only){
+		sb->fallback_untold=false;
+		filesystem_writeback_failed(fs,EIO);
+	}
 	mutex_unlock(&sb->lock);
 	return r;
 }
@@ -493,6 +502,8 @@ static int ext_remount_readonly(filesystem*fs){
 	mutex_lock_uninterruptible(&sb->lock);
 	r=ext_super_sync(sb,true);
 	if(!r)r=ext_flush_media(sb);
+	/* The owner asked for this one, with everything written. */
+	if(!r)sb->fallback_untold=false;
 	mutex_unlock(&sb->lock);
 	if(r)return r;
 	return ext_write_fallback(fs);

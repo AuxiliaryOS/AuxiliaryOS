@@ -422,6 +422,7 @@ static int ext_mount_initial(filesystem*fs,file*root){
 		if(unlikely((r=ext_flush_media(sb))!=0))goto attached_fail;
 	}
 	sb->buffers.synchronous=false;
+	sb->fallback_untold=!sb->read_only;
 	if(fs->anonymous)
 		log_debug("opened direct %s ext volume %s%s",fs->drv->name,fs->source_name,sb->read_only?", read-only":"");
 	else if(sb->read_only)log_info("mounted %s ext volume: %u byte blocks, "

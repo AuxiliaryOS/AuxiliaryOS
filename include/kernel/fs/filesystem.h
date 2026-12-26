@@ -630,6 +630,8 @@ extern int filesystem_write_gate_check(filesystem*fs);
 extern void filesystem_write_fallback(filesystem*fs);
 extern int filesystem_write_fallback_driver(filesystem*fs);
 extern void filesystem_write_failed(filesystem*fs,int error);
+/* Written data of the whole file system was lost: every open file and syncfs report it once. */
+extern void filesystem_writeback_failed(filesystem*fs,int error);
 /* The volume's device is gone: nothing can be written back any more. */
 extern bool filesystem_gone(const filesystem*fs);
 /* Write back what mounted volumes on disk, or stacked above it, still hold. */

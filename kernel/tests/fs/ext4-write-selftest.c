@@ -1437,6 +1437,8 @@ static int ext4_journal_selftest(void){
 							"a failed descriptor close poisons and marks read-only");
 					}
 					test->fail_read_block=-1;
+					check(file_sync(root)==EIO&&!file_sync(root),
+						"one sync of each open file reports the fall back to read-only");
 				}
 				if(created)file_unref(created),created=NULL;
 				r=unmount_test_disk(&fs,&root);
