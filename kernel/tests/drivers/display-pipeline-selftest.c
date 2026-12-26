@@ -343,7 +343,7 @@ static const display_bridge_ops panel_bridge_ops={
 };
 
 /* A panel which cannot be lit beside the picture, and does not always answer. */
-static int test_panel_power(display_output*output){
+static int test_panel_power_on(display_output*output){
 	display_bridge*bridge=output->connector->bridge;
 	const display_bridge_ops*kept=bridge->ops;
 	const display_crtc_ops*kept_crtc=output->crtc->ops;
@@ -381,6 +381,61 @@ out:
 	panel_enable_failures=panel_stop_failures=0;
 	output->crtc->ops=kept_crtc;
 	bridge->ops=kept;
+	return r;
+}
+
+/* What a new display is shown to may hold it for a moment: it is asked again until it goes. */
+static int test_panel_deinit(display_output*output){
+	selftest_wait_loop("the panel's output is let go"){
+		int r=display_output_deinit(output);
+		if(r!=EBUSY)return r;
+		task_msleep(1);
+	}
+}
+
+/* Lit and dark goes through a display set up as a driver's is, on an output of its own. */
+static int test_panel_power(void){
+	static display_pipeline_test_state kept;
+	static display_pipeline pipeline;
+	static display_output output;
+	static display_bridge bridge;
+	static display_plane plane;
+	static display_crtc crtc;
+	static display_encoder encoder;
+	static display_connector connector;
+	static display_connector_status status;
+	static device dev,master;
+	int r;
+	/* What this output does is not counted against those of the tests around it. */
+	kept=state;
+	master=(device){.id="pipeline-panel-master"};
+	plane=(display_plane){.dev=&dev,.ops=&plane_ops,.type=DISPLAY_PLANE_PRIMARY,.max_layers=1};
+	crtc=(display_crtc){.dev=&dev,.ops=&crtc_ops,.primary=&plane};
+	encoder=(display_encoder){.dev=&dev,.ops=&encoder_ops};
+	status=DISPLAY_CONNECTOR_STATUS_CONNECTED;
+	connector=(display_connector){.dev=&dev,.ops=&connector_ops,.encoder=&encoder,.bridge=&bridge,.private=&status};
+	dev=(device){.id="pipeline-panel-output",.driver=&pipeline_test_display_driver.driver};
+	bridge=(display_bridge){.dev=&dev,.name="pipeline-panel-bridge",.ops=&bridge_ops};
+	memzero(&pipeline,sizeof(pipeline));
+	memzero(&output,sizeof(output));
+	dev.data=&output;
+	CHKRET(display_pipeline_init(&pipeline,&master,"pipeline-panel"));
+	CHKRET(display_plane_register(&pipeline,&plane));
+	CHKRET(display_crtc_register(&pipeline,&crtc));
+	CHKRET(display_encoder_register(&pipeline,&encoder));
+	CHKRET(display_bridge_register(&pipeline,&bridge));
+	CHKRET(display_connector_register(&pipeline,&connector));
+	CHKRET(display_output_init(&output,&dev,&pipeline,&plane,&crtc,
+		&encoder,&connector,test_timings,ARRAYLEN(test_timings)));
+	r=test_panel_power_on(&output);
+	CHKRET(test_panel_deinit(&output));
+	CHKRET(display_connector_unregister(&connector));
+	CHKRET(display_bridge_unregister(&bridge));
+	CHKRET(display_encoder_unregister(&encoder));
+	CHKRET(display_crtc_unregister(&crtc));
+	CHKRET(display_plane_unregister(&plane));
+	CHKRET(display_pipeline_deinit(&pipeline));
+	state=kept;
 	return r;
 }
 
@@ -2465,7 +2520,7 @@ static int test_mode_commit(void){
 	if(display_output_set_timing(&test_output[0],0)!=EIO)RET(EFAULT);
 	state.fail_crtc_mode=UINT32_MAX;
 	if(!test_output[0].active||test_output[0].current_mode!=1)RET(EFAULT);
-	CHKRET(test_panel_power(&test_output[0]));
+	CHKRET(test_panel_power());
 	conflict=test_output[0];
 	conflict_dev.data=&conflict;
 	conflict.dev=&conflict_dev;
