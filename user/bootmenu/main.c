@@ -28,6 +28,7 @@ static void bootmenu_usage(const char*name){
 		"  -d, --display=INDEX  use output INDEX (default: 0)\n"
 		"  -s, --startup        the boot-time menu: the whole screen, offering AuxiliaryOS\n"
 		"                       too, counting down, and only once per boot\n"
+		"      --resume         with --startup, show it again after it was interrupted\n"
 		"  -t, --timeout=SEC    seconds before the default entry boots with --startup\n"
 		"                       (default: %d, negative waits)\n"
 		"  -D, --default=ID     entry selected at first (default: %s)\n"
@@ -138,6 +139,7 @@ int main(int argc,char**argv){
 		{"order",required_argument,NULL,1},
 		{"hidden",required_argument,NULL,2},
 		{"next",required_argument,NULL,3},
+		{"resume",no_argument,NULL,4},
 		{"list",no_argument,NULL,'l'},
 		{"help",no_argument,NULL,'h'},
 		{0,0,0,0},
@@ -153,7 +155,7 @@ int main(int argc,char**argv){
 	gui_window_caps caps;
 	shell_prefs prefs;
 	uint32_t output_dpi=0;
-	bool startup=false;
+	bool startup=false,resume=false;
 	unsigned display=0;
 	int option,r;
 	while((option=getopt_long(argc,argv,"d:st:D:lh",options,NULL))!=-1){
@@ -161,6 +163,7 @@ int main(int argc,char**argv){
 			case 1:strlcpy(ui->cli_order,optarg,sizeof(ui->cli_order));break;
 			case 2:strlcpy(ui->cli_hidden,optarg,sizeof(ui->cli_hidden));break;
 			case 3:strlcpy(ui->cli_next_id,optarg,sizeof(ui->cli_next_id));break;
+			case 4:resume=true;break;
 			case 'd':
 				if(bootmenu_parse_display(optarg,&display)<0)goto usage;
 				break;
@@ -180,7 +183,7 @@ int main(int argc,char**argv){
 		}
 	}
 	if(optind!=argc)goto usage;
-	if(startup&&bootmenu_already_shown()){
+	if(startup&&bootmenu_already_shown()&&!resume){
 		free(ui);
 		return 0;
 	}

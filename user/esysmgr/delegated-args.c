@@ -72,6 +72,7 @@ static const delegated_option shell_options[]={
 static const delegated_option bootmenu_options[]={
 	{"--default",DELEGATED_WORD},
 	{"--timeout",DELEGATED_WORD},
+	{"--resume",DELEGATED_NONE},
 	{0}
 };
 

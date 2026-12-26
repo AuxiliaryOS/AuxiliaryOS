@@ -351,6 +351,10 @@ static size_t session_build_argv(
 		if(count==SIZE_MAX)return SIZE_MAX;
 		count=session_add_arg(arguments,capacity,count,display);
 		if(count==SIZE_MAX)return SIZE_MAX;
+		if(service->restart_count){
+			count=session_add_arg(arguments,capacity,count,"--resume");
+			if(count==SIZE_MAX)return SIZE_MAX;
+		}
 		if(options->bootmenu_default[0]){
 			count=session_add_arg(arguments,capacity,count,"--default");
 			if(count==SIZE_MAX)return SIZE_MAX;
@@ -736,9 +740,12 @@ static bool session_service_held(
 		session_images_pending(session,now))return true;
 	if(session_manager_pending(session,service,now))return true;
 	if(service->id!=DESKTOP_SESSION_SERVICE_SHELL||session->menu_continued)return false;
-	for(size_t index=0;index<session->service_count;index++)
-		if(session->services[index].id==DESKTOP_SESSION_SERVICE_BOOTMENU&&
-			session->services[index].enabled)return true;
+	for(size_t index=0;index<session->service_count;index++){
+		const desktop_session_service*menu=&session->services[index];
+		if(menu->id!=DESKTOP_SESSION_SERVICE_BOOTMENU)continue;
+		if(menu->enabled||(menu->interrupted&&
+			session->options->displays[menu->display_index].present))return true;
+	}
 	return false;
 }
 
@@ -775,12 +782,44 @@ static int session_sync_multimon(desktop_session*session){
 	return desktop_multimon_sync_outputs(&session->multimon,outputs,count);
 }
 
+static bool session_shell_started(const desktop_session*session){
+	for(size_t index=0;index<session->service_count;index++)
+		if(session->services[index].id==DESKTOP_SESSION_SERVICE_SHELL&&
+			(session->services[index].running||session->services[index].spawned_at))return true;
+	return false;
+}
+
+/*
+ * A menu interrupted by a change of its output is shown again, unless the
+ * desktop has started meanwhile. One that never ran yet does not count.
+ */
+static void session_menu_return(desktop_session*session,desktop_session_service*menu){
+	bool interrupted=menu->interrupted;
+	menu->interrupted=false,menu->retire_deadline=0;
+	if(!interrupted||session->menu_continued||session_shell_started(session))return;
+	if(menu->spawned_at){
+		if(menu->restart_count>=DESKTOP_SESSION_MENU_RESUMES){
+			aux_log(AUX_LOG_INFO,"desktop-session",
+				"boot menu interrupted too often; starting desktop");
+			return;
+		}
+		menu->restart_count++;
+	}
+	menu->enabled=true;
+}
+
 static int session_output_presence(desktop_session*session,uint64_t now){
 	for(size_t index=0;index<session->service_count;index++){
 		desktop_session_service*service=&session->services[index];
 		if(service->id==DESKTOP_SESSION_SERVICE_IMAGES)continue;
 		if((!session->options->displays[service->display_index].present||
 			session->options->displays[service->display_index].relayout)&&!service->retired){
+			if(service->id==DESKTOP_SESSION_SERVICE_BOOTMENU&&service->enabled){
+				service->interrupted=!session->menu_continued;
+				aux_log(AUX_LOG_INFO,"desktop-session","boot menu interrupted: output %u %s",
+					session_log_output(session,service),
+					session->options->displays[service->display_index].present?"changed":"is gone");
+			}
 			service->retired=true,service->enabled=false;
 			service->retire_deadline=now>UINT64_MAX-DESKTOP_SESSION_STOP_GRACE_MS?
 				UINT64_MAX:now+DESKTOP_SESSION_STOP_GRACE_MS;
@@ -796,7 +835,10 @@ static int session_output_presence(desktop_session*session,uint64_t now){
 		}
 		if(session->options->displays[service->display_index].present){
 			service->retired=false;
-			if(service->id==DESKTOP_SESSION_SERVICE_BOOTMENU)continue;
+			if(service->id==DESKTOP_SESSION_SERVICE_BOOTMENU){
+				session_menu_return(session,service);
+				continue;
+			}
 			service->enabled=true,service->failed=false;
 			service->restart_count=0,service->restart_window_start=0;
 			service->next_restart=0,service->retire_deadline=0;

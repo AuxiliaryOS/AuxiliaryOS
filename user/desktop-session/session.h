@@ -22,6 +22,8 @@
 #define DESKTOP_SESSION_RESTART_MAX_DELAY_MS 2000U
 #define DESKTOP_SESSION_POLL_MS 50U
 #define DESKTOP_SESSION_STOP_GRACE_MS 1000U
+/* Its countdown starts over each time, so an output that keeps changing ends in the desktop. */
+#define DESKTOP_SESSION_MENU_RESUMES 3U
 #define DESKTOP_SESSION_BOOTMENU_APP "/bin/bootmenu"
 /* How long the rest wait for imaged to serve before starting without it. */
 #define DESKTOP_SESSION_IMAGES_WAIT_MS 3000U
@@ -254,6 +256,8 @@ struct desktop_session_service{
 	/* It has served once: what waits for it goes ahead from then on. */
 	bool ready;
 	bool retired;
+	/* A boot menu retired before anything was chosen in it: it may come back. */
+	bool interrupted;
 };
 
 struct desktop_session{

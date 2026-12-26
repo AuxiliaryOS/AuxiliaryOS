@@ -1492,6 +1492,60 @@ static void test_bootmenu(void){
 	stop_session();
 }
 
+static int relayout_menu(void){
+	options.displays[0].relayout=true;
+	if(desktop_session_step(&session)<0)return -1;
+	mock.now+=DESKTOP_SESSION_STOP_GRACE_MS;
+	return desktop_session_step(&session)<0||desktop_session_step(&session)<0?-1:0;
+}
+
+static size_t count_spawned(enum desktop_session_service_id id,size_t*last){
+	size_t count=0;
+	for(size_t index=0;index<mock.spawn_count;index++)
+		if(mock.service_ids[index]==id)count++,*last=index;
+	return count;
+}
+
+static void start_menu_session(bool relayout){
+	reset_options(&options);
+	options.bootmenu=true,options.no_notifications=true,options.no_assistive=true;
+	check(!add_fixture_display(&options,"0",0),"allocate the menu's display");
+	options.displays[0].relayout=relayout;
+	mock_reset();
+	check(!desktop_session_init(&session,&options,&mock_process,&mock_clock,&mock)&&
+		!desktop_session_start(&session),"start a session with a boot menu");
+}
+
+/* A menu nobody answered yet survives a change of its output, one that ended does not come back. */
+static void test_bootmenu_interrupted(void){
+	const enum desktop_session_service_id menu=DESKTOP_SESSION_SERVICE_BOOTMENU;
+	const enum desktop_session_service_id shell=DESKTOP_SESSION_SERVICE_SHELL;
+	size_t last=0,ignored=0;
+	start_menu_session(true);
+	check(count_spawned(menu,&last)==1&&mock.argument_counts[last]==4&&!count_spawned(shell,&ignored),
+		"a change before the start leaves the menu a first showing");
+	for(unsigned again=1;again<=DESKTOP_SESSION_MENU_RESUMES;again++)
+		check(!relayout_menu()&&count_spawned(menu,&last)==again+1U&&
+			mock.argument_counts[last]==5&&!strcmp(mock.arguments[last][4],"--resume")&&
+			!count_spawned(shell,&ignored),
+			"an interrupted menu is shown again and the shell still waits");
+	check(!relayout_menu()&&count_spawned(menu,&last)==DESKTOP_SESSION_MENU_RESUMES+1U&&
+		count_spawned(shell,&ignored)==1,"a menu interrupted too often gives way to the desktop");
+	stop_session();
+	start_menu_session(false);
+	check(count_spawned(menu,&last)==1,"the menu runs before it is answered");
+	desktop_session_continue_menu(&session);
+	check(!relayout_menu()&&count_spawned(menu,&last)==1&&count_spawned(shell,&ignored)>=1,
+		"a menu that chose the desktop does not come back");
+	stop_session();
+	start_menu_session(false);
+	check(count_spawned(menu,&last)==1,"the menu runs before it ends");
+	mark_exit(mock.children[last].pid,0);
+	check(!desktop_session_step(&session)&&!relayout_menu()&&count_spawned(menu,&last)==1,
+		"a menu that ended does not come back");
+	stop_session();
+}
+
 static void test_restart_limit(void){
 	desktop_session_service*shell;
 	pid_t shell_pid;
@@ -1609,6 +1663,7 @@ int main(void){
 	test_wm_input_callers_unit_files();
 	test_spawn_identity();
 	test_bootmenu();
+	test_bootmenu_interrupted();
 	test_bootmenu_resources();
 	test_restart_limit();
 	test_signals_and_once();
