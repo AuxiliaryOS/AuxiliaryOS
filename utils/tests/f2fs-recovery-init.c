@@ -14,6 +14,7 @@
 #include<sys/syscall.h>
 #include<sys/types.h>
 #include<unistd.h>
+#include"guest-result.h"
 
 #define MOUNTPOINT "/mnt"
 
@@ -34,7 +35,7 @@ static void stop_guest(int status){
 
 static void fail(const char*what){
 	int error=errno;
-	dprintf(2,"F2FS-RECOVERY-FAIL: %s errno=%d\n",what,error);
+	(void)guest_result("FAIL: %s errno=%d",what,error);
 	stop_guest(1);
 }
 
@@ -570,7 +571,6 @@ int main(void){
 	char mode[64];
 	char options[64]="";
 	unsigned long mount_flags=0;
-	struct stat st;
 	if(mkdir("/proc",0555)&&errno!=EEXIST)fail("create /proc");
 	if(mkdir("/sys",0555)&&errno!=EEXIST)fail("create /sys");
 	if(mkdir("/dev",0755)&&errno!=EEXIST)fail("create /dev");
@@ -584,6 +584,7 @@ int main(void){
 			if(console>2)close(console);
 		}
 	}
+	if(!guest_result_open())fail("wait for the result's disk");
 	if(!cmdline_value("f2fs_recovery_mode",mode,sizeof(mode)))
 		fail("missing f2fs_recovery_mode");
 	(void)cmdline_value("f2fs_recovery_options",options,sizeof(options));
@@ -595,24 +596,18 @@ int main(void){
 	// Block mounts are read-only without rw, and only a writable mount recovers.
 	bool fallback=!strncmp(mode,"fallback-",9);
 	if(!options[0]&&!fallback)strcpy(options,"rw");
-	for(unsigned attempt=0;attempt<100;attempt++){
-		if(stat("/dev/vda",&st)==0)break;
-		usleep(50000);
-	}
-	if(stat("/dev/vda",&st)!=0)fail("wait for fixture disk");
 	if(mkdir(MOUNTPOINT,0755)&&errno!=EEXIST)fail("create mountpoint");
 	// A log that cannot be replayed refuses rw and leaves the checkpoint readable.
 	if(fallback){
-		if(!mount("/dev/vda",MOUNTPOINT,"f2fs",0,"rw")){
+		if(!mount(guest_fixture,MOUNTPOINT,"f2fs",0,"rw")){
 			errno=EIO;
 			fail("rw mount accepted an unrecoverable log");
 		}
 		if(errno!=ENOSPC&&errno!=ENOTSUP&&errno!=EUCLEAN)fail("rw recovery errno");
 	}
-	if(mount("/dev/vda",MOUNTPOINT,"f2fs",mount_flags,options)){
+	if(mount(guest_fixture,MOUNTPOINT,"f2fs",mount_flags,options)){
 		if(!strcmp(mode,"expect-rw-unsupported")&&errno==ENOTSUP){
-			printf("F2FS-RECOVERY-PASS: %s\n",mode);
-			fflush(stdout);
+			(void)guest_result("PASS: %s",mode);
 			stop_guest(0);
 		}
 		fail("mount f2fs");
@@ -658,8 +653,7 @@ int main(void){
 		 */
 		if(open(MOUNTPOINT "/plain",O_RDONLY)<0||unlink(MOUNTPOINT "/plain"))
 			fail("unlink orphan fixture");
-		printf("F2FS-RECOVERY-PASS: %s\n",mode);
-		fflush(stdout);
+		(void)guest_result("PASS: %s",mode);
 		mounted=false;
 		stop_guest(0);
 	}else if(!strcmp(mode,"orphan-check"))orphan_check();
@@ -669,8 +663,7 @@ int main(void){
 	}
 	if(umount(MOUNTPOINT))fail("unmount f2fs");
 	mounted=false;
-	printf("F2FS-RECOVERY-PASS: %s\n",mode);
-	fflush(stdout);
+	(void)guest_result("PASS: %s",mode);
 	stop_guest(0);
 	return 0;
 }

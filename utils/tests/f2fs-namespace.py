@@ -62,6 +62,7 @@ def fold_root(image):
 
 def boot(build, initramfs, image, log, extra):
     accel = os.environ.get("QEMU_ACCEL", "kvm")
+    told = log.with_suffix(".result")
     output = recovery.run([
         os.environ.get("QEMU", "qemu-system-aarch64"),
         "-machine", "virt,virtualization=off", "-accel", accel,
@@ -70,12 +71,13 @@ def boot(build, initramfs, image, log, extra):
         "-no-reboot", "-nic", "none", "-kernel", str(build / "kernel.kern"),
         "-initrd", str(initramfs),
         "-drive", f"if=none,id=fixture,file={image},format=raw,cache=unsafe",
-        "-device", "virtio-blk-pci,drive=fixture",
+        "-device", "virtio-blk-pci,drive=fixture", *recovery.result_disk(told),
         "-append", f"console=ttyAMA0 loglevel=4 rdinit=/init panic=-1 usb_gadget_functions=adb {extra}",
     ], log, timeout=int(os.environ.get("F2FS_NAMESPACE_TIMEOUT", "14400")))
-    if "F2FS-NS-PASS" not in output:
+    result = recovery.read_result(told, log)
+    if not result.startswith("PASS: "):
         lines = [line for line in output.splitlines() if "F2FS-NS" in line or "f2fs" in line]
-        raise RuntimeError(f"guest failed, see {log}\n" + "\n".join(lines[:20]))
+        raise RuntimeError(f"guest failed: {result}, see {log}\n" + "\n".join(lines[:20]))
 
 
 def leave_tails(image):

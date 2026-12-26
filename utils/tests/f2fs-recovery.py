@@ -1335,9 +1335,31 @@ def guest_log_name(work, label):
     return work / f"{label}.guest.log"
 
 
+# A guest tells what came of it on a disk of its own, see guest-result.h: a line
+# on the console may have a message of the kernel in the middle.
+RESULT_MAGIC = b"AUX-GUEST-RESULT"
+RESULT_BLOCK = 4096
+
+
+def result_disk(path):
+    path.write_bytes(RESULT_MAGIC.ljust(1 << 20, b"\0"))
+    return ["-drive", f"if=none,id=result,file={path},format=raw,cache=directsync",
+            "-device", "virtio-blk-pci,drive=result"]
+
+
+def read_result(path, log):
+    with path.open("rb") as disk:
+        text = disk.read(RESULT_BLOCK).split(b"\0", 1)[0]
+    result = "no result" if text == RESULT_MAGIC else text.decode(errors="replace")
+    with log.open("a") as stream:
+        stream.write(f"\nguest result: {result}\n")
+    return result
+
+
 def run_guest(build, initramfs, image, mode, log, mount_options=None):
     accel = os.environ.get("QEMU_ACCEL", "kvm")
     loglevel = os.environ.get("F2FS_RECOVERY_LOGLEVEL", "6")
+    told = log.with_suffix(".result")
     command = [os.environ.get("QEMU", "qemu-system-aarch64"),
                "-machine", "virt,virtualization=off", "-accel", accel,
                "-cpu", "host" if accel == "kvm" else "cortex-a72",
@@ -1345,7 +1367,7 @@ def run_guest(build, initramfs, image, mode, log, mount_options=None):
                "-no-reboot", "-nic", "none", "-kernel", str(build / "kernel.kern"),
                "-initrd", str(initramfs),
                "-drive", f"if=none,id=fixture,file={image},format=raw,cache=directsync",
-               "-device", "virtio-blk-pci,drive=fixture",
+               "-device", "virtio-blk-pci,drive=fixture", *result_disk(told),
                "-append", f"console=ttyAMA0 loglevel={loglevel} rdinit=/init panic=-1 "
                f"usb_gadget_functions=adb f2fs_recovery_mode={mode} "
                f"f2fs_recovery_options={mount_options or ''}"]
@@ -1353,9 +1375,10 @@ def run_guest(build, initramfs, image, mode, log, mount_options=None):
         output = run(command, log, timeout=240)
     except subprocess.TimeoutExpired as error:
         raise RuntimeError(f"QEMU timeout in {mode}, see {error}") from error
-    if f"F2FS-RECOVERY-PASS: {mode}" not in output:
+    result = read_result(told, log)
+    if result != f"PASS: {mode}":
         tail = "\n".join(output.splitlines()[-20:])
-        raise RuntimeError(f"guest did not verify {mode}, see {log}\n{tail}")
+        raise RuntimeError(f"guest did not verify {mode}: {result}, see {log}\n{tail}")
     return output
 
 

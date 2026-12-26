@@ -20,6 +20,7 @@
 #include<sys/syscall.h>
 #include<time.h>
 #include<unistd.h>
+#include"guest-result.h"
 
 static unsigned failures;
 
@@ -37,6 +38,7 @@ static void fail(const char*what,const char*path){
 
 static void fatal(const char*what,const char*path){
 	fail(what,path);
+	(void)guest_result("FAIL: %s %s",what,path);
 	stop_guest();
 }
 
@@ -489,6 +491,7 @@ int main(void){
 	bool write_phase;
 	mount("devtmpfs","/dev","devtmpfs",0,NULL);
 	mount("proc","/proc","proc",0,NULL);
+	if(!guest_result_open())fatal("wait for","the result's disk");
 	int fd=open("/proc/cmdline",O_RDONLY);
 	if(fd<0||read(fd,cmdline,sizeof(cmdline)-1)<0)fatal("read","/proc/cmdline");
 	close(fd);
@@ -502,12 +505,14 @@ int main(void){
 	if(!test){errno=EINVAL;fatal("case",cmdline);}
 	/* compressed volumes mount read-only */
 	bool readonly=strstr(cmdline,"f2fsns_case=compressed")!=NULL;
-	if(mount("/dev/vda","/mnt","f2fs",readonly?MS_RDONLY:0,
-		readonly?"ro":"rw,inline_dentry,inline_data,inline_xattr"))fatal("mount","/dev/vda");
+	if(mount(guest_fixture,"/mnt","f2fs",readonly?MS_RDONLY:0,
+		readonly?"ro":"rw,inline_dentry,inline_data,inline_xattr"))fatal("mount",guest_fixture);
 	if(write_phase)test->change();
 	test->check();
 	if(umount("/mnt"))fatal("unmount","/mnt");
-	if(failures)stop_guest();
-	dprintf(1,"F2FS-NS-PASS: %s %s\n",test->name,write_phase?"write":"verify");
+	/* What failed is on the console, line by line. */
+	const char*phase=write_phase?"write":"verify";
+	if(failures)(void)guest_result("FAIL: %s %s: %u failures",test->name,phase,failures);
+	else (void)guest_result("PASS: %s %s",test->name,phase);
 	stop_guest();
 }
