@@ -1011,10 +1011,31 @@ static void qcom_ufs_build_command(qcom_ufs*q,const scsi_command*cmd,unsigned di
 }
 
 /*
- * Issue the command and, after a successful recovery, issue it again: the same
- * blocks with the same data. The UPIU is built anew each time, as a host reset
- * sends queries through the same UCD. RPMB requests carry a counter and are
- * never repeated.
+ * The commands that end the same however often they run. Everything else may
+ * have taken effect already, and so has RPMB, which counts its writes.
+ */
+static bool qcom_ufs_may_resend(const scsi_command*cmd){
+	if(cmd->device->lun==UFS_UPIU_RPMB_WLUN)return false;
+	switch(cmd->cdb[0]){
+		case 0x08:case SCSI_OP_READ_10:case SCSI_OP_READ_12:case SCSI_OP_READ_16:
+		case 0x0a:case SCSI_OP_WRITE_10:case 0xaa:case SCSI_OP_WRITE_16:
+		case SCSI_OP_UNMAP:case 0x41:case 0x93: /* WRITE SAME */
+		case SCSI_OP_SYNCHRONIZE_CACHE:case 0x91:
+		case SCSI_OP_INQUIRY:case SCSI_OP_READ_CAPACITY_10:
+		case SCSI_OP_TEST_UNIT_READY:case SCSI_OP_REQUEST_SENSE:
+		case SCSI_OP_MODE_SENSE_6:case SCSI_OP_MODE_SENSE_10:
+		case SCSI_OP_REPORT_LUNS:case SCSI_OP_START_STOP_UNIT:
+			return true;
+		case SCSI_OP_SERVICE_ACTION_IN:
+			return (cmd->cdb[1]&0x1fU)==SCSI_SAI_READ_CAPACITY_16;
+		default:return false;
+	}
+}
+
+/*
+ * Issue the command and, after a successful recovery, issue it again if it may
+ * be: the same blocks with the same data. The UPIU is built anew each time, as
+ * a host reset sends queries through the same UCD.
  */
 static int qcom_ufs_execute(qcom_ufs*q,scsi_command*cmd,unsigned direction,bool*answered){
 	bool disturbed=false;
@@ -1022,7 +1043,7 @@ static int qcom_ufs_execute(qcom_ufs*q,scsi_command*cmd,unsigned direction,bool*
 		bool completed=false;
 		unsigned key,asc;
 		int r,result=0;
-		bool again=cmd->device->lun!=UFS_UPIU_RPMB_WLUN&&resends<QCOM_UFS_RESENDS;
+		bool again=resends<QCOM_UFS_RESENDS&&qcom_ufs_may_resend(cmd);
 		*answered=false;
 		/* An error that struck an idle controller is dealt with first. */
 		if(qcom_ufs_fatal(q)){
