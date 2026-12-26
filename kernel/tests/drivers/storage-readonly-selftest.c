@@ -299,6 +299,34 @@ static int revoke_in_use_test(void){
 	return failed?EIO:0;
 }
 
+/* A system which may write to its disk has no firewall there: a view reads as well, and takes writes no more than before. */
+static int view_without_firewall_test(void){
+	readonly_fake*f=zalloc(sizeof(*f));
+	uint8_t*data=malloc(4096);
+	bio_vec vec;
+	bio write;
+	unsigned passed=0,failed=0;
+	#define check(c,w) do{if(c)passed++;else{failed++;log_error("FAIL: no firewall: %s",w);}}while(0)
+	if(!f||!data){free(f),free(data);return ENOMEM;}
+	check(!init(f)&&!blk_crypto_readonly_destroy(&f->view),"fixture");
+	f->parent.readonly_policy=NULL;
+	check(!blk_crypto_readonly_init(&f->view,&f->part,f->key,sizeof(f->key))&&!blk_crypto_readonly_start(&f->view)&&
+		f->programs==1&&!f->view.disk.readonly_policy,"the view starts");
+	f->expected_sector=128,f->expected_dun=0;
+	check(!blk_read(&f->view.disk,0,data,4096)&&data[0]==0x35&&f->reads==1&&!f->bad,"and reads");
+	vec=(bio_vec){.data=data,.len=4096};
+	write=(bio){.disk=&f->view.disk,.op=BIO_WRITE,.vecs=&vec,.vec_count=1,.bytes=4096};
+	check(submit_bio_wait(&write)==EROFS&&f->reads==1,"a write is refused before the source");
+	check(!blk_read(&f->view.disk,0,data,4096)&&!f->bad,"and reads go on");
+	check(!blk_crypto_readonly_destroy(&f->view)&&f->clears==1&&!f->view.key.bytes[0]&&
+		!blk_crypto_profile_destroy(&f->profile),"the key leaves its slot and memory");
+	free(data);
+	if(!failed)free(f);
+	log_info("read-only view without a firewall: %u passed, %u failed",passed,failed);
+	#undef check
+	return failed?EIO:0;
+}
+
 static int storage_readonly_selftest(void){
 	readonly_fake*f=zalloc(sizeof(*f));
 	qcom_ufs*q=zalloc(sizeof(*q));
@@ -729,6 +757,26 @@ static int storage_readonly_selftest(void){
 		r=qcom_ufs_readonly_queue(q,&c);
 		check(mutation?r==EROFS:!r,"only correct key, slot, range and partition-relative DUN pass");
 	}
+	{
+		blk_crypto_ll_ops kept=q->crypto_profile.ll_ops;
+		q->crypto_profile.ll_ops=qcom_ufs_crypto_ops,q->crypto_profile.private=q;
+		f->queue.crypto_profile=&q->crypto_profile;
+		q->readonly.enabled=q->readonly_bound=false,q->readonly_key=NULL,q->readonly_fbe_count=0;
+		check(qcom_ufs_readonly_bind_fbe(&f->part,&f->view.key)==EROFS&&qcom_ufs_readonly_finish(&f->part,&f->view.key)==EINVAL,
+			"a disk with a firewall this controller does not have is not its own");
+		f->parent.readonly_policy=NULL;
+		check(!qcom_ufs_readonly_bind_fbe(&f->part,&f->view.key)&&!qcom_ufs_readonly_retain(&f->part,&f->view.key)&&
+			!qcom_ufs_readonly_finish(&f->part,&f->view.key),"without a firewall a key needs no leave of it");
+		check(!q->readonly_bound&&!q->readonly_key&&!q->readonly_retained&&!q->readonly_fbe_count&&!q->readonly_finished,
+			"and leaves no trace in it");
+		f->view.key.size=32;
+		check(qcom_ufs_readonly_bind_fbe(&f->part,&f->view.key)==EROFS,"but it must be a wrapped key all the same");
+		f->view.key.size=100;
+		q->readonly.enabled=true;
+		check(qcom_ufs_readonly_bind_fbe(&f->part,&f->view.key)==EROFS,"nor does a disk without one pass for a guarded one");
+		q->crypto_profile.ll_ops=kept,q->crypto_profile.private=f;
+		f->queue.crypto_profile=&f->profile,f->parent.readonly_policy=&f->policy;
+	}
 	blk_crypto_put_keyslot(other);
 	check(!blk_crypto_evict_key(&q->crypto_profile,&f->view.key)&&!blk_crypto_profile_destroy(&q->crypto_profile)&&
 		!blk_crypto_readonly_destroy(&f->view)&&!blk_crypto_profile_destroy(&f->profile),"release owned descriptor fixture");
@@ -776,6 +824,7 @@ static int storage_readonly_selftest(void){
 		r=qcom_ufs_readonly_queue(q,&c);
 		check(written?r==EROFS:!r,"UFS reads go on after a clean unmount and stay frozen after any doubt");
 	}
+	check(!view_without_firewall_test(),"a view of a disk without a firewall");
 	check(!revoke_in_use_test(),"a view that is unmounted while it is open");
 	bool parallel=false;
 	for(unsigned i=0;i<ARRAY_SIZE(cpus_virt_map);i++)

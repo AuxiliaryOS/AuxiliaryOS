@@ -127,8 +127,8 @@ static void free_workfn(work_struct*work){
 int blk_crypto_readonly_init(blk_crypto_readonly*v,gendisk*source,const uint8_t*key,size_t size){
 	gendisk*d;
 	int r;
+	/* The view takes no writes whether or not its source has a firewall which would refuse them. */
 	if(!v||!source||!source->parent||!source->queue||!source->queue->crypto_profile||
-		!source->parent->readonly_policy||!source->parent->readonly_policy->enabled||
 		!source->logical_block_size||source->logical_block_size>4096U||4096U%source->logical_block_size||
 		source->start_sector%8U||source->capacity<16U||source->capacity>UINT64_MAX/512U||size!=100U)return EINVAL;
 	memzero(v,sizeof(*v));

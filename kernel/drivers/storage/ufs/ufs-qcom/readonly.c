@@ -587,14 +587,14 @@ void qcom_ufs_readonly_complete(qcom_ufs*q,const scsi_command*c,int result){
 	if(!mutex_lock(&q->host->lock))qcom_ufs_readonly_complete_locked(q,c,result),mutex_unlock(&q->host->lock);
 }
 
+/* The controller of a partition: with the firewall, or on a system which may write to its UFS and has none. */
 static qcom_ufs*owner(gendisk*d){
 	blk_crypto_profile*p;
 	qcom_ufs*q;
-	if(!d||!d->queue||!(p=d->queue->crypto_profile))return NULL;
-	/* Compare the policy before interpreting the provider's private object. */
-	if(!d->parent||!d->parent->readonly_policy||!d->parent->readonly_policy->enabled)return NULL;
+	if(!d||!d->parent||!d->queue||!(p=d->queue->crypto_profile))return NULL;
+	/* Tells the provider by its functions before interpreting its private object. */
 	q=qcom_ufs_crypto_owner(p);
-	if(!q||&q->crypto_profile!=p||&q->readonly!=d->parent->readonly_policy||!q->host||
+	if(!q||&q->crypto_profile!=p||d->parent->readonly_policy!=(q->readonly.enabled?&q->readonly:NULL)||!q->host||
 		q->host->template!=&qcom_ufs_scsi_template)return NULL;
 	return q;
 }
@@ -648,6 +648,8 @@ int qcom_ufs_readonly_bind(gendisk*d,const blk_crypto_key*key){
 	int r;
 	if(!q||!key||!qcom_ufs_readonly_ready(d))return EROFS;
 	if(!valid_wrapped_xts_key(q,key))return EROFS;
+	/* The firewall has to know the key it lets through; without it the slots are the block layer's to give. */
+	if(!q->readonly.enabled)return q->crypto_initialized?0:EROFS;
 	if((r=mutex_lock(&q->host->lock)))return r;
 	for(s=q->host->devices;s&&&s->disk!=d->parent;s=s->next);
 	if(q->readonly_bound||q->readonly_finished||q->readonly_fs_verified||q->readonly_s11_used||
@@ -671,6 +673,7 @@ int qcom_ufs_readonly_bind(gendisk*d,const blk_crypto_key*key){
 int qcom_ufs_readonly_bind_fbe(gendisk*d,const blk_crypto_key*key){
 	qcom_ufs*q=owner(d);
 	int r;
+	if(q&&!q->readonly.enabled)return q->crypto_initialized&&valid_wrapped_xts_key(q,key)?0:EROFS;
 	if(!q||!key||!q->readonly_bound||q->readonly_finished||blk_readonly_stopped(&q->readonly)||
 		!valid_wrapped_xts_key(q,key))return EROFS;
 	if((r=mutex_lock(&q->host->lock)))return r;
@@ -698,6 +701,8 @@ int qcom_ufs_readonly_bind_fbe(gendisk*d,const blk_crypto_key*key){
 int qcom_ufs_readonly_finish(gendisk*d,const blk_crypto_key*key){
 	qcom_ufs*q=owner(d);
 	int r;
+	/* Nothing was bound, and writes of the running system are no finding. */
+	if(q&&key&&!q->readonly.enabled)return 0;
 	if(!q||!q->readonly_bound||q->readonly_key!=key)return EINVAL;
 	(void)mutex_lock_uninterruptible(&q->host->lock);
 	/* Refused before any state is touched while the controller still has a request. */
@@ -739,6 +744,7 @@ int qcom_ufs_readonly_finish(gendisk*d,const blk_crypto_key*key){
 int qcom_ufs_readonly_retain(gendisk*d,const blk_crypto_key*key){
 	qcom_ufs*q=owner(d);
 	int r;
+	if(q&&key&&!q->readonly.enabled)return 0;
 	if(!q||!key||!q->readonly_bound||q->readonly_finished||q->readonly_key!=key)return EINVAL;
 	if((r=mutex_lock(&q->host->lock)))return r;
 	q->readonly_retained=true;

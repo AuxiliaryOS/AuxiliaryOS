@@ -760,7 +760,7 @@ int qcom_fbe_fill_keys(void){
 	return r;
 }
 
-/* The mount and UFS firewall stay strictly read-only; writes are always refused with EROFS. */
+/* The mount and the view below it stay strictly read-only, with a UFS firewall or without: a write gets EROFS. */
 static int userdata_permission(file*fo,const perm_cred*cred,uint32_t want){
 	if(want&PERM_WRITE)return EROFS;
 	if(want&PERM_RUN)return EACCES;

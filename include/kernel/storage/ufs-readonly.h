@@ -62,6 +62,12 @@ typedef enum qcom_ufs_readonly_reason{
 }qcom_ufs_readonly_reason;
 
 #ifdef CONFIG_UFS
+/*
+ * Whether a view of userdata can be made, and its keys told to the firewall.
+ * The firewall (qcom_ufs.readonly=1) is not needed for it: without one, who
+ * the partition is and what the controller supports are checked the same, and
+ * telling it a key does nothing.
+ */
 extern bool qcom_ufs_readonly_ready(gendisk*disk);
 extern bool qcom_ufs_readonly_userdata(const gendisk*disk,const char*partuuid);
 extern bool qcom_ufs_readonly_metadata(const gendisk*metadata,const gendisk*userdata,const char*partuuid);

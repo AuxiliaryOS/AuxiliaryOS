@@ -119,7 +119,10 @@ slot, DUN and audit counters are logged.
    `qcom_qtee.query=keymint-ro-metadata`. Set
    `qcom_ufs.userdata_partuuid=<uuid>` and `qcom_ufs.metadata_partuuid=<uuid>`
    from those entries. A mismatch stops the query before mounting the metadata
-   filesystem or opening KeyMint.
+   filesystem or opening KeyMint. `qcom_ufs.readonly=1` belongs to this
+   verification, which audits that nothing was written; the keys are also
+   available without it, on a system which may write to its UFS. The decrypted
+   view and the RPMB filter, which passes reads only, are the same either way.
 3. Confirm that the existing blob meets the supported AES-256-GCM decrypt
    policy and that `BEGIN`, `UPDATE` and `FINISH` succeed on the actual TA.
    Record command names, status and lengths only. A policy mismatch, request
