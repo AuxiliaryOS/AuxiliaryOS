@@ -69,8 +69,9 @@ config LOCK_STALL_SECONDS
 	  CPUs that wait for each other's locks stop the system without a word.
 	  A panic names the lock instead. The time is longer where tests run: the
 	  host may stop the virtual CPU that has a lock for many seconds while the
-	  one that waits goes on. Zero waits for ever; lock_stall_timeout= on the
-	  command line overrides this.
+	  one that waits goes on. While something tells of slow output it is six
+	  times as long. Zero waits for ever; lock_stall_timeout= on the command
+	  line overrides this.
 
 source "user/script/Kconfig"
 

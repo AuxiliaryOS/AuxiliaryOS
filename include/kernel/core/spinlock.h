@@ -41,10 +41,11 @@ extern void spinlock_lock(spinlock*s);
 extern uintn_t spinlock_lock_irqsave(spinlock*s);
 extern void spinlock_unlock_irqrestore(spinlock*s,uintn_t flags);
 #ifdef CONFIG_SCHED_SELFTEST
-/* A lock not to be had: where it is wanted, and where it was taken. */
+/* A lock not to be had: where it is wanted, where it was taken, and whether someone told of progress of late. */
 typedef struct spinlock_stall{
 	spinlock*lock;
 	uintn_t wanted,held;
+	int progress;
 }spinlock_stall;
 /* test: give stalls after ms to report instead of a panic; 0 and NULL end that */
 extern void spinlock_test_set_stall(unsigned ms,void(*report)(const spinlock_stall*stall));

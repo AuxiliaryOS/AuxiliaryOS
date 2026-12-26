@@ -3,6 +3,7 @@
 //
 
 #include"uefi_loader.h"
+#include<kernel/core/spinlock.h>
 
 static bool uefi_out_flush(
 	log_level level cdecl_attr_unused,
@@ -19,7 +20,10 @@ static bool uefi_out_flush(
 	length=(len+1)*sizeof(char16);
 	if(unlikely(!(buffer=zalloc(length))))return false;
 	for(i=0;i<len;i++)buffer[i]=str[i];
+	/* a line on a firmware console takes long, and the log's lock is kept for it */
+	lock_progress();
 	st=out->output_string(out,buffer);
+	lock_progress();
 	free(buffer);
 	return likely(!efi_error(st));
 }

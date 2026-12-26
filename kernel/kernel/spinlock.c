@@ -80,9 +80,11 @@ unsigned lock_progress_count;
  * and at best a watchdog resets it. So one that has waited for longer than any
  * lock is ever kept ends in a panic that names it, and any panic tells what
  * the other CPUs were waiting for. Who keeps a lock for output that is slow
- * by nature says so with lock_progress(), and the time begins anew.
+ * by nature says so with lock_progress(), and the time begins anew: but that
+ * may be anyone, not only who has this lock, so there is an end to it.
  */
 #define LOCK_WAIT_DEPTH 4U
+#define LOCK_STALL_MOST 6U	/* times the limit, progress or not */
 /* EVNTEN, and an event at every 65536th count of CNTVCT_EL0 */
 #define CNTKCTL_EVENTS UINT64_C(0xf4)
 static uint32_t lock_stall_seconds=CONFIG_LOCK_STALL_SECONDS;
@@ -136,18 +138,19 @@ static void lock_waits_init(void){
 }
 REGISTER_TASK_INIT(lock_waits_init);
 
-static void lock_stalled(spinlock*s,uintn_t wanted){
+static void lock_stalled(spinlock*s,uintn_t wanted,bool progress){
 	char lock[128],from[128],held[128];
 #ifdef CONFIG_SCHED_SELFTEST
 	void(*report)(const spinlock_stall*)=__atomic_load_n(&lock_stall_test,__ATOMIC_ACQUIRE);
 	if(report){
-		report(&(spinlock_stall){.lock=s,.wanted=wanted,.held=s->cpu});
+		report(&(spinlock_stall){.lock=s,.wanted=wanted,.held=s->cpu,.progress=progress});
 		return;
 	}
 #endif
 	address_stringify((uintn_t)s,lock,sizeof(lock));
 	address_stringify(wanted,from,sizeof(from));
-	panic("lock %s not to be had at %s, taken at %s",lock,from,lock_holder(s,held,sizeof(held)));
+	panic("lock %s not to be had at %s, taken at %s%s",lock,from,lock_holder(s,held,sizeof(held)),
+		progress?", though output went on":"");
 }
 
 static uint64_t lock_stall_limit(uint64_t frequency){
@@ -160,7 +163,8 @@ static uint64_t lock_stall_limit(uint64_t frequency){
 
 /* Someone has it: wait, and count how long. */
 static __attribute__((noinline)) void lock_wait(spinlock*s,uintn_t wanted){
-	uint64_t frequency=arm_read_cntfrq(),waited=0,last=arm_read_cntvct(),now,limit=lock_stall_limit(frequency);
+	uint64_t frequency=arm_read_cntfrq(),last=arm_read_cntvct(),now,limit=lock_stall_limit(frequency);
+	uint64_t step,waited=0,total=0;	/* since the last progress, and in all */
 	unsigned progress=__atomic_load_n(&lock_progress_count,__ATOMIC_RELAXED),depth=0,seen;
 	uintn_t events=arm_read_cntkctl();
 	cpu*c=cpu_get_current();
@@ -182,12 +186,13 @@ static __attribute__((noinline)) void lock_wait(spinlock*s,uintn_t wanted){
 		if(!limit)continue;
 		now=arm_read_cntvct();
 		/* a virtual machine that was stopped meanwhile has not waited */
-		waited+=MIN(now-last,frequency/10U);
+		step=MIN(now-last,frequency/10U);
+		waited+=step,total+=step;
 		last=now;
 		if((seen=__atomic_load_n(&lock_progress_count,__ATOMIC_RELAXED))!=progress)progress=seen,waited=0;
-		if(waited<limit)continue;
+		if(waited<limit&&total<limit*LOCK_STALL_MOST)continue;
+		lock_stalled(s,wanted,waited<limit);
 		limit=0;
-		lock_stalled(s,wanted);
 	}while(arch_spin_trylock(s));
 	arm_write_cntkctl(events);
 	if(self<CPU_MAX_COUNT)__atomic_store_n(&lock_waits[self].depth,depth,__ATOMIC_RELEASE);

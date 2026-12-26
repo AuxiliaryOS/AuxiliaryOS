@@ -101,8 +101,9 @@ static int run(void){
 		check(seen.lock==&contended,"with the lock");
 		check(from(seen.wanted,"spinlock_test_waiter"),"with who waits for it");
 		check(from(seen.held,"spinlock_test_holder"),"with who took it");
-		check(contend(100U,600U,600U)&&!stalls,"six times as long is no stall while the holder goes on");
-		check(contend(100U,1500U,400U)&&stalls==1U&&stalled_at-held_at>=400U,"but one once it no longer does");
+		check(contend(200U,600U,600U)&&!stalls,"three times as long is no stall while the holder goes on");
+		check(contend(100U,1500U,400U)&&stalls==1U&&stalled_at-held_at>=400U&&!seen.progress,"but one once it no longer does");
+		check(contend(50U,2000U,2000U)&&stalls==1U&&stalled_at-held_at>=250U&&seen.progress,"nor may it go on for ever");
 	}
 	check(contended.cpu==UINTN_MAX,"a lock given back has no holder");
 	check(!arm_read_cntkctl(),"and no CPU gets the timer's events but one that waits");
