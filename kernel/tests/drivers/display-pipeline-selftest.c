@@ -24,6 +24,7 @@
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/task/task-api.h>
 #include <kernel/interaction/display/display-endpoint.h>
+#include <kernel/interaction/display/display-frame.h>
 #include <kernel/soc/dma.h>
 #include <kernel/video/window-present.h>
 #include "../../video/window/device-private.h"
@@ -350,6 +351,7 @@ static int test_panel_power_on(display_output*output){
 	size_t mode=output->current_mode;
 	unsigned enables=state.bridge_enables,disables=state.bridge_disables,offs;
 	int(*power)(display_device*,bool)=output->display.panel_power;
+	display_frame_state clock;
 	int r=EFAULT;
 	bridge->ops=&panel_bridge_ops;
 	panel_power_result=0;
@@ -363,7 +365,9 @@ static int test_panel_power_on(display_output*output){
 	/* It fails for now, says so, and can be lit later on. */
 	panel_enable_failures=2;
 	if(power(&output->display,true)!=EIO||output->active||power(&output->display,false)||
+		display_frame_get(output->dev,&clock)||clock.power_on||
 		power(&output->display,true)||!output->active||output->panel_restart||
+		display_frame_get(output->dev,&clock)||!clock.power_on||
 		output->current_mode!=mode||state.bridge_enables!=enables+3U)goto out;
 	/* It cannot even be stopped at first: then its panel is still switched off when asked to, and lit in full later. */
 	output->crtc->ops=&panel_crtc_ops;

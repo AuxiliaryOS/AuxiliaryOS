@@ -466,7 +466,10 @@ static int display_output_panel_power(display_device*display,bool on){
 		if(!r)(void)display_frame_power_set(display->dev,true);
 	}
 	/* Stopped, it is dark. If it could not be stopped its panel may be on, whatever became of it. */
-	else if(!output->active)r=output->panel_restart?0:ENODEV;
+	else if(!output->active){
+		r=output->panel_restart?0:ENODEV;
+		if(!r)(void)display_frame_power_set(display->dev,false);
+	}
 	else for(bridge=output->connector->bridge;bridge;bridge=bridge->next){
 		if(!bridge->ops||!bridge->ops->panel_power)continue;
 		r=bridge->ops->panel_power(bridge,on);
