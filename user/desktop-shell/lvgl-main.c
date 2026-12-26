@@ -7657,6 +7657,8 @@ static bool shell_mobile_test_ignores_stale_reveal(void){
 		if(!state)_exit(1);
 		state->wait_fds=calloc(1,sizeof(*state->wait_fds));
 		if(!state->wait_fds)_exit(1);
+		/* The clock's time, which ends this wait, only counts while the display is lit. */
+		state->display_on=true;
 		state->gesture_chrome_revealed=false;
 		state->gesture_chrome_revealed_until_ms=shell_now_ms()-1U;
 		start=shell_now_ms();
