@@ -24,6 +24,9 @@ requires:
 conditions:
   bus-object: /kernel/window/0
   retry: 1
+# what does not end by itself then is killed, and the screen is not black for longer
+timeout:
+  stopping: 10
 restart:
   mode: always
   delay: 5

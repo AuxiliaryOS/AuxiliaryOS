@@ -212,6 +212,17 @@ class ScopeDesktop(desktop.Desktop):
         # Its manager may have been started again with it.
         self.desktop()
 
+    def wait_gone(self, pids, reason):
+        for wait in Wait(f"processes {pids} end with {reason}", timeout=20).poll(
+                self.wait_diagnostics):
+            self.check_running()
+            left = [pid for pid in pids
+                    if "present" in self.command(
+                        f"test -d /proc/{pid} && echo present; true").splitlines()]
+            if not left:
+                return
+            wait.check({**self.wait_diagnostics(), "left": left})
+
     def assert_fixture_scope(self, pid):
         output = self.command(
             f"cat /proc/{pid}/cgroup 2>/dev/null || true"
@@ -345,6 +356,25 @@ def check_shell_restart(guest, number):
           flush=True)
 
 
+def check_session_end(guest, number):
+    """What outlives a shell still ends with the desktop session, long before that is given up on."""
+    guest.tap_home()
+    guest.tap_calculator()
+    calculator = guest.wait_task_pid("Calculator")
+    guest.tap_home()
+    guest.tap_fixture()
+    _, descendant, scope = guest.wait_fixture_launch(number)
+    shell = guest.shell_pid()
+    guest.command(f"kill -TERM {shell}")
+    guest.wait_new_shell(shell, "the shell ends")
+    shell = guest.shell_pid()
+    guest.command("esysctl restart desktop-session", timeout=60)
+    guest.wait_gone([calculator, descendant], "the desktop session")
+    guest.wait_scope_removed(scope)
+    guest.wait_new_shell(shell, "the session starts again")
+    print("PASS: kept applications end with the desktop session", flush=True)
+
+
 def run(build, output, loops):
     guest = None
     try:
@@ -386,6 +416,7 @@ def run(build, output, loops):
             flush=True,
         )
         check_shell_restart(guest, loops + 1)
+        check_session_end(guest, loops + 2)
         guest.poweroff()
     finally:
         if guest:

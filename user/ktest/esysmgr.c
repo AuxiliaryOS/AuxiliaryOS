@@ -1477,10 +1477,12 @@ static bool session_leader_group(pid_t child,const char*group){
 static __attribute__((noinline)) void test_session_stop(void){
 	const char*path="/etc/esysmgr/units/desktop-session.yaml";
 	const char*ready="/run/esysmgr-scope-ready";
-	/* The first has to end well before its stop timeout, the second only by it. */
+	const char*terminated="/run/esysmgr-scope-terminated";
+	/* Only the second may take until its stop timeout; the third is not asked to stop. */
 	static const char*const cases[][3]={
 		{"term","60","a session stopping asks the application its shell left to end"},
 		{"ignore","2","an application which does not end is killed when the stop times out"},
+		{"crash","60","a session failing by itself asks the application its shell left to end"},
 	};
 	char unit[512],alias[256];
 	ssize_t aliased=readlink(path,alias,sizeof(alias)-1);
@@ -1491,6 +1493,7 @@ static __attribute__((noinline)) void test_session_stop(void){
 		(void)call("Stop","desktop-session");
 		unlink(path);
 		unlink(ready);
+		unlink(terminated);
 		snprintf(unit,sizeof(unit),
 			"name: desktop-session\ntype: service\nrestart: none\ntimeout:\n  stopping: %s\n"
 			"service:\n  mode: foreground\n  console: log\n  session-scopes: true\n"
@@ -1510,8 +1513,11 @@ static __attribute__((noinline)) void test_session_stop(void){
 		if(leader>0&&group[0]){
 			ipcbus_value*args=ipcbus_value_map();
 			ipcbus_result res={0};
-			check(!call("Stop","desktop-session")&&reaches("desktop-session","stopped",20000)&&
-				wait_pid_gone(leader,5000),cases[i][2]);
+			bool crash=!strcmp(cases[i][0],"crash");
+			pid_t session=unit_pid("desktop-session");
+			check((crash?session>0&&!kill(session,SIGUSR1):!call("Stop","desktop-session"))&&
+				reaches("desktop-session","stopped",20000)&&wait_pid_gone(leader,5000)&&
+				(!strcmp(cases[i][0],"ignore")||!access(terminated,F_OK)),cases[i][2]);
 			ipcbus_value_set(args,"scope",ipcbus_value_int(scope));
 			check(access(group,F_OK)<0&&errno==ENOENT&&
 				session_call("State",args,&res)==-ENOENT,
@@ -1521,6 +1527,7 @@ static __attribute__((noinline)) void test_session_stop(void){
 		}
 	}
 	unlink(ready);
+	unlink(terminated);
 	unlink(path);
 	if(aliased>0){
 		alias[aliased]=0;
@@ -4105,11 +4112,24 @@ int esysmgr_watchdog_close(void){
 }
 
 #define SCOPE_READY "/run/esysmgr-scope-ready"
+#define SCOPE_TERMINATED "/run/esysmgr-scope-terminated"
+
+/* The application tells it was asked to end, and does. */
+static void scope_terminated(int sig){
+	int fd=open(SCOPE_TERMINATED,O_WRONLY|O_CREAT,0644);
+	(void)sig;
+	if(fd>=0)close(fd);
+	_exit(0);
+}
+
+static void scope_crash(int sig){
+	(void)sig;
+}
 
 /*
  * A desktop session with an application in a kept scope whose owner has left,
  * then nothing to do but wait to be stopped. With "ignore" the application
- * takes no SIGTERM.
+ * takes no SIGTERM; with "crash" the session fails by itself on SIGUSR1.
  */
 int esysmgr_scope_owner(const char*how){
 	char text[400]={0};
@@ -4134,7 +4154,7 @@ int esysmgr_scope_owner(const char*how){
 			!ipcbus_view_int(ipcbus_view_get(res.value,"scope"),&scope)||
 			!(group=ipcbus_view_string(ipcbus_view_get(res.value,"group"),NULL)))_exit(2);
 		ipcbus_value_free(args);
-		if(!strcmp(how,"ignore"))signal(SIGTERM,SIG_IGN);
+		signal(SIGTERM,strcmp(how,"ignore")?scope_terminated:SIG_IGN);
 		if((leader=fork())<0)_exit(3);
 		if(!leader){
 			close(fds[1]);
@@ -4152,7 +4172,16 @@ int esysmgr_scope_owner(const char*how){
 	if(owner<0||read(fds[0],text,sizeof(text)-1)<=0||waitpid(owner,&status,0)!=owner||
 		!WIFEXITED(status)||WEXITSTATUS(status))return 2;
 	close(fds[0]);
+	sigset_t blocked,open_mask;
+	sigemptyset(&blocked);
+	sigaddset(&blocked,SIGUSR1);
+	if(!strcmp(how,"crash")&&(signal(SIGUSR1,scope_crash)==SIG_ERR||
+		sigprocmask(SIG_BLOCK,&blocked,&open_mask)))return 4;
 	if(write_file(SCOPE_READY ".new",text)||rename(SCOPE_READY ".new",SCOPE_READY))return 3;
+	if(!strcmp(how,"crash")){
+		(void)sigsuspend(&open_mask);
+		return 5;
+	}
 	for(;;)pause();
 }
 
