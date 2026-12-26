@@ -122,8 +122,21 @@ void fs_driver_dump(void){
  * is what lets file_lookup() notice that a folder it just resolved is a
  * mount point and redirect into the mounted filesystem instead.
  */
+/* Where an entry is, by what a rename does not change. mount_lock, once it is on a list. */
+typedef struct mount_anchor{
+	/* The entry whose files it is mounted on, NULL for "/". Referenced. */
+	struct mount_entry*parent;
+	/* The name it covers, NULL for "/". Referenced, and its file system as a cache does. */
+	struct fs_dentry*point;
+	/* The folder of its file system which a bind shows, NULL for the top. Referenced. */
+	struct fs_dentry*top;
+}mount_anchor;
+
 typedef struct mount_entry{
 	list list;
+	mount_anchor anchor;
+	/* The others mounted on names of the same file system. */
+	struct mount_entry*point_prev,*point_next;
 	unsigned refs;
 	unsigned writers;
 	char path[FILE_PATH_MAX];
@@ -132,6 +145,8 @@ typedef struct mount_entry{
 	/* For a rename, under mount_lock: the mount above, path's old length. */
 	struct mount_entry*above;
 	size_t unmoved;
+	/* For a copy of the namespace, under mount_lock: the entry's own copy. */
+	struct mount_entry*copy;
 	filesystem*fs;
 	/* Identity of this mount edge, distinct for every bind alias. */
 	uint64_t id;
@@ -336,15 +351,59 @@ static size_t mount_count_locked(mnt_namespace*ns){
 	return ns?ns->mount_count:0;
 }
 
+/*
+ * What mounting on target needs, taken before any lock: source is what a bind
+ * shows, NULL for another mount. Its parent is only known under mount_lock.
+ */
+static int mount_anchor_get(mount_anchor*anchor,const char*path,file*target,file*source){
+	struct fs_dentry*top=NULL,*point=NULL;
+	*anchor=(mount_anchor){0};
+	if(source&&unlikely(!(top=dentry_of(source))))RET(ENOMEM);
+	// what is mounted on "/" is not to keep the root it covers
+	if(path[1]&&unlikely(!(point=dentry_of(target))))RET(ENOMEM);
+	anchor->top=dentry_ref(top);
+	if(point)filesystem_cache_ref(point->sb),anchor->point=dentry_ref(point);
+	return 0;
+}
+
+/* Without a spinlock held, and before the reference of the mounted file system is dropped. */
+static void mount_anchor_put(mount_anchor*anchor){
+	filesystem*fs=anchor->point?anchor->point->sb:NULL;
+	dentry_put(anchor->top);
+	dentry_put(anchor->point);
+	if(fs)filesystem_cache_unref(fs);
+	file_mount_put(anchor->parent);
+	*anchor=(mount_anchor){0};
+}
+
+static void mount_point_link_locked(mount_entry*entry){
+	filesystem*fs=entry->anchor.point?entry->anchor.point->sb:NULL;
+	if(!fs)return;
+	entry->point_prev=NULL,entry->point_next=fs->mount_points;
+	if(entry->point_next)entry->point_next->point_prev=entry;
+	fs->mount_points=entry;
+}
+
+static void mount_point_unlink_locked(mount_entry*entry){
+	if(!entry->anchor.point)return;
+	if(entry->point_prev)entry->point_prev->point_next=entry->point_next;
+	else entry->anchor.point->sb->mount_points=entry->point_next;
+	if(entry->point_next)entry->point_next->point_prev=entry->point_prev;
+	entry->point_prev=entry->point_next=NULL;
+}
+
 /* Every entry of a namespace goes on and off its list through these. */
 static void mount_list_add_locked(mnt_namespace*ns,mount_entry*entry){
 	list_obj_add(&ns->mounts,&entry->list);
 	ns->mount_count++;
+	mount_point_link_locked(entry);
 }
 
+/* The caller puts its anchor once it has let go of mount_lock. */
 static void mount_list_del_locked(mnt_namespace*ns,mount_entry*entry){
 	list_obj_strip(&ns->mounts,&entry->list);
 	ns->mount_count--;
+	mount_point_unlink_locked(entry);
 }
 
 /*
@@ -837,6 +896,11 @@ static mount_entry*mount_covering_parent_locked(mnt_namespace*ns,const char*path
 		best=entry,best_len=len;
 	}while((l=list_next(l)));
 	return best;
+}
+
+/* The parent of what is mounted at path, referenced; NULL for "/". */
+static mount_entry*mount_parent_get_locked(mnt_namespace*ns,const char*path){
+	return path[1]?file_mount_ref(mount_covering_parent_locked(ns,path)):NULL;
 }
 
 /*
@@ -2292,8 +2356,19 @@ int filesystem_mount_namespace_clone(mnt_namespace*from,mnt_namespace*to){
 			dst->unmounting=false;
 			dst->owner=false;
 			strlcpy(dst->path,src->path,sizeof(dst->path));
+			dst->anchor.top=dentry_ref(src->anchor.top);
+			if((dst->anchor.point=dentry_ref(src->anchor.point)))
+				filesystem_cache_ref(dst->anchor.point->sb);
+			src->copy=dst;
 			mount_list_add_locked(to,dst);
 		}
+		for(l=list_first(from->mounts);l;l=list_next(l)){
+			mount_entry*src=container_of(l,mount_entry,list);
+			if(src->anchor.parent)
+				src->copy->anchor.parent=file_mount_ref(src->anchor.parent->copy);
+		}
+		for(l=list_first(from->mounts);l;l=list_next(l))
+			container_of(l,mount_entry,list)->copy=NULL;
 		spinlock_unlock(&mount_lock);
 		free(copy);
 		return 0;
@@ -2315,6 +2390,7 @@ void filesystem_mount_namespace_release(mnt_namespace*ns){
 	ns->mount_count=0;
 	for(node=mounts?list_first(mounts):NULL;node;node=list_next(node)){
 		entry=container_of(node,mount_entry,list);
+		mount_point_unlink_locked(entry);
 		if(entry->fs&&entry->fs->mount&&
 			snapshot_ok&&mount_fs_entry_refs_locked(
 				live,live_count,entry->fs)==0){
@@ -2328,6 +2404,7 @@ void filesystem_mount_namespace_release(mnt_namespace*ns){
 	for(node=mounts?list_first(mounts):NULL;node;node=next){
 		next=list_next(node);
 		entry=container_of(node,mount_entry,list);
+		mount_anchor_put(&entry->anchor);
 		if(entry->detached)file_unref(entry->detached);
 		if(entry->alias)file_unref(entry->alias);
 		filesystem_unref(entry->fs);
@@ -2485,6 +2562,10 @@ static __attribute__((noinline)) int bind_descendant_mounts(
 			r=ENOMEM;
 			goto fail;
 		}
+		if(unlikely((r=mount_anchor_get(&e->anchor,desc[index].target,node,root)))){
+			file_mount_put(e);
+			goto fail;
+		}
 		strlcpy(e->path,desc[index].target,sizeof(e->path));
 		e->fs=fs,fs=NULL;
 		e->alias=alias,alias=NULL;
@@ -2503,6 +2584,7 @@ static __attribute__((noinline)) int bind_descendant_mounts(
 			mount_root_of_locked(ns,desc[index].source,e->root)||
 			mount_overlaps_unmount_locked(ns,e->path))){
 			spinlock_unlock(&mount_lock);
+			mount_anchor_put(&e->anchor);
 			filesystem_unref(e->fs);
 			file_unref(e->alias);
 			file_mount_put(e);
@@ -2513,6 +2595,7 @@ static __attribute__((noinline)) int bind_descendant_mounts(
 		if(unlikely(next_mount_id==0))next_mount_id=(UL(1)<<31)+1;
 		e->alias->mount_id=e->id;
 		ns->mount_reserved--,(*reserved)--;
+		e->anchor.parent=mount_parent_get_locked(ns,e->path);
 		mount_list_add_locked(ns,e);
 		mount_generation++;
 		spinlock_unlock(&mount_lock);
@@ -2562,6 +2645,7 @@ static void bind_rollback(mnt_namespace*ns,const char*target){
 		mount_list_del_locked(ns,item);
 		mount_generation++;
 		spinlock_unlock(&mount_lock);
+		mount_anchor_put(&item->anchor);
 		if(item->alias)file_unref(item->alias);
 		if(item->fs)filesystem_unref(item->fs);
 		file_mount_put(item);
@@ -2759,6 +2843,11 @@ static int bind_mount(file*source,file*target,bool recursive,const mount_request
 		r=ENOMEM;
 		goto done;
 	}
+	if(unlikely((r=mount_anchor_get(&e->anchor,target_path,target,source)))){
+		file_unref(alias);
+		file_mount_put(e);
+		goto done;
+	}
 	strlcpy(e->path,target_path,sizeof(e->path));
 	e->fs=filesystem_ref(source->fs);
 	e->alias=alias;
@@ -2772,6 +2861,7 @@ static int bind_mount(file*source,file*target,bool recursive,const mount_request
 		mount_root_of_locked(ns,source_path,e->root)||
 		mount_overlaps_unmount_locked(ns,e->path))){
 		spinlock_unlock(&mount_lock);
+		mount_anchor_put(&e->anchor);
 		filesystem_unref(e->fs);
 		file_unref(e->alias);
 		file_mount_put(e);
@@ -2783,6 +2873,7 @@ static int bind_mount(file*source,file*target,bool recursive,const mount_request
 		/* Nor of a file system which is writing its last. */
 		if(mount_path_contains(target_path,item->path)||(item->shutting_down&&item->fs==source->fs)){
 			spinlock_unlock(&mount_lock);
+			mount_anchor_put(&e->anchor);
 			filesystem_unref(e->fs);
 			file_unref(e->alias);
 			file_mount_put(e);
@@ -2795,6 +2886,7 @@ static int bind_mount(file*source,file*target,bool recursive,const mount_request
 	target->mount_id=e->id;
 	alias->mount_id=e->id;
 	ns->mount_reserved--,reserved--;
+	e->anchor.parent=mount_parent_get_locked(ns,e->path);
 	mount_list_add_locked(ns,e);
 	mount_generation++;
 	spinlock_unlock(&mount_lock);
@@ -2847,6 +2939,7 @@ int filesystem_move(file*source,file*target){
 	file_type old_target_type;
 	list*l;
 	mount_move_mark mark={0};
+	mount_anchor anchor={0};
 	mount_remove_guard guard;
 	mount_place place;
 	const mount_request request={.flags=MS_MOVE};
@@ -2865,6 +2958,7 @@ int filesystem_move(file*source,file*target){
 		r=EINVAL;
 		goto done;
 	}
+	if(unlikely((r=mount_anchor_get(&anchor,target_path,target,NULL))))goto done;
 	spinlock_lock(&mount_lock);
 	update_capacity=mount_count_locked(ns);
 	spinlock_unlock(&mount_lock);
@@ -2965,6 +3059,13 @@ int filesystem_move(file*source,file*target){
 	old=e->alias;
 	alias->mount_id=e->id;
 	e->alias=alias,alias=NULL;
+	// what is mounted below stays where it is in it; anchor takes what is let go of
+	const mount_anchor left={.parent=e->anchor.parent,.point=e->anchor.point};
+	mount_point_unlink_locked(e);
+	e->anchor.parent=mount_parent_get_locked(ns,target_path);
+	e->anchor.point=anchor.point;
+	mount_point_link_locked(e);
+	anchor=left;
 	mount_generation++;
 	spinlock_unlock(&mount_lock);
 	mount_move_end(&mark);
@@ -2987,6 +3088,7 @@ unlock:
 	spinlock_unlock(&mount_lock);
 done:
 	mount_move_end(&mark);
+	mount_anchor_put(&anchor);
 	if(updates)free(updates);
 	if(root)file_unref(root);
 	if(alias)file_unref(alias);
@@ -3406,6 +3508,12 @@ static int filesystem_mount_ex_ns(
 		mount_unreserve(ns,1);
 		filesystem_unref(fs);free(e);return r;
 	}
+	if(unlikely((r=mount_anchor_get(&e->anchor,e->path,at,NULL)))){
+		mount_unreserve(ns,1);
+		filesystem_unref(fs);
+		file_mount_put(e);
+		return r;
+	}
 	e->fs=fs,e->mounting=true,e->owner=true;
 	e->flags=flags;
 	mount_entry_set_target(e,at,place);
@@ -3414,6 +3522,7 @@ static int filesystem_mount_ex_ns(
 		mount_overlaps_unmount_locked(ns,e->path))){
 		spinlock_unlock(&mount_lock);
 		mount_unreserve(ns,1);
+		mount_anchor_put(&e->anchor);
 		filesystem_unref(fs);
 		file_mount_put(e);
 		RET(EBUSY);
@@ -3422,6 +3531,7 @@ static int filesystem_mount_ex_ns(
 	if(unlikely(next_mount_id==0))next_mount_id=(UL(1)<<31)+1;
 	fs->mount_id=e->id;
 	ns->mount_reserved--;
+	e->anchor.parent=mount_parent_get_locked(ns,e->path);
 	mount_list_add_locked(ns,e);
 	/* A mount which walked before this has to walk again. */
 	mount_generation++;
@@ -3445,6 +3555,7 @@ static int filesystem_mount_ex_ns(
 		spinlock_lock(&mount_lock);
 		mount_list_del_locked(ns,e);
 		spinlock_unlock(&mount_lock);
+		mount_anchor_put(&e->anchor);
 		filesystem_unref(fs);
 		file_mount_put(e);
 		RET(EBUSY);
@@ -3492,6 +3603,7 @@ static int filesystem_mount_ex_ns(
 		spinlock_lock(&mount_lock);
 		mount_list_del_locked(ns,e);
 		spinlock_unlock(&mount_lock);
+		mount_anchor_put(&e->anchor);
 		filesystem_unref(fs);
 		file_mount_put(e);
 		RET(r);
@@ -3786,6 +3898,7 @@ static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root,bool 
 	log_info("unmounting %s from %s",fs?fs->name:"?",path);
 	/* Nothing more can reach a gone device, so detaching it has not failed. */
 	if(filesystem_gone(fs))shutdown_error=0;
+	mount_anchor_put(&e->anchor);
 	if(fs){
 		if(release_root&&fs->drv&&fs->drv->fs_abort)
 			fs->drv->fs_abort(fs);
@@ -4005,6 +4118,7 @@ int filesystem_umount2(file*at,unsigned flags){
 		if(item->detached&&item->fs&&item->fs->drv&&item->fs->drv->fs_abort)
 			item->fs->drv->fs_abort(item->fs);
 		if(item->detached&&item->fs)filesystem_writeback_report(item->fs);
+		mount_anchor_put(&item->anchor);
 		if(item->detached)file_unref(item->detached);
 		if(item->alias)file_unref(item->alias);
 		if(item->fs)filesystem_unref(item->fs);

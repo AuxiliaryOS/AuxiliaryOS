@@ -495,6 +495,8 @@ struct filesystem{
 	uint64_t cache_generation;
 	/* Names still referenced by files of it, see kernel/fs/dentry.h. */
 	size_t dentry_live;
+	/* What is mounted on names of it, in every namespace; the mount lock. */
+	struct mount_entry*mount_points;
 	fs_driver*drv;
 	/* Anonymous URL filesystems never participate in the global mount table. */
 	bool anonymous;
