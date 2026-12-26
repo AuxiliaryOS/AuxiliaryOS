@@ -52,7 +52,9 @@ static int chip_family(void*context,uint32_t*family){
 
 static int boot_device(void*context,uint32_t*flash){
 	(void)context;
-	if(fdt_node_check_compatible(fdt_virt_address,0,"qcom,sm8750"))return ENOENT;
+	/* qcom,sun is what vendor trees call it. */
+	if(fdt_node_check_compatible(fdt_virt_address,0,"qcom,sm8750")&&
+		fdt_node_check_compatible(fdt_virt_address,0,"qcom,sun"))return ENOENT;
 	void*mapping=vmap_phys(SHARED_IMEM_SM8750,PAGE_SIZE,MEM_MMIO,(memory_map_flags){.num=MEM_FLAG_RO});
 	if(!mapping)return ENOMEM;
 	const volatile uint32_t*cookie=mapping;
