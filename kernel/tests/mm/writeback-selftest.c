@@ -1369,6 +1369,44 @@ static void held_sync_test(void){
 	check(first.result==EIO,"and the failed write is reported");
 }
 
+/* A write which hangs on one device stops neither another's background writeback nor its share of the limit. */
+static void device_domain_test(void){
+	static held_fixture fixture;
+	static writeback_entry beside,more;
+	static unsigned beside_writes;
+	writeback_domain*a=writeback_bdi_get(UINT64_C(1)<<62,0,"test-a");
+	writeback_domain*same=writeback_bdi_get(UINT64_C(1)<<62,0,"test-a");
+	writeback_domain*b=writeback_bdi_get((UINT64_C(1)<<62)+1,0,"test-b");
+	fixture=(held_fixture){0};
+	beside=more=(writeback_entry){0};
+	beside_writes=0;
+	check(a&&b&&a==same&&a!=b,"one domain for each device key");
+	if(!a||!b)goto done;
+	check(!writeback_global_sync()&&!set_property("DirtyLimitPages",1024)&&!set_property("DirtyExpireMillis",1)&&
+		!set_property("DirtyWritebackMillis",1),"prepare the device domain fixture");
+	check(!writeback_domain_mark_dirty_scope(a,&fixture.entry,1024,held_write,&fixture,&fixture),
+		"one device may fill the whole limit");
+	held_wait(&fixture.entered,5000);
+	check(fixture.entered,"its worker is in the write which hangs");
+	check(!writeback_domain_mark_dirty_scope(b,&beside,1,write_entry,&beside_writes,b),"another device still admits a page");
+	const uint64_t deadline=timer_read_milliseconds()+selftest_wait_budget();
+	while(!__atomic_load_n(&beside_writes,__ATOMIC_ACQUIRE)&&timer_read_milliseconds()<deadline)task_msleep(1);
+	check(__atomic_load_n(&beside_writes,__ATOMIC_ACQUIRE)==1,"and its own worker writes it in the background");
+	check(writeback_domain_mark_dirty_scope(a,&more,1,write_entry,&beside_writes,a)==EAGAIN,
+		"the full device admits no more");
+	__atomic_store_n(&fixture.release,true,__ATOMIC_RELEASE);
+	check(!writeback_global_sync()&&!writeback_global_dirty_pages(),"all is written once the write ends");
+done:
+	__atomic_store_n(&fixture.release,true,__ATOMIC_RELEASE);
+	if(a||b)(void)writeback_global_sync();
+	writeback_bdi_put(b);
+	writeback_bdi_put(same);
+	writeback_bdi_put(a);
+	(void)set_property("DirtyExpireMillis",WRITEBACK_DEFAULT_EXPIRE_MSECS);
+	(void)set_property("DirtyWritebackMillis",WRITEBACK_DEFAULT_INTERVAL_MSECS);
+	(void)set_property("DirtyLimitPages",WRITEBACK_DEFAULT_LIMIT_PAGES);
+}
+
 static void failed_unmount_usable_test(void){
 	file*mount=NULL,*inside=NULL;
 	post_drain_fixture fixture={0};
@@ -2093,6 +2131,7 @@ static int writeback_selftest(void){
 	parallel_umount_test();
 	failed_unmount_usable_test();
 	held_sync_test();
+	device_domain_test();
 #endif
 	file_error_path_test();
 	file_async_error_path_test();
