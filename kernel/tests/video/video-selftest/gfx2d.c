@@ -735,7 +735,7 @@ static int upload_worker(void*argument){
 }
 
 static void gfx2d_test_window_upload(void){
-	uint8_t output[8*8*4];
+	static uint8_t output[8*8*4];
 	display_test_state display={.modes={{.width=8,.height=8,.stride=32,.format=FORMAT_RGBA8888}}};
 	device dev={.driver=&display_test_driver.driver,.data=&display};
 	window_config config={.width=5,.height=3,.border_width=1,.format=FORMAT_RGBA8888,

@@ -22,6 +22,9 @@ target-kernel-tests-kernel += $(O)/kernel/tests/kernel/debug-yield-selftest.c.o
 target-kernel-tests-kernel += $(O)/kernel/tests/kernel/crc32c-selftest.c.o
 target-kernel-tests-kernel += $(O)/kernel/tests/kernel/lzo-selftest.c.o
 target-kernel-tests-kernel += $(O)/kernel/tests/kernel/xxhash-selftest.c.o
+ifeq ($(CONFIG_DEBUG_LOCKCHECK),y)
+target-kernel-tests-kernel += $(O)/kernel/tests/kernel/lockcheck-selftest.c.o
+endif
 ifeq ($(ARCH),x86_64)
 target-kernel-tests-kernel += $(O)/kernel/tests/kernel/x86-trap-selftest.c.o
 endif

@@ -8,8 +8,12 @@ typedef struct spinlock spinlock;
 struct spinlock{
 	volatile uintn_t val;
 	volatile uintn_t cpu;
+#ifdef CONFIG_DEBUG_LOCKCHECK
+	// where it was initialised: its class and name for lockcheck.c
+	const char*site;
+#endif
 };
-#if defined(static_assert)
+#if defined(static_assert)&&!defined(CONFIG_DEBUG_LOCKCHECK)
 static_assert(sizeof(spinlock)==WORD_SIZE*2,"spinlock size mismatch");
 #endif
 #define HAVE_spinlock
@@ -19,6 +23,9 @@ static_assert(sizeof(spinlock)==WORD_SIZE*2,"spinlock size mismatch");
 extern void spinlock_set_enabled(bool en);
 #endif
 extern void spinlock_init(spinlock*s);
+#ifdef CONFIG_DEBUG_LOCKCHECK
+extern void spinlock_init_at(spinlock*s,const char*site);
+#endif
 extern int spinlock_locked(spinlock*s);
 extern int spinlock_trylock(spinlock*s);
 extern void spinlock_unlock(spinlock*s);
@@ -62,7 +69,14 @@ extern void arch_spin_unlock(spinlock*s);
 	spinlock_with(_lock,_name##_locked _val);\
 	_end;\
 }
+#ifdef CONFIG_DEBUG_LOCKCHECK
+#define SPINLOCK_SITE_(_line) __FILE__":"#_line
+#define SPINLOCK_SITE(_line) SPINLOCK_SITE_(_line)
+#define spinlock_initiator (spinlock){.site=SPINLOCK_SITE(__LINE__)}
+#define spinlock_init(_s) spinlock_init_at((_s),SPINLOCK_SITE(__LINE__))
+#else
 #define spinlock_initiator (spinlock){0}
+#endif
 #define spinlock_acquire spinlock_lock
 #define spinlock_release spinlock_unlock
 #endif

@@ -25,6 +25,9 @@ target-kernel-kernel += $(O)/kernel/kernel/initdata.c.o
 target-kernel-kernel += $(O)/kernel/kernel/debugging.c.o
 target-kernel-kernel += $(O)/kernel/kernel/warning.c.o
 target-kernel-kernel += $(O)/kernel/kernel/spinlock.c.o
+ifeq ($(CONFIG_DEBUG_LOCKCHECK),y)
+target-kernel-kernel += $(O)/kernel/kernel/lockcheck.c.o
+endif
 target-kernel-kernel += $(O)/kernel/kernel/feature.c.o
 target-kernel-kernel += $(O)/kernel/kernel/sleep.c.o
 target-kernel-kernel += $(O)/kernel/kernel/clocksource.c.o

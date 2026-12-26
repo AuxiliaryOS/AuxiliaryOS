@@ -3354,7 +3354,8 @@ static void sendmmsg_restart_case(file*d,const char*tag,bool first_outside,
 	task*current=NULL,*rename_task=NULL,*send_task=NULL;
 	mm_struct*old_mm=NULL,*mm=NULL;
 	fd_table*old_files=NULL,*files=NULL;
-	char old_path[FILE_PATH_MAX],new_path[FILE_PATH_MAX],outside_path[FILE_PATH_MAX];
+	// written afresh each call: off the stack, which bigger spinlocks would overflow
+	static char old_path[FILE_PATH_MAX],new_path[FILE_PATH_MAX],outside_path[FILE_PATH_MAX];
 	bool entered=false,released=false,rename_joined=false,send_joined=false;
 	bool retried=false,finished=false;
 	int code;

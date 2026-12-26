@@ -11,6 +11,7 @@
 #include<kernel/core/kernel.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/core/irq.h>
+#include<kernel/core/lockcheck.h>
 #include<kernel/soc/cpu.h>
 #include<platform.h>
 
@@ -20,11 +21,22 @@ void spinlock_set_enabled(bool en){
 	lock_enabled=en;
 }
 
-void spinlock_init(spinlock*s){
+// parenthesised: with DEBUG_LOCKCHECK the name is also a macro
+void (spinlock_init)(spinlock*s){
 	s->val=0;
 	s->cpu=UINTN_MAX;
+#ifdef CONFIG_DEBUG_LOCKCHECK
+	s->site=NULL;
+#endif
 	mem_barrier();
 }
+
+#ifdef CONFIG_DEBUG_LOCKCHECK
+void spinlock_init_at(spinlock*s,const char*site){
+	(spinlock_init)(s);
+	s->site=site;
+}
+#endif
 
 int spinlock_locked(spinlock*s){
 	if(!lock_enabled)return 0;
@@ -45,6 +57,9 @@ int spinlock_trylock(spinlock*s){
 	int r=arch_spin_trylock(s);
 	mem_barrier();
 	if(!r){
+#ifdef CONFIG_DEBUG_LOCKCHECK
+		lockcheck_acquire(s,true,__builtin_return_address(0));
+#endif
 		if(cpu_get_current())cpu_get_current()->spinlock_depth++;
 	}else cpu_atomic_exit();
 	return r;
@@ -73,11 +88,21 @@ void spinlock_unlock(spinlock*s){
 	cpu*c=cpu_get_current();
 	if(c&&c->spinlock_depth)c->spinlock_depth--;
 	cpu_atomic_exit();
+#ifdef CONFIG_DEBUG_LOCKCHECK
+	lockcheck_release(s);
+#endif
 }
 
-void spinlock_lock(spinlock*s){
+// at is who takes it, for lockcheck.c
+static inline __attribute__((always_inline)) void lock_at(spinlock*s,void*at){
 	if(!lock_enabled)return;
 	cpu_atomic_enter();
+#ifdef CONFIG_DEBUG_LOCKCHECK
+	// before the wait, which a deadlock would never end
+	lockcheck_acquire(s,false,at);
+#else
+	(void)at;
+#endif
 #if defined(__aarch64__)
 	arch_spin_lock(s);
 	asm volatile("":::"memory");
@@ -89,6 +114,10 @@ void spinlock_lock(spinlock*s){
 	if(cpu_get_current())cpu_get_current()->spinlock_depth++;
 }
 
+void spinlock_lock(spinlock*s){
+	lock_at(s,__builtin_return_address(0));
+}
+
 /*
  * The interrupt masking has to happen before the lock is taken, not after.
  * Between the two an interrupt could arrive, and a handler that wanted this
@@ -97,7 +126,7 @@ void spinlock_lock(spinlock*s){
  */
 uintn_t spinlock_lock_irqsave(spinlock*s){
 	uintn_t flags=irq_save();
-	spinlock_lock(s);
+	lock_at(s,__builtin_return_address(0));
 	return flags;
 }
 

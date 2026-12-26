@@ -77,6 +77,9 @@ EXPORT_SYMBOL(pci_try_unregister_driver);
 EXPORT_SYMBOL(sched_handoff_wait);
 EXPORT_SYMBOL(snprintf);
 EXPORT_SYMBOL(spinlock_init);
+#ifdef CONFIG_DEBUG_LOCKCHECK
+EXPORT_SYMBOL(spinlock_init_at);
+#endif
 EXPORT_SYMBOL(spinlock_lock);
 EXPORT_SYMBOL(spinlock_lock_irqsave);
 EXPORT_SYMBOL(spinlock_unlock);
