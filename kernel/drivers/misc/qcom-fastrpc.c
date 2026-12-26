@@ -3474,7 +3474,8 @@ static int fastrpc_test_caller(void *arg)
 	call->result = fastrpc_invoke(fastrpc_test_dsp.user, true, 16,
 				      FASTRPC_SCALARS(2, 1, 0), &args,
 				      &call->status);
-	complete(&call->done);
+	/* Its end is waited for once more when all of them are to be over. */
+	complete_all(&call->done);
 	return 0;
 }
 
