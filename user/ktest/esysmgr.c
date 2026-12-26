@@ -1473,6 +1473,62 @@ static bool session_leader_group(pid_t child,const char*group){
 	return ok&&strstr(cg,want);
 }
 
+/* A kept application does not outlive the stop of its session, though its owner had left. */
+static __attribute__((noinline)) void test_session_stop(void){
+	const char*path="/etc/esysmgr/units/desktop-session.yaml";
+	const char*ready="/run/esysmgr-scope-ready";
+	/* The first has to end well before its stop timeout, the second only by it. */
+	static const char*const cases[][3]={
+		{"term","60","a session stopping asks the application its shell left to end"},
+		{"ignore","2","an application which does not end is killed when the stop times out"},
+	};
+	char unit[512],alias[256];
+	ssize_t aliased=readlink(path,alias,sizeof(alias)-1);
+	for(size_t i=0;i<sizeof(cases)/sizeof(*cases);i++){
+		char group[256]={0},*text=NULL;
+		long long scope=0;
+		int leader=0;
+		(void)call("Stop","desktop-session");
+		unlink(path);
+		unlink(ready);
+		snprintf(unit,sizeof(unit),
+			"name: desktop-session\ntype: service\nrestart: none\ntimeout:\n  stopping: %s\n"
+			"service:\n  mode: foreground\n  console: log\n  session-scopes: true\n"
+			"  security:\n    role: service\n"
+			"  actions:\n    start:\n      command: /bin/ktests ktest --esysmgr-scope-owner %s\n"
+			"      user: root\n",cases[i][1],cases[i][0]);
+		check(!write_file(path,unit)&&!call("DaemonReload",NULL)&&!call("Start","desktop-session"),
+			"start a session which leaves a kept application");
+		test_wait_while(!(text=read_file(ready))||!*text){
+			free(text);
+			text=NULL;
+			sleep_ms(20);
+		}
+		check(text&&sscanf(text,"%d %lld %255s",&leader,&scope,group)==3&&
+			leader>0&&!access(group,F_OK),"the application runs in its scope");
+		free(text);
+		if(leader>0&&group[0]){
+			ipcbus_value*args=ipcbus_value_map();
+			ipcbus_result res={0};
+			check(!call("Stop","desktop-session")&&reaches("desktop-session","stopped",20000)&&
+				wait_pid_gone(leader,5000),cases[i][2]);
+			ipcbus_value_set(args,"scope",ipcbus_value_int(scope));
+			check(access(group,F_OK)<0&&errno==ENOENT&&
+				session_call("State",args,&res)==-ENOENT,
+				"neither its control group nor its scope is left");
+			ipcbus_value_free(args);
+			ipcbus_result_release(bus,&res);
+		}
+	}
+	unlink(ready);
+	unlink(path);
+	if(aliased>0){
+		alias[aliased]=0;
+		(void)symlink(alias,path);
+	}
+	check(!call("DaemonReload",NULL),"restore the desktop-session unit after the stopping fixtures");
+}
+
 static void test_sessions(void){
 	ipcbus_value*args=ipcbus_value_map();
 	ipcbus_result*res=calloc(1,sizeof(*res));
@@ -1530,6 +1586,7 @@ static void test_sessions(void){
 	test_session_owner_not_service();
 	test_session_create_exit_race();
 	test_session_name();
+	test_session_stop();
 	check(!pid1_has_periodic_switches(1500,100,25,6),
 		"esysmgr has no periodic wakeup while it owns no session scopes");
 }
@@ -4044,6 +4101,58 @@ int esysmgr_watchdog_close(void){
 	if(fd<0)return 1;
 	if(write(fd,"x",1)!=1)return 2;
 	close(fd);
+	for(;;)pause();
+}
+
+#define SCOPE_READY "/run/esysmgr-scope-ready"
+
+/*
+ * A desktop session with an application in a kept scope whose owner has left,
+ * then nothing to do but wait to be stopped. With "ignore" the application
+ * takes no SIGTERM.
+ */
+int esysmgr_scope_owner(const char*how){
+	char text[400]={0};
+	int fds[2],status;
+	pid_t owner;
+	if(pipe(fds)<0)return 1;
+	if(!(owner=fork())){
+		ipcbus_value*args=ipcbus_value_map();
+		ipcbus_result res={0},joined={0};
+		const char*group;
+		int64_t scope=0;
+		pid_t leader;
+		int len;
+		close(fds[0]);
+		if((bus=ipcbus_create())<0)_exit(1);
+		ipcbus_value_set(args,"user",ipcbus_value_int(0));
+		ipcbus_value_set(args,"leader",ipcbus_value_int(0));
+		ipcbus_value_set(args,"display",ipcbus_value_string("0"));
+		ipcbus_value_set(args,"follow",ipcbus_value_bool(true));
+		ipcbus_value_set(args,"keep",ipcbus_value_bool(true));
+		if(session_call("CreateScope",args,&res)||
+			!ipcbus_view_int(ipcbus_view_get(res.value,"scope"),&scope)||
+			!(group=ipcbus_view_string(ipcbus_view_get(res.value,"group"),NULL)))_exit(2);
+		ipcbus_value_free(args);
+		if(!strcmp(how,"ignore"))signal(SIGTERM,SIG_IGN);
+		if((leader=fork())<0)_exit(3);
+		if(!leader){
+			close(fds[1]);
+			for(;;)pause();
+		}
+		args=ipcbus_value_map();
+		ipcbus_value_set(args,"scope",ipcbus_value_int(scope));
+		ipcbus_value_set(args,"pid",ipcbus_value_int(leader));
+		if(session_call("Join",args,&joined))_exit(4);
+		len=snprintf(text,sizeof(text),"%d %lld %s",(int)leader,(long long)scope,group);
+		if(write(fds[1],text,(size_t)len)!=len)_exit(5);
+		_exit(0);
+	}
+	close(fds[1]);
+	if(owner<0||read(fds[0],text,sizeof(text)-1)<=0||waitpid(owner,&status,0)!=owner||
+		!WIFEXITED(status)||WEXITSTATUS(status))return 2;
+	close(fds[0]);
+	if(write_file(SCOPE_READY ".new",text)||rename(SCOPE_READY ".new",SCOPE_READY))return 3;
 	for(;;)pause();
 }
 

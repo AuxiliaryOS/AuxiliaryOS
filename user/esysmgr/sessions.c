@@ -9,7 +9,8 @@
  * One made to follow its leader, the first process to join it, ends with that
  * and goes by itself. That of a desktop application may also be kept when its
  * owner is gone, the shell, which may be started again while applications are
- * open; it still ends with the service, whose own group it is in.
+ * open; it still ends with the service, whose own group it is in: stopping that
+ * signals the groups below it too, and every scope of it goes with it.
  */
 #include<errno.h>
 #include<fcntl.h>
@@ -79,7 +80,9 @@ static void scope_check_all(void){
 			/* Kept: its leader ends it. */
 		}
 		else if(scope_task_gone(scope->owner_pidfd))scope_owner_gone(scope);
-		else if(!scope->admin&&(service_cgroup_of_pid(scope->owner,service,sizeof(service))||
+		/* One stopping is no active service: its stop ends the scopes. */
+		else if(!scope->admin&&!service_stopping(scope->service)&&
+			(service_cgroup_of_pid(scope->owner,service,sizeof(service))||
 			strcmp(service,scope->service)))scope_close(scope);
 		l=next;
 	}
@@ -106,7 +109,8 @@ static void scope_cleanup_fire(mgr_timer*timer){
 static void scope_owner_gone(session_scope*scope){
 	unwatch(scope->owner_watch);
 	scope->owner_watch=NULL;
-	if(!scope->keep||!scope->leader_watch){
+	/* An application of a session stopping was asked to end, and has until that times out. */
+	if((!scope->keep||!scope->leader_watch)&&!(scope->app&&service_stopping(scope->service))){
 		scope_close(scope);
 		return;
 	}
@@ -331,6 +335,14 @@ static void scope_close(session_scope*scope){
 		return;
 	}
 	scope_drop(scope);
+}
+
+void sessions_service_stopped(const char*service){
+	for(list*l=scopes.head,*next;l;l=next){
+		session_scope*scope=container_of(l,session_scope,node);
+		next=list_next(l);
+		if(!strcmp(scope->service,service))scope_close(scope);
+	}
 }
 
 static session_scope*request_scope(ipcbus_call*call,const ipcbus_message*msg,

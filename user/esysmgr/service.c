@@ -1005,6 +1005,16 @@ bool service_session_scopes(const char*path){
 	return false;
 }
 
+bool service_stopping(const char*path){
+	for(list*l=units.head;l;l=list_next(l)){
+		unit*u=container_of(l,unit,node);
+		service*s;
+		if(u->type!=UNIT_SERVICE||!(s=SVC(u))||!s->cg||!s->stopping)continue;
+		if(!strcmp(cgroup_path(s->cg),path))return true;
+	}
+	return false;
+}
+
 /* -------------------------------------------------------------- processes */
 
 // the environment a process of u starts with
@@ -2346,10 +2356,10 @@ static bool tell(service*s,pid_t pid,int sig){
 	return true;
 }
 
-// sig to each process in its group not told before
+// sig to each process in its group, or one below, not told before
 static void signal_new(service*s,int sig){
 	static pid_t pids[4096];
-	size_t n=cgroup_pids(s->cg,pids,sizeof(pids)/sizeof(*pids));
+	size_t n=cgroup_pids_below(s->cg,pids,sizeof(pids)/sizeof(*pids));
 	for(size_t i=0;i<n&&tell(s,pids[i],sig);i++);
 }
 
@@ -2467,6 +2477,11 @@ static void stop_finish(unit*u){
 	if(s->main_exec_fd>=0)close(s->main_exec_fd);
 	s->stage_exec_fd=s->main_exec_fd=-1;
 	s->stage_exec_error=s->main_exec_error=0;
+	// its session scopes end with it, and the groups made for them
+	if(s->cg){
+		sessions_service_stopped(cgroup_path(s->cg));
+		(void)cgroup_remove_empty_children(s->cg);
+	}
 	cgroup_close(s->cg);
 	s->cg=NULL;
 	s->stage=ST_NONE;

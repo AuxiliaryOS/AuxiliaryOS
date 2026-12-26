@@ -421,6 +421,8 @@ extern int service_signal_delegated(uint64_t handle,int signal_number);
 extern int service_pause_delegated(pid_t caller,const char*display,pid_t target,uint64_t starttime,bool pause);
 // service.c: whether that service may make session scopes for user processes
 extern bool service_session_scopes(const char*path);
+// service.c: whether the service whose group path is, is being stopped
+extern bool service_stopping(const char*path);
 // service.c: whether name is an output's number as the session writes it
 extern bool delegated_display_identifier(const char*name);
 // timer.c and socket.c: what they start
@@ -473,6 +475,8 @@ extern bool cgroup_populated(cgroup_watch*cg);
 extern int cgroup_join(cgroup_watch*cg,pid_t pid);
 extern void cgroup_note_populated(cgroup_watch*cg);
 extern size_t cgroup_pids(cgroup_watch*cg,pid_t*out,size_t cap);
+// those of the groups below it too
+extern size_t cgroup_pids_below(cgroup_watch*cg,pid_t*out,size_t cap);
 extern int cgroup_kill_all(cgroup_watch*cg);
 extern int cgroup_signal(cgroup_watch*cg,int sig);
 extern int cgroup_remove_empty_children(cgroup_watch*cg);
@@ -482,6 +486,8 @@ extern int cgroup_remove(cgroup_watch*cg);
 extern int sessions_init(int bus);
 // an id no live scope has, which applications pkgd starts also take theirs from; 0 for none
 extern uint64_t sessions_new_id(void);
+// every scope of the service of that group goes, nothing being left of the service
+extern void sessions_service_stopped(const char*service);
 
 // main.c
 extern void config_unit_changed(unit*u);

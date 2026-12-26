@@ -135,11 +135,11 @@ void cgroup_note_populated(cgroup_watch*cg){
 	if(cg)cg->populated=true;
 }
 
-size_t cgroup_pids(cgroup_watch*cg,pid_t*out,size_t cap){
-	char path[CGROUP_PATH_MAX+32],*text,*at,*end;
+// the processes right in the group at dir
+static size_t dir_pids(const char*dir,pid_t*out,size_t cap){
+	char path[CGROUP_PATH_MAX+256+32],*text,*at,*end;
 	size_t n=0;
-	if(!cg)return 0;
-	snprintf(path,sizeof(path),"%s/cgroup.procs",cg->path);
+	snprintf(path,sizeof(path),"%s/cgroup.procs",dir);
 	if(!(text=read_text(path,NULL)))return 0;
 	for(at=text;*at&&n<cap;at=end){
 		long pid=strtol(at,&end,10);
@@ -149,6 +149,30 @@ size_t cgroup_pids(cgroup_watch*cg,pid_t*out,size_t cap){
 	}
 	free(text);
 	return n;
+}
+
+size_t cgroup_pids(cgroup_watch*cg,pid_t*out,size_t cap){
+	return cg?dir_pids(cg->path,out,cap):0;
+}
+
+static size_t tree_pids(const char*dir,unsigned depth,pid_t*out,size_t cap){
+	char child[CGROUP_PATH_MAX+256];
+	char**names;
+	size_t n=dir_pids(dir,out,cap);
+	if(depth>=CGROUP_PRUNE_DEPTH_MAX||!(names=list_dir(dir)))return n;
+	for(char**name=names;*name&&n<cap;name++){
+		int fd;
+		if(snprintf(child,sizeof(child),"%s/%s",dir,*name)>=(int)sizeof(child))continue;
+		if((fd=open(child,O_RDONLY|O_DIRECTORY|O_CLOEXEC))<0)continue;
+		close(fd);
+		n+=tree_pids(child,depth+1,out+n,cap-n);
+	}
+	strv_free(names);
+	return n;
+}
+
+size_t cgroup_pids_below(cgroup_watch*cg,pid_t*out,size_t cap){
+	return cg?tree_pids(cg->path,0,out,cap):0;
 }
 
 int cgroup_kill_all(cgroup_watch*cg){
