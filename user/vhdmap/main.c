@@ -29,10 +29,14 @@
 #define SOURCE_DIR "/run/vhdmap"
 #define SCAN_LOCK "/run/vhdmap.lock"
 #define ANDROID_DATA "/android-data"
+#define USERDATA_VIEW "/dev/userdata-view"
 #define BOOT_SWITCH "vhdmap.scan=1"
 #define FBE_SWITCH "qcom_qtee.query=keymint-ro-fbe"
 #define SCAN_DEFAULT_DEPTH 2U
 #define MAX_DM_TARGETS 4096U
+#ifndef BLKSSZGET
+#define BLKSSZGET 0x1268U
+#endif
 #define FIEMAP_BATCH 64U
 #define FIEMAP_REJECT_FLAGS ( \
 	FIEMAP_EXTENT_UNKNOWN|FIEMAP_EXTENT_DELALLOC|FIEMAP_EXTENT_ENCODED| \
@@ -271,6 +275,20 @@ static bool resolve_mount_source(const char*path,char*dev_out,size_t dev_size){
 	return found;
 }
 
+/* The logical sector size of the disk that the file system of path is on, 0 if it cannot be told. */
+static uint32_t storage_sector(const char*path){
+	char name[128],node[160];
+	int size=0;
+	if(!strncmp(path,ANDROID_DATA "/",sizeof(ANDROID_DATA)))snprintf(node,sizeof(node),"%s",USERDATA_VIEW);
+	else if(resolve_mount_source(path,name,sizeof(name)))snprintf(node,sizeof(node),"/dev/%s",name);
+	else return 0;
+	int fd=open(node,O_RDONLY|O_CLOEXEC);
+	if(fd<0)return 0;
+	if(ioctl(fd,BLKSSZGET,&size)<0||size<0)size=0;
+	close(fd);
+	return (uint32_t)size;
+}
+
 static void record_source(const char*disk,const char*path){
 	char dev[128]="vhdx";
 	(void)resolve_mount_source(path,dev,sizeof(dev));
@@ -353,6 +371,13 @@ static int map_one_vhdx(const char*path,const char*label_arg,const map_options*o
 	int r=vhdx_open(fd,(uint64_t)st.st_size,&info);
 	if(r){
 		fprintf(stderr,"vhdmap: %s: invalid VHDX: %s\n",path,strerror(r));
+		close(fd);return 1;
+	}
+	/* The mapped disk has the sectors of the storage, and its partition table is found by counting them. */
+	uint32_t sector=storage_sector(path);
+	if(sector&&sector!=info.sector_size){
+		fprintf(stderr,"vhdmap: %s: it has %u-byte sectors, but the storage has %u-byte ones; "
+			"make the disk with %u-byte sectors\n",path,info.sector_size,sector,sector);
 		close(fd);return 1;
 	}
 	file_extents ext;
@@ -444,7 +469,7 @@ static bool wait_mount_ready(const char*dir,unsigned seconds){
 		if(mnt_ok){
 			if(!dir||strcmp(dir,ANDROID_DATA))return true;
 			struct stat st;
-			if(!stat("/dev/userdata-view",&st)&&S_ISBLK(st.st_mode))return true;
+			if(!stat(USERDATA_VIEW,&st)&&S_ISBLK(st.st_mode))return true;
 		}
 		if(tick>=seconds*10U)return false;
 		struct timespec t={0,100000000};
