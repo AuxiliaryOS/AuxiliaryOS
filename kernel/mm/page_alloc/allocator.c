@@ -382,6 +382,32 @@ static void alloc_request_init(
 	request->unrestricted=true;
 }
 
+/* One page for a per-CPU cache, which leaves the low watermark alone. */
+page*mm_page_take_locked(uint32_t flags,nodemask_t*wake){
+	mm_alloc_request_t request={
+		.level=MM_WMARK_LOW,.flags=flags&MM_ALLOC_MOVABLE,.max_pfn=UINTN_MAX,
+	};
+	nodemask_zero(&request.allowed);
+	nodemask_set(&request.allowed,0);
+	return alloc_pages_locked(&request,wake);
+}
+
+/* An order-0 page of a per-CPU cache goes back to the free lists. */
+void mm_page_put_locked(page*p){
+	mm_zone*zone=mm_zone_for_page(p);
+	if(WARN_ON(!zone))return;
+	mm_inventory_write_begin();
+	mm_page_free_block_locked(p,0);
+	free_pages_count++;
+	zone->free_pages++;
+	mm_inventory_write_end();
+}
+
+void mm_page_wake_first_node(uint32_t flags){
+	/* Movable faults also permit mm->lock to nest outside sched_lock. */
+	if(sched_can_block()||has_bit(flags,MM_ALLOC_MOVABLE))wakeup_kswapd(&mm_zones[0]);
+}
+
 /* Short of memory above the min watermark: reclaim, compact, then kill. */
 static page*alloc_pages_short(mm_alloc_request_t*request,size_t need){
 	page*p;
@@ -456,6 +482,10 @@ static page*alloc_pages_request(mm_alloc_request_t*request){
 	if(likely(p))return p;
 	/* Let kswapd work while there is still headroom above min. */
 	request->level=MM_WMARK_MIN;
+	irq_flags=spinlock_lock_irqsave(&page_lock);
+	p=alloc_pages_locked(request,NULL);
+	spinlock_unlock_irqrestore(&page_lock,irq_flags);
+	if(likely(p))return p;
 	/* What is missing may be no more than what the per-CPU caches hold. */
 	mm_page_cache_disable();
 	p=alloc_pages_short(request,need);
@@ -465,7 +495,9 @@ static page*alloc_pages_request(mm_alloc_request_t*request){
 
 static page*alloc_pages_limit_flags(unsigned order,uint32_t flags,uintn_t max_pfn){
 	mm_alloc_request_t request;
+	page*p;
 	if(unlikely(order>=MAX_ORDER||max_pfn<UL(1)<<order))EPRET(EINVAL);
+	if(!order&&max_pfn==UINTN_MAX&&(p=page_cache_alloc(flags,NULL)))return p;
 	alloc_request_init(&request,order,flags,max_pfn);
 	request.unrestricted=max_pfn==UINTN_MAX;
 	return alloc_pages_request(&request);
@@ -486,7 +518,9 @@ page*alloc_pages_policy_node(
 ){
 	mm_alloc_request_t request;
 	nodemask_t memory;
+	page*p;
 	if(order>=MAX_ORDER||!allowed)EPRET(EINVAL);
+	if(!order&&(p=page_cache_alloc(flags,allowed)))return p;
 	alloc_request_init(&request,order,flags,UINTN_MAX);
 	numa_memory_mask(&memory);
 	nodemask_and(&request.allowed,allowed,&memory);
@@ -564,13 +598,14 @@ void free_pages(page*p,unsigned order){
 	 */
 	if(__atomic_load_n(&p->charged,__ATOMIC_ACQUIRE)){
 		flags=spinlock_lock_irqsave(&page_lock);
-		bad=(p->flags&(PAGE_FLAG_FREE|PAGE_FLAG_RANGE))||
+		bad=(p->flags&(PAGE_FLAG_FREE|PAGE_FLAG_PCP|PAGE_FLAG_RANGE))||
 			!has_bit(p->flags,PAGE_FLAG_HEAD)||p->order!=order;
 		spinlock_unlock_irqrestore(&page_lock,flags);
 		if(!bad)cgroup_memory_uncharge_page(p);
 	}
+	if(!bad&&!order&&page_cache_free(p))return;
 	flags=spinlock_lock_irqsave(&page_lock);
-	if((p->flags&(PAGE_FLAG_FREE|PAGE_FLAG_RANGE))||!has_bit(p->flags,PAGE_FLAG_HEAD)||p->order!=order)bad=true;
+	if((p->flags&(PAGE_FLAG_FREE|PAGE_FLAG_PCP|PAGE_FLAG_RANGE))||!has_bit(p->flags,PAGE_FLAG_HEAD)||p->order!=order)bad=true;
 	else{
 		before=free_pages_count;
 		if(p->flags&PAGE_FLAG_UNCACHED)cache_inv_data(page_to_virt(p),PAGE_SIZE<<order);

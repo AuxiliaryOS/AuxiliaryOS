@@ -66,6 +66,7 @@ typedef bool(*page_memory_reclaim_fn)(struct page*page,bool from_cache);
 #define PAGE_FLAG_UNCACHED BIT(6) // retire cached aliases before allocator reuse
 #define PAGE_FLAG_MIGRATING BIT(7) // a user page migration is in progress
 #define PAGE_FLAG_FILECACHE BIT(9) // order-0 folio, including detached read pins
+#define PAGE_FLAG_PCP BIT(11) // free, held by a per-CPU cache and in no free list
 
 // properties survive allocation/free cycles
 #define PAGE_PROP_HOTPLUG BIT(0) // dynamically added memory

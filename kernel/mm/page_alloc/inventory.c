@@ -59,7 +59,7 @@ bool mm_inventory_snapshot_valid(uint64_t version){
 
 static mm_physical_use classify(page*p,uint32_t users,uint32_t user_code,uint32_t kernel_code){
 	if(!p||!(p->properties&PAGE_PROP_MANAGED))return MM_PHYSICAL_UNMANAGED;
-	if(p->flags&(PAGE_FLAG_FREE|PAGE_FLAG_FREE_TAIL))return MM_PHYSICAL_FREE;
+	if(p->flags&(PAGE_FLAG_FREE|PAGE_FLAG_FREE_TAIL|PAGE_FLAG_PCP))return MM_PHYSICAL_FREE;
 	if(user_code)return MM_PHYSICAL_USER_CODE;
 	if(users)return kernel_code?MM_PHYSICAL_USER_DATA_KERNEL_CODE:MM_PHYSICAL_USER_DATA;
 	if(kernel_code)return MM_PHYSICAL_KERNEL_CODE;

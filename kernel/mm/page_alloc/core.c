@@ -263,7 +263,7 @@ uint32_t page_user_mapping_count(page*p){
 size_t mm_page_free_count(void){
 	size_t n;
 	uintn_t flags=spinlock_lock_irqsave(&page_lock);
-	n=free_pages_count;
+	n=free_pages_count+page_cache_count();
 	spinlock_unlock_irqrestore(&page_lock,flags);
 	return n;
 }
@@ -298,7 +298,7 @@ void mm_page_counts_get(mm_page_counts*counts){
 	if(!counts)return;
 	flags=spinlock_lock_irqsave(&page_lock);
 	counts->total=total_pages_count;
-	counts->free=free_pages_count;
+	counts->free=free_pages_count+page_cache_count();
 	spinlock_unlock_irqrestore(&page_lock,flags);
 }
 

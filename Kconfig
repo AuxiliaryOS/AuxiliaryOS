@@ -52,6 +52,13 @@ config DEBUG_MUTEX
 	help
 	  Track mutex owners and report unlocks by a different task.
 
+config DEBUG_PAGE_CACHE
+	bool "Panic on a page in a wrong state in the per-CPU page caches"
+	help
+	  A page freed twice, freed while referenced or changed while a
+	  per-CPU cache holds it stops the machine with its state printed.
+	  Without this it is logged and left out of use.
+
 config DEBUG_LOCKCHECK
 	bool "Check spinlock order and use against interrupts"
 	help

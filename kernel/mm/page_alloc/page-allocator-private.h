@@ -138,4 +138,13 @@ extern size_t shrink_node(mm_zone*zone,size_t target,bool background);
 extern void wakeup_kswapd(mm_zone*zone);
 extern size_t mm_direct_reclaim_nodes(size_t target,uint32_t flags,const nodemask_t*allowed,int preferred);
 
+/* pcp.c: NULL or false leaves the work to the free lists. */
+extern page*page_cache_alloc(uint32_t flags,const nodemask_t*allowed);
+extern bool page_cache_free(page*p);
+extern size_t page_cache_count(void);
+/* allocator.c, for pcp.c: page_lock held for the first two. */
+extern page*mm_page_take_locked(uint32_t flags,nodemask_t*wake);
+extern void mm_page_put_locked(page*p);
+extern void mm_page_wake_first_node(uint32_t flags);
+
 #endif
