@@ -300,6 +300,13 @@ extern page*mm_compact_alloc(unsigned order,uint32_t alloc_flags);
  */
 extern void mm_page_cache_disable(void);
 extern void mm_page_cache_enable(void);
+/* Only stop pages moving in and out of the caches, for who classifies them. */
+extern bool mm_page_cache_freeze(bool wait);
+#ifdef CONFIG_MM_SELFTEST
+/* test: the caches see the zone as below its min watermark */
+extern void mm_page_cache_test_low(bool low);
+extern unsigned mm_page_cache_test_held(void);
+#endif
 
 // kernel/mm/page_alloc.c: log every free list, for debugging
 extern void mm_page_dump(void);

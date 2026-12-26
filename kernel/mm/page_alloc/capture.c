@@ -2,6 +2,7 @@
 
 #include<kernel/mm/inventory-capture.h>
 #include<kernel/core/irq.h>
+#include<kernel/mm/page.h>
 #include<platform.h>
 
 void mm_inventory_capture_end(mm_inventory_capture_guard*guard){
@@ -11,12 +12,19 @@ void mm_inventory_capture_end(mm_inventory_capture_guard*guard){
 		if(item->type==INITDATA_MM_INVENTORY_LOCK)spinlock_unlock(item->value);
 	}
 	guard->held=false;
+	mm_page_cache_enable();
 	irq_restore(guard->irq_flags);
 }
 
 bool mm_inventory_capture_begin(mm_inventory_capture_guard*guard){
 	if(!guard)return false;
 	*guard=(mm_inventory_capture_guard){.irq_flags=irq_save(),.held=true};
+	/* The per-CPU caches change pages under none of the locks below. */
+	if(!mm_page_cache_freeze(false)){
+		guard->held=false;
+		irq_restore(guard->irq_flags);
+		return false;
+	}
 	FOREACH_INITDATA(INITDATA_MM_INVENTORY_LOCK,item){
 		if(spinlock_trylock(item.data->value)){
 			mm_inventory_capture_end(guard);

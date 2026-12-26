@@ -124,12 +124,33 @@ static page*take(page_cache*c,bool movable){
 	}
 }
 
+#ifdef CONFIG_MM_SELFTEST
+static bool page_cache_test_low;
+
+void mm_page_cache_test_low(bool low){
+	__atomic_store_n(&page_cache_test_low,low,__ATOMIC_RELEASE);
+}
+
+unsigned mm_page_cache_test_held(void){
+	return __atomic_load_n(&page_cache_off,__ATOMIC_ACQUIRE);
+}
+#endif
+
+/* Below the min watermark only the slow path may say who still gets a page. */
+static bool below_min(void){
+#ifdef CONFIG_MM_SELFTEST
+	if(__atomic_load_n(&page_cache_test_low,__ATOMIC_ACQUIRE))return true;
+#endif
+	return __atomic_load_n(&mm_zones[0].free_pages,__ATOMIC_RELAXED)<mm_zones[0].watermarks.min;
+}
+
 page*page_cache_alloc(uint32_t flags,const nodemask_t*allowed){
 	unsigned batch=__atomic_load_n(&page_cache_batch,__ATOMIC_ACQUIRE);
 	bool movable=has_bit(flags,MM_ALLOC_MOVABLE);
 	nodemask_t wake={};
 	page*p=NULL;
 	if(!batch||(allowed&&!nodemask_test(allowed,0)))return NULL;
+	if(!(flags&MM_ALLOC_RESERVE)&&below_min())return NULL;
 	uintn_t irqs=irq_save();
 	page_cache*c=this_cache();
 	if(c){
@@ -151,19 +172,20 @@ bool page_cache_free(page*p){
 	size_t before=0,after=0;
 	bool taken=false;
 	if(!high)return false;
-	uint32_t flags=__atomic_load_n(&p->flags,__ATOMIC_ACQUIRE);
-#ifdef CONFIG_DEBUG_PAGE_CACHE
-	if(flags&(PAGE_FLAG_FREE|PAGE_FLAG_FREE_TAIL|PAGE_FLAG_PCP))page_bad(p,"freed while free");
-	if(__atomic_load_n(&p->refcount,__ATOMIC_ACQUIRE)>1)page_bad(p,"freed while referenced");
-#endif
-	if(!(flags&PAGE_FLAG_HEAD)||p->order||
-		(flags&(PAGE_FLAG_FREE|PAGE_FLAG_FREE_TAIL|PAGE_FLAG_PCP|PAGE_FLAG_UNCACHED|
-			PAGE_FLAG_RANGE|PAGE_FLAG_QUARANTINE)))return false;
 	uintn_t irqs=irq_save();
 	page_cache*c=this_cache();
 	if(c){
 		spinlock_lock(&c->lock);
-		if(!__atomic_load_n(&page_cache_off,__ATOMIC_ACQUIRE)){
+		/* Looked at under the lock: earlier, the page could have been freed and given out again. */
+		uint32_t flags=__atomic_load_n(&p->flags,__ATOMIC_ACQUIRE);
+#ifdef CONFIG_DEBUG_PAGE_CACHE
+		if(flags&(PAGE_FLAG_FREE|PAGE_FLAG_FREE_TAIL|PAGE_FLAG_PCP))page_bad(p,"freed while free");
+		if(__atomic_load_n(&p->refcount,__ATOMIC_ACQUIRE)>1)page_bad(p,"freed while referenced");
+#endif
+		/* A page of a window being compacted has to reach the free lists. */
+		if(!__atomic_load_n(&page_cache_off,__ATOMIC_ACQUIRE)&&(flags&PAGE_FLAG_HEAD)&&!p->order&&
+			!(flags&(PAGE_FLAG_FREE|PAGE_FLAG_FREE_TAIL|PAGE_FLAG_PCP|PAGE_FLAG_UNCACHED|
+				PAGE_FLAG_RANGE|PAGE_FLAG_QUARANTINE))&&!block_overlaps_compaction(p,0)){
 			mm_inventory_write_begin();
 			/* Of two CPUs freeing the page at once, one gets here. */
 			taken=__atomic_compare_exchange_n(&p->flags,&flags,PAGE_FLAG_PCP,false,
@@ -212,6 +234,29 @@ void mm_page_cache_disable(void){
 		spinlock_unlock_irqrestore(&c->lock,irqs);
 		if(after>before)mm_lmk_post_free(before,after);
 	}
+}
+
+/*
+ * Stop pages entering and leaving the caches without emptying them: at rest a
+ * cached page is free memory to whoever classifies it. Without wait, false
+ * and nothing held if a CPU is at its cache now. Undone by enable.
+ */
+bool mm_page_cache_freeze(bool wait){
+	__atomic_add_fetch(&page_cache_off,1U,__ATOMIC_SEQ_CST);
+	if(!__atomic_load_n(&page_cache_high,__ATOMIC_ACQUIRE))return true;
+	for(unsigned i=0;i<CPU_MAX_COUNT;i++){
+		spinlock*lock=&caches[i].lock;
+		uintn_t irqs=irq_save();
+		if(wait)spinlock_lock(lock);
+		else if(spinlock_trylock(lock)){
+			irq_restore(irqs);
+			mm_page_cache_enable();
+			return false;
+		}
+		spinlock_unlock(lock);
+		irq_restore(irqs);
+	}
+	return true;
 }
 
 void mm_page_cache_enable(void){

@@ -4,6 +4,7 @@
 #include"kexec-private.h"
 #include<kernel/mm/inventory.h>
 #include<kernel/mm/inventory-capture.h>
+#include<kernel/mm/page.h>
 #include<kernel/power/suspend.h>
 #include<kernel/security/security.h>
 #include<kernel/task/task.h>
@@ -35,6 +36,10 @@ static void release_backend(kexec_plan*plan,bool rollback){
 		ops->release(plan,plan->context);
 	}
 	plan->backend_prepared=false;
+	if(plan->caches_off){
+		plan->caches_off=false;
+		mm_page_cache_enable();
+	}
 	plan->backend=NULL;
 	plan->context=NULL;
 	__atomic_store_n(&plan->moves_available,false,__ATOMIC_RELEASE);
@@ -91,6 +96,9 @@ int kexec_plan_quiesce(kexec_plan*plan){
 	__atomic_store_n(&plan->state,KEXEC_PLAN_QUIESCING,__ATOMIC_RELEASE);
 	mutex_unlock(&plan->lock);
 	security_audit_drain(SECURITY_AUDIT_DRAIN_MS);
+	/* Nothing is left in a cache of a CPU about to be stopped. */
+	mm_page_cache_disable();
+	plan->caches_off=true;
 	int error=plan->backend->quiesce(plan,plan->context);
 	mm_inventory_capture_guard inventory={0};
 	if(!error&&plan->physical_reservation_tracked){

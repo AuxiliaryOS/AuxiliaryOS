@@ -51,6 +51,8 @@ struct kexec_plan{
 	bool active;
 	bool operating;
 	bool backend_prepared;
+	/* the per-CPU page caches are held off, from quiesce on */
+	bool caches_off;
 	bool moves_available;
 	bool reserved_tracked;
 	uint64_t reserved_generation;

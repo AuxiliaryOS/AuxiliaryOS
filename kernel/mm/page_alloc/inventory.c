@@ -130,11 +130,13 @@ void mm_inventory_page_uses_locked(uintn_t physical,mm_physical_use*uses,size_t 
 }
 
 void mm_inventory_page_uses(uintn_t physical,mm_physical_use*uses,size_t count){
+	(void)mm_page_cache_freeze(true);
 	uintn_t irq_flags=spinlock_lock_irqsave(&page_lock);
 	spinlock_lock(&refcount_lock);
 	mm_inventory_page_uses_locked(physical,uses,count);
 	spinlock_unlock(&refcount_lock);
 	spinlock_unlock_irqrestore(&page_lock,irq_flags);
+	mm_page_cache_enable();
 }
 
 void mm_inventory_privileged_mapping(uintn_t physical,size_t size,bool add){
