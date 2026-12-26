@@ -1027,12 +1027,12 @@ void test_mount_limit(void){
 		filesystem_umount(at[1])==0,"an unmount makes room again");
 	test.fail=true,test.mount_refs=0;
 	check(filesystem_mount_ex(at[2],"cross-mount-failure-selftest","limit-fail",&test,0,NULL,NULL)==EIO&&
-		filesystem_mount_namespace_count(ns)==count&&
+		filesystem_mount_namespace_count(ns)==count&&!ns->mount_reserved&&
 		filesystem_mount(at[3],"tmpfs","limit-d",NULL,NULL)==0&&filesystem_umount(at[3])==0,
 		"a failed mount gives its place back");
 	test.fail=false;
-	check(filesystem_bind(under,at[4],true)==ENOSPC&&filesystem_mount_namespace_count(ns)==count,
-		"a recursive bind which does not fit leaves nothing");
+	check(filesystem_bind(under,at[4],true)==ENOSPC&&filesystem_mount_namespace_count(ns)==count&&
+		!ns->mount_reserved,"a recursive bind which does not fit leaves nothing");
 	(void)filesystem_mount_limit_swap(count+2);
 	check(filesystem_bind(under,at[4],true)==0&&filesystem_mount_namespace_count(ns)==count+2,
 		"a recursive bind which fits takes all of the tree");
@@ -1041,6 +1041,14 @@ void test_mount_limit(void){
 		file_unref(bound),bound=NULL;
 	}
 	check(filesystem_umount(at[4])==0,"mount limit: unmount the bound tree");
+	(void)filesystem_mount_limit_swap(count);
+	base_ns=task_nsproxy_get(tsk);
+	check(base_ns&&nsproxy_clone(base_ns,CLONE_NEWNS,&other)==0&&
+		filesystem_mount_namespace_count(container_of(other->ns[NS_MNT],mnt_namespace,ns))==count&&
+		filesystem_mount_namespace_count(ns)==count,
+		"a namespace at its limit is copied, with as many mounts");
+	if(other)nsproxy_put(other),other=NULL;
+	if(base_ns)nsproxy_put(base_ns),base_ns=NULL;
 	(void)filesystem_mount_limit_swap(count-1);
 	base_ns=task_nsproxy_get(tsk);
 	check(base_ns&&nsproxy_clone(base_ns,CLONE_NEWNS,&other)==ENOSPC&&!other,

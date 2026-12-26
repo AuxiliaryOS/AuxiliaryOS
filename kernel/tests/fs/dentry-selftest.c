@@ -445,6 +445,39 @@ static void tree_lookup_race(filesystem *fs, file *root)
 	file_unref(made);
 }
 
+/* The longest path there is room for, and one which is longer. */
+static void tree_deep(file *root)
+{
+	enum { levels = 9, part = 100, last = FILE_PATH_MAX - 2 - levels * (part + 1) - 1 };
+	file *dirs[levels] = {0}, *fits = NULL, *over = NULL;
+	char name[FILE_NAME_MAX], path[FILE_PATH_MAX];
+	bool made = true;
+
+	memset(name, 'd', part), name[part] = 0;
+	for (unsigned i = 0; i < levels && made; i++)
+		made = !file_mkdir(i ? dirs[i - 1] : root, &dirs[i], name, 0700);
+	memset(name, 'f', last), name[last] = 0;
+	made = made && !file_create(dirs[levels - 1], &fits, name, FILE_RW, 0600);
+	memset(name, 'g', last + 2), name[last + 2] = 0;
+	made = made && !file_create(dirs[levels - 1], &over, name, FILE_RW, 0600);
+	if (check(made, "make files deep in folders")) {
+		check(file_get_path(fits, path, sizeof(path)) && strlen(path) == FILE_PATH_MAX - 2,
+		      "the longest path is written whole");
+		check(!file_get_path(over, path, sizeof(path)), "a longer one is refused, not cut");
+	}
+	if (over)
+		(void)file_remove(over);
+	if (fits)
+		(void)file_remove(fits);
+	file_unref(over);
+	file_unref(fits);
+	for (unsigned i = levels; i--;) {
+		if (dirs[i])
+			(void)file_remove(dirs[i]);
+		file_unref(dirs[i]);
+	}
+}
+
 static void tree_nomem(filesystem *fs, file *root)
 {
 	size_t count = dentry_count(fs);
@@ -485,6 +518,7 @@ static int dentry_selftest(void)
 	tree_race(fs, root);
 	tree_release(fs, root);
 	tree_lookup_race(fs, root);
+	tree_deep(root);
 	tree_nomem(fs, root);
 	(void)writeback_global_sync_scope(fs);
 	/* Cache entries keep the names they stand for. */
