@@ -816,6 +816,7 @@ static size_t shell_launcher_selected_app(const shell_state*state);
 static void shell_launcher_set_page(shell_state*state,size_t page);
 static void shell_start_app_mode(const char*program,bool fullscreen);
 static void shell_start_app(const char*program);
+static void shell_start_own_app(const char*name);
 static void shell_attach_wm(shell_state*state,uint64_t now);
 static void shell_update_safe_area(shell_state *state);
 static uint64_t shell_mobile_home_signature(const shell_state *state);
@@ -4275,7 +4276,7 @@ static int shell_handle_session_action(void*opaque,shell_session_action action){
 		state->last_input_ms=shell_now_ms();
 		return 0;
 	case SHELL_SESSION_ACTION_BOOT_MENU:
-		shell_start_app("/bin/bootmenu");
+		shell_start_own_app("bootmenu");
 		return 0;
 	case SHELL_SESSION_ACTION_LOGOUT:
 		/* Only a shell a session started has one to end. */
@@ -5827,6 +5828,8 @@ static void shell_start_app_mode(const char*program,bool fullscreen){
 				word=strtok_r(NULL," \t",&save))args[count++]=word;
 			args[count]=NULL;
 			if(count)execv(args[0],args);
+			fprintf(stderr,"desktop-shell: run %s: %s\n",program,
+				strerror(count?errno:EINVAL));
 			free(line);
 			_exit(127);
 		}
@@ -5835,6 +5838,7 @@ static void shell_start_app_mode(const char*program,bool fullscreen){
 			arguments[4]=(char*)shell_main.wm_path;
 		}
 		execv(program,arguments);
+		fprintf(stderr,"desktop-shell: run %s: %s\n",program,strerror(errno));
 		_exit(127);
 	}
 	#if defined(AUXILIARYOS_APP_E2E_TEST)
@@ -5930,6 +5934,16 @@ static void shell_start_app(const char*program){
 		shell_launcher_want_valid=true;
 	}
 	shell_chrome_dirty=true;
+}
+
+/* Starts one of the image's own applications as its entry does, so that one already open is found. */
+static void shell_start_own_app(const char*name){
+	const char*program=desktop_shell_launcher_apps_own(&shell_main.apps,name);
+	if(!program){
+		fprintf(stderr,"desktop-shell: launch %s: %s\n",name,strerror(ENOENT));
+		return;
+	}
+	shell_start_app(program);
 }
 
 static bool shell_kiosk_set(const shell_state*state){
@@ -9625,7 +9639,7 @@ static void shell_shade_open_settings(lv_event_t *event)
 {
 	(void)event;
 	shell_set_shade_open(&shell_main, false);
-	shell_start_app("settings");
+	shell_start_own_app("settings");
 }
 
 /* The pull-down panel, sliding from y = 0 with top safe-area clearance. */
@@ -16110,9 +16124,8 @@ static int shell_launcher_test_key(shell_state*state,uint16_t code){
 
 /* Settings comes as a program or as a package, as the image was built. */
 static bool shell_first_result_is_settings(const shell_state*state){
-	const char*program=state->apps.items[state->apps.filtered[0]].program;
-	return desktop_shell_program_is(program,"/bin/settings")||
-		!strcmp(program,"/bin/pkgd pkg launch org.auxiliaryos.settings org.auxiliaryos.settings.Main");
+	return desktop_shell_program_is_own(
+		state->apps.items[state->apps.filtered[0]].program,"settings");
 }
 
 static int shell_run_launcher_exercise(shell_state*state){

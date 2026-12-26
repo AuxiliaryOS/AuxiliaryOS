@@ -408,3 +408,24 @@ bool desktop_shell_program_is(const char*program,const char*path){
 		return true;
 	return !strncmp(program,kifs,sizeof(kifs)-1U)&&!strcmp(program+sizeof(kifs)-1U,path);
 }
+
+bool desktop_shell_program_is_own(const char*program,const char*name){
+	char path[160];
+	int length;
+	if(!program||!name)return false;
+	length=snprintf(path,sizeof(path),"/bin/%s",name);
+	if(length<0||(size_t)length>=sizeof(path))return false;
+	if(desktop_shell_program_is(program,path))return true;
+	length=snprintf(path,sizeof(path),
+		"/bin/pkgd pkg launch org.auxiliaryos.%s org.auxiliaryos.%s.Main",name,name);
+	return length>=0&&(size_t)length<sizeof(path)&&!strcmp(program,path);
+}
+
+const char*desktop_shell_launcher_apps_own(
+	const desktop_shell_launcher_apps*apps,const char*name
+){
+	for(size_t index=0;apps&&index<apps->count;index++)
+		if(desktop_shell_program_is_own(apps->items[index].program,name))
+			return apps->items[index].program;
+	return NULL;
+}

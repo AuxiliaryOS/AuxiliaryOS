@@ -781,6 +781,31 @@ static void test_launcher_apps(void){
 		"launcher registry cleanup releases all owned application state");
 }
 
+/* The shell opens Settings by its name, whichever form the image was built with. */
+static void test_launcher_own(void){
+	static const char package[]=
+		"/bin/pkgd pkg launch org.auxiliaryos.settings org.auxiliaryos.settings.Main";
+	desktop_shell_launcher_apps apps={0};
+	const char*program;
+	check(!desktop_shell_launcher_apps_own(&apps,"settings")&&
+		!desktop_shell_launcher_apps_own(NULL,"settings"),
+		"an application without an entry is not found");
+	check(!desktop_shell_launcher_apps_add(&apps,"Other","/usr/bin/settings")&&
+		!desktop_shell_launcher_apps_add(&apps,"More","/bin/settings-more")&&
+		!desktop_shell_launcher_apps_own(&apps,"settings"),
+		"a program of a similar name is not taken for the image's own");
+	check(!desktop_shell_launcher_apps_add(&apps,"Settings","/kifs/bin/settings")&&
+		(program=desktop_shell_launcher_apps_own(&apps,"settings"))&&
+		!strcmp(program,"/kifs/bin/settings"),
+		"the image's own application is started by the full path of its entry");
+	desktop_shell_launcher_apps_clear(&apps);
+	check(!desktop_shell_launcher_apps_add(&apps,"Settings",package)&&
+		(program=desktop_shell_launcher_apps_own(&apps,"settings"))&&
+		!strcmp(program,package)&&!desktop_shell_launcher_apps_own(&apps,"bootmenu"),
+		"and as a package where it comes as one");
+	desktop_shell_launcher_apps_clear(&apps);
+}
+
 /* An application's desktop entry supplies every display name. */
 static void test_launcher_entries(void){
 	static const char entry[]=
@@ -1276,6 +1301,7 @@ int main(void){
 	test_desktop_list();
 	test_desktop_tabs();
 	test_launcher_apps();
+	test_launcher_own();
 	test_launcher_entries();
 	test_ff_desktop_name();
 	test_launcher_pages();

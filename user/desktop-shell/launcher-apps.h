@@ -73,5 +73,11 @@ extern void desktop_shell_launcher_apps_filter(
 extern void desktop_shell_launcher_apps_clear(desktop_shell_launcher_apps*apps);
 /* Whether program is path or its copy under /kifs, as entries name /kifs/bin/X. */
 extern bool desktop_shell_program_is(const char*program,const char*path);
+/* Whether program starts the image's own application name, which comes as /bin/name or as a package. */
+extern bool desktop_shell_program_is_own(const char*program,const char*name);
+/* The program of the entry of the image's own application name, or NULL. */
+extern const char*desktop_shell_launcher_apps_own(
+	const desktop_shell_launcher_apps*apps,const char*name
+);
 
 #endif
