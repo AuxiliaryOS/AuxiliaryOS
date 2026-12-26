@@ -633,6 +633,8 @@ int buffer_discard_disk(gendisk*d){
 
 static void writeback_work(work_struct*work){
 	struct buffer_writeback*wb=container_of(to_delayed_work(work),struct buffer_writeback,work);
+	/* A reboot gave up on the device: the blocks stay dirty for a sync or the next dirtying. */
+	if(wb->domain&&writeback_is_cut(wb->domain))return;
 	mutex_lock_uninterruptible(wb->lock);
 	int r=write_mapping_buffers(wb);
 	if(r){
