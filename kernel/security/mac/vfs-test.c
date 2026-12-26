@@ -233,10 +233,15 @@ static bool place_view_test(struct verdict *verdict,file *source,file *at)
 	return valid;
 }
 
-/* As the test below for the folders of pivot_root, in a file system labelled by path. */
+/*
+ * As the test below for the folders of pivot_root, in a file system labelled by
+ * path. Enforcing refuses to rename a folder to another label, to anyone, and
+ * the locked policy stays so: the permissive run leaves its renamed handles.
+ */
 static bool renamed_pivot_test(const struct verdict *outer)
 {
 	static fs_driver labelled;
+	static struct{file *root,*old,*at;} renamed;
 	struct verdict verdict={.enforcing=outer->enforcing,.cred=outer->cred};
 	fs_driver *tmpfs=fs_driver_lookup("tmpfs");
 	filesystem *fs=filesystem_new();
@@ -266,10 +271,30 @@ static bool renamed_pivot_test(const struct verdict *outer)
 	valid=refused==ENOMEM&&error==EINVAL&&mac_denial_count()==verdict.denials;
 	log_info("MAC test: %s pivot_root to an allowed name %s (error %d, without memory %d)",
 		verdict.enforcing?"enforcing":"permissive",valid?"PASS":"FAIL",error,refused);
-	if((error=file_rename(next,tree,"sub")))goto failed;
-	enter(&verdict);
-	error=filesystem_pivot_root(at,old);
-	valid&=leave(&verdict,error==EINVAL?0:error,1,"pivot_root to a renamed folder");
+	const uint64_t denials=mac_denial_count();
+	error=file_rename(next,tree,"sub");
+	if(!verdict.enforcing){
+		if(error)goto failed;
+		enter(&verdict);
+		error=filesystem_pivot_root(at,old);
+		valid&=leave(&verdict,error==EINVAL?0:error,1,"pivot_root to a renamed folder");
+		renamed.root=root,renamed.old=old,renamed.at=at;
+		root=old=at=NULL;
+		goto done;
+	}
+	bool kept=error==EACCES&&mac_denial_count()==denials+1;
+	log_info("MAC test: enforcing rename of a folder to another label %s (error %d)",kept?"PASS":"FAIL",error);
+	valid&=kept&&renamed.at;
+	if(renamed.at){
+		enter(&verdict);
+		error=filesystem_pivot_root(renamed.at,renamed.old);
+		valid&=leave(&verdict,error==EINVAL?0:error,1,"pivot_root to a renamed folder");
+		file_unref(renamed.at);
+		file_unref(renamed.old);
+		(void)writeback_global_sync_scope(renamed.root->fs);
+		file_unref(renamed.root);
+		renamed.root=renamed.old=renamed.at=NULL;
+	}
 	goto done;
 failed:
 	valid=false;
