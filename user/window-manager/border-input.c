@@ -153,7 +153,8 @@ static int wm_border_drag_start(
 	}
 	if(!(event->flags&WINDOW_EVENT_HAS_TARGET))return 0;
 	frame=wm_border_find_client(state,event->window_id);
-	if(!frame)return 0;
+	/* A side without a title has no border to pull either. */
+	if(!frame||wm_tablet_window_bare(state,frame->client_id))return 0;
 	region=wm_border_drag_region(frame,event);
 	return wm_border_resize_begin(
 		state,frame,region,event->input.slot,

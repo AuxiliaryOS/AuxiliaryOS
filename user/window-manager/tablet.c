@@ -715,10 +715,15 @@ bool wm_tablet_split_input(
 			(event->input.input_code!=BTN_LEFT||event->input.input_value!=1))
 			return false;
 		if(!wm_tablet_split_divider_hit(state,x,y,&layout))return false;
-		if(touch&&event->window_id&&event->window_id!=WINDOW_UAPI_ID_AUTO)
-			(void)gui_window_client_manager_cancel_touches(
+		/* A touch that its window was not told to let go of is still that window's. */
+		if(touch&&event->window_id&&event->window_id!=WINDOW_UAPI_ID_AUTO&&
+			gui_window_client_manager_cancel_touches(
 				&state->manager,event->window_id,++state->cookie
-			);
+			)<0){
+			aux_log(AUX_LOG_WARN,"window-manager","take the divider's touch from window %u: %s",
+				event->window_id,strerror(errno));
+			return false;
+		}
 		state->tablet_split.dragging=true;
 		state->tablet_split.drag_slot=event->input.slot;
 		state->tablet_split.drag_origin_ratio=state->tablet_split.ratio;
