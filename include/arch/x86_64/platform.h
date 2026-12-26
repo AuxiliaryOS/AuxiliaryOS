@@ -7,6 +7,21 @@
 header_func void x86_cpuid(uint32_t leaf,uint32_t sub,uint32_t*a,uint32_t*b,uint32_t*c,uint32_t*d){
 	asm volatile("cpuid":"=a"(*a),"=b"(*b),"=c"(*c),"=d"(*d):"a"(leaf),"c"(sub):"memory");
 }
+/*
+ * A descriptor in each CPU's own GDT holds its APIC id in the limit. LSL reads
+ * it without leaving a guest, as CPUID would for every lock taken, and in any
+ * context whatever GS holds. The mark tells it from another GDT's entry.
+ */
+#define X86_CPU_NUMBER_SELECTOR 56U
+#define X86_CPU_NUMBER_MARK     0xa5000U
+header_func bool x86_cpu_number_from_gdt(uint32_t*number){
+	uint32_t limit;
+	uint8_t valid;
+	asm volatile("lsl %2,%0; setz %1":"=r"(limit),"=q"(valid):"r"(X86_CPU_NUMBER_SELECTOR):"cc");
+	if(!valid||(limit&~0xffU)!=X86_CPU_NUMBER_MARK)return false;
+	*number=limit&0xffU;
+	return true;
+}
 header_func bool x86_cpu_has_aes(void){
 	uint32_t a,b,c,d;
 	x86_cpuid(1,0,&a,&b,&c,&d);

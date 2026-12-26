@@ -32,9 +32,9 @@ void arch_set_cpu_pointer(cpu*c){
 }
 
 uintn_t cpu_get_number(void){
-	uint32_t a,b,c,d;
-	x86_cpuid(1,0,&a,&b,&c,&d);
-	return b>>24;
+	uint32_t number;
+	/* until this CPU has loaded its own GDT there is only CPUID to ask */
+	return x86_cpu_number_from_gdt(&number)?number:cpu_get_id();
 }
 
 uintn_t cpu_get_id(void){

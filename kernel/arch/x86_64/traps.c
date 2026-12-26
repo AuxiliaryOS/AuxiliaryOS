@@ -33,7 +33,7 @@ struct tss64{
 }cdecl_attr_packed;
 static struct trap_cpu{
 	struct tss64 tss;
-	uint64_t gdt[7] cdecl_attr(aligned(16));
+	uint64_t gdt[8] cdecl_attr(aligned(16));
 	struct idt_gate idt[256] cdecl_attr(aligned(16));
 	char emergency_stack[16384] cdecl_attr(aligned(16));
 	char nmi_stack[16384] cdecl_attr(aligned(16));
@@ -70,6 +70,9 @@ void x86_traps_init(void){
 	gdt[4]=0x00affa000000ffff;
 	gdt[5]=(sizeof(*tss)-1)|((base&0xffffff)<<16)|((uint64_t)0x89<<40)|((base>>24&0xff)<<56);
 	gdt[6]=base>>32;
+	/* X86_CPU_NUMBER_SELECTOR: present read-only data, byte limit */
+	uint64_t number=X86_CPU_NUMBER_MARK|cpu_get_id();
+	gdt[X86_CPU_NUMBER_SELECTOR/8U]=(number&0xffff)|((uint64_t)0x90<<40)|((number>>16)<<48);
 	tss->iomap=sizeof(*tss);
 	tss->ist[0]=(uintn_t)s->emergency_stack+sizeof(s->emergency_stack);
 	tss->ist[1]=(uintn_t)s->nmi_stack+sizeof(s->nmi_stack);
