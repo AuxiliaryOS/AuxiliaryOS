@@ -18,6 +18,7 @@
 #include<poll.h>
 #include<sys/stat.h>
 #include<sys/ioctl.h>
+#include<linux/pidfd.h>
 #include<sys/prctl.h>
 #include<sys/socket.h>
 #include<sys/time.h>
@@ -1047,19 +1048,39 @@ static void process_calls(void){
 		"pidfd_send_signal validates signal zero");
 	check(syscall(NR_pidfd_getfd,(uintn_t)fd,0,0,0,0,0)==-EPERM,
 		"pidfd_getfd is denied without a ptrace model");
+	{
+		struct{struct pidfd_info info;uint64_t more;}longer={.more=1};
+		check(ioctl(fd,_IOC(_IOC_READ|_IOC_WRITE,PIDFS_IOCTL_MAGIC,11,sizeof(longer)),&longer)==0&&
+			(longer.info.mask&PIDFD_INFO_PID)&&longer.info.pid==(uint32_t)getpid()&&!longer.more,
+			"a longer pidfd_info has zeros past what is known");
+		errno=0;
+		check(ioctl(fd,_IOC(_IOC_READ|_IOC_WRITE,PIDFS_IOCTL_MAGIC,11,32),&longer)==-1&&errno==EINVAL,
+			"and one shorter than the first is refused");
+		errno=0;
+		check(ioctl(fd,PIDFD_GET_INFO,NULL)==-1&&errno==EFAULT,"as is none");
+		errno=0;
+		check(ioctl(fd,TIOCGPGRP,&longer)==-1&&errno==ENOTTY,"a pidfd has no other request");
+	}
 	close(fd);
 
 	{
 		int pfd;
 		pid_t pinned,reused;
 		struct pollfd pfdset;
+		struct pidfd_info info={.mask=PIDFD_INFO_PID};
 		child=fork();
 		if(child==0)_exit(5);
 		pinned=child;
 		pfd=(int)syscall(NR_pidfd_open,(uintn_t)pinned,0,0,0,0,0);
 		check(pfd>=0,"pidfd_open names a running child");
+		check(ioctl(pfd,PIDFD_GET_INFO,&info)==0&&info.mask==PIDFD_INFO_PID&&
+			info.pid==(uint32_t)pinned&&info.tgid==(uint32_t)pinned&&info.ppid==(uint32_t)getpid(),
+			"a pidfd tells which process it names, and its parent");
 		check(waitpid(pinned,&status,0)==pinned&&WIFEXITED(status)&&
 			WEXITSTATUS(status)==5,"the pidfd target is reaped normally");
+		errno=0;
+		check(ioctl(pfd,PIDFD_GET_INFO,&info)==-1&&errno==ESRCH,
+			"and nothing once that is reaped, as its number may be another's");
 		/*
 		 * The pid may be handed to another process later. The pidfd must
 		 * keep naming the pinned task: it reports the exit and never
