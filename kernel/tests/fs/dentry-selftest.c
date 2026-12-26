@@ -330,6 +330,55 @@ out:
 	file_unref(dir);
 }
 
+/* "victim" is there only for one who holds the names still. */
+static int hidden_open(file *parent, file **out, const char *name, file_flag flags)
+{
+	if (!strcmp(name, "victim") && !mutex_is_locked(&parent->fs->namespace_lock)) {
+		*out = NULL;
+		return ENOENT;
+	}
+	return closing_driver->fs_open(parent, out, name, flags);
+}
+
+/* The name a move takes over is judged by what has it as the driver moves. */
+static void tree_move_over(filesystem *fs, file *root)
+{
+	fs_driver *driver = fs->drv, hidden = *fs->drv;
+	file *from = NULL, *sticky = NULL, *moving = NULL, *victim = NULL;
+	task *t = task_current();
+	const uid_t uid = t->euid;
+	const uint64_t caps = t->cap_effective;
+
+	if (!check(!file_mkdir(root, &from, "from", 0700) && !file_chmod(from, 0777) &&
+			   !file_mkdir(root, &sticky, "sticky", 0700) && !file_chmod(sticky, 01777) &&
+			   !file_create(from, &moving, "victim", FILE_RW, 0600) &&
+			   !file_create(sticky, &victim, "victim", FILE_RW, 0600),
+		   "make a move over another user's file"))
+		goto out;
+	closing_driver = driver;
+	hidden.fs_open_inode = NULL;
+	hidden.fs_open = hidden_open;
+	fs->drv = &hidden;
+	t->euid = 1234, t->cap_effective = 0;
+	int r = file_move(moving, sticky);
+	t->euid = uid, t->cap_effective = caps;
+	fs->drv = driver;
+	check(r == EPERM, "a sticky folder keeps a file which appeared after the first checks");
+out:
+	if (moving)
+		(void)file_remove(moving);
+	if (victim)
+		(void)file_remove(victim);
+	if (from)
+		(void)file_remove(from);
+	if (sticky)
+		(void)file_remove(sticky);
+	file_unref(victim);
+	file_unref(moving);
+	file_unref(from);
+	file_unref(sticky);
+}
+
 struct lookup_race {
 	file *root, *moving;
 	const char *name;
@@ -517,6 +566,7 @@ static int dentry_selftest(void)
 	tree_jail(root);
 	tree_race(fs, root);
 	tree_release(fs, root);
+	tree_move_over(fs, root);
 	tree_lookup_race(fs, root);
 	tree_deep(root);
 	tree_nomem(fs, root);

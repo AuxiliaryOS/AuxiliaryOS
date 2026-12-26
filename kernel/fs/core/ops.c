@@ -388,22 +388,16 @@ int file_remove_name_kernel(file*parent,const char*name){
 }
 
 /*
- * Whether fo may leave its folder for folder, as name there if given: out
- * of the one and into the other, over whatever has that name. A folder
- * moved elsewhere has its ".." changed, which takes writing it.
+ * Whether fo may leave its folder for folder: out of the one and into the
+ * other. A folder moved elsewhere has its ".." changed, which takes writing
+ * it. What has the name there is checked once the name holds still.
  */
-static int may_move(file*fo,file*folder,const char*name,rename_drop*drop){
-	fs_driver*drv=file_driver(folder);
-	file*old=NULL;
+static int may_move(file*fo,file*folder){
 	int r;
 	if((r=name_left(fo)))RET(r);
 	if((r=file_may_delete(fo->parent,fo)))return r;
 	if((r=file_permission(folder,PERM_WRITE|PERM_EXEC)))return r;
-	if(fo->type==FILE_FOLDER&&fo->parent&&!file_same_inode(fo->parent,folder)&&(r=file_permission(fo,PERM_WRITE)))return r;
-	if(name&&drv&&drv->fs_open&&!drv->fs_open(folder,&old,name,FILE_READ)){
-		r=file_may_delete(folder,old);
-		drop_later(drop,old);
-	}
+	if(fo->type==FILE_FOLDER&&fo->parent&&!file_same_inode(fo->parent,folder))r=file_permission(fo,PERM_WRITE);
 	return r;
 }
 
@@ -552,7 +546,7 @@ again:
 	}
 	guarded=true;
 	from=paths,folder_path=paths+FILE_PATH_MAX,base=paths+2*FILE_PATH_MAX;
-	if((r=may_move(fo,folder,fo->name,&drop)))goto done;
+	if((r=may_move(fo,folder)))goto done;
 	// made now, as nothing may fail once the driver moved it
 	struct fs_dentry*dir=dentry_of(folder),*moved=dentry_of(fo);
 	if(!dir||!moved){r=ENOMEM;goto done;}
@@ -569,6 +563,9 @@ again:
 	file*target=NULL;
 	if(drv->fs_open&&(r=drv->fs_open(folder,&target,fo->name,FILE_PATH))==ENOENT)r=0;
 	if(target&&file_same_inode(fo,target))drop_later(&drop,target),target=NULL;
+	// it gives up the name as one renamed over does
+	if(!r&&target)r=file_may_delete(folder,target);
+	if(!r&&target)r=security_inode_unlink(folder,target);
 	if(!r&&target)r=file_dir_removing(target);
 	if(!r){
 		r=drv->fs_move(fo,folder);
