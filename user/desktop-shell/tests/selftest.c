@@ -264,6 +264,8 @@ static void test_mobile_production_path(void){
 		"production Recents splits, floats and closes from the menu of a card, and by dragging it");
 	check_named(!(failures&262144U),
 		"production shell tells the manager when its choice of a second application is left unmade");
+	check_named(!(failures&524288U),
+		"production shell stays where it is when it cannot take over the choice for a split");
 	check_named(!(failures&4096U),
 		"production lock screen has the darkened wallpaper behind it, and its gradient without one");
 	check_named(!(failures&8192U),

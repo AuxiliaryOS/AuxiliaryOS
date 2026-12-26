@@ -2955,7 +2955,10 @@ static void shell_follow_layout(shell_state*state,uint32_t id){
 	if(!birth||shell_show_placed(state,id,birth,title)<0)shell_nav_back(NULL);
 }
 
-/* A tablet's Recents makes the choice itself, as from the menu of a card; false where it has none. */
+/*
+ * A tablet's Recents makes the choice itself, as from the menu of a card; false
+ * where it has none. Nothing changes when the manager does not leave it that.
+ */
 static bool shell_split_asked(shell_state*state,uint32_t id,bool right){
 	struct wm_window_info*windows=NULL;
 	size_t count=0;
@@ -2965,8 +2968,11 @@ static bool shell_split_asked(shell_state*state,uint32_t id,bool right){
 			if(windows[index].id==id&&(windows[index].flags&WM_WINDOW_FLAG_LAYOUTS))birth=windows[index].birth;
 	free(windows);
 	if(!birth)return false;
-	if(gui_wm_client_choose_layout(state->wm_path,WM_LAYOUT_MODE_SPLIT,id,0)<0)
+	/* With the manager's choice still there, a card would answer that one instead. */
+	if(gui_wm_client_choose_layout(state->wm_path,WM_LAYOUT_MODE_SPLIT,id,0)<0){
 		fprintf(stderr,"desktop-shell: take over the split of window %u: %s\n",id,strerror(errno));
+		return true;
+	}
 	state->layout_chooser_mode=state->layout_chooser_source=0;
 	state->split_right=right;
 	state->split_back=true;
@@ -7790,6 +7796,7 @@ static void shell_mobile_test_scene(ipcbus_writer*writer){
 	ipcbus_write_key(writer,"pid");ipcbus_write_int(writer,1);
 	ipcbus_write_key(writer,"frame");ipcbus_write_int(writer,1);
 	ipcbus_write_key(writer,"visible");ipcbus_write_bool(writer,true);
+	ipcbus_write_key(writer,"layouts");ipcbus_write_int(writer,WM_SCENE_LAYOUT_SPLIT|WM_SCENE_LAYOUT_FLOAT);
 	ipcbus_write_key(writer,"placement");ipcbus_write_string(writer,"floating");
 	ipcbus_write_key(writer,"title");ipcbus_write_string(writer,"");
 	ipcbus_write_map_end(writer);
@@ -7909,6 +7916,27 @@ out:
 	close(ready[0]);
 	if(waitpid(child,&status,0)!=child)return false;
 	return good&&WIFEXITED(status)&&!WEXITSTATUS(status);
+}
+
+/* A manager that lists the window, and does not give up its choice: it has no method for that. */
+static bool shell_mobile_test_split_not_taken(void){
+	static const char path[]="/desktop/test/split-not-taken";
+	static shell_state state={
+		.wm_path=path,.ui_mode=SHELL_MODE_MOBILE,.mobile_view=SHELL_MOBILE_APP,
+		.layout_chooser_mode=WM_LAYOUT_MODE_SPLIT,.layout_chooser_source=2,
+	};
+	ipcbus_writer writer;
+	bool good=false;
+	int bus,scene;
+	if((bus=ipcbus_create())<0)return false;
+	shell_mobile_test_scene(&writer);
+	scene=ipcbus_create_property_writer(bus,path,"Scene",IPCBUS_PROP_READONLY,&writer,NULL,NULL);
+	ipcbus_writer_fini(&writer);
+	if(scene>=0)good=shell_split_asked(&state,2,true)&&!state.split_right&&!state.split_back&&
+		state.layout_chooser_mode==WM_LAYOUT_MODE_SPLIT&&state.layout_chooser_source==2&&
+		!shell_split_asked(&state,9,true);
+	(void)ipcbus_destroy(bus);
+	return good;
 }
 
 /* An application the shell did not start comes over the home screen, and Home leaves it again. */
@@ -8268,6 +8296,7 @@ unsigned desktop_shell_mobile_production_selftest(void){
 	if(!shell_mobile_test_follows_quick_switch())failures|=512U;
 	if(!shell_mobile_test_enters_foreign_app())failures|=8192U;
 	if(!shell_mobile_test_ends_layout_choice())failures|=262144U;
+	if(!shell_mobile_test_split_not_taken())failures|=524288U;
 	if(!shell_mobile_test_follows_after_abort())failures|=16384U;
 	if(!shell_mobile_test_awaits_frame())failures|=32768U;
 	if(!shell_mobile_test_turned_card(workspace))failures|=65536U;
