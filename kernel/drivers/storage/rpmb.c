@@ -59,6 +59,15 @@ int rpmb_device_unregister(rpmb_device*dev){
 	return r;
 }
 
+bool rpmb_device_busy(rpmb_device*dev){
+	bool busy;
+	if(!dev)return false;
+	spinlock_lock(&devices_lock);
+	busy=dev->users!=0;
+	spinlock_unlock(&devices_lock);
+	return busy;
+}
+
 rpmb_device*rpmb_device_get(void){
 	rpmb_device*dev;
 	int r=0;

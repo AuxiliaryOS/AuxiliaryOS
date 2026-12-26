@@ -12,6 +12,8 @@ typedef struct device_dma_handoff {
 	device_handoff_participant participant;
 	device_handoff_participant *suppliers[2];
 	struct device *dev;
+	/* Refuses the handoff while the machine can still go on; NULL never does. */
+	int (*drain)(struct device *dev);
 	/* Stops the hardware's DMA and confirms it; NULL if only the CPU uses it. */
 	int (*stop)(struct device *dev);
 	struct device_dma_handoff *next;
@@ -23,6 +25,14 @@ typedef struct device_dma_handoff {
  */
 extern int device_dma_handoff_register(device_dma_handoff *handoff, struct device *dev,
 				       int (*stop)(struct device *dev));
+/*
+ * A stop that fails ends in a panic. A device that may be too busy to stop
+ * says so in drain, with tasks frozen as well: the handoff is given up then
+ * and the machine goes on. Drain changes nothing, and stop checks again.
+ */
+extern int device_dma_handoff_register_drained(device_dma_handoff *handoff, struct device *dev,
+					       int (*drain)(struct device *dev),
+					       int (*stop)(struct device *dev));
 /* Orders this device's stop before an extra supplier, such as its bus host. */
 extern int device_dma_handoff_register_after(device_dma_handoff *handoff, struct device *dev,
 					     int (*stop)(struct device *dev),

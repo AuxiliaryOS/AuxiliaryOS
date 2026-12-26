@@ -275,6 +275,22 @@ static int qcom_ufs_handoff_idle(qcom_ufs*q){
 }
 
 /*
+ * A command or its recovery holds the host lock and cannot finish with tasks
+ * frozen. The stop below refuses it as well, but nothing goes on after that.
+ */
+int qcom_ufs_handoff_drain(device*dev){
+	qcom_ufs*q=dev->data;
+	int r;
+	if(unlikely(!q))return EINVAL;
+	if(rpmb_device_busy(&q->rpmb))return EBUSY;
+	if(!q->mmio_active)return 0;
+	if(q->host&&mutex_trylock(&q->host->lock))return EBUSY;
+	r=qcom_ufs_handoff_idle(q);
+	if(q->host)mutex_unlock(&q->host->lock);
+	return r;
+}
+
+/*
  * Like ufshcd_hba_stop; in-flight work cannot finish with tasks frozen, so a
  * held host lock, a command or its recovery, refuses the stop.
  */
@@ -342,7 +358,9 @@ static int qcom_ufs_probe(device*dev){
 	if((r=rpmb_reader_init(&q->rpmb.reader,qcom_ufs_rpmb_submit,q))!=0)goto fail;
 	q->rpmb.get_info=qcom_ufs_rpmb_info;
 	if((r=rpmb_device_register(&q->rpmb))!=0)goto fail;
-	if((r=device_dma_handoff_register(&q->handoff,dev,qcom_ufs_handoff_stop))!=0)goto fail;
+	if((r=device_dma_handoff_register_drained(
+		&q->handoff,dev,qcom_ufs_handoff_drain,qcom_ufs_handoff_stop
+	))!=0)goto fail;
 	__atomic_store_n(&dev->dma_handoff_builtin,true,__ATOMIC_RELEASE);
 	return 0;
 fail:

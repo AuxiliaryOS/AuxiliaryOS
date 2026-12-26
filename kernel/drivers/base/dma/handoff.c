@@ -51,9 +51,10 @@ static int dma_handoff_prepare(device_handoff_participant *participant, void **p
 
 static int dma_handoff_drain(device_handoff_participant *participant, void *prepared)
 {
+	device_dma_handoff *handoff = prepared;
+
 	(void)participant;
-	(void)prepared;
-	return 0;
+	return handoff && handoff->dev && handoff->drain ? handoff->drain(handoff->dev) : 0;
 }
 
 static void dma_handoff_rollback(device_handoff_participant *participant, void *prepared)
@@ -131,8 +132,9 @@ static device_dma_handoff *find_locked(device *dev)
 	return NULL;
 }
 
-static int register_phase(device_dma_handoff *handoff, device *dev, int (*stop)(device *dev),
-			  device_dma_handoff *supplier, device_handoff_phase phase)
+static int register_phase(device_dma_handoff *handoff, device *dev, int (*drain)(device *dev),
+			  int (*stop)(device *dev), device_dma_handoff *supplier,
+			  device_handoff_phase phase)
 {
 	device_dma_handoff *iommu;
 	device *provider;
@@ -154,6 +156,7 @@ static int register_phase(device_dma_handoff *handoff, device *dev, int (*stop)(
 			.phase = phase,
 		},
 		.dev = dev,
+		.drain = drain,
 		.stop = stop,
 	};
 	/* Translation must outlive every DMA that goes through it. */
@@ -179,19 +182,25 @@ static int register_phase(device_dma_handoff *handoff, device *dev, int (*stop)(
 int device_dma_handoff_register_after(device_dma_handoff *handoff, device *dev,
 				      int (*stop)(device *dev), device_dma_handoff *supplier)
 {
-	return register_phase(handoff, dev, stop, supplier, DEVICE_HANDOFF_PRODUCER);
+	return register_phase(handoff, dev, NULL, stop, supplier, DEVICE_HANDOFF_PRODUCER);
 }
 
 int device_dma_handoff_register(device_dma_handoff *handoff, device *dev,
 				int (*stop)(device *dev))
 {
-	return register_phase(handoff, dev, stop, NULL, DEVICE_HANDOFF_PRODUCER);
+	return register_phase(handoff, dev, NULL, stop, NULL, DEVICE_HANDOFF_PRODUCER);
+}
+
+int device_dma_handoff_register_drained(device_dma_handoff *handoff, device *dev,
+					int (*drain)(device *dev), int (*stop)(device *dev))
+{
+	return register_phase(handoff, dev, drain, stop, NULL, DEVICE_HANDOFF_PRODUCER);
 }
 
 int device_dma_handoff_register_translator(device_dma_handoff *handoff, device *dev,
 					   int (*stop)(device *dev))
 {
-	return register_phase(handoff, dev, stop, NULL, DEVICE_HANDOFF_IOMMU);
+	return register_phase(handoff, dev, NULL, stop, NULL, DEVICE_HANDOFF_IOMMU);
 }
 
 int device_dma_handoff_unregister(device_dma_handoff *handoff)

@@ -36,6 +36,8 @@ extern int rpmb_ufs_readonly_validate(const uint8_t*cdb,unsigned cdb_size,bool s
 extern int rpmb_readonly_route(rpmb_reader*reader,const void*request,size_t request_size,void*response,size_t response_size);
 extern int rpmb_device_register(rpmb_device*dev);
 extern int rpmb_device_unregister(rpmb_device*dev);
+/* Whether it has users, for which rpmb_device_unregister() would refuse now. */
+extern bool rpmb_device_busy(rpmb_device*dev);
 extern rpmb_device*rpmb_device_get(void);
 extern void rpmb_device_put(rpmb_device*dev);
 extern int rpmb_device_info(rpmb_device*dev,rpmb_info*info);

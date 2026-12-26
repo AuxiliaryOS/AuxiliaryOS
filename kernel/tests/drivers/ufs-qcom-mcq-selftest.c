@@ -358,6 +358,29 @@ out:
 	free(host);
 }
 
+/* A busy controller is asked while the handoff can still be given up, not only when it stops. */
+static void mcq_test_handoff_registered(mcq_test*t,device*dev){
+	static device_dma_handoff handoff;
+	const device_handoff_ops*ops;
+	int r;
+	strlcpy(dev->id,"ufs-handoff-test",sizeof(dev->id));
+	r=device_dma_handoff_register_drained(&handoff,dev,qcom_ufs_handoff_drain,qcom_ufs_handoff_stop);
+	mcq_check(t,r==0,"register a controller that may refuse the handoff");
+	if(r)return;
+	ops=handoff.participant.ops;
+	t->q.mcq_inflight=true;
+	mcq_check(t,ops->drain(&handoff.participant,&handoff)==EBUSY&&!dev->dma_stopped,
+		  "a busy controller refuses to drain, with nothing stopped yet");
+	t->q.mcq_inflight=false;
+	mcq_check(t,ops->drain(&handoff.participant,&handoff)==0&&!dev->dma_stopped,
+		  "an idle one drains");
+	handoff.drain=NULL;
+	t->q.mcq_inflight=true;
+	mcq_check(t,ops->drain(&handoff.participant,&handoff)==0,"a device without the check never refuses");
+	t->q.mcq_inflight=false;
+	mcq_check(t,device_dma_handoff_unregister(&handoff)==0,"unregister the test controller");
+}
+
 static void mcq_test_handoff(mcq_test*t){
 	device*dev=zalloc(sizeof(*dev));
 	if(!dev){
@@ -370,18 +393,28 @@ static void mcq_test_handoff(mcq_test*t){
 	qcom_ufs_write(&t->q,UFS_REG_CONTROLLER_ENABLE,0);
 	t->q.mmio_active=true;
 	t->q.mcq_inflight=true;
-	mcq_check(t,qcom_ufs_handoff_stop(dev)==EBUSY,
+	mcq_check(t,qcom_ufs_handoff_drain(dev)==EBUSY&&qcom_ufs_handoff_stop(dev)==EBUSY,
 		  "handoff refuses an outstanding MCQ completion");
 	t->q.mcq_inflight=false;
+	t->q.rpmb.users=1;
+	mcq_check(t,qcom_ufs_handoff_drain(dev)==EBUSY&&qcom_ufs_handoff_stop(dev)==EBUSY,
+		  "handoff refuses while the RPMB device has a user");
+	t->q.rpmb.users=0;
+	qcom_ufs_write(&t->q,UFS_REG_CONTROLLER_ENABLE,UFS_HCE_ENABLE);
+	mcq_check(t,qcom_ufs_handoff_drain(dev)==0&&
+		  qcom_ufs_read(&t->q,UFS_REG_CONTROLLER_ENABLE)==UFS_HCE_ENABLE,
+		  "draining an idle controller leaves it running");
+	mcq_test_handoff_registered(t,dev);
+	qcom_ufs_write(&t->q,UFS_REG_CONTROLLER_ENABLE,0);
 	mcq_check(t,qcom_ufs_handoff_stop(dev)==0,
 		  "handoff stops an idle MCQ controller");
 	qcom_ufs_write(&t->q,UFS_REG_UTMRL_DOORBELL,BIT(0));
-	mcq_check(t,qcom_ufs_handoff_stop(dev)==EBUSY,
+	mcq_check(t,qcom_ufs_handoff_drain(dev)==EBUSY&&qcom_ufs_handoff_stop(dev)==EBUSY,
 		  "handoff refuses a pending management doorbell");
 	qcom_ufs_write(&t->q,UFS_REG_UTMRL_DOORBELL,0);
 	qcom_ufs_write(&t->q,UFS_REG_CAPABILITIES,0);
 	qcom_ufs_write(&t->q,UFS_REG_UTRL_DOORBELL,BIT(0));
-	mcq_check(t,qcom_ufs_handoff_stop(dev)==EBUSY,
+	mcq_check(t,qcom_ufs_handoff_drain(dev)==EBUSY&&qcom_ufs_handoff_stop(dev)==EBUSY,
 		  "handoff refuses a pending legacy doorbell");
 	qcom_ufs_write(&t->q,UFS_REG_UTRL_DOORBELL,0);
 	mcq_check(t,qcom_ufs_handoff_stop(dev)==0,

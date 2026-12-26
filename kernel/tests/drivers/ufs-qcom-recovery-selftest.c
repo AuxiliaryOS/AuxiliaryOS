@@ -473,9 +473,12 @@ static void fake_test_handoff(fake_test*t,bool mcq){
 	}
 	f->q.dev->data=&f->q;
 	if(!mutex_lock(&f->host.lock)){
-		fake_check(t,qcom_ufs_handoff_stop(f->q.dev)==EBUSY,"a held host lock refuses the handoff",mcq);
+		fake_check(t,qcom_ufs_handoff_drain(f->q.dev)==EBUSY&&
+			qcom_ufs_handoff_stop(f->q.dev)==EBUSY,"a held host lock refuses the handoff",mcq);
 		mutex_unlock(&f->host.lock);
 	}
+	fake_check(t,qcom_ufs_handoff_drain(f->q.dev)==0&&!mutex_is_locked(&f->host.lock),
+		"an idle controller drains, and its host goes on",mcq);
 	f->q.dev->data=NULL;
 	fake_free(f);
 }
