@@ -103,6 +103,17 @@ bool storage_uas_supported(storage_port*port,usb_speed speed){
 	return port->uas&&speed>=USB_SPEED_SUPER&&storage_uas_streams(port->function)>=STORAGE_TAGS;
 }
 
+#ifdef CONFIG_SELFTEST
+bool storage_uas_plan(const storage_port*port,unsigned*depth,
+	size_t*chunk,size_t*read_chunk){
+	if(!port||!port->uas||!port->uas->plan)return false;
+	if(depth)*depth=port->uas->plan->depth;
+	if(chunk)*chunk=port->uas->plan->chunk;
+	if(read_chunk)*read_chunk=port->uas->plan->read_chunk;
+	return true;
+}
+#endif
+
 static storage_lun*uas_pin_lun(unsigned id){
 	mutex_lock_uninterruptible(&storage_lock);
 	storage_lun*lun=id<STORAGE_LUNS&&storage_luns[id].used?&storage_luns[id]:NULL;

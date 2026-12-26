@@ -90,7 +90,10 @@ static int test_disable(usb_ep*ep){
 		if(!req)break;
 		usb_gadget_giveback_request(ep,req,ESHUTDOWN,0);
 	}
+	ep->halted=false;
+	ep->wedged=false;
 	completion_reinit(&test->ready);
+	completion_reinit(&test->halted);
 	return 0;
 }
 
@@ -578,6 +581,15 @@ static void test_uas(void){
 	r=port->function.driver->set_interface(&port->function,0,1);
 	check(!r,"select the UAS SuperSpeed alternate setting");
 	if(r)goto stop;
+	storage_port*state=port->function.private;
+	unsigned depth=0;
+	size_t chunk=0,read_chunk=0;
+	check(storage_uas_plan(state,&depth,&chunk,&read_chunk)&&depth>=1U&&
+		chunk>=STORAGE_BUFFER_MIN&&read_chunk>=STORAGE_BUFFER_MIN&&
+		STORAGE_UAS_READ_BUFFER%chunk==0&&STORAGE_UAS_READ_BUFFER%read_chunk==0,
+		"UAS selects a valid data buffer plan");
+	if(!depth||!chunk||!read_chunk||STORAGE_UAS_READ_BUFFER%chunk||
+		STORAGE_UAS_READ_BUFFER%read_chunk)goto stop;
 	make_iu(iu,1,0,0);
 	if(!(req=test_take(port,3)))goto timeout;
 	bool ok=req->stream_id==0;
@@ -586,33 +598,41 @@ static void test_uas(void){
 	make_iu(iu,1,0x2a,STORAGE_TEST_IMAGE_SIZE/512U);
 	if(!uas_submit(port,iu,32))goto timeout;
 	if(!(req=test_take(port,1)))goto timeout;
-	check(req->stream_id==1&&req->length==STORAGE_BUFFER,"UAS write uses the command tag as stream ID");
-	flush_workqueue(((storage_port*)port->function.private)->wq);
-	check(port->eps[1].count==1&&port->eps[1].waiting[0]->stream_id==1,
-		"UAS posts two writes for one stream before either completes");
+	check(req->stream_id==1&&req->length==chunk,"UAS write uses the command tag as stream ID");
+	flush_workqueue(state->wq);
+	check(port->eps[1].count==depth-1U&&(depth<2U||port->eps[1].waiting[0]->stream_id==1),
+		"UAS posts writes up to the active stream depth before completion");
+	bool write_ok=req->stream_id==1&&req->length==chunk;
 	memset(req->buf,0x2d,req->length);test_complete(port,1,req->length);
+	for(size_t written=chunk;written<STORAGE_UAS_READ_BUFFER;written+=chunk){
+		if(!(req=test_take(port,1)))goto timeout;
+		if(req->stream_id!=1||req->length!=chunk){write_ok=false;goto timeout;}
+		memset(req->buf,0x2d,req->length);test_complete(port,1,req->length);
+	}
 	if(!(req=test_take(port,1)))goto timeout;
-	if(req->length!=STORAGE_BUFFER)goto timeout;
-	memset(req->buf,0x2d,req->length);test_complete(port,1,req->length);
-	if(!(req=test_take(port,1)))goto timeout;
-	check(req->length==512,"UAS splits long writes into bounded requests");
+	check(write_ok&&req->stream_id==1&&req->length==512,"UAS splits long writes into bounded requests");
 	memset(req->buf,0x6e,req->length);test_complete(port,1,req->length);
 	check(uas_status(port,1,0),"UAS write returns a tagged status IU");
 	make_iu(iu,2,0x28,STORAGE_TEST_IMAGE_SIZE/512U);
 	if(!uas_submit(port,iu,32))goto timeout;
 	if(!(req=test_take(port,0)))goto timeout;
-	ok=req->stream_id==2&&req->length==STORAGE_UAS_READ_BUFFER;
-	storage_port*state=port->function.private;
+	ok=req->stream_id==2&&req->length==read_chunk;
 	flush_workqueue(state->wq);
 	flush_workqueue(state->uas_read_wq);
 	flush_workqueue(state->wq);
-	check(port->eps[0].count==1&&port->eps[0].waiting[0]->stream_id==2,
-		"UAS posts two reads for one stream before either completes");
+	check(port->eps[0].count==depth-1U&&(depth<2U||port->eps[0].waiting[0]->stream_id==2),
+		"UAS posts reads up to the active stream depth before completion");
 	for(size_t i=0;ok&&i<req->length;i++)ok=((uint8_t*)req->buf)[i]==0x2d;
-	check(ok,"UAS reads back the first full chunk");
 	test_complete(port,0,req->length);
+	for(size_t read_done=read_chunk;read_done<STORAGE_UAS_READ_BUFFER;read_done+=read_chunk){
+		if(!(req=test_take(port,0)))goto timeout;
+		if(req->stream_id!=2||req->length!=read_chunk)ok=false;
+		for(size_t i=0;ok&&i<req->length;i++)ok=((uint8_t*)req->buf)[i]==0x2d;
+		test_complete(port,0,req->length);
+	}
+	check(ok,"UAS reads back every full chunk");
 	if(!(req=test_take(port,0)))goto timeout;
-	ok=req->length==512;
+	ok=req->stream_id==2&&req->length==512;
 	for(size_t i=0;ok&&i<req->length;i++)ok=((uint8_t*)req->buf)[i]==0x6e;
 	check(ok,"UAS reads back the final short chunk");
 	test_complete(port,0,req->length);
@@ -697,13 +717,14 @@ static void test_uas(void){
 	port->function.driver->set_configuration(&port->function,0);
 	if(port->function.driver->set_configuration(&port->function,1))goto timeout;
 	if(port->function.driver->set_interface(&port->function,0,1))goto timeout;
+	if(!storage_uas_plan(state,&depth,&chunk,&read_chunk)||!depth)goto timeout;
 	make_iu(iu,1,0x2a,STORAGE_TEST_IMAGE_SIZE/512U);
 	if(!uas_submit(port,iu,32))goto timeout;
 	if(!(req=test_take(port,1)))goto timeout;
 	make_iu(iu,2,0,0);
 	if(!uas_submit(port,iu,32))goto timeout;
-	flush_workqueue(((storage_port*)port->function.private)->wq);
-	check(port->eps[1].count==1,"leave two UAS writes outstanding");
+	flush_workqueue(state->wq);
+	check(port->eps[1].count==depth-1U,"leave UAS writes outstanding up to stream depth");
 	port->function.driver->disconnect(&port->function);
 	check(!port->eps[1].pending&&!port->eps[1].count&&!storage_luns[0].users,
 		"UAS disconnect cancels transfers and releases active and pending LUN pins");

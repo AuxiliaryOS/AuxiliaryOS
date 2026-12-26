@@ -82,6 +82,8 @@ extern storage_lun storage_luns[STORAGE_LUNS];
 #ifdef CONFIG_SELFTEST
 /* Transport tests also exercise synthetic block devices. */
 extern int storage_lun_add(unsigned id,const char*path,bool read_only,bool removable);
+extern bool storage_uas_plan(const storage_port*port,unsigned*depth,
+	size_t*chunk,size_t*read_chunk);
 #endif
 /* Takes the caller's file reference, including when validation fails. */
 extern int storage_lun_add_image(unsigned id,file*backing,bool read_only,
