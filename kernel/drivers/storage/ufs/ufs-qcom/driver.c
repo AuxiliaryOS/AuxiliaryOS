@@ -30,13 +30,19 @@ int qcom_ufs_release(qcom_ufs *q)
 	if (q->host) {
 		if (q->host->registered) {
 			r = scsi_remove_host(q->host);
-			if (r != 0 && !first)
-				first = r;
+			if (r != 0) {
+				/*
+				 * Disks in use still point at the host, its queues and
+				 * the crypto profile: stop the controller's DMA and free
+				 * nothing. A later release finishes.
+				 */
+				q->online = false;
+				(void)qcom_ufs_quiesce(q);
+				return r;
+			}
 		}
-		if (!q->host->registered) {
-			scsi_host_free(q->host);
-			q->host = NULL;
-		}
+		scsi_host_free(q->host);
+		q->host = NULL;
 	}
 	/* Only now: the host removal above writes out what the disks still hold. */
 	q->online = false;

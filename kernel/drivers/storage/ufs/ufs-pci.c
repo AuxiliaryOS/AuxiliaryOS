@@ -92,6 +92,17 @@ static void ufs_pci_remove(pci_dev*pdev){
 	int r;
 	if(!q)return;
 	if((r=ufs_pci_quiesce(pdev))!=0){
+		/*
+		 * PCI remove is infallible and disks in use keep the host, its queues
+		 * and crypto profile: let the SCSI host go when they close. The stopped
+		 * controller's memory is kept, as the PCI device may not outlive this.
+		 */
+		if(q->host&&q->host->registered&&!q->host->online&&!scsi_remove_host_later(q->host,NULL,NULL)){
+			pci_clear_master(pdev);
+			pci_set_drvdata(pdev,NULL);
+			dev_warn(q->dev,"UFS removed with disks in use, its memory is kept");
+			return;
+		}
 		dev_error(q->dev,"UFS remove could not quiesce controller: %s",strerror(r));
 		return;
 	}
