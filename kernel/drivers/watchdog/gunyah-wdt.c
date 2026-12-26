@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /*
  * Gunyah hypervisor watchdog, as Linux gunyah_wdt.c: not hardware but an SMCCC
- * vendor-hypervisor service. Qualcomm SCM registers it, there is no DT node.
+ * vendor-hypervisor service. Qualcomm SCM registers it; the DT has at most the
+ * interrupt it warns with.
  */
 
 #define TAG "gunyah-wdt"
@@ -16,6 +17,8 @@
 #include<kernel/core/kernel.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
+#include<kernel/core/irq.h>
+#include<kernel/core/of.h>
 #include<kernel/soc/watchdog.h>
 #include<smccc.h>
 #include<kernel/core/cmdline.h>
@@ -366,3 +369,33 @@ static void gunyah_watchdog_task_init(void){
 }
 
 REGISTER_TASK_INIT(gunyah_watchdog_task_init);
+
+/*
+ * The hypervisor interrupts at the time it was given, and resets the machine
+ * once that has passed again. A reset says nothing, so this ends in a panic.
+ */
+static bool gunyah_wdt_bark(unsigned irq,void*arg){
+	(void)arg;
+	/* not ours to feed: do not come back for ever */
+	if(!gunyah_wdt.registered||!gunyah_wdt.running){
+		irq_disable(irq);
+		return true;
+	}
+	panic("watchdog %s: not fed for %u seconds",gunyah_wdt.name,gunyah_wdt.timeout);
+}
+
+static void gunyah_wdt_bark_init(void){
+	of_node root,node;
+	unsigned irq;
+	irq_type type=IRQ_TYPE_NONE;
+	int r;
+	if(of_get_root(&root)||of_find_compatible_node(&root,NULL,"qcom,gh-watchdog",&node))return;
+	if(!(r=of_irq_get(&node,0,&irq,&type))){
+		if(type!=IRQ_TYPE_NONE&&(r=irq_set_type(irq,type))==ENOTSUP)r=0;
+		if(!r)r=irq_register(irq,gunyah_wdt_bark,NULL,"gunyah-wdt-bark");
+	}
+	if(r)log_warn("Gunyah watchdog gives no warning before it resets: %s",strerror(r));
+	else irq_enable(irq);
+}
+
+REGISTER_PROBE_INIT(gunyah_wdt_bark_init);
