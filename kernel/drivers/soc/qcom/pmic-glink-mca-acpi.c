@@ -195,16 +195,20 @@ static bool bands_derate(const mca_bands*bands){
 }
 
 static bool bands_valid(const mca_bands*bands){
+	const mca_band*first=&bands->band[0],*last=&bands->band[bands->count-1];
+	bool charges=false;
 	if(!bands_derate(bands))return false;
 	for(size_t i=0;i<bands->count;i++){
 		const mca_band*b=&bands->band[i];
 		if(b->low<MCA_TEMP_MIN||b->high>MCA_TEMP_MAX||b->low>=b->high||(i&&b->low!=bands->band[i-1].high))return false;
 		if(b->cold_hyst<0||b->cold_hyst>MCA_HYST_MAX||b->hot_hyst<0||b->hot_hyst>MCA_HYST_MAX)return false;
+		if(b->cold_hyst>b->high-b->low||b->hot_hyst>b->high-b->low)return false;
 		if(b->float_mv<MCA_FLOAT_MIN||b->float_mv>MCA_FLOAT_MAX||b->first_ma<0||b->first_ma>MCA_CURRENT_MAX)return false;
 		if(b->first_mv>=b->float_mv||b->second_mv>=b->float_mv)return false;
+		if(b->first_ma)charges=true;
 	}
-	/* Beyond either end there is no charging. */
-	return !bands->band[0].first_ma&&!bands->band[bands->count-1].first_ma;
+	/* The ends cover every temperature there is, and do not charge. */
+	return charges&&first->low==MCA_TEMP_MIN&&last->high==MCA_TEMP_MAX&&!first->first_ma&&!last->first_ma;
 }
 
 /* The table that quick charging keeps for the cell code. */
@@ -244,10 +248,13 @@ static bool properties_match(const void*description,const char*name,const void*f
 	return count>0;
 }
 
-/* A cell is known by its whole charging table, never by the machine. */
+/*
+ * A cell is known by its whole charging table, never by the machine. A table
+ * that two descriptions claim does not tell which of the cells is there.
+ */
 static const void*battery_description_find(const void*fdt,mca_tables*tables){
 	const battery_description_pack*pack=__atomic_load_n(&pack_override,__ATOMIC_ACQUIRE);
-	const uint8_t*p=pack?pack->data:battery_embedded_data;
+	const uint8_t*p=pack?pack->data:battery_embedded_data,*found=NULL;
 	size_t left=pack?pack->size:(size_t)battery_embedded_size;
 	while(left>=sizeof(struct fdt_header)&&!fdt_check_header(p)){
 		size_t size=fdt_totalsize(p),padded=(size+7)&~(size_t)7;
@@ -255,13 +262,19 @@ static const void*battery_description_find(const void*fdt,mca_tables*tables){
 		if(!fdt_node_check_compatible(p,0,BATTERY_COMPATIBLE)&&
 			properties_match(p,"match-buckchg-jeita",fdt,tables->jeita)&&
 			properties_match(p,"match-quick-charger",fdt,tables->quick)){
-			tables->cell=fdt_stringlist_get(p,0,"auxiliaryos,cell-code",0,NULL);
-			return tables->cell?p:NULL;
+			if(found){
+				acpi_dt_warn("the charging table is of more than one known cell; the charge pump stays off");
+				return NULL;
+			}
+			found=p;
 		}
 		if(padded>=left)break;
 		p+=padded;
 		left-=padded;
 	}
+	if(found)tables->cell=fdt_stringlist_get(found,0,"auxiliaryos,cell-code",0,NULL);
+	if(tables->cell)return found;
+	acpi_dt_warn("the charging table is of no known cell; the charge pump stays off");
 	return NULL;
 }
 
@@ -324,10 +337,7 @@ static size_t add_cell(aml_bytes*properties,const void*fdt){
 		return 0;
 	}
 	const void*description=battery_description_find(fdt,&tables);
-	if(!description){
-		acpi_dt_warn("the charging table is of no known cell; the charge pump stays off");
-		return 0;
-	}
+	if(!description)return 0;
 	size_t model_count=cell_names(description,"auxiliaryos,cell-model",models);
 	size_t maker_count=cell_names(description,"auxiliaryos,cell-maker",makers);
 	if(!model_count||!maker_count||!(quick=quick_table(fdt,tables.quick,tables.cell))||

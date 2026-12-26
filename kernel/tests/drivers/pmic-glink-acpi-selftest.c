@@ -84,10 +84,11 @@ static bool generate(const char*glink,const char*pump,aml_bytes*scope){
  * description only says which cell they are for, and only when they are the
  * same byte for byte.
  */
-#define JEITA_ENDS(low,high) \
-	"-65535\0" low "\0" "0\0" "0\0" "0\0" "4500\0" "452\0" "null\0" \
-	low "\0" "45\0" "1\0" "2\0" "5000\0" "4480\0" "452\0" "null\0" \
-	high "\0" "65535\0" "2\0" "2\0" "0\0" "4060\0" "452\0" "null"
+#define JEITA_ROWS(first,low,high,last,ma,hot_mv) \
+	first "\0" low "\0" "0\0" "0\0" "0\0" "4500\0" "452\0" "null\0" \
+	low "\0" "45\0" "1\0" "2\0" ma "\0" "4480\0" "452\0" "null\0" \
+	high "\0" last "\0" "2\0" "2\0" "0\0" hot_mv "\0" "452\0" "null"
+#define JEITA_ENDS(low,high) JEITA_ROWS("-65535",low,high,"65535","5000","4060")
 #define QUICK_ROWS(ma) \
 	"-65535\0" "0\0" "0\0" "1\0" "0\0" "4500\0" "4500\0" "null\0" "null\0" "null\0" "null\0" \
 	"0\0" "45\0" "0\0" "2\0" ma "\0" "4480\0" "4550\0" "normal\0" "fast\0" "null\0" "null"
@@ -103,6 +104,14 @@ static const char jeita_hot[]=
 	"45\0" "50\0" "2\0" "2\0" "2000\0" "4060\0" "452\0" "null\0"
 	"50\0" "55\0" "2\0" "2\0" "3000\0" "4060\0" "452\0" "null\0"
 	"55\0" "65535\0" "2\0" "2\0" "0\0" "4060\0" "452\0" "null";
+static const char jeita_no_cold_end[]=JEITA_ROWS("-20","0","45","65535","5000","4060");
+static const char jeita_no_hot_end[]=JEITA_ROWS("-65535","0","45","60","5000","4060");
+static const char jeita_no_current[]=JEITA_ROWS("-65535","0","45","65535","0","4480");
+static const char jeita_narrow[]=
+	"-65535\0" "0\0" "0\0" "0\0" "0\0" "4500\0" "452\0" "null\0"
+	"0\0" "45\0" "1\0" "2\0" "5000\0" "4480\0" "452\0" "null\0"
+	"45\0" "46\0" "0\0" "2\0" "2000\0" "4060\0" "452\0" "null\0"
+	"46\0" "65535\0" "2\0" "2\0" "0\0" "4060\0" "452\0" "null";
 static const char quick_rows[]=QUICK_ROWS("9000"),quick_cells[]="0\0" "abc\0" "rows";
 static const char steps_good[]="4150\0" "4800\0" "4000\0" "4470\0" "4000\0" "452";
 static const char steps_rising[]="4150\0" "4000\0" "4000\0" "4470\0" "4800\0" "452";
@@ -113,7 +122,7 @@ typedef struct charge_case{
 	size_t jeita_size;
 	const char*steps;
 	const char*code,*pump;
-	bool second_channel;
+	bool second_channel,two_cells;
 }charge_case;
 
 static bool add_tables(void*tree,const char*jeita,const char*quick,const char*bands,const charge_case*c){
@@ -160,12 +169,12 @@ static bool add_charging(void*tree,const charge_case*c){
 }
 
 static bool generate_charging(const charge_case*c,aml_bytes*scope){
-	static uint64_t tree[768],description[384];
+	static uint64_t tree[768],descriptions[2][384];
 	static battery_description_pack pack;
 	aml_bytes_init(scope);
 	if(build(tree,sizeof(tree),"xiaomi,mca-pmic-glink",c->pump)||!add_charging(tree,c)||
-		!describe(description,sizeof(description),c))return false;
-	pack=(battery_description_pack){description,sizeof(description)};
+		!describe(descriptions[0],sizeof(descriptions[0]),c)||!describe(descriptions[1],sizeof(descriptions[1]),c))return false;
+	pack=(battery_description_pack){descriptions,c->two_cells?sizeof(descriptions):sizeof(descriptions[0])};
 	battery_description_set_pack(&pack);
 	bool built=publish(tree,scope);
 	battery_description_set_pack(NULL);
@@ -198,7 +207,7 @@ static bool no_cell(const aml_bytes*scope){
 }
 
 static void check_charging(void){
-	static const charge_case good={jeita_good,jeita_good,sizeof(jeita_good),steps_good,"abc","southchip,sc8541",true};
+	static const charge_case good={jeita_good,jeita_good,sizeof(jeita_good),steps_good,"abc","southchip,sc8541",true,false};
 	aml_bytes scope;
 	charge_case c=good;
 	bool built=generate_charging(&c,&scope);
@@ -227,6 +236,25 @@ static void check_charging(void){
 	c.jeita_size=sizeof(jeita_hot);
 	built=generate_charging(&c,&scope);
 	check(built&&no_cell(&scope),"a known table which charges harder again when hotter is dropped as a whole");
+	aml_bytes_free(&scope);
+	static const struct{const char*jeita;size_t size;const char*what;}unusable[]={
+		{jeita_no_cold_end,sizeof(jeita_no_cold_end),"a known table which leaves out the coldest temperatures is dropped as a whole"},
+		{jeita_no_hot_end,sizeof(jeita_no_hot_end),"a known table which leaves out the hottest temperatures is dropped as a whole"},
+		{jeita_narrow,sizeof(jeita_narrow),"a known table with a hysteresis wider than its band is dropped as a whole"},
+		{jeita_no_current,sizeof(jeita_no_current),"a known table which never charges is dropped as a whole"},
+	};
+	for(size_t i=0;i<ARRAY_SIZE(unusable);i++){
+		c=good;
+		c.jeita=c.tree_jeita=unusable[i].jeita;
+		c.jeita_size=unusable[i].size;
+		built=generate_charging(&c,&scope);
+		check(built&&no_cell(&scope),unusable[i].what);
+		aml_bytes_free(&scope);
+	}
+	c=good;
+	c.two_cells=true;
+	built=generate_charging(&c,&scope);
+	check(built&&no_cell(&scope),"a table that two descriptions claim gives no cell");
 	aml_bytes_free(&scope);
 	c=good;
 	c.steps=steps_rising;

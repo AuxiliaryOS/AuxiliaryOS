@@ -11,7 +11,8 @@ for a cell it can recognize. Each file describes one cell, with root compatible
 A description is selected by the charging table itself, never by the machine.
 `match-buckchg-jeita` and `match-quick-charger` list properties of the enabled
 `mca,buckchg_jeita` and `mca,quick_charger` nodes. Every listed property must
-be there with exactly the same bytes, and neither list may be empty.
+be there with exactly the same bytes, and neither list may be empty. A table
+that more than one description matches is of no known cell.
 
 | Property | Meaning |
 | --- | --- |
@@ -37,11 +38,19 @@ No band's float voltage exceeds that of the band with the highest current, the
 one at room temperature. This is stricter than the vendor's tables, which float a
 cold cell higher; the values in the device tree are left as they are.
 
+Column 3 of `jeita_para` is published as the hysteresis of the lower edge and
+column 4 as that of the upper edge. That order comes from disassembling the
+vendor's `mca_buckchg_jeita` module of another machine, Warsaw; it has not been
+confirmed for Piano, whose table is the one described here. A driver should not
+depend on it: Windows' takes the larger one for either edge, and only to leave
+a stricter band.
+
 The faster `*_ffc` tables are not used. `qcom,mca-conn-sensors` names the ADC
 channels behind the thermal zones of `xiaomi,connector_antiburn`.
 
 The table is dropped as a whole, with a warning, when no description matches,
 when a value cannot be read, when bands leave a gap, when a row's current rises
 with its voltage, when a hotter band takes back what a cooler one gave up, when
-a limit is out of the driver's range, or when either end still charges. Without
-it the driver stays at 5 V and 500 mA.
+a limit is out of the driver's range, when a hysteresis is wider than its band,
+when no band charges, when either end still charges, or when the bands do not
+reach from -100 to 200. Without it the driver stays at 5 V and 500 mA.
