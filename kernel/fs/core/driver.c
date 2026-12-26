@@ -1388,10 +1388,15 @@ static bool mount_remove_file_blocked_locked(file*fo){
 	return false;
 }
 
+/* By the same identity as mount_remove_file_blocked_locked(): the name too. */
 static bool mount_remove_entry_blocked_locked(mount_entry*entry){
-	for(mount_remove_guard*guard=mount_remove_guards;guard;guard=guard->next)
-		if(guard->kind==MOUNT_GUARD_REMOVE&&guard->dev==entry->target_dev&&guard->ino==entry->target_ino&&
-			guard->type==entry->target_type)return true;
+	for(mount_remove_guard*guard=mount_remove_guards;guard;guard=guard->next){
+		if(guard->kind!=MOUNT_GUARD_REMOVE||guard->dev!=entry->target_dev||
+			guard->ino!=entry->target_ino||guard->type!=entry->target_type)continue;
+		if(!entry->target_parent_ino||(guard->parent_dev==entry->target_parent_dev&&
+			guard->parent_ino==entry->target_parent_ino&&
+			!strcmp(guard->name,entry->target_name)))return true;
+	}
 	return false;
 }
 

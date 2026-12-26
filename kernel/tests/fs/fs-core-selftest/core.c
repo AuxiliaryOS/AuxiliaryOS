@@ -1950,6 +1950,40 @@ static void test_rename_busy_targets(file*d){
 	if(file_new)file_unref(file_new);
 }
 
+/* A removal in progress of one name is nothing to a mount on another link. */
+static void test_remove_guard_links(file*d){
+	file*top=NULL,*opened=NULL,*sub=NULL,*f=NULL,*source=NULL,*g=NULL;
+	mount_remove_guard guard;
+	char path[FILE_PATH_MAX];
+	bool mounted=false,bound=false;
+	if(file_create(d,&top,"links",FILE_DIR|FILE_READ,0755)==0)
+		mounted=filesystem_mount(top,"tmpfs","links",NULL,NULL)==0;
+	if(mounted&&file_open(NULL,&opened,"/usr/lib/links",FILE_PATH|FILE_DIR)==0&&
+		file_create(opened,&sub,"sub",FILE_DIR|FILE_READ,0755)==0&&
+		file_create(opened,&f,"f",FILE_READ|FILE_WRITE,0644)==0&&
+		file_create(opened,&source,"source",FILE_READ|FILE_WRITE,0644)==0&&
+		file_link(f,sub,"g")==0&&
+		file_open(sub,&g,"g",FILE_PATH)==0)
+		bound=filesystem_bind(source,g,false)==0;
+	if(bound&&file_get_path(f,path,sizeof(path))&&
+		filesystem_mount_path_remove_begin(f,path,&guard)==0){
+		check(file_rename(sub,opened,"sub2")==0,
+			"a folder moves while another link of a file mounted on in it is removed");
+		filesystem_mount_path_remove_end(&guard);
+	}else check(false,"set up a mount on a second link");
+	if(g)file_unref(g),g=NULL;
+	if(bound&&(file_open(NULL,&g,"/usr/lib/links/sub2/g",FILE_PATH)==0||
+		file_open(NULL,&g,"/usr/lib/links/sub/g",FILE_PATH)==0))
+		check(filesystem_umount(g)==0,"unmount the second link");
+	if(g)file_unref(g);
+	if(source)file_unref(source);
+	if(f)file_unref(f);
+	if(sub)file_unref(sub);
+	if(opened)file_unref(opened);
+	if(mounted)check(filesystem_umount(top)==0,"unmount the links");
+	if(top)file_unref(top);
+}
+
 static void test_rename_into_subtree(file*d){
 	file*dir=NULL,*sub=NULL,*mountpoint=NULL,*mounted=NULL;
 	filesystem*fs=NULL;
@@ -3848,6 +3882,7 @@ void test_mount(void){
 	test_rename_mounts(d);
 	test_rename_busy_targets(d);
 	test_rename_into_subtree(d);
+	test_remove_guard_links(d);
 	test_stale_mount_rename(d);
 	test_umount_rename(d);
 	test_move_lookup_race(d);
