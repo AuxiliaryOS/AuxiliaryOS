@@ -143,7 +143,7 @@ extern page*page_cache_alloc(uint32_t flags,const nodemask_t*allowed);
 extern bool page_cache_free(page*p);
 extern size_t page_cache_count(void);
 /* allocator.c, for pcp.c: page_lock held for the first two. */
-extern page*mm_page_take_locked(uint32_t flags,nodemask_t*wake);
+extern page*mm_page_take_locked(uint32_t flags,unsigned most,unsigned*order,nodemask_t*wake);
 extern void mm_page_put_locked(page*p);
 extern void mm_page_wake_first_node(uint32_t flags);
 

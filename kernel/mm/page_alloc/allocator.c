@@ -38,12 +38,10 @@ void mm_page_compact_abort(void){
 	spinlock_unlock_irqrestore(&page_lock,flags);
 }
 
-// Stamp every page in a free block so compaction can classify tails in O(1).
-void mark_free_block_locked(page*p,unsigned order){
+/* refcount_lock held, within an inventory write. */
+static void mark_free_block(page*p,unsigned order){
 	size_t i,count=UL(1)<<order;
 	bool uncached=p->flags&PAGE_FLAG_UNCACHED;
-	mm_inventory_write_begin();
-	spinlock_lock(&refcount_lock);
 	for(i=0;i<count;i++){
 		p[i].properties|=PAGE_PROP_MANAGED;
 		p[i].flags=(i?PAGE_FLAG_FREE_TAIL:PAGE_FLAG_FREE)|
@@ -60,12 +58,19 @@ void mark_free_block_locked(page*p,unsigned order){
 		p[i].user_mappings=p[i].user_executable_mappings=0;
 		p[i].kernel_executable_mappings=0;
 	}
+}
+
+// Stamp every page in a free block so compaction can classify tails in O(1).
+void mark_free_block_locked(page*p,unsigned order){
+	mm_inventory_write_begin();
+	spinlock_lock(&refcount_lock);
+	mark_free_block(p,order);
 	spinlock_unlock(&refcount_lock);
 	mm_inventory_write_end();
 }
 
-// put a block on its free list, merging upwards. page_lock must be held
-void mm_page_free_block_locked(page*p,unsigned order){
+/* page_lock held; held says whether refcount_lock is too, with an inventory write begun. */
+static void free_block(page*p,unsigned order,bool held){
 	page*b;
 	uintn_t pfn,bpfn;
 	mm_zone*zone=mm_zone_for_page(p);
@@ -82,11 +87,17 @@ void mm_page_free_block_locked(page*p,unsigned order){
 		if(bpfn<pfn)p=b;
 		order++;
 	}
-	mark_free_block_locked(p,order);
+	if(held)mark_free_block(p,order);
+	else mark_free_block_locked(p,order);
 	page_poison_fill(p,order);
 	spinlock_lock(&zone->lock);
 	list_queue_push(&zone->free_area[order],&p->node);
 	spinlock_unlock(&zone->lock);
+}
+
+// put a block on its free list, merging upwards. page_lock must be held
+void mm_page_free_block_locked(page*p,unsigned order){
+	free_block(p,order,false);
 }
 
 void mm_page_add_range(uintn_t phys,size_t len){
@@ -382,25 +393,31 @@ static void alloc_request_init(
 	request->unrestricted=true;
 }
 
-/* One page for a per-CPU cache, which leaves the low watermark alone. */
-page*mm_page_take_locked(uint32_t flags,nodemask_t*wake){
+/*
+ * A block of at most 1<<most pages for a per-CPU cache, which leaves the low
+ * watermark alone. The smallest order with a block free is taken, so fragments
+ * are used up first, as page by page would use them.
+ */
+page*mm_page_take_locked(uint32_t flags,unsigned most,unsigned*order,nodemask_t*wake){
 	mm_alloc_request_t request={
 		.level=MM_WMARK_LOW,.flags=flags&MM_ALLOC_MOVABLE,.max_pfn=UINTN_MAX,
 	};
+	page*p;
 	nodemask_zero(&request.allowed);
 	nodemask_set(&request.allowed,0);
-	return alloc_pages_locked(&request,wake);
+	while(request.order<most&&!mm_zones[0].free_area[request.order].count)request.order++;
+	while(!(p=alloc_pages_locked(&request,wake))&&request.order)request.order--;
+	*order=request.order;
+	return p;
 }
 
-/* An order-0 page of a per-CPU cache goes back to the free lists. */
+/* An order-0 page of a per-CPU cache goes back: refcount_lock held too, within an inventory write. */
 void mm_page_put_locked(page*p){
 	mm_zone*zone=mm_zone_for_page(p);
 	if(WARN_ON(!zone))return;
-	mm_inventory_write_begin();
-	mm_page_free_block_locked(p,0);
+	free_block(p,0,true);
 	free_pages_count++;
 	zone->free_pages++;
-	mm_inventory_write_end();
 }
 
 void mm_page_wake_first_node(uint32_t flags){

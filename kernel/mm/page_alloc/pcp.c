@@ -68,6 +68,9 @@ static page_cache*this_cache(void){
 /* The cache's lock held: n of its pages, the coldest first, back to the free lists. */
 static void flush(page_cache*c,size_t n,size_t*before,size_t*after){
 	spinlock_lock(&page_lock);
+	/* Once for the batch, rather than for every page of it. */
+	spinlock_lock(&refcount_lock);
+	mm_inventory_write_begin();
 	*before=free_pages_count;
 	while(n--){
 		list_queue*q=c->plain.count?&c->plain:&c->hotplug;
@@ -77,6 +80,8 @@ static void flush(page_cache*c,size_t n,size_t*before,size_t*after){
 		mm_page_put_locked(container_of(l,page,node));
 	}
 	*after=free_pages_count;
+	mm_inventory_write_end();
+	spinlock_unlock(&refcount_lock);
 	spinlock_unlock(&page_lock);
 }
 
@@ -84,12 +89,17 @@ static void flush(page_cache*c,size_t n,size_t*before,size_t*after){
 static void refill(page_cache*c,unsigned batch,uint32_t flags,nodemask_t*wake){
 	spinlock_lock(&page_lock);
 	mm_inventory_write_begin();
-	for(unsigned i=0;i<batch;i++){
-		page*p=mm_page_take_locked(flags,wake);
+	for(unsigned got=0,order;got<batch;got+=1U<<order){
+		unsigned most=0;
+		while(2U<<most<=batch-got)most++;
+		page*p=mm_page_take_locked(flags,most,&order,wake);
 		if(!p)break;
-		p->flags=PAGE_FLAG_PCP;
-		__atomic_store_n(&p->refcount,0,__ATOMIC_RELEASE);
-		list_queue_push(has_bit(p->properties,PAGE_PROP_HOTPLUG)?&c->hotplug:&c->plain,&p->node);
+		for(unsigned i=0;i<1U<<order;i++){
+			p[i].flags=PAGE_FLAG_PCP;
+			p[i].order=0;
+			__atomic_store_n(&p[i].refcount,0,__ATOMIC_RELEASE);
+			list_queue_push(has_bit(p[i].properties,PAGE_PROP_HOTPLUG)?&c->hotplug:&c->plain,&p[i].node);
+		}
 	}
 	mm_inventory_write_end();
 	spinlock_unlock(&page_lock);
