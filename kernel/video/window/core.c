@@ -818,6 +818,9 @@ int window_destroy(window *win)
 	win->registered = false;
 	if (compositor->modal == win)
 		compositor->modal = NULL;
+	/* The output stays locked, with nothing to show, until it is locked behind another. */
+	if (compositor->lock_window == win)
+		compositor->lock_window = NULL;
 	win->next = NULL;
 	spinlock_unlock_irqrestore(&compositor->lock, flags);
 	window_end_scene_update(compositor);
@@ -1215,12 +1218,15 @@ int window_set_cursor(window*win,bool cursor){
 	if(cursor&&!win->input_ignore)r=EINVAL;
 	if(!r)r=window_read_layer_state(win,&state);
 	if(!r){
+		bool old=win->system_cursor;
+		/* A lock shows the cursor alone, so the layer changes together with this. */
+		win->system_cursor=cursor;
 		state.z=cursor?INT32_MAX:(int32_t)compositor->next_top_z;
 		state.overlay=cursor;
-		r=display_layer_set_state(win->layer,&state);
+		state.visible=window_shown_on(win,win->desktop,compositor->active_desktop);
+		if((r=display_layer_set_state(win->layer,&state)))win->system_cursor=old;
 	}
 	if(r){window_end_update(compositor);return r;}
-	win->system_cursor=cursor;
 	window_end_scene_update(compositor);
 	return window_refresh_transition(win,NULL);
 }

@@ -209,11 +209,16 @@ static uint32_t window_hit_region(
 	return region?:WINDOW_HIT_CLIENT;
 }
 
+/*
+ * A window behind the lock is hit only where no other is: nothing of it goes
+ * to its client, but the manager is still told of what happens there.
+ */
 int window_hit_test_locked(
 	window_compositor*compositor,int64_t x,int64_t y,
 	window**target,window_hit_info*info
 ){
 	int r=ENOENT;
+	bool behind,best_behind=false;
 	int32_t best_z=INT32_MIN;
 	uint64_t best_sequence=0;
 	uint64_t local_x,local_y;
@@ -230,9 +235,11 @@ int window_hit_test_locked(
 		)continue;
 		window_info_from_layer(win,&layer,&current);
 		if(!window_contains(&current,x,y,&local_x,&local_y))continue;
+		behind=window_behind_lock(win);
 		if(
-			r==ENOENT||current.z>best_z||
-			(current.z==best_z&&win->sequence>best_sequence)
+			r==ENOENT||(best_behind&&!behind)||(best_behind==behind&&(
+				current.z>best_z||(current.z==best_z&&win->sequence>best_sequence)
+			))
 		){
 			*info=(window_hit_info){
 				.window=current,
@@ -244,6 +251,7 @@ int window_hit_test_locked(
 			};
 			if(target)*target=win;
 			r=0;
+			best_behind=behind;
 			best_z=current.z;
 			best_sequence=win->sequence;
 		}

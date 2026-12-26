@@ -1294,8 +1294,8 @@ static void test_lock_input(window_lifecycle_fixture*f,window_client*manager,win
 	lock_input_forget(&t);
 	if(!r)r=lock_input_all(&t,4);
 	named_check(!r&&lock_input_got_all(lock)&&!lock_input_got(t.app),"the lock screen gets the input once it shows");
-	named_check(!lock_input_ime(&t,lock)&&lock_input_events(lock,WINDOW_EVENT_IME_KEY)&&!lock_input_got(t.app),
-		"and the keys of the input method");
+	named_check(lock_input_inject(&t,lock,"imeArm",0)==ESTALE&&!lock_input_events(lock,WINDOW_EVENT_IME_KEY)&&
+		!lock_input_got(t.app),"but no key of the input method, which is not shown");
 	r=call(lock,window_method_destroy,0);
 	if(!r)r=window_seat_set_keyboard_focus(t.seat,t.app->win);
 	lock_input_forget(&t);

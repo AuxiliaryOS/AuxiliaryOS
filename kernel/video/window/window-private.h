@@ -90,15 +90,30 @@ struct window_compositor{
 	bool updating;
 	bool committing;
 	bool present_pending;
+	/*
+	 * Only lock_window and the manager's cursor are shown and hit while the
+	 * output is locked, and nothing but the cursor once lock_window is gone.
+	 * Both change under updating.
+	 */
+	bool locked;
+	window*lock_window;
 	delayed_work replay_work;
 };
+
+static inline bool window_behind_lock(const window*win){
+	const window_compositor*compositor=win->compositor;
+	return compositor->locked&&win!=compositor->lock_window&&!win->system_cursor;
+}
 
 /* Whether the window's layer is shown, with its home desktop and the active one as given. */
 static inline bool window_shown_on(
 	const window*win,const window_desktop*home,const window_desktop*active
 ){
-	return win->visible&&!win->content_pending&&home==active;
+	return win->visible&&!win->content_pending&&home==active&&!window_behind_lock(win);
 }
+
+/* Locks the output behind the window, or unlocks it with NULL. */
+extern int window_compositor_set_lock(window_compositor*compositor,window*lock);
 
 extern bool window_valid_locked(window*win,window_compositor*compositor);
 extern bool window_desktop_valid_locked(window_desktop*desktop,window_compositor*compositor);

@@ -115,10 +115,10 @@ static int window_input_action_locked(
 	target=window_input_target_locked(device,input->id);
 	if(!target||!seat->keyboard_focus_valid||seat->keyboard_focus_id!=input->id||
 		seat->focus_generation!=input->focus_serial||seat->desktop!=compositor->active_desktop||
-		(compositor->modal&&compositor->modal!=target->win)||
-		window_seat_visible_info_locked(seat,target->win,&info)!=0||
-		info.config.keyboard_focus_ignore||info.config.input_ignore)return ESTALE;
+		(compositor->modal&&compositor->modal!=target->win))return ESTALE;
 	if(window_client_behind_lock_locked(target))return EBUSY;
+	if(window_seat_visible_info_locked(seat,target->win,&info)!=0||
+		info.config.keyboard_focus_ignore||info.config.input_ignore)return ESTALE;
 	if(input->action==IME_ARM){
 		if(input->generation<=manager->ime_generation)return ESTALE;
 		overlay=window_input_target_locked(device,input->overlay);

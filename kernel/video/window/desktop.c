@@ -294,6 +294,63 @@ int window_desktop_activate(window_desktop*desktop){
 	return r;
 }
 
+int window_compositor_set_lock(window_compositor*compositor,window*lock){
+	int r=0;
+	size_t count=0,current=0;
+	uintn_t flags;
+	window*old_lock=NULL;
+	bool old_locked=false;
+	display_layer_visibility*updates=NULL;
+	if(unlikely(!compositor))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&compositor->lock);
+	if(unlikely(!compositor->registered||(lock&&!window_valid_locked(lock,compositor))))r=ENODEV;
+	else if(compositor->locked==(lock!=NULL)&&compositor->lock_window==lock){
+		spinlock_unlock_irqrestore(&compositor->lock,flags);
+		return 0;
+	}else if(unlikely(compositor->updating||compositor->committing))r=EBUSY;
+	else{
+		count=compositor->count;
+		compositor->updating=true;
+	}
+	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	if(r)return r;
+	if(count>SIZE_MAX/sizeof(*updates))r=EOVERFLOW;
+	else if(count&&unlikely(!(updates=zalloc(count*sizeof(*updates)))))r=ENOMEM;
+	if(r){
+		window_end_update(compositor);
+		return r;
+	}
+	flags=spinlock_lock_irqsave(&compositor->lock);
+	old_locked=compositor->locked,old_lock=compositor->lock_window;
+	compositor->locked=lock!=NULL,compositor->lock_window=lock;
+	for(window*win=compositor->windows;win;win=win->next)
+		if(win->registered){
+			if(unlikely(current>=count)){
+				r=EFAULT;
+				break;
+			}
+			updates[current++]=(display_layer_visibility){
+				.layer=win->layer,
+				.visible=window_shown_on(win,win->desktop,compositor->active_desktop),
+			};
+		}
+	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	if(!r&&current)r=display_layers_set_visibility(updates,current);
+	if(r){
+		flags=spinlock_lock_irqsave(&compositor->lock);
+		compositor->locked=old_locked,compositor->lock_window=old_lock;
+		spinlock_unlock_irqrestore(&compositor->lock,flags);
+	}
+	window_end_scene_update(compositor);
+	free(updates);
+	if(r)return r;
+	/* The scene is changed for good: an output too busy to show it now does so later. */
+	r=window_desktop_refresh(compositor);
+	if(r==EBUSY)window_present_pending(compositor);
+	else if(r)log_warn("window-lock: locked=%d refresh r=%d",lock?1:0,r);
+	return 0;
+}
+
 int window_set_desktop(window*win,window_desktop*desktop){
 	int r=0;
 	uintn_t flags;

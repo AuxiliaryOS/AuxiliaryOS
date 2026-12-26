@@ -79,7 +79,8 @@ static bool window_client_behind_lock(window_client*client){
  * Locks the output behind the client's window, or unlocks it from there: a
  * window that has taken the place of the one it is locked behind is ESTALE.
  * What is held down does not cross either way; the focus is given back before
- * the unlock, and stays.
+ * the unlock, and stays. The scene is locked first and unlocked first, and
+ * nothing changes if that fails.
  */
 int window_client_set_locked(window_client*client,bool locked){
 	window_device*windowdev=client->device;
@@ -90,13 +91,19 @@ int window_client_set_locked(window_client*client,bool locked){
 	window_device_clipboard_lock_begin(windowdev);
 	flags=spinlock_lock_irqsave(&windowdev->clients_lock);
 	if(!locked&&windowdev->lock_birth&&windowdev->lock_birth!=client->birth)r=ESTALE;
-	else if(windowdev->lock_birth!=birth){
+	else if(unlikely(!client->win))r=ENODEV;
+	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
+	if(!r)r=window_compositor_set_lock(windowdev->compositor,locked?client->win:NULL);
+	if(r)goto out;
+	flags=spinlock_lock_irqsave(&windowdev->clients_lock);
+	if(windowdev->lock_birth!=birth){
 		windowdev->lock_birth=birth;
 		window_device_accessibility_locked(windowdev);
 		changed=true;
 	}
 	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
 	if(changed&&windowdev->seat)window_seat_revoke_input(windowdev->seat,locked?client->win:NULL,locked);
+out:
 	window_device_clipboard_lock_end(windowdev);
 	return r;
 }
@@ -1055,7 +1062,9 @@ int window_method_manager_snapshot(window_request*request){
 		goto out;
 	}
 	if((r=window_manager_lock(request,target,&locked))!=0)goto out_target;
-	if(!(r=window_manager_revalidate(request,target,requested,birth)))
+	/* Behind the lock nothing is seen, also not one window at a time. */
+	if(!(r=window_manager_revalidate(request,target,requested,birth))&&
+		!(r=window_client_behind_lock(target)?EBUSY:0))
 		r=window_surface_snapshot(target->win,pixels,size,width,height,stride,format,&frame);
 	if(locked)mutex_unlock(&target->control_lock);
 	if(!r){
