@@ -1223,24 +1223,42 @@ parent:
  * context bank, so that has to be the one the device tree names. The session
  * is not in the addresses sent, which makes them those of session 0.
  *
- * Only a sensor DSP does without an SMMU, with memory assigned to it alone.
+ * Only a sensor DSP does without an SMMU. What it is given lies in a region of
+ * its own then, which is assigned to the owners in the device tree: that DSP,
+ * this system, and on some SoCs the ADSP and the modem as well.
  */
-bool fastrpc_sensors_allowed(fastrpc_domain domain, const of_node *context,
+bool fastrpc_sensors_allowed(fastrpc_domain domain, bool smmu,
+			     const of_node *context,
 			     const fastrpc_direct_config *direct)
 {
 	fastrpc_domain labelled;
 	const fdt32_t *session;
-	int length;
+	const char *label;
+	int length, parent;
 	fdt tree;
 
-	if (!context)
-		return domain == FASTRPC_DOMAIN_SDSP && direct &&
-		       direct->has_region && direct->vmcount;
+	if (!context) {
+		if (smmu || domain != FASTRPC_DOMAIN_SDSP || !direct ||
+		    !direct->has_region)
+			return false;
+		for (unsigned int i = 0; i < direct->vmcount; i++)
+			if (direct->vmids[i] == QCOM_SCM_VMID_SSC_Q6)
+				return true;
+		return false;
+	}
 	tree = of_node_get_fdt((of_node *)context);
 	if (!tree || !fastrpc_is_compute_cb(tree, context->node))
 		return false;
+	/* Mainline names the DSP at the node around its banks, others at each. */
 	labelled = fastrpc_compute_cb_domain(tree, context->node);
-	if (labelled != FASTRPC_DOMAIN_INVALID && labelled != domain)
+	if (labelled == FASTRPC_DOMAIN_INVALID) {
+		parent = of_parent_offset(tree, context->node);
+		label = parent < 0 ? NULL :
+			fdt_getprop(tree, parent, "label", &length);
+		if (label)
+			labelled = fastrpc_label_domain(label, length);
+	}
+	if (labelled == FASTRPC_DOMAIN_INVALID || labelled != domain)
 		return false;
 	session = fdt_getprop(tree, context->node, "reg", &length);
 	return session && length == sizeof(*session) &&
@@ -3226,12 +3244,12 @@ static int fastrpc_rpmsg_probe(rpmsg_device *rpdev)
 		r = fastrpc_pool_assign(channel);
 		if (r)
 			goto detach;
-		channel->sensors = !iommu_device_is_attached(channel->dev) &&
-				   fastrpc_sensors_allowed(domain.domain, NULL,
-							   &direct);
+		channel->sensors = fastrpc_sensors_allowed(
+		    domain.domain, iommu_device_is_attached(channel->dev),
+		    NULL, &direct);
 	} else {
 		channel->sensors = fastrpc_sensors_allowed(
-		    domain.domain, &channel->iommu_node, NULL);
+		    domain.domain, true, &channel->iommu_node, NULL);
 	}
 	r = fastrpc_register_node(channel->node_name, channel->devt,
 				  channel->domain.secure, channel);

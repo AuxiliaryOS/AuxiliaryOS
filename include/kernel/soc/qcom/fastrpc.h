@@ -281,8 +281,8 @@ extern bool fastrpc_channel_match(const union of_node *node,
 extern int fastrpc_select_iommu_node(const union of_node *node,
 				     fastrpc_domain domain,
 				     union of_node *iommu_node);
-/* context: what translates the DSP's accesses, or NULL if nothing does */
-extern bool fastrpc_sensors_allowed(fastrpc_domain domain,
+/* smmu: there is one; context: what it translates the DSP's accesses by, or NULL if it leaves them as they are */
+extern bool fastrpc_sensors_allowed(fastrpc_domain domain, bool smmu,
 				    const union of_node *context,
 				    const fastrpc_direct_config *direct);
 extern int fastrpc_direct_config_parse(const union of_node *node,
