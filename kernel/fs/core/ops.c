@@ -98,14 +98,6 @@ bool file_can_direct(file*fo){
 	return drv&&drv->buffered_direct_io;
 }
 
-/* These say nothing about what was written: the caller or a later try deals with them. */
-static bool sync_lost_data(int error){
-	switch(error){
-		case 0:case EINTR:case EAGAIN:case ENOMEM:case EBUSY:case EBADF:case EINVAL:case ENOTSUP:return false;
-		default:return true;
-	}
-}
-
 /* Write out through the driver, all of the file system if whole asks for it and the driver can. */
 static int file_sync_data(file*fo,off_t start,off_t end,bool datasync,bool whole){
 	fs_driver*drv;
@@ -117,7 +109,7 @@ static int file_sync_data(file*fo,off_t start,off_t end,bool datasync,bool whole
 	}else if(fo->ops){
 		if(unlikely(!fo->ops->sync))RET(ENOTSUP);
 		r=fo->ops->sync(fo);
-		if(sync_lost_data(r))file_writeback_failed(fo,r);
+		file_writeback_failed(fo,r);
 		return r;
 	}else{
 		if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
@@ -126,10 +118,8 @@ static int file_sync_data(file*fo,off_t start,off_t end,bool datasync,bool whole
 		else flush=true,r=drv->fs_sync(fo->fs);
 	}
 	if(r)filesystem_write_failed(fo->fs,r);
-	if(sync_lost_data(r)){
-		if(flush)filesystem_writeback_failed(fo->fs,r);
-		else file_writeback_failed(fo,r);
-	}
+	if(flush)filesystem_writeback_failed(fo->fs,r);
+	else file_writeback_failed(fo,r);
 	return r;
 }
 
@@ -140,10 +130,11 @@ int file_fsync(file*fo,off_t start,off_t end,bool datasync){
 	/* What was not yet written is lost with the device. */
 	if(filesystem_gone(fo->fs))RET(EIO);
 	r=file_sync_data(fo,start,end,datasync,false);
-	/* Also when r says it already: this description has been told. */
-	error=file_writeback_check(fo);
+	/* The call made again reports what is pending: leave it unread. */
+	if(r==EINTR)return r;
+	/* A lost write goes before a refusal; r, when it is one, is among the pending. */
+	if((error=file_writeback_check(fo)))return error;
 	if(r)return r;
-	if(error)return error;
 	/* A failed write of the barrier is in the streams: one of another file, or told before, is not for fo. */
 	return sync_lost_data(first)?0:first;
 }
@@ -154,9 +145,9 @@ int file_syncfs(file*fo){
 	first=writeback_global_sync_scope(fo->fs);
 	if(filesystem_gone(fo->fs))RET(EIO);
 	r=file_sync_data(fo,0,INT64_MAX,false,true);
-	error=filesystem_writeback_check(fo);
+	if(r==EINTR)return r;
+	if((error=filesystem_writeback_check(fo)))return error;
 	if(r)return r;
-	if(error)return error;
 	return sync_lost_data(first)?0:first;
 }
 

@@ -439,7 +439,7 @@ int file_url_umount(filesystem*fs){
 	if(unlikely(!fs))RET(EINVAL);
 	if(fs->drv&&fs->drv->fs_sync){
 		int r=fs->drv->fs_sync(fs);
-		if(r)return r;
+		if(r){filesystem_writeback_failed(fs,r);return r;}
 	}
 	spinlock_lock(&file_url_lock);
 	for(at=&file_url_entries;*at;at=&(*at)->next)if((*at)->fs==fs)break;

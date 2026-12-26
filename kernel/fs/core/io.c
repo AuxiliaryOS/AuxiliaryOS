@@ -45,14 +45,31 @@ void file_writeback_sample(file*fo){
 	fo->f_sb_since=errseq_sample(&fo->fs->f_wb_err);
 }
 
+/*
+ * Whether error says that written data did not reach the media. A refusal, such as of a read-only mount, an
+ * interrupted or unsupported call or a lack of memory, is the caller's to deal with and is kept from others.
+ */
+bool sync_lost_data(int error){
+	switch(error){
+		case EIO:case ENOSPC:case EDQUOT:case EFBIG:case ENOMEDIUM:case ENODEV:case ENXIO:case ESTALE:
+		case EUCLEAN:case EBADMSG:case ENOTRECOVERABLE:case EREMOTEIO:case ETIMEDOUT:
+		case ENOTCONN:case ECONNABORTED:case ECONNRESET:return true;
+		default:return false;
+	}
+}
+
+/*
+ * Errors of writeback, sync, remount and unmount come here. Those of close, truncate and the release of a file
+ * are not recorded: they only reach the caller of that call, if it has one.
+ */
 void file_writeback_failed(file*fo,int error){
-	if(!error)return;
+	if(!sync_lost_data(error))return;
 	errseq_set(file_writeback_stream(fo),-error);
 	if(fo->fs)errseq_set(&fo->fs->f_wb_err,-error);
 }
 
 void filesystem_writeback_failed(filesystem*fs,int error){
-	if(!fs||!error)return;
+	if(!fs||!sync_lost_data(error))return;
 	errseq_set(&fs->f_flush_err,-error);
 	errseq_set(&fs->f_wb_err,-error);
 }
@@ -67,14 +84,12 @@ static int writeback_advance(file*fo,errseq_t*stream,errseq_t*since){
 
 int file_writeback_check(file*fo){
 	filesystem*fs=fo->fs;
-	int flush=0,own;
-	if(fs){
-		/* Every failure is in this one too: while nothing has failed, this load is all. */
-		if(!__atomic_load_n(&fs->f_wb_err,__ATOMIC_ACQUIRE))return 0;
-		flush=writeback_advance(fo,&fs->f_flush_err,&fo->f_flush_since);
-	}
-	own=writeback_advance(fo,file_writeback_stream(fo),&fo->f_wb_since);
-	return own?:flush;
+	int own;
+	/* Every failure is in this one too: while nothing has failed, this load is all. */
+	if(fs&&!__atomic_load_n(&fs->f_wb_err,__ATOMIC_ACQUIRE))return 0;
+	/* One error a call: the other stream keeps its own for the next one. */
+	if((own=writeback_advance(fo,file_writeback_stream(fo),&fo->f_wb_since)))return own;
+	return fs?writeback_advance(fo,&fs->f_flush_err,&fo->f_flush_since):0;
 }
 
 int filesystem_writeback_check(file*fo){

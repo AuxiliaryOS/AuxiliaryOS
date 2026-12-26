@@ -60,10 +60,12 @@ extern bool filesystem_unused(filesystem*fs,unsigned own);
 extern void iput_deferred(struct inode*node);
 /* Start a new description at what has already been reported, so that it reports what has not. */
 extern void file_writeback_sample(file*fo);
+/* Whether error means that data was lost; only such an error is recorded. */
+extern bool sync_lost_data(int error);
 /* A failed write of one file, or one of the whole file system. */
 extern void file_writeback_failed(file*fo,int error);
 extern void filesystem_writeback_failed(filesystem*fs,int error);
-/* The positive errno fo has not been told of yet, for fsync or for syncfs; once each. */
+/* A positive errno fo has not been told of yet, for fsync or for syncfs; one a call. */
 extern int file_writeback_check(file*fo);
 extern int filesystem_writeback_check(file*fo);
 extern int file_write_access_track(file*fo);

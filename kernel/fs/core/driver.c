@@ -290,6 +290,8 @@ void filesystem_write_failed(filesystem*fs,int error){
 	}
 	if(!filesystem_write_fatal(error))return;
 	first=!__atomic_exchange_n(&fs->poisoned,true,__ATOMIC_ACQ_REL);
+	/* Its dirty data is never written now, and later calls only find it read-only. */
+	if(first)filesystem_writeback_failed(fs,error);
 	__atomic_store_n(&fs->write_admitted,false,__ATOMIC_RELEASE);
 	__atomic_store_n(&fs->write_stopped,true,__ATOMIC_RELEASE);
 	__atomic_store_n(&fs->fs_readonly,true,__ATOMIC_RELEASE);
@@ -2638,7 +2640,7 @@ int filesystem_remount(file*at,uint64_t flags){
 		int close_error=fs->drv&&fs->drv->fs_sync?fs->drv->fs_sync(fs):0;
 		if(!close_error)close_error=gate->remount_readonly(fs);
 		if(close_error){
-			log_warn("%s: remounting read-only lost writes: %s",fs->name,strerror(close_error));
+			log_warn("%s: remounting read-only after a failed final write: %s",fs->name,strerror(close_error));
 			filesystem_writeback_failed(fs,close_error);
 			filesystem_write_failed(fs,close_error);
 			__atomic_store_n(&fs->fs_readonly,true,__ATOMIC_RELEASE);
@@ -3145,6 +3147,7 @@ static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root,bool 
 		filesystem_mount_path_end();
 		locked=false;
 		shutdown_error=fs->drv->fs_shutdown(fs,&finished);
+		filesystem_writeback_failed(fs,shutdown_error);
 		/* The state is settled either way, so the lock has to be had. */
 		(void)filesystem_mount_path_begin();
 		locked=true;
