@@ -219,6 +219,7 @@ static inline uint32_t ufs_uic_mib(uint32_t attribute){
 #define UFS_UTP_DIR_HOST_TO_DEVICE       1U
 #define UFS_UTP_DIR_DEVICE_TO_HOST       2U
 #define UFS_OCS_SUCCESS                  0U
+#define UFS_OCS_ABORTED                  0x06U
 #define UFS_OCS_INVALID                  0x0fU
 
 #define UFS_CRYPTO_ALGORITHM_AES_XTS     0U
@@ -284,6 +285,11 @@ static inline uint32_t ufs_uic_mib(uint32_t attribute){
 #define QCOM_UFS_UTMRD_RESPONSE           48U
 #define QCOM_UFS_TM_TIMEOUT_MS            100U
 #define QCOM_UFS_COMMAND_TIMEOUT_MS      30000U
+/* While recovering, as Linux's NOP_OUT and query timeouts. */
+#define QCOM_UFS_NOP_TIMEOUT_MS          50U
+#define QCOM_UFS_QUERY_TIMEOUT_MS        1500U
+#define QCOM_UFS_HOST_RESETS             2U
+#define QCOM_UFS_MAX_RECOVERIES          5U
 #define QCOM_UFS_QUERY_RETRIES           3U
 #define QCOM_UFS_REPORT_LUNS_RETRIES     3U
 
@@ -495,6 +501,16 @@ typedef struct qcom_ufs{
 	bool mcq_enabled;
 	bool mcq_inflight;
 	bool legacy_inflight;
+	/* Error recovery; all but fatal and resetting are under the host lock. */
+	bool fatal;                         /* set by the interrupt, cleared by a host reset */
+	bool resetting;                     /* under mcq_lock: the handler leaves the registers alone */
+	bool recovering;                    /* a host reset is re-initializing the controller */
+	bool dead;                          /* given up: every request fails with EIO */
+	bool was_hs;                        /* the link has run in HS, and must do so again */
+	unsigned recoveries;                /* since the last command that completed */
+	unsigned command_timeout_ms;        /* shortened while recovering */
+	uint32_t unflushed_luns;            /* written since their last cache flush */
+	uint32_t lost_luns;                 /* a reset may have dropped writes: fail one flush */
 	bool mode_sense_snapshot_valid;
 	uint8_t mode_sense_snapshot_response[QCOM_UFS_UPIU_SIZE];
 	uint8_t mode_sense_snapshot_ocs;
@@ -564,8 +580,7 @@ static inline unsigned qcom_ufs_command_timeout(const qcom_ufs*q){
 #ifdef CONFIG_FULL_SELFTEST
 	if(q->test_timeout_ms)return q->test_timeout_ms;
 #endif
-	(void)q;
-	return QCOM_UFS_COMMAND_TIMEOUT_MS;
+	return q->command_timeout_ms?:QCOM_UFS_COMMAND_TIMEOUT_MS;
 }
 
 extern const qcom_ufs_bw qcom_ufs_bw_table[QCOM_UFS_BW_MAX+1][QCOM_UFS_MAX_GEAR+1][QCOM_UFS_MAX_LANE+1];
@@ -632,6 +647,9 @@ extern int qcom_ufs_clear_slot(qcom_ufs*q,unsigned lun);
 extern int qcom_ufs_tm(qcom_ufs*q,uint8_t function,uint8_t lun,uint8_t*response);
 extern int qcom_ufs_recover(qcom_ufs*q,const scsi_command*cmd,unsigned direction,int*result,bool*completed);
 extern void qcom_ufs_readonly_retry_locked(qcom_ufs*q);
+extern int qcom_ufs_host_reset(qcom_ufs*q);
+extern bool qcom_ufs_readonly_pinned(const qcom_ufs*q);
+extern void qcom_ufs_irq_reset(qcom_ufs*q,bool begin);
 extern int qcom_ufs_prepare_utrd(
 	qcom_ufs*q,unsigned command_type,unsigned direction,size_t length,
 	blk_crypto_keyslot*keyslot,const uint64_t dun[BLK_CRYPTO_DUN_ARRAY_SIZE]

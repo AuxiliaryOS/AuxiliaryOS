@@ -607,10 +607,9 @@ int blk_crypto_evict_key_sync(blk_crypto_profile*profile,const blk_crypto_key*ke
 	}
 }
 
-int blk_crypto_reprogram_all_keys(blk_crypto_profile*profile){
+/* The profile lock is held. */
+static int reprogram_keys(blk_crypto_profile*profile,bool held){
 	int first=0,r;
-	if(unlikely(!profile))RET(EINVAL);
-	if(unlikely((r=mutex_lock(&profile->lock))!=0))return r;
 	if(unlikely(!profile->initialized||profile->destroying)){
 		first=ENODEV;
 		goto out;
@@ -623,7 +622,7 @@ int blk_crypto_reprogram_all_keys(blk_crypto_profile*profile){
 		first=ENOTSUP;
 		goto out;
 	}
-	for(unsigned i=0;i<profile->num_slots;i++)if(profile->slots[i].refs){
+	for(unsigned i=0;i<profile->num_slots;i++)if(profile->slots[i].refs&&!held){
 		first=EBUSY;
 		goto out;
 	}
@@ -646,8 +645,30 @@ int blk_crypto_reprogram_all_keys(blk_crypto_profile*profile){
 		else slot->programmed=true,slot->poisoned=false;
 	}
 out:
-	mutex_unlock(&profile->lock);
 	return first;
+}
+
+int blk_crypto_reprogram_all_keys(blk_crypto_profile*profile){
+	int r;
+	if(unlikely(!profile))RET(EINVAL);
+	if(unlikely((r=mutex_lock(&profile->lock))!=0))return r;
+	r=reprogram_keys(profile,false);
+	mutex_unlock(&profile->lock);
+	return r;
+}
+
+/*
+ * For a driver that has just reset its controller with requests still waiting
+ * to be issued again: their keyslots are referenced and must get their keys
+ * back. Only the owner of the stopped hardware may call this.
+ */
+int blk_crypto_reprogram_held_keys(blk_crypto_profile*profile){
+	int r;
+	if(unlikely(!profile))RET(EINVAL);
+	(void)mutex_lock_uninterruptible(&profile->lock);
+	r=reprogram_keys(profile,true);
+	mutex_unlock(&profile->lock);
+	return r;
 }
 
 int blk_crypto_profile_destroy(blk_crypto_profile*profile){

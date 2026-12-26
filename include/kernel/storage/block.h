@@ -592,6 +592,7 @@ extern int blk_crypto_evict_key_sync(
 extern void blk_crypto_test_set_evict_wait_hook(void(*hook)(void));
 #endif
 extern int blk_crypto_reprogram_all_keys(blk_crypto_profile*profile);
+extern int blk_crypto_reprogram_held_keys(blk_crypto_profile*profile);
 extern int blk_crypto_derive_sw_secret(
 	blk_crypto_profile*profile,const uint8_t*eph_key,size_t eph_key_size,
 	uint8_t sw_secret[BLK_CRYPTO_SW_SECRET_SIZE]

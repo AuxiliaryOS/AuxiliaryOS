@@ -35,7 +35,12 @@ static int qcom_ufs_hce_start(qcom_ufs*q){
 		return r;
 	}
 	if(!q->crypto_initialized)return 0;
-	return blk_crypto_reprogram_all_keys(&q->crypto_profile);
+	if(!q->recovering)return blk_crypto_reprogram_all_keys(&q->crypto_profile);
+	/*
+	 * Read-only mode resets only while no key is bound, and its program
+	 * callback takes the host lock, so the profile lock stays untaken there.
+	 */
+	return q->readonly.enabled?0:blk_crypto_reprogram_held_keys(&q->crypto_profile);
 }
 
 static int qcom_ufs_disable_local_lcc(qcom_ufs*q){
@@ -197,6 +202,20 @@ static void qcom_ufs_log_transfer_failure(qcom_ufs*q,const char*stage,int error)
 	);
 }
 
+/* A fatal error seen outside a reset ends the wait and calls for one. */
+static bool qcom_ufs_fatal(qcom_ufs*q){
+	return !q->recovering&&__atomic_load_n(&q->fatal,__ATOMIC_ACQUIRE);
+}
+
+/* The handler may have acknowledged the error before the completion was seen. */
+static int qcom_ufs_completion_errors(qcom_ufs*q){
+	uint32_t status=qcom_ufs_read(q,UFS_REG_INTERRUPT_STATUS);
+	int r=qcom_ufs_check_errors(q,status,false);
+	qcom_ufs_write(q,UFS_REG_INTERRUPT_STATUS,status);
+	if(r)__atomic_store_n(&q->fatal,true,__ATOMIC_RELEASE);
+	return r?r:qcom_ufs_fatal(q)?EIO:0;
+}
+
 /* 0 once a CQE is waiting, EAGAIN while there is none. */
 static int qcom_ufs_poll_mcq(qcom_ufs*q){
 	uint32_t tail=qcom_ufs_mcq_read(q,QCOM_UFS_MCQ_CQD,sizeof(uint32_t));
@@ -208,7 +227,6 @@ static int qcom_ufs_poll_mcq(qcom_ufs*q){
 static int qcom_ufs_finish_mcq(qcom_ufs*q,unsigned direction,size_t length){
 	qcom_ufs_cqe*cqe;
 	dma_addr_t command_desc;
-	uint32_t status;
 	uintn_t flags;
 	int r;
 	dma_sync_single_for_cpu(q->dev, q->mcq_cq_dma,
@@ -218,9 +236,7 @@ static int qcom_ufs_finish_mcq(qcom_ufs*q,unsigned direction,size_t length){
 	command_desc=ufs_le64(cqe->command_desc_base);
 	if(!command_desc||((command_desc&~0x7fULL)!=((q->descriptors_dma+QCOM_UFS_UCD_OFFSET)&~0x7fULL)))return EPROTO;
 	q->utrd->header[8]=cqe->overall_status&0x0fU;
-	status=qcom_ufs_read(q,UFS_REG_INTERRUPT_STATUS);
-	r=qcom_ufs_check_errors(q,status,false);
-	qcom_ufs_write(q,UFS_REG_INTERRUPT_STATUS,status);
+	r=qcom_ufs_completion_errors(q);
 	q->mcq_cq[q->mcq_cq_head].command_desc_base=0;
 	q->mcq_cq_head=(q->mcq_cq_head+1U)%q->mcq_depth;
 	qcom_ufs_mcq_write(q, QCOM_UFS_MCQ_CQD, 0,
@@ -239,21 +255,29 @@ static int qcom_ufs_complete_mcq(qcom_ufs*q,unsigned direction,size_t length){
 	uint64_t spins=(uint64_t)qcom_ufs_command_timeout(q)*100000U;
 	int r;
 	while((r=qcom_ufs_poll_mcq(q))==EAGAIN){
-		if((deadline&&timer_read_milliseconds()>=deadline)||(!deadline&&!spins--))return ETIMEDOUT;
+		if(qcom_ufs_fatal(q)||(deadline&&timer_read_milliseconds()>=deadline)||(!deadline&&!spins--))
+			return ETIMEDOUT;
 		cpu_relax();
 	}
 	return r?r:qcom_ufs_finish_mcq(q,direction,length);
 }
 
+static int qcom_ufs_wait_doorbell(qcom_ufs*q){
+	uint64_t deadline=timer_is_initialized()?timer_read_milliseconds()+qcom_ufs_command_timeout(q):0;
+	uint64_t spins=(uint64_t)qcom_ufs_command_timeout(q)*100000U;
+	while(qcom_ufs_read(q,UFS_REG_UTRL_DOORBELL)&BIT(0)){
+		if(qcom_ufs_fatal(q)||(deadline&&timer_read_milliseconds()>=deadline)||(!deadline&&!spins--))
+			return ETIMEDOUT;
+		cpu_relax();
+	}
+	return 0;
+}
+
 static int qcom_ufs_finish_legacy(qcom_ufs*q,unsigned direction,size_t length){
-	uint32_t status;
 	int r;
 	q->legacy_inflight=false;
 	qcom_ufs_sync_for_cpu(q,direction,length);
-	status=qcom_ufs_read(q,UFS_REG_INTERRUPT_STATUS);
-	r=qcom_ufs_check_errors(q,status,false);
-	qcom_ufs_write(q,UFS_REG_INTERRUPT_STATUS,status);
-	if(r)return r;
+	if((r=qcom_ufs_completion_errors(q))!=0)return r;
 	return (q->utrd->header[8]&0x0fU)==UFS_OCS_SUCCESS?0:EIO;
 }
 
@@ -288,6 +312,7 @@ static int qcom_ufs_issue(
 	int r;
 	if(unlikely(direction>UFS_UTP_DIR_DEVICE_TO_HOST||(length&&direction==UFS_UTP_DIR_NONE)))return EINVAL;
 	if(unlikely(length>QCOM_UFS_BOUNCE_SIZE))return E2BIG;
+	if(q->dead)return EIO;
 	if(qcom_ufs_slot_busy(q))return EBUSY;
 	if(!q->mcq_enabled){
 		if(!qcom_ufs_has_legacy(q,q->capabilities))return ENOTSUP;
@@ -320,7 +345,7 @@ static int qcom_ufs_issue(
 	mem_barrier();
 	q->legacy_inflight=true;
 	qcom_ufs_write(q,UFS_REG_UTRL_DOORBELL,BIT(0));
-	if((r=qcom_ufs_wait(q,UFS_REG_UTRL_DOORBELL,BIT(0),0,qcom_ufs_command_timeout(q)))!=0){
+	if((r=qcom_ufs_wait_doorbell(q))!=0){
 		if(command_type==UFS_UTP_CMD_DEVICE_MANAGEMENT)(void)qcom_ufs_clear_slot(q,0);
 		return r;
 	}
@@ -328,17 +353,22 @@ static int qcom_ufs_issue(
 }
 
 static int qcom_ufs_nop(qcom_ufs*q){
+	unsigned timeout=q->command_timeout_ms;
 	int r=EIO;
+	if(q->recovering)q->command_timeout_ms=QCOM_UFS_NOP_TIMEOUT_MS;
 	for(unsigned attempt=0;attempt<10;attempt++){
 		if(qcom_ufs_slot_busy(q))return EBUSY;
 		memzero(q->request,QCOM_UFS_UPIU_SIZE);
 		q->request[0]=UFS_UPIU_NOP_OUT;
 		r=qcom_ufs_issue(q,UFS_UTP_CMD_DEVICE_MANAGEMENT,UFS_UTP_DIR_NONE,0,NULL,NULL);
-		if(!r&&(q->response[0]&UFS_UPIU_TRANSACTION_MASK)==UFS_UPIU_NOP_IN&&!q->response[3])
+		if(!r&&(q->response[0]&UFS_UPIU_TRANSACTION_MASK)==UFS_UPIU_NOP_IN&&!q->response[3]){
+			q->command_timeout_ms=timeout;
 			return 0;
+		}
 		if(qcom_ufs_slot_busy(q))break;
 		usleep(1000);
 	}
+	q->command_timeout_ms=timeout;
 	r=r?:EPROTO;
 	qcom_ufs_log_transfer_failure(q,"NOP OUT",r);
 	return r;
@@ -542,7 +572,8 @@ static int qcom_ufs_device_init(qcom_ufs*q){
 		r=qcom_ufs_nop(q);
 	}while(qcom_ufs_dev_init_retry(retries--,r));
 	if(r)return r;
-	q->readonly_device_init=!q->online&&!q->readonly_init_set;
+	/* A reset device starts over, so recovery sets the volatile flag again. */
+	q->readonly_device_init=!q->online&&(!q->readonly_init_set||q->recovering);
 	r=qcom_ufs_query_flag(q,UFS_QUERY_SET_FLAG,NULL);
 	q->readonly_device_init=false;
 	if(r)return r;
@@ -688,7 +719,7 @@ static int qcom_ufs_configure_hs(qcom_ufs*q){
 	usleep(1);
 	UFS_SET(UFS_PA_POWER_MODE,0x11U);
 #undef UFS_SET
-	q->gear=gear,q->lanes=lanes,q->hs_mode=true;
+	q->gear=gear,q->lanes=lanes,q->hs_mode=true,q->was_hs=true;
 	dev_info(q->dev,"UFS link HS-G%u Rate-%c, %u lane%s",gear,q->rate==1?'A':'B',lanes,lanes==1?"":"s");
 	return 0;
 }
@@ -726,14 +757,20 @@ bool qcom_ufs_release_dma_safe(int quiesce_error){
 	return quiesce_error==0;
 }
 
+/* Read-only state a controller reset would have to tear down. */
+bool qcom_ufs_readonly_pinned(const qcom_ufs*q){
+	return q->readonly_bound||q->readonly_finished||q->readonly_fs_verified||
+		q->readonly_s11_used||q->readonly_stage||q->readonly_window_open||
+		q->readonly_window_closing;
+}
+
 int qcom_ufs_hw_init(qcom_ufs*q){
 	qcom_ufs_bw max=qcom_ufs_bw_table[QCOM_UFS_BW_MAX][0][0];
 	bool was_online=q->online;
 	int r;
-	if(q->readonly.enabled&&(blk_readonly_stopped(&q->readonly)||q->readonly_init_set||
-		q->readonly_bound||q->readonly_finished||q->readonly_fs_verified||
-		q->readonly_s11_used||q->readonly_stage||q->readonly_window_open||
-		q->readonly_window_closing))return blk_readonly_refuse(&q->readonly);
+	if(q->readonly.enabled&&(blk_readonly_stopped(&q->readonly)||
+		(q->readonly_init_set&&!q->recovering)||qcom_ufs_readonly_pinned(q)))
+		return blk_readonly_refuse(&q->readonly);
 	q->online=false,q->hs_mode=false;
 	if(q->icc_ddr&&(r=qcom_ufs_icc_set_bw(q,max.mem,max.cfg))!=0)
 		return r;
@@ -785,10 +822,13 @@ int qcom_ufs_hw_init(qcom_ufs*q){
 		return r;
 	}
 	if((r=qcom_ufs_device_init(q))!=0)return r;
-	if((r=qcom_ufs_configure_hs(q))!=0)
+	if((r=qcom_ufs_configure_hs(q))!=0){
+		/* A recovery has to bring back the mode the link was running in. */
+		if(q->recovering&&q->was_hs)return r;
 		dev_warn(q->dev,"remaining in PWM mode: %s",strerror(r));
-	else if(q->icc_ddr&&(r=qcom_ufs_icc_update_bw(q))!=0)
+	}else if(q->icc_ddr&&(r=qcom_ufs_icc_update_bw(q))!=0)
 		dev_warn(q->dev,"keeping maximum UFS interconnect vote: %s",strerror(r));
+	__atomic_store_n(&q->fatal,false,__ATOMIC_RELEASE);
 	q->online=true;
 	return 0;
 }
@@ -957,27 +997,40 @@ static int qcom_ufs_execute(qcom_ufs*q,scsi_command*cmd,unsigned direction,bool*
 		bool completed=false;
 		unsigned key,asc;
 		int r,result=0;
+		bool again=cmd->device->lun!=UFS_UPIU_RPMB_WLUN&&resends<QCOM_UFS_RESENDS;
 		*answered=false;
+		/* An error that struck an idle controller is dealt with first. */
+		if(qcom_ufs_fatal(q)){
+			if(qcom_ufs_recover(q,cmd,direction,&result,&completed))return EIO;
+			disturbed=true;
+		}
 		r=qcom_ufs_issue(
 			q,UFS_UTP_CMD_SCSI,direction,cmd->data_len,cmd->crypt_keyslot,
 			cmd->crypt_key?cmd->crypt_dun:NULL
 		);
-		if(r==ETIMEDOUT&&(q->mcq_inflight||q->legacy_inflight)){
+		if(qcom_ufs_fatal(q)||(r==ETIMEDOUT&&(q->mcq_inflight||q->legacy_inflight))){
 			if(qcom_ufs_recover(q,cmd,direction,&result,&completed))return EIO;
 			if(!completed){
-				if(cmd->device->lun==UFS_UPIU_RPMB_WLUN||resends>=QCOM_UFS_RESENDS)return EIO;
+				if(!again)return EIO;
 				resends++,disturbed=true;
 				qcom_ufs_readonly_retry_locked(q);
 				continue;
 			}
 			r=result;
 		}
+		/* The controller gave the request up without running it to its end. */
+		if(r==EIO&&again&&((q->utrd->header[8]&0x0fU)==UFS_OCS_ABORTED||
+			(q->utrd->header[8]&0x0fU)==UFS_OCS_INVALID)){
+			resends++;
+			qcom_ufs_readonly_retry_locked(q);
+			continue;
+		}
 		if(r)return r;
 		*answered=true;
+		q->recoveries=0;
 		r=qcom_ufs_scsi_complete(q,cmd);
 		/* A reset leaves a UNIT ATTENTION for the next command: not the caller's error. */
-		if(disturbed&&r==EIO&&resends<QCOM_UFS_RESENDS&&cmd->device->lun!=UFS_UPIU_RPMB_WLUN&&
-			qcom_ufs_decode_sense(cmd,&key,&asc,NULL)&&key==0x06U){
+		if(disturbed&&r==EIO&&again&&qcom_ufs_decode_sense(cmd,&key,&asc,NULL)&&key==0x06U){
 			resends++;
 			qcom_ufs_readonly_retry_locked(q);
 			continue;
@@ -986,12 +1039,30 @@ static int qcom_ufs_execute(qcom_ufs*q,scsi_command*cmd,unsigned direction,bool*
 	}
 }
 
+/*
+ * A device reset drops what its write cache had not flushed yet. Say so once,
+ * at the next flush of each unit written since its last one.
+ */
+static int qcom_ufs_account_flush(qcom_ufs*q,const scsi_command*cmd,int r){
+	uint32_t unit;
+	if(r||cmd->device->lun>=SCSI_MAX_LUNS)return r;
+	unit=BIT(cmd->device->lun);
+	if(cmd->cdb[0]==SCSI_OP_SYNCHRONIZE_CACHE){
+		q->unflushed_luns&=~unit;
+		if(q->lost_luns&unit)r=EIO;
+		q->lost_luns&=~unit;
+	}else if(cmd->direction==SCSI_DATA_TO_DEVICE)q->unflushed_luns|=unit;
+	return r;
+}
+
 static int qcom_ufs_scsi_queue(scsi_command*cmd){
 	qcom_ufs*q;
 	uint32_t expected=0;
 	unsigned direction;
 	bool invalid,answered;
 	int r;
+	/* A controller given up on answers at once and for good. */
+	if(cmd&&cmd->device&&cmd->device->host&&(q=cmd->device->host->hostdata)&&q->dead)return EIO;
 	if(
 		unlikely(
 			!cmd||!cmd->device||!cmd->device->host||
@@ -1060,6 +1131,7 @@ static int qcom_ufs_scsi_queue(scsi_command*cmd){
 	}
 	if(cmd->crypt_key)explicit_bzero(q->bounce,cmd->data_len);
 	qcom_ufs_readonly_complete_locked(q,cmd,r);
+	r=qcom_ufs_account_flush(q,cmd,r);
 	if(r&&cmd->device->lun!=0xc4&&r!=ENODEV&&
 		(!(r==EIO&&cmd->sense_len)&&cmd->cdb[0]!=SCSI_OP_MODE_SENSE_6&&
 		 cmd->cdb[0]!=SCSI_OP_MODE_SENSE_10))
@@ -1340,9 +1412,12 @@ static int qcom_ufs_boot_lun_write_host(scsi_host*host,uint8_t value){
 
 static int qcom_ufs_scsi_reset(scsi_host*host){
 	qcom_ufs*q=host?host->hostdata:NULL;
-	if(q)
-		return qcom_ufs_hw_init(q);
-	return EINVAL;
+	int r;
+	if(!q)return EINVAL;
+	if((r=mutex_lock(&host->lock))!=0)return r;
+	r=q->dead?EIO:qcom_ufs_host_reset(q);
+	mutex_unlock(&host->lock);
+	return r;
 }
 
 static int qcom_ufs_scsi_write_protected(scsi_device*d,bool*protected){

@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /* Qualcomm UFS error recovery against a fake controller. */
 #include"../../drivers/storage/ufs/ufs-qcom/ufs-qcom.h"
+#include<kernel/task/task-api.h>
+#include<kernel/task/wait-event.h>
 #include<kernel/tests/selftest.h>
 
 #define FAKE_REGS 0x2000U
@@ -32,6 +34,13 @@ typedef struct fake_ufs{
 	/* A reset leaves the logical unit with a UNIT ATTENTION to report once. */
 	bool attention;
 	unsigned issued,queries,aborts,lun_resets;
+	/* The host reset: whether the controller comes back, and a caller arriving meanwhile. */
+	bool hce_dead,contend;
+	unsigned resets;
+	task*contender;
+	scsi_command second;
+	uint8_t second_data[512];
+	uint8_t tree[1024];
 }fake_ufs;
 
 typedef struct fake_test{
@@ -90,15 +99,60 @@ static void fake_post_cqe(fake_ufs*f,uint8_t ocs){
 	fake_set(f,offset,(tail+sizeof(*cqe))%(q->mcq_depth*sizeof(*cqe)));
 }
 
-/* Whether the fake device answers the command that was just issued. */
+/* Whether the fake device answers what was just issued; only commands are counted or swallowed. */
 static bool fake_accept(fake_ufs*f){
-	f->issued++;
-	if(f->hang){
-		f->hang--;
-		return false;
+	if((f->q.request[0]&UFS_UPIU_TRANSACTION_MASK)==UFS_UPIU_COMMAND){
+		f->issued++;
+		if(f->hang){
+			f->hang--;
+			return false;
+		}
 	}
 	fake_respond(f);
 	return true;
+}
+
+static int fake_command(fake_ufs*f,scsi_command*cmd,uint8_t*data,uint8_t opcode){
+	bool write=opcode==SCSI_OP_WRITE_10,flush=opcode==SCSI_OP_SYNCHRONIZE_CACHE;
+	int r;
+	*cmd=(scsi_command){
+		.device=&f->device,.cdb={opcode},.cdb_len=10,
+		.data=flush?NULL:data,.data_len=flush?0:sizeof(f->data),
+		.direction=flush?SCSI_DATA_NONE:write?SCSI_DATA_TO_DEVICE:SCSI_DATA_FROM_DEVICE,
+	};
+	if(!flush)cmd->cdb[8]=1;
+	if((r=mutex_lock(&f->host.lock))!=0)return r;
+	r=f->host.template->queuecommand(cmd);
+	mutex_unlock(&f->host.lock);
+	return r;
+}
+
+static int fake_contender(void*argument){
+	fake_ufs*f=argument;
+	return fake_command(f,&f->second,f->second_data,SCSI_OP_READ_10);
+}
+
+/* A UIC command completes at once, with attributes a two lane HS-G2 link would report. */
+static void fake_uic(fake_ufs*f,uint32_t command){
+	uint32_t status=UFS_INT_UIC_COMMAND_COMPLETE;
+	if(command==UFS_UIC_DME_SET&&fake_get(f,UFS_REG_UIC_ARG1)==ufs_uic_mib(UFS_PA_POWER_MODE)){
+		status|=UFS_INT_UIC_POWER_MODE;
+		fake_set(f,UFS_REG_CONTROLLER_STATUS,
+			(fake_get(f,UFS_REG_CONTROLLER_STATUS)&~(7U<<8))|(UFS_HCS_PWR_LOCAL<<8));
+	}
+	fake_set(f,UFS_REG_UIC_ARG2,0);
+	fake_set(f,UFS_REG_UIC_ARG3,2);
+	fake_set(f,UFS_REG_INTERRUPT_STATUS,fake_get(f,UFS_REG_INTERRUPT_STATUS)|status);
+}
+
+static void fake_controller_enable(fake_ufs*f,uint32_t*value){
+	if(!(*value&UFS_HCE_ENABLE))return;
+	f->resets++;
+	if(f->hce_dead)*value=0;
+	if(!f->contend)return;
+	f->contend=false;
+	f->contender=task_create_kernel_ex("ufs-contender",fake_contender,f,TASK_PRIORITY_DEFAULT,false);
+	if(f->contender&&task_start(f->contender))f->contender=NULL;
 }
 
 static void fake_complete(fake_ufs*f){
@@ -159,6 +213,12 @@ static void fake_write(qcom_ufs*q,uint8_t*address,uint32_t value){
 		if(offset==sqd+UFS_MCQ_SQ_RTC)fake_sq_control(f,sqd,value);
 	}
 	switch(offset){
+		case UFS_REG_UIC_COMMAND:
+			fake_uic(f,value);
+			break;
+		case UFS_REG_CONTROLLER_ENABLE:
+			fake_controller_enable(f,&value);
+			break;
 		case UFS_REG_UTMRL_DOORBELL:
 			if(!f->tm_dead){
 				fake_task_management(f);
@@ -216,7 +276,12 @@ static fake_ufs*fake_new(bool mcq){
 	q->test_timeout_ms=FAKE_TIMEOUT_MS;
 	q->mmio_active=true;
 	if(!q->dev||qcom_ufs_alloc_dma(q))goto fail;
-	fake_set(f,UFS_REG_CONTROLLER_STATUS,UFS_HCS_UTRL_READY|UFS_HCS_UTMRL_READY|UFS_HCS_UIC_READY);
+	if(fdt_create_empty_tree(f->tree,sizeof(f->tree)))goto fail;
+	q->dev->of=(of_node){.fdt=(fdt*)f->tree,.node=0};
+	fake_set(f,UFS_REG_CONTROLLER_STATUS,
+		UFS_HCS_DEVICE_PRESENT|UFS_HCS_UTRL_READY|UFS_HCS_UTMRL_READY|UFS_HCS_UIC_READY);
+	fake_set(f,UFS_REG_VERSION,UFS_HCI_VERSION_20);
+	fake_set(f,UFS_REG_CAPABILITIES,mcq?UFS_CAP_MCQ:0);
 	if(mcq){
 		q->capabilities=UFS_CAP_MCQ;
 		fake_set(f,UFS_REG_MCQ_CAPABILITIES,FAKE_MCQCAP_OFFSET<<16);
@@ -243,16 +308,7 @@ fail:
 }
 
 static int fake_read(fake_ufs*f){
-	int r;
-	f->cmd=(scsi_command){
-		.device=&f->device,.cdb={SCSI_OP_READ_10},.cdb_len=10,
-		.data=f->data,.data_len=sizeof(f->data),.direction=SCSI_DATA_FROM_DEVICE,
-	};
-	f->cmd.cdb[8]=1;
-	if((r=mutex_lock(&f->host.lock))!=0)return r;
-	r=f->host.template->queuecommand(&f->cmd);
-	mutex_unlock(&f->host.lock);
-	return r;
+	return fake_command(f,&f->cmd,f->data,SCSI_OP_READ_10);
 }
 
 static void fake_test_basic(fake_test*t,bool mcq){
@@ -281,11 +337,33 @@ static void fake_test_abort(fake_test*t,bool mcq){
 		"a refused abort resets the logical unit and eats its UNIT ATTENTION",mcq);
 	f->abort_refused=false,f->hang=3,f->issued=0;
 	fake_check(t,fake_read(f)==EIO&&f->issued==3U,"the number of repeats is bounded",mcq);
-	f->hang=1,f->tm_dead=true,f->issued=0;
-	fake_check(t,fake_read(f)==EIO&&f->issued==1U,"an unanswered task management request fails the read",mcq);
+	fake_free(f);
+}
+
+static void fake_test_host_reset(fake_test*t,bool mcq){
+	fake_ufs*f=fake_new(mcq);
+	if(!f){
+		fake_check(t,false,"set up the fake controller",mcq);
+		return;
+	}
+	fake_check(t,!fake_command(f,&f->cmd,f->data,SCSI_OP_WRITE_10),"a healthy write completes",mcq);
+	f->hang=1,f->tm_dead=true,f->contend=true,f->issued=0;
+	fake_check(t,!fake_read(f)&&f->resets==1U&&!f->q.dead,
+		"a host reset follows failed task management and the read is issued again",mcq);
+	fake_check(t,f->contender&&!kthread_stop(f->contender)&&f->issued==3U,
+		"a request arriving during the reset is served after it",mcq);
+	f->tm_dead=false;
+	fake_check(t,fake_command(f,&f->cmd,f->data,SCSI_OP_SYNCHRONIZE_CACHE)==EIO&&
+		!fake_command(f,&f->cmd,f->data,SCSI_OP_SYNCHRONIZE_CACHE),
+		"the flush after the reset reports the lost writes once",mcq);
+	__atomic_store_n(&f->q.fatal,true,__ATOMIC_RELEASE);
+	f->resets=0;
+	fake_check(t,!fake_read(f)&&f->resets==1U,"a fatal interrupt resets the host before the next request",mcq);
+	f->hang=1,f->tm_dead=true,f->hce_dead=true,f->issued=0;
+	fake_check(t,fake_read(f)==EIO&&f->q.dead,"a host that does not come back is given up",mcq);
 	memset(f->q.request,0xa5,32);
-	fake_check(t,fake_read(f)==EBUSY&&f->issued==1U&&f->q.request[0]==0xa5,
-		"the slot that was never given back is not reused",mcq);
+	fake_check(t,fake_read(f)==EIO&&f->issued==1U&&f->q.request[0]==0xa5,
+		"a dead controller fails requests at once",mcq);
 	fake_free(f);
 }
 
@@ -294,6 +372,7 @@ static int ufs_recovery_selftest(void){
 	for(unsigned mode=0;mode<2;mode++){
 		fake_test_basic(&t,!!mode);
 		fake_test_abort(&t,!!mode);
+		fake_test_host_reset(&t,!!mode);
 	}
 	log_info("=== Qualcomm UFS recovery self test: %u passed, %u failed ===",t.passed,t.failed);
 	return t.failed?EIO:0;

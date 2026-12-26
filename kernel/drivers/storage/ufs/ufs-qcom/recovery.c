@@ -132,29 +132,82 @@ static int qcom_ufs_reset_lun(qcom_ufs*q,uint8_t lun){
 }
 
 /*
- * Get the timed out command's slot back. *completed is set when the command
- * finished after all, with its transport status in *result; otherwise, on
- * success, it is gone from the device and may be issued again.
+ * Reset the device and the controller and bring the link back as it was. Not
+ * in read-only mode once a key is bound or a write window used: that state does
+ * not survive a reset. The caller holds the host lock.
+ */
+int qcom_ufs_host_reset(qcom_ufs*q){
+	int r=EIO;
+	if(q->readonly.enabled&&(blk_readonly_stopped(&q->readonly)||qcom_ufs_readonly_pinned(q)))return EPERM;
+	q->recovering=true;
+	qcom_ufs_irq_reset(q,true);
+	q->command_timeout_ms=QCOM_UFS_QUERY_TIMEOUT_MS;
+	for(unsigned attempt=0;attempt<QCOM_UFS_HOST_RESETS&&r;attempt++)r=qcom_ufs_hw_init(q);
+	q->command_timeout_ms=0;
+	qcom_ufs_irq_reset(q,false);
+	q->recovering=false;
+	if(r)return r;
+	q->lost_luns|=q->unflushed_luns;
+	q->unflushed_luns=0;
+	/* The reset device wants its RPMB startup sense read once more. */
+	if(q->rpmb_sense_done&&!q->rpmb_sense_error)q->rpmb_sense_done=false;
+	return 0;
+}
+
+/* Nothing works any more: stop the controller's DMA and fail every request. */
+static void qcom_ufs_give_up(qcom_ufs*q){
+	if(q->dead)return;
+	q->dead=true;
+	dev_error(q->dev,"UFS recovery failed, giving up: every further request fails");
+	(void)qcom_ufs_quiesce(q);
+}
+
+/*
+ * Get the slot of a timed out command back, or recover from a fatal error.
+ * *completed is set when the command finished after all, with its transport
+ * status in *result; otherwise, on success, it may be issued (again).
  */
 int qcom_ufs_recover(qcom_ufs*q,const scsi_command*cmd,unsigned direction,int*result,bool*completed){
 	uint64_t start=qcom_ufs_now();
 	uint8_t lun=(uint8_t)cmd->device->lun;
+	bool fatal=__atomic_load_n(&q->fatal,__ATOMIC_ACQUIRE);
 	const char*stage="completed late";
+	uint32_t lost=q->lost_luns;
 	int r=0;
-	if((*completed=qcom_ufs_reap(q,direction,cmd->data_len,result)))goto done;
-	dev_warn(q->dev,"recovering from a timeout: LUN %#x CDB %#x tag 0",lun,cmd->cdb[0]);
-	stage="task aborted";
-	r=cmd->device->lun==UFS_UPIU_REPORT_LUNS_WLUN?ENOTSUP:
-		qcom_ufs_abort_task(q,lun,direction,cmd->data_len,result,completed);
-	if(r){
-		dev_debug(q->dev,"task abort failed: %s",strerror(r));
-		stage="logical unit reset";
+	*completed=false;
+	if(!fatal&&(*completed=qcom_ufs_reap(q,direction,cmd->data_len,result)))goto done;
+	stage="given up";
+	if(q->recoveries>=QCOM_UFS_MAX_RECOVERIES){
+		r=EIO;
+		goto done;
+	}
+	q->recoveries++;
+	dev_warn(q->dev,"recovering from a %s: LUN %#x CDB %#x tag 0",
+		fatal?"fatal controller error":"timeout",lun,cmd->cdb[0]);
+	r=EIO;
+	if(!fatal){
+		stage="task abort";
+		if(cmd->device->lun!=UFS_UPIU_REPORT_LUNS_WLUN)
+			r=qcom_ufs_abort_task(q,lun,direction,cmd->data_len,result,completed);
 		/* A well known unit takes no logical unit reset. */
-		if(cmd->device->lun<SCSI_MAX_LUNS)r=qcom_ufs_reset_lun(q,lun);
+		if(r&&cmd->device->lun<SCSI_MAX_LUNS){
+			dev_debug(q->dev,"task abort failed: %s",strerror(r));
+			stage="logical unit reset";
+			r=qcom_ufs_reset_lun(q,lun);
+		}
+	}
+	/* A fatal error raised meanwhile spoils the result of everything above. */
+	if(r||__atomic_load_n(&q->fatal,__ATOMIC_ACQUIRE)){
+		dev_debug(q->dev,"resetting the host after %s: %s",stage,strerror(r?:EIO));
+		stage="host reset";
+		*completed=false;
+		r=qcom_ufs_host_reset(q);
 	}
 	if(!r)qcom_ufs_sync_for_cpu(q,direction,cmd->data_len);
 done:
-	dev_warn(q->dev,"recovery of LUN %#x CDB %#x tag 0: %s %s after %llu ms",
-		lun,cmd->cdb[0],stage,r?"failed":"succeeded",(unsigned long long)(qcom_ufs_now()-start));
+	dev_warn(q->dev,"recovery of LUN %#x CDB %#x tag 0: %s %s after %llu ms%s",
+		lun,cmd->cdb[0],stage,r?"failed":"succeeded",(unsigned long long)(qcom_ufs_now()-start),
+		q->lost_luns!=lost?", unflushed writes may be lost: the next flush fails":"");
+	if(r)qcom_ufs_give_up(q);
 	return r;
 }

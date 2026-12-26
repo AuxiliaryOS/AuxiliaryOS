@@ -471,9 +471,10 @@ int qcom_ufs_readonly_issue_locked(qcom_ufs*q,unsigned type,unsigned direction,s
 			}else if(request[12]==UFS_QUERY_READ_FLAG){
 				if(!query_read_allowed(request)){r=refuse_upiu(q,type);goto out;}
 			}else{
-				/* Only the initial hardware bring-up can set fDeviceInit. */
+				/* Only a hardware bring-up, at first or in recovery, can set fDeviceInit. */
 				if(request[13]!=UFS_QUERY_FDEVICEINIT||request[14]||request[12]!=UFS_QUERY_SET_FLAG||
-					request[5]!=UFS_QUERY_FUNC_WRITE||!q->readonly_device_init||q->readonly_init_set)
+					request[5]!=UFS_QUERY_FUNC_WRITE||!q->readonly_device_init||
+					(q->readonly_init_set&&!q->recovering))
 					{r=refuse_upiu(q,type);goto out;}
 			}
 		}else{r=refuse_upiu(q,type);goto out;}

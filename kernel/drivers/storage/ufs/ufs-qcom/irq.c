@@ -12,31 +12,58 @@ static bool qcom_ufs_irq(unsigned int irq, void *arg)
 	qcom_ufs *q = arg;
 	uint32_t status;
 	uintn_t flags;
+	bool error = false;
 
 	if (unlikely(!q || !q->base || irq != q->irq))
 		return false;
-	status = qcom_ufs_read(q, UFS_REG_INTERRUPT_STATUS);
-	if (!status)
+	/* The lock keeps the registers untouched while a reset is under way. */
+	flags = spinlock_lock_irqsave(&q->mcq_lock);
+	status = q->resetting ? 0 : qcom_ufs_read(q, UFS_REG_INTERRUPT_STATUS);
+	if (!status) {
+		spinlock_unlock_irqrestore(&q->mcq_lock, flags);
 		return false;
+	}
 	q->irq_status = status;
 	if ((status & (UFS_INT_MCQ_CQ_EVENT | UFS_INT_MCQ_IAG_EVENT)) &&
 	    q->mcq_enabled && q->mcq_regions[QCOM_UFS_MCQ_CQD].base) {
-		flags = spinlock_lock_irqsave(&q->mcq_lock);
 		q->irq_completions++;
 		if (!q->mcq_inflight)
 			q->irq_esi = qcom_ufs_mcq_read(q, QCOM_UFS_MCQ_CQD,
 						       sizeof(uint32_t));
-		spinlock_unlock_irqrestore(&q->mcq_lock, flags);
 	}
 	if (status & (UFS_INT_FATAL_MASK | UFS_INT_UIC_LINK_LOST |
 		      UFS_INT_UIC_ERROR)) {
 		if (qcom_ufs_check_errors(q, status, false)) {
 			q->irq_errors++;
-			dev_error(q->dev, "UFS error interrupt %#x", status);
+			/* The waiting request sees this, or else the next one. */
+			__atomic_store_n(&q->fatal, true, __ATOMIC_RELEASE);
+			error = true;
 		}
 	}
 	qcom_ufs_write(q, UFS_REG_INTERRUPT_STATUS, status);
+	spinlock_unlock_irqrestore(&q->mcq_lock, flags);
+	if (error)
+		dev_error(q->dev, "UFS error interrupt %#x", status);
 	return true;
+}
+
+/* Silence the line around a controller reset; lock-step with the handler. */
+void qcom_ufs_irq_reset(qcom_ufs *q, bool begin)
+{
+	uintn_t flags;
+
+	if (!q->irq_registered)
+		return;
+	if (begin)
+		irq_disable(q->irq);
+	flags = spinlock_lock_irqsave(&q->mcq_lock);
+	q->resetting = begin;
+	spinlock_unlock_irqrestore(&q->mcq_lock, flags);
+	if (begin)
+		return;
+	qcom_ufs_write(q, UFS_REG_INTERRUPT_STATUS, UINT32_MAX);
+	qcom_ufs_irq_update_mask(q);
+	irq_enable(q->irq);
 }
 
 int qcom_ufs_irq_register(qcom_ufs *q, unsigned int irq)
