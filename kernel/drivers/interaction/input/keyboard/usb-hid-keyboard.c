@@ -44,6 +44,8 @@ typedef struct usb_hid_keyboard{
 	uint8_t previous[HID_KEYBOARD_REPORT_SIZE];
 	uint8_t leds;
 	bool stopping;
+	bool urb_poisoned;
+	bool pre_disconnect_stopped;
 	bool worker_started;
 	bool input_registered;
 }usb_hid_keyboard;
@@ -191,7 +193,10 @@ static int usb_hid_keyboard_stop(usb_hid_keyboard*keyboard){
 	int r;
 	if(!keyboard||!keyboard->worker)return 0;
 	__atomic_store_n(&keyboard->stopping,true,__ATOMIC_RELEASE);
-	usb_poison_urb(&keyboard->urb);
+	if(!keyboard->urb_poisoned){
+		usb_poison_urb(&keyboard->urb);
+		keyboard->urb_poisoned=true;
+	}
 	(void)task_wake(keyboard->worker);
 	do{
 		r=task_join(keyboard->worker,NULL);
@@ -200,6 +205,21 @@ static int usb_hid_keyboard_stop(usb_hid_keyboard*keyboard){
 	keyboard->worker=NULL;
 	keyboard->worker_started=false;
 	return 0;
+}
+
+static int usb_hid_keyboard_resume(usb_hid_keyboard*keyboard){
+	int r;
+	if(!keyboard||keyboard->worker)return 0;
+	if(keyboard->urb_poisoned){
+		usb_unpoison_urb(&keyboard->urb);
+		keyboard->urb_poisoned=false;
+	}
+	r=usb_hid_keyboard_start_worker(keyboard);
+	if(r){
+		usb_poison_urb(&keyboard->urb);
+		keyboard->urb_poisoned=true;
+	}
+	return r;
 }
 
 static usb_endpoint*usb_hid_keyboard_endpoint(usb_interface*interface){
@@ -282,7 +302,20 @@ fail:
 
 static void usb_hid_keyboard_pre_disconnect(usb_interface*interface){
 	usb_hid_keyboard*keyboard=usb_get_intfdata(interface);
-	if(keyboard)(void)usb_hid_keyboard_stop(keyboard);
+	if(keyboard&&keyboard->worker&&usb_hid_keyboard_stop(keyboard)==0)
+		keyboard->pre_disconnect_stopped=true;
+}
+
+static void usb_hid_keyboard_pre_disconnect_abort(usb_interface*interface){
+	usb_hid_keyboard*keyboard=usb_get_intfdata(interface);
+	int r;
+	if(!keyboard||!keyboard->pre_disconnect_stopped)return;
+	keyboard->pre_disconnect_stopped=false;
+	if(keyboard->worker||!keyboard->urb_poisoned||
+	   !interface->udev||!usb_device_is_registered(interface->udev))
+		return;
+	if((r=usb_hid_keyboard_resume(keyboard))!=0)
+		log_warn("%s: resume USB HID keyboard failed: %s",interface->udev->name,strerror(r));
 }
 
 static int usb_hid_keyboard_reset_prepare(usb_interface*interface){
@@ -294,8 +327,11 @@ static int usb_hid_keyboard_reset_complete(usb_interface*interface,int status){
 	usb_hid_keyboard*keyboard=usb_get_intfdata(interface);
 	usb_device*udev;
 	int r;
-	if(status||!keyboard||keyboard->worker)return 0;
+	if(!keyboard)return 0;
+	keyboard->pre_disconnect_stopped=false;
+	if(keyboard->worker)return 0;
 	udev=interface->udev;
+	if(status==ENODEV||!udev||!usb_device_is_registered(udev))return 0;
 	r=usb_control_msg(
 		udev,USB_DIR_OUT|USB_TYPE_CLASS|USB_RECIP_INTERFACE,HID_REQ_SET_PROTOCOL,
 		HID_BOOT_PROTOCOL,interface->number,NULL,0,NULL
@@ -306,14 +342,14 @@ static int usb_hid_keyboard_reset_complete(usb_interface*interface,int status){
 		0,interface->number,NULL,0,NULL
 	);
 	if(r&&r!=EPIPE&&r!=ENOTSUP)return r;
-	usb_unpoison_urb(&keyboard->urb);
-	return usb_hid_keyboard_start_worker(keyboard);
+	return usb_hid_keyboard_resume(keyboard);
 }
 
 static void usb_hid_keyboard_disconnect(usb_interface*interface){
 	usb_hid_keyboard*keyboard=usb_get_intfdata(interface);
 	int r;
 	if(!keyboard)return;
+	keyboard->pre_disconnect_stopped=false;
 	if((r=usb_hid_keyboard_stop(keyboard))!=0){
 		log_error("%s: stop USB HID keyboard failed: %s",interface->udev->name,strerror(r));
 		return;
@@ -337,6 +373,7 @@ static usb_driver usb_hid_keyboard_driver={
 	.probe=usb_hid_keyboard_probe,
 	.disconnect=usb_hid_keyboard_disconnect,
 	.pre_disconnect=usb_hid_keyboard_pre_disconnect,
+	.pre_disconnect_abort=usb_hid_keyboard_pre_disconnect_abort,
 	.reset_prepare=usb_hid_keyboard_reset_prepare,
 	.reset_complete=usb_hid_keyboard_reset_complete,
 };

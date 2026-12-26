@@ -32,6 +32,7 @@ int usb_disconnect_interface(usb_interface*interface){
 	if(driver->pre_disconnect)driver->pre_disconnect(interface);
 	r=usb_device_begin_interface_configuration(udev,interface);
 	if(unlikely(r!=0)){
+		if(driver->pre_disconnect_abort)driver->pre_disconnect_abort(interface);
 		spinlock_lock(&usb_lock);
 		interface->probing=false;
 		spinlock_unlock(&usb_lock);
@@ -40,6 +41,7 @@ int usb_disconnect_interface(usb_interface*interface){
 	}
 	if(unlikely((r=usb_unregister_children(udev))!=0)){
 		usb_device_end_configuration(udev);
+		if(driver->pre_disconnect_abort)driver->pre_disconnect_abort(interface);
 		spinlock_lock(&usb_lock);
 		interface->probing=false;
 		spinlock_unlock(&usb_lock);
@@ -103,6 +105,7 @@ int usb_disconnect_claim_interface(usb_interface*interface,void*owner,bool if_dr
 		if(driver->pre_disconnect)driver->pre_disconnect(interface);
 		r=usb_device_begin_interface_configuration(udev,interface);
 		if(unlikely(r!=0)){
+			if(driver->pre_disconnect_abort)driver->pre_disconnect_abort(interface);
 			spinlock_lock(&usb_lock);
 			if(interface->claim_owner==owner)interface->claim_owner=NULL;
 			interface->probing=false;
@@ -113,6 +116,7 @@ int usb_disconnect_claim_interface(usb_interface*interface,void*owner,bool if_dr
 	}
 	if(driver&&unlikely((r=usb_unregister_children(udev))!=0)){
 		usb_device_end_configuration(udev);
+		if(driver->pre_disconnect_abort)driver->pre_disconnect_abort(interface);
 		spinlock_lock(&usb_lock);
 		if(interface->claim_owner==owner)interface->claim_owner=NULL;
 		interface->probing=false;

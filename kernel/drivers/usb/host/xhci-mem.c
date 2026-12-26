@@ -138,6 +138,7 @@ int xhci_alloc_controller_memory(xhci_controller*xhci){
 		r=ENOMEM;
 		goto fail;
 	}
+	xhci->pending_events_owned=true;
 	xhci->erst=dma_alloc_coherent(xhci->dev,sizeof(*xhci->erst),&xhci->erst_dma);
 	if(!xhci->erst){
 		r=ENOMEM;
@@ -179,6 +180,7 @@ void xhci_free_controller_memory(xhci_controller*xhci){
 	xhci->pending_events=NULL;
 	xhci->pending_event_count=0;
 	xhci->pending_event_capacity=0;
+	xhci->pending_events_owned=false;
 	xhci_ring_free(xhci,&xhci->event_ring);
 	xhci_ring_free(xhci,&xhci->command_ring);
 	if(xhci->dcbaa){

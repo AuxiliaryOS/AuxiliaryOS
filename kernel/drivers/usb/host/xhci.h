@@ -222,6 +222,7 @@ typedef struct xhci_controller{
 	xhci_trb*pending_events;
 	unsigned pending_event_count;
 	unsigned pending_event_capacity;
+	bool pending_events_owned;
 	xhci_erst_entry*erst;
 	dma_addr_t erst_dma;
 	uint64_t*dcbaa;
@@ -238,6 +239,8 @@ typedef struct xhci_controller{
 	bool dma_retained;
 	bool dead;
 	bool irq_enabled;
+	bool irq_observed;
+	bool irq_polling_fallback;
 	bool irq_quiescing;
 	bool submissions_blocked;
 	bool platform_resources;

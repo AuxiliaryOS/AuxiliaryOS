@@ -4,6 +4,7 @@
  * xHCI producer and event-ring handling
  */
 
+#define TAG "xhci"
 #include<defines.h>
 #include<assert.h>
 #include<errno.h>
@@ -11,6 +12,7 @@
 #include<stdint.h>
 #include<stddef.h>
 #include<stdbool.h>
+#include<stdlib.h>
 #include<string.h>
 #include <kernel/core/log.h>
 #include <kernel/core/boot-trace.h>
@@ -251,7 +253,10 @@ int xhci_ring_publish(xhci_controller*xhci,xhci_ring*ring,dma_addr_t trb_dma){
 	return 0;
 }
 
-static bool event_dequeue(xhci_controller*xhci,xhci_trb*event){
+#define XHCI_POLL_FALLBACK_MS 10U
+#define XHCI_PENDING_EVENTS_MAX 4096U
+
+static bool event_peek(xhci_controller*xhci,xhci_trb*event){
 	xhci_ring*ring=&xhci->event_ring;
 	xhci_trb*source;
 	dma_addr_t dma;
@@ -264,12 +269,17 @@ static bool event_dequeue(xhci_controller*xhci,xhci_trb*event){
 	dma_sync_single_for_cpu(xhci->dev, dma, sizeof(*source), DMA_FROM_DEVICE);
 	__atomic_signal_fence(__ATOMIC_ACQUIRE);
 	*event=*source;
+	return true;
+}
+
+static void event_consume(xhci_controller*xhci){
+	xhci_ring*ring=&xhci->event_ring;
 	if(++ring->dequeue>=ring->count){
 		ring->dequeue=0;
 		ring->cycle^=1;
 	}
-	write64(xhci->runtime+0x38,(ring->dma+ring->dequeue*sizeof(*source))|BIT(3));
-	return true;
+	if(xhci->runtime)
+		write64(xhci->runtime+0x38,(ring->dma+ring->dequeue*sizeof(xhci_trb))|BIT(3));
 }
 
 static bool event_pointer_in_td(const xhci_ring*ring,dma_addr_t first,
@@ -333,16 +343,45 @@ static bool pending_event_take(
 	return false;
 }
 
-static int pending_event_store(xhci_controller*xhci,const xhci_trb*event,bool*stored){
+static bool pending_event_needs_slot(const xhci_trb*event){
 	unsigned type=XHCI_TRB_GET_TYPE(event->control);
 	unsigned code=XHCI_TRB_CC(event->status);
+	if(type!=XHCI_TRB_COMMAND_COMPLETION&&type!=XHCI_TRB_TRANSFER_EVENT)return false;
+	if(type==XHCI_TRB_TRANSFER_EVENT&&(code==XHCI_COMP_RING_UNDERRUN||code==XHCI_COMP_RING_OVERRUN))return false;
+	return true;
+}
+
+static bool pending_event_ensure_space(xhci_controller*xhci){
+	unsigned next_capacity;
+	xhci_trb*grown;
+	if(xhci->pending_event_count<xhci->pending_event_capacity)return true;
+	if(!xhci->pending_events_owned||xhci->pending_event_capacity>=XHCI_PENDING_EVENTS_MAX)return false;
+	next_capacity=xhci->pending_event_capacity
+		?MIN(xhci->pending_event_capacity*2U,XHCI_PENDING_EVENTS_MAX)
+		:MIN(xhci->event_ring.count?:XHCI_TRBS_PER_RING,XHCI_PENDING_EVENTS_MAX);
+	if(next_capacity<=xhci->pending_event_capacity)return false;
+	grown=realloc(xhci->pending_events,sizeof(*grown)*next_capacity);
+	if(!grown)return false;
+	xhci->pending_events=grown;
+	xhci->pending_event_capacity=next_capacity;
+	return true;
+}
+
+static void xhci_warn_polling_fallback(xhci_controller*xhci){
+	if(xhci->dev)
+		dev_warn(xhci->dev,"xHCI interrupt delivery not observed; falling back to polling");
+	else
+		log_warn("xHCI interrupt delivery not observed; falling back to polling");
+}
+
+static int pending_event_store(xhci_controller*xhci,const xhci_trb*event,bool*stored){
+	unsigned type=XHCI_TRB_GET_TYPE(event->control);
 	if(type==XHCI_TRB_PORT_STATUS){
 		usb_hcd_notify_event(&xhci->hcd,true);
 		return 0;
 	}
-	if(type!=XHCI_TRB_COMMAND_COMPLETION&&type!=XHCI_TRB_TRANSFER_EVENT)return 0;
-	if(type==XHCI_TRB_TRANSFER_EVENT&&(code==XHCI_COMP_RING_UNDERRUN||code==XHCI_COMP_RING_OVERRUN))return 0;
-	if(xhci->pending_event_count>=xhci->pending_event_capacity)RET(ENOSPC);
+	if(!pending_event_needs_slot(event))return 0;
+	if(!pending_event_ensure_space(xhci))RET(ENOSPC);
 	xhci->pending_events[xhci->pending_event_count++]=*event;
 	if(stored)*stored=true;
 	return 0;
@@ -357,30 +396,46 @@ static int wait_event(
 	uint64_t deadline;
 	unsigned spins;
 	bool timed=timeout_ms!=USB_NO_TIMEOUT;
+	bool waited_for_irq=false;
 	int r;
 	deadline=timed&&timer_is_initialized()?timer_read_milliseconds()+timeout_ms:0;
 	spins=timed?(timeout_ms?timeout_ms*200000U:200000U):UINT_MAX;
 	while(true){
 		xhci_trb current;
 		bool stored=false;
+		bool backpressure=false;
+		bool fallback_warn=false;
 		uint64_t generation=__atomic_load_n(&xhci->hcd.event_wait.generation,__ATOMIC_ACQUIRE);
 		if((r=mutex_lock_uninterruptible(&xhci->event_lock))!=0)return r;
 		if(pending_event_take(xhci,wanted,slot,dci,expected,ring,first,last,event)){
 			mutex_unlock(&xhci->event_lock);
 			return 0;
 		}
-		while(event_dequeue(xhci,&current)){
+		while(event_peek(xhci,&current)){
+			if(waited_for_irq&&xhci->irq.registered&&
+			   __atomic_load_n(&xhci->irq_enabled,__ATOMIC_ACQUIRE)&&
+			   !__atomic_load_n(&xhci->irq_observed,__ATOMIC_ACQUIRE)){
+				if(!__atomic_exchange_n(&xhci->irq_polling_fallback,true,__ATOMIC_ACQ_REL))
+					fallback_warn=true;
+			}
 			if(event_matches(&current,wanted,slot,dci,expected,ring,first,last)){
+				event_consume(xhci);
 				*event=current;
 				mutex_unlock(&xhci->event_lock);
 				if(stored)usb_hcd_notify_event(&xhci->hcd,false);
+				if(fallback_warn)xhci_warn_polling_fallback(xhci);
 				return 0;
 			}
-			if((r=pending_event_store(xhci,&current,&stored))!=0)break;
+			if(pending_event_needs_slot(&current)&&!pending_event_ensure_space(xhci)){
+				backpressure=true;
+				break;
+			}
+			event_consume(xhci);
+			(void)pending_event_store(xhci,&current,&stored);
 		}
 		mutex_unlock(&xhci->event_lock);
-		if(stored)usb_hcd_notify_event(&xhci->hcd,false);
-		if(r)break;
+		if(stored||backpressure)usb_hcd_notify_event(&xhci->hcd,false);
+		if(fallback_warn)xhci_warn_polling_fallback(xhci);
 		if(urb&&usb_urb_cancelled(urb)){
 			r=ECANCELED;
 			break;
@@ -415,12 +470,18 @@ static int wait_event(
 				break;
 			}
 		}
-		if(urb&&xhci->irq.registered&&
+		if(!backpressure&&urb&&xhci->irq.registered&&
 		   __atomic_load_n(&xhci->irq_enabled,__ATOMIC_ACQUIRE)&&
 		   sched_is_enabled()&&(!timed||deadline)){
+			bool irq_proven=__atomic_load_n(&xhci->irq_observed,__ATOMIC_ACQUIRE)&&
+				!__atomic_load_n(&xhci->irq_polling_fallback,__ATOMIC_ACQUIRE);
+			bool wait_timed=timed||!irq_proven;
+			uint64_t wait_ms=remaining;
 			wait_queue_entry entry;
+			if(!irq_proven)
+				wait_ms=timed?MIN(remaining,(uint64_t)XHCI_POLL_FALLBACK_MS):XHCI_POLL_FALLBACK_MS;
 			if(wait_queue_prepare_uninterruptible(
-				&entry,&xhci->hcd.event_wait,remaining,timed
+				&entry,&xhci->hcd.event_wait,wait_ms,wait_timed
 			)==0){
 				if(
 					__atomic_load_n(&xhci->hcd.event_wait.generation,__ATOMIC_ACQUIRE)!=generation||
@@ -433,6 +494,9 @@ static int wait_event(
 					continue;
 				}
 				(void)wait_queue_sleep_prepared();
+				if(!irq_proven&&
+				   __atomic_load_n(&xhci->hcd.event_wait.generation,__ATOMIC_ACQUIRE)==generation)
+					waited_for_irq=true;
 				continue;
 			}
 		}
@@ -458,9 +522,17 @@ static int discard_transfer_events(xhci_controller*xhci,uint8_t slot,uint8_t dci
 		xhci->pending_events[write++]=event;
 	}
 	xhci->pending_event_count=write;
-	while(event_dequeue(xhci,&event)){
-		if(event_owned_by(&event,slot,dci))continue;
-		if((r=pending_event_store(xhci,&event,&stored))!=0)break;
+	while(event_peek(xhci,&event)){
+		if(event_owned_by(&event,slot,dci)){
+			event_consume(xhci);
+			continue;
+		}
+		if(pending_event_needs_slot(&event)&&!pending_event_ensure_space(xhci)){
+			r=ENOSPC;
+			break;
+		}
+		event_consume(xhci);
+		(void)pending_event_store(xhci,&event,&stored);
 	}
 	mutex_unlock(&xhci->event_lock);
 	if(stored)usb_hcd_notify_event(&xhci->hcd,false);
@@ -480,14 +552,21 @@ int xhci_discard_slot_events(xhci_controller*xhci,uint8_t slot){
 int xhci_collect_events(xhci_controller*xhci){
 	xhci_trb event;
 	bool stored=false;
+	bool backpressure=false;
 	int r=0;
 	if(unlikely(!xhci))RET(EINVAL);
 	if((r=mutex_lock_uninterruptible(&xhci->event_lock))!=0)return r;
-	while(event_dequeue(xhci,&event))if((r=pending_event_store(xhci,&event,&stored))!=0)break;
+	while(event_peek(xhci,&event)){
+		if(pending_event_needs_slot(&event)&&!pending_event_ensure_space(xhci)){
+			backpressure=true;
+			break;
+		}
+		event_consume(xhci);
+		(void)pending_event_store(xhci,&event,&stored);
+	}
 	mutex_unlock(&xhci->event_lock);
-	if(stored)usb_hcd_notify_event(&xhci->hcd,false);
-	if(r)xhci_mark_stopped(xhci);
-	return r;
+	if(stored||backpressure)usb_hcd_notify_event(&xhci->hcd,false);
+	return 0;
 }
 
 int xhci_command(

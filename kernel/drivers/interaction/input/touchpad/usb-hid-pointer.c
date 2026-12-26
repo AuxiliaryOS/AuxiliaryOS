@@ -50,6 +50,8 @@ typedef struct usb_hid_pointer{
 	uint8_t buttons;
 	usb_hid_pointer_kind kind;
 	bool stopping;
+	bool urb_poisoned;
+	bool pre_disconnect_stopped;
 	bool worker_started;
 	bool input_registered;
 }usb_hid_pointer;
@@ -147,7 +149,10 @@ static int usb_hid_pointer_stop(usb_hid_pointer*pointer){
 	int r;
 	if(!pointer||!pointer->worker)return 0;
 	__atomic_store_n(&pointer->stopping,true,__ATOMIC_RELEASE);
-	usb_poison_urb(&pointer->urb);
+	if(!pointer->urb_poisoned){
+		usb_poison_urb(&pointer->urb);
+		pointer->urb_poisoned=true;
+	}
 	(void)task_wake(pointer->worker);
 	do{
 		r=task_join(pointer->worker,NULL);
@@ -156,6 +161,21 @@ static int usb_hid_pointer_stop(usb_hid_pointer*pointer){
 	pointer->worker=NULL;
 	pointer->worker_started=false;
 	return 0;
+}
+
+static int usb_hid_pointer_resume(usb_hid_pointer*pointer){
+	int r;
+	if(!pointer||pointer->worker)return 0;
+	if(pointer->urb_poisoned){
+		usb_unpoison_urb(&pointer->urb);
+		pointer->urb_poisoned=false;
+	}
+	r=usb_hid_pointer_start_worker(pointer);
+	if(r){
+		usb_poison_urb(&pointer->urb);
+		pointer->urb_poisoned=true;
+	}
+	return r;
 }
 
 static usb_endpoint*usb_hid_pointer_endpoint(usb_interface*interface){
@@ -300,7 +320,20 @@ fail:
 
 static void usb_hid_pointer_pre_disconnect(usb_interface*interface){
 	usb_hid_pointer*pointer=usb_get_intfdata(interface);
-	if(pointer)(void)usb_hid_pointer_stop(pointer);
+	if(pointer&&pointer->worker&&usb_hid_pointer_stop(pointer)==0)
+		pointer->pre_disconnect_stopped=true;
+}
+
+static void usb_hid_pointer_pre_disconnect_abort(usb_interface*interface){
+	usb_hid_pointer*pointer=usb_get_intfdata(interface);
+	int r;
+	if(!pointer||!pointer->pre_disconnect_stopped)return;
+	pointer->pre_disconnect_stopped=false;
+	if(pointer->worker||!pointer->urb_poisoned||
+	   !interface->udev||!usb_device_is_registered(interface->udev))
+		return;
+	if((r=usb_hid_pointer_resume(pointer))!=0)
+		log_warn("%s: resume USB HID pointer failed: %s",interface->udev->name,strerror(r));
 }
 
 static int usb_hid_pointer_reset_prepare(usb_interface*interface){
@@ -312,8 +345,11 @@ static int usb_hid_pointer_reset_complete(usb_interface*interface,int status){
 	usb_hid_pointer*pointer=usb_get_intfdata(interface);
 	usb_device*udev;
 	int r;
-	if(status||!pointer||pointer->worker)return 0;
+	if(!pointer)return 0;
+	pointer->pre_disconnect_stopped=false;
+	if(pointer->worker)return 0;
 	udev=interface->udev;
+	if(status==ENODEV||!udev||!usb_device_is_registered(udev))return 0;
 	if(pointer->kind==USB_HID_BOOT_MOUSE){
 		r=usb_control_msg(
 			udev,USB_DIR_OUT|USB_TYPE_CLASS|USB_RECIP_INTERFACE,HID_REQ_SET_PROTOCOL,
@@ -326,8 +362,7 @@ static int usb_hid_pointer_reset_complete(usb_interface*interface,int status){
 		0,interface->number,NULL,0,NULL
 	);
 	if(r&&r!=EPIPE&&r!=ENOTSUP)return r;
-	usb_unpoison_urb(&pointer->urb);
-	return usb_hid_pointer_start_worker(pointer);
+	return usb_hid_pointer_resume(pointer);
 }
 
 static int usb_hid_mouse_probe(usb_interface*interface,const usb_device_id*id){
@@ -344,6 +379,7 @@ static void usb_hid_pointer_disconnect(usb_interface*interface){
 	usb_hid_pointer*pointer=usb_get_intfdata(interface);
 	int r;
 	if(!pointer)return;
+	pointer->pre_disconnect_stopped=false;
 	if((r=usb_hid_pointer_stop(pointer))!=0){
 		log_error("%s: stop USB HID pointer failed: %s",interface->udev->name,strerror(r));
 		return;
@@ -372,6 +408,7 @@ static usb_driver usb_hid_mouse_driver={
 	.probe=usb_hid_mouse_probe,
 	.disconnect=usb_hid_pointer_disconnect,
 	.pre_disconnect=usb_hid_pointer_pre_disconnect,
+	.pre_disconnect_abort=usb_hid_pointer_pre_disconnect_abort,
 	.reset_prepare=usb_hid_pointer_reset_prepare,
 	.reset_complete=usb_hid_pointer_reset_complete,
 };
@@ -382,6 +419,7 @@ static usb_driver usb_hid_tablet_driver={
 	.probe=usb_hid_tablet_probe,
 	.disconnect=usb_hid_pointer_disconnect,
 	.pre_disconnect=usb_hid_pointer_pre_disconnect,
+	.pre_disconnect_abort=usb_hid_pointer_pre_disconnect_abort,
 	.reset_prepare=usb_hid_pointer_reset_prepare,
 	.reset_complete=usb_hid_pointer_reset_complete,
 };

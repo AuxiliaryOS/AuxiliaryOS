@@ -54,6 +54,8 @@ typedef struct usb_wacom_penpartner{
 	uint8_t report[PENPARTNER_REPORT_SIZE];
 	uint16_t active_tool;
 	bool stopping;
+	bool urb_poisoned;
+	bool pre_disconnect_stopped;
 	bool worker_started;
 	bool input_registered;
 }usb_wacom_penpartner;
@@ -169,7 +171,10 @@ static int penpartner_stop(usb_wacom_penpartner*tablet){
 	int r;
 	if(!tablet||!tablet->worker)return 0;
 	__atomic_store_n(&tablet->stopping,true,__ATOMIC_RELEASE);
-	usb_poison_urb(&tablet->urb);
+	if(!tablet->urb_poisoned){
+		usb_poison_urb(&tablet->urb);
+		tablet->urb_poisoned=true;
+	}
 	(void)task_wake(tablet->worker);
 	do{
 		r=task_join(tablet->worker,NULL);
@@ -178,6 +183,21 @@ static int penpartner_stop(usb_wacom_penpartner*tablet){
 	tablet->worker=NULL;
 	tablet->worker_started=false;
 	return 0;
+}
+
+static int penpartner_resume(usb_wacom_penpartner*tablet){
+	int r;
+	if(!tablet||tablet->worker)return 0;
+	if(tablet->urb_poisoned){
+		usb_unpoison_urb(&tablet->urb);
+		tablet->urb_poisoned=false;
+	}
+	r=penpartner_start_worker(tablet);
+	if(r){
+		usb_poison_urb(&tablet->urb);
+		tablet->urb_poisoned=true;
+	}
+	return r;
 }
 
 static usb_endpoint*penpartner_endpoint(usb_interface*interface){
@@ -281,7 +301,20 @@ fail:
 
 static void penpartner_pre_disconnect(usb_interface*interface){
 	usb_wacom_penpartner*tablet=usb_get_intfdata(interface);
-	if(tablet)(void)penpartner_stop(tablet);
+	if(tablet&&tablet->worker&&penpartner_stop(tablet)==0)
+		tablet->pre_disconnect_stopped=true;
+}
+
+static void penpartner_pre_disconnect_abort(usb_interface*interface){
+	usb_wacom_penpartner*tablet=usb_get_intfdata(interface);
+	int r;
+	if(!tablet||!tablet->pre_disconnect_stopped)return;
+	tablet->pre_disconnect_stopped=false;
+	if(tablet->worker||!tablet->urb_poisoned||
+	   !interface->udev||!usb_device_is_registered(interface->udev))
+		return;
+	if((r=penpartner_resume(tablet))!=0)
+		log_warn("%s: resume Wacom PenPartner failed: %s",interface->udev->name,strerror(r));
 }
 
 static int penpartner_reset_prepare(usb_interface*interface){
@@ -291,20 +324,27 @@ static int penpartner_reset_prepare(usb_interface*interface){
 
 static int penpartner_reset_complete(usb_interface*interface,int status){
 	usb_wacom_penpartner*tablet=usb_get_intfdata(interface);
-	if(status||!tablet||tablet->worker)return 0;
-	(void)usb_control_msg(
-		interface->udev,USB_DIR_OUT|USB_TYPE_CLASS|USB_RECIP_INTERFACE,HID_REQ_SET_IDLE,
+	usb_device*udev;
+	int r;
+	if(!tablet)return 0;
+	tablet->pre_disconnect_stopped=false;
+	if(tablet->worker)return 0;
+	udev=interface->udev;
+	if(status==ENODEV||!udev||!usb_device_is_registered(udev))return 0;
+	r=usb_control_msg(
+		udev,USB_DIR_OUT|USB_TYPE_CLASS|USB_RECIP_INTERFACE,HID_REQ_SET_IDLE,
 		0,tablet->interface->number,NULL,0,NULL
 	);
-	(void)penpartner_set_mode(tablet);
-	usb_unpoison_urb(&tablet->urb);
-	return penpartner_start_worker(tablet);
+	if(r&&r!=EPIPE&&r!=ENOTSUP)return r;
+	if((r=penpartner_set_mode(tablet))!=0)return r;
+	return penpartner_resume(tablet);
 }
 
 static void penpartner_disconnect(usb_interface*interface){
 	usb_wacom_penpartner*tablet=usb_get_intfdata(interface);
 	int r;
 	if(!tablet)return;
+	tablet->pre_disconnect_stopped=false;
 	if((r=penpartner_stop(tablet))!=0){
 		log_error("%s: stop Wacom PenPartner failed: %s",interface->udev->name,strerror(r));
 		return;
@@ -333,6 +373,7 @@ static usb_driver penpartner_driver={
 	.probe=penpartner_probe,
 	.disconnect=penpartner_disconnect,
 	.pre_disconnect=penpartner_pre_disconnect,
+	.pre_disconnect_abort=penpartner_pre_disconnect_abort,
 	.reset_prepare=penpartner_reset_prepare,
 	.reset_complete=penpartner_reset_complete,
 };

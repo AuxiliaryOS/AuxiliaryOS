@@ -247,6 +247,8 @@ struct usb_driver{
 	usb_disconnect_fn disconnect;
 	/* Called before an orderly unbind stops transfers; optional. */
 	usb_disconnect_fn pre_disconnect;
+	/* Called if an orderly unbind aborts after pre_disconnect; optional. */
+	usb_disconnect_fn pre_disconnect_abort;
 	usb_reset_prepare_fn reset_prepare;
 	usb_reset_complete_fn reset_complete;
 	usb_driver*next;

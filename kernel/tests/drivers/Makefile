@@ -483,6 +483,7 @@ ifeq ($(CONFIG_SCSI_USB),y)
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/usb-storage-unplug-selftest.c.o
 endif
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/usb-composition-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/usb-hid-lifecycle-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/usb-kbd-idle-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/usb-uas-qemu-selftest.c.o
 ifeq ($(CONFIG_USB_GADGET),y)

@@ -46,7 +46,20 @@ fail:
 
 static void hid_generic_pre_disconnect(usb_interface*interface){
 	hid_device*hid=usb_get_intfdata(interface);
-	if(hid)(void)usbhid_stop(hid);
+	if(hid&&hid->worker&&usbhid_stop(hid)==0)
+		hid->pre_disconnect_stopped=true;
+}
+
+static void hid_generic_pre_disconnect_abort(usb_interface*interface){
+	hid_device*hid=usb_get_intfdata(interface);
+	int r;
+	if(!hid||!hid->pre_disconnect_stopped)return;
+	hid->pre_disconnect_stopped=false;
+	if(hid->worker||!hid->input_urb_poisoned||
+	   !interface->udev||!usb_device_is_registered(interface->udev))
+		return;
+	if((r=usbhid_resume(hid))!=0)
+		log_warn("%s: resume generic HID worker failed: %s",interface->udev->name,strerror(r));
 }
 
 static int hid_generic_reset_prepare(usb_interface*interface){
@@ -56,7 +69,10 @@ static int hid_generic_reset_prepare(usb_interface*interface){
 
 static int hid_generic_reset_complete(usb_interface*interface,int status){
 	hid_device*hid=usb_get_intfdata(interface);
-	if(status||!hid||hid->worker)return 0;
+	if(!hid)return 0;
+	hid->pre_disconnect_stopped=false;
+	if(hid->worker)return 0;
+	if(status==ENODEV||!interface->udev||!usb_device_is_registered(interface->udev))return 0;
 	return usbhid_restart(hid);
 }
 
@@ -64,6 +80,7 @@ static void hid_generic_disconnect(usb_interface*interface){
 	hid_device*hid=usb_get_intfdata(interface);
 	int r;
 	if(!hid)return;
+	hid->pre_disconnect_stopped=false;
 	if((r=usbhid_stop(hid))!=0){
 		log_error("%s: stop generic HID worker failed: %s",interface->udev->name,strerror(r));
 		return;
@@ -87,6 +104,7 @@ static usb_driver hid_generic_driver={
 	.probe=hid_generic_probe,
 	.disconnect=hid_generic_disconnect,
 	.pre_disconnect=hid_generic_pre_disconnect,
+	.pre_disconnect_abort=hid_generic_pre_disconnect_abort,
 	.reset_prepare=hid_generic_reset_prepare,
 	.reset_complete=hid_generic_reset_complete,
 	.fallback=true,

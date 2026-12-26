@@ -62,10 +62,19 @@ int xhci_handoff_stop(void*prepared,uint64_t timeout_ms){
 	xhci_controller*xhci=snapshot->controller;
 	snapshot->stop_started=true;
 	uint32_t command=mmio_read32(xhci->op);
-	if(command==UINT32_MAX)return ENODEV;
+	if(command==UINT32_MAX){
+		__atomic_store_n(&xhci->irq_enabled,false,__ATOMIC_RELEASE);
+		__atomic_store_n(&xhci->irq_observed,false,__ATOMIC_RELEASE);
+		__atomic_store_n(&xhci->irq_polling_fallback,false,__ATOMIC_RELEASE);
+		xhci_mark_stopped(xhci);
+		return ENODEV;
+	}
 	mmio_write32(xhci->op,command&~(XHCI_CMD_RUN|XHCI_CMD_INTERRUPT_ENABLE));
 	mmio_write32(xhci->runtime+0x20,XHCI_IMAN_PENDING);
 	__atomic_store_n(&xhci->irq_enabled,false,__ATOMIC_RELEASE);
+	__atomic_store_n(&xhci->irq_observed,false,__ATOMIC_RELEASE);
+	__atomic_store_n(&xhci->irq_polling_fallback,false,__ATOMIC_RELEASE);
+	xhci_mark_stopped(xhci);
 	uint64_t start=timer_read_milliseconds();
 	for(;;){
 		uint32_t status=mmio_read32(xhci->op+4);

@@ -318,6 +318,7 @@ static int usb_unregister_driver_impl(usb_driver*driver){
 		spinlock_unlock(&usb_lock);
 		if(driver->pre_disconnect)driver->pre_disconnect(interface);
 		if(unlikely((r=usb_device_begin_configuration(udev,interface))!=0)){
+			if(driver->pre_disconnect_abort)driver->pre_disconnect_abort(interface);
 			spinlock_lock(&usb_lock);
 			interface->probing=false;
 			spinlock_unlock(&usb_lock);
@@ -326,6 +327,7 @@ static int usb_unregister_driver_impl(usb_driver*driver){
 		}
 		if(unlikely((r=usb_unregister_children(udev))!=0)){
 			usb_device_end_configuration(udev);
+			if(driver->pre_disconnect_abort)driver->pre_disconnect_abort(interface);
 			spinlock_lock(&usb_lock);
 			interface->probing=false;
 			spinlock_unlock(&usb_lock);

@@ -152,22 +152,42 @@ int usbhid_start(hid_device*hid){
 	return 0;
 }
 
-int usbhid_restart(hid_device*hid){
+int usbhid_resume(hid_device*hid){
+	int r;
 	if(unlikely(!hid||!hid->interface||!hid->input_endpoint||!hid->input_buffer))return ENODEV;
 	if(hid->worker)return 0;
-	(void)usb_control_msg(
+	if(hid->input_urb_poisoned){
+		usb_unpoison_urb(&hid->input_urb);
+		hid->input_urb_poisoned=false;
+	}
+	r=usbhid_start_worker(hid);
+	if(r){
+		usb_poison_urb(&hid->input_urb);
+		hid->input_urb_poisoned=true;
+	}
+	return r;
+}
+
+int usbhid_restart(hid_device*hid){
+	int r;
+	if(unlikely(!hid||!hid->interface||!hid->input_endpoint||!hid->input_buffer))return ENODEV;
+	if(hid->worker)return 0;
+	r=usb_control_msg(
 		hid->interface->udev,USB_DIR_OUT|USB_TYPE_CLASS|USB_RECIP_INTERFACE,
 		HID_REQ_SET_IDLE,0,hid->interface->number,NULL,0,NULL
 	);
-	usb_unpoison_urb(&hid->input_urb);
-	return usbhid_start_worker(hid);
+	if(r&&r!=EPIPE&&r!=ENOTSUP)return r;
+	return usbhid_resume(hid);
 }
 
 int usbhid_stop(hid_device*hid){
 	int r;
 	if(!hid||!hid->worker)return 0;
 	__atomic_store_n(&hid->stopping,true,__ATOMIC_RELEASE);
-	usb_poison_urb(&hid->input_urb);
+	if(!hid->input_urb_poisoned){
+		usb_poison_urb(&hid->input_urb);
+		hid->input_urb_poisoned=true;
+	}
 	(void)task_wake(hid->worker);
 	do{
 		r=task_join(hid->worker,NULL);

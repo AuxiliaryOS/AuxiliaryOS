@@ -374,6 +374,8 @@ static xhci_quiesce_result xhci_halt_reset_sequence(xhci_controller*xhci,
 	}
 	__atomic_store_n(&xhci->submissions_blocked,true,__ATOMIC_SEQ_CST);
 	__atomic_store_n(&xhci->irq_enabled,false,__ATOMIC_RELEASE);
+	__atomic_store_n(&xhci->irq_observed,false,__ATOMIC_RELEASE);
+	__atomic_store_n(&xhci->irq_polling_fallback,false,__ATOMIC_RELEASE);
 	__atomic_store_n(&xhci->irq_quiescing,true,__ATOMIC_SEQ_CST);
 	xhci_mark_stopped(xhci);
 
@@ -454,6 +456,8 @@ out:
 		xhci->dma_quiesced=false;
 		__atomic_store_n(&xhci->submissions_blocked,true,__ATOMIC_SEQ_CST);
 		__atomic_store_n(&xhci->irq_enabled,false,__ATOMIC_RELEASE);
+		__atomic_store_n(&xhci->irq_observed,false,__ATOMIC_RELEASE);
+		__atomic_store_n(&xhci->irq_polling_fallback,false,__ATOMIC_RELEASE);
 		__atomic_store_n(&xhci->irq_quiescing,true,__ATOMIC_SEQ_CST);
 		xhci_mark_stopped(xhci);
 		if(io&&io->read&&io->write&&xhci->op&&xhci->runtime){
@@ -527,6 +531,8 @@ static void xhci_mark_retained(xhci_controller*xhci,bool clear_master){
 	__atomic_store_n(&xhci->dead,true,__ATOMIC_RELEASE);
 	__atomic_store_n(&xhci->submissions_blocked,true,__ATOMIC_SEQ_CST);
 	__atomic_store_n(&xhci->irq_enabled,false,__ATOMIC_RELEASE);
+	__atomic_store_n(&xhci->irq_observed,false,__ATOMIC_RELEASE);
+	__atomic_store_n(&xhci->irq_polling_fallback,false,__ATOMIC_RELEASE);
 	__atomic_store_n(&xhci->irq_quiescing,true,__ATOMIC_SEQ_CST);
 	__atomic_store_n(&xhci->hcd.handoff_closed,true,__ATOMIC_SEQ_CST);
 	xhci_mark_stopped(xhci);
@@ -634,6 +640,7 @@ static bool xhci_irq_handler(unsigned irq,void*arg){
 		__atomic_sub_fetch(&xhci->interrupt_readers,1,__ATOMIC_SEQ_CST);
 		return handled;
 	}
+	__atomic_store_n(&xhci->irq_observed,true,__ATOMIC_RELEASE);
 	if(pending)mmio_write32(xhci->op+4,pending);
 	if(iman&XHCI_IMAN_PENDING)mmio_write32(xhci->runtime+0x20,(iman&XHCI_IMAN_ENABLE)|XHCI_IMAN_PENDING);
 	if(!__atomic_load_n(&xhci->hcd.handoff_closed,__ATOMIC_SEQ_CST))
@@ -1222,6 +1229,8 @@ static int xhci_program(xhci_controller*xhci){
 
 static void xhci_enable_interrupts(xhci_controller*xhci){
 	if(unlikely(!xhci||!xhci->op||!xhci->runtime))return;
+	__atomic_store_n(&xhci->irq_observed,false,__ATOMIC_RELEASE);
+	__atomic_store_n(&xhci->irq_polling_fallback,false,__ATOMIC_RELEASE);
 	mmio_write32(xhci->op+4,XHCI_STS_IRQ_MASK);
 	mmio_write32(xhci->runtime+0x20,XHCI_IMAN_PENDING|XHCI_IMAN_ENABLE);
 	mmio_write32(xhci->op,mmio_read32(xhci->op)|XHCI_CMD_INTERRUPT_ENABLE);

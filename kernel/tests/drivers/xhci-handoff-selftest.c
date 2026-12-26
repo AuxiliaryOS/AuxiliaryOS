@@ -218,6 +218,39 @@ static struct{
 	bool observed;
 }reset_fixture;
 
+typedef struct xhci_handoff_waiter_fixture{
+	xhci_controller*xhci;
+	xhci_ring ring;
+	usb_urb urb;
+	xhci_trb event;
+	completion done;
+	int result;
+}xhci_handoff_waiter_fixture;
+
+static int handoff_waiter_worker(void*arg){
+	xhci_handoff_waiter_fixture*fixture=arg;
+	fixture->result=xhci_wait_transfer(
+		fixture->xhci,1,3,0,&fixture->ring,
+		fixture->ring.dma,fixture->ring.dma,
+		&fixture->event,&fixture->urb,USB_NO_TIMEOUT
+	);
+	complete(&fixture->done);
+	return 0;
+}
+
+static bool handoff_waiter_parked(task*worker){
+	bool parked=false;
+	selftest_wait_while(!parked){
+		sched_lock_acquire();
+		parked=worker->state==TASK_UNINTERRUPT&&
+			worker->handoff_waitable&&!worker->oncpu;
+		sched_lock_release();
+		if(parked)break;
+		task_msleep(1);
+	}
+	return parked;
+}
+
 static int reset_worker(void*arg){
 	xhci_controller*xhci=arg;
 	selftest_wait_loop_state("xHCI reset command is asserted","command=%#x",mmio_read32(xhci->op)){
@@ -236,6 +269,8 @@ static int reset_worker(void*arg){
 static bool stop_tests(xhci_controller*xhci,mm_pinned_region*memory,bool halted){
 	void*prepared=NULL;
 	task*worker=NULL;
+	task*waiter=NULL;
+	xhci_handoff_waiter_fixture*wait_fixture=zalloc(sizeof(*wait_fixture));
 	uint64_t*data=mm_pinned_data(memory);
 	const uint64_t marker=UINT64_C(0x123456789abcdef0);
 	data[0]=marker;
@@ -244,10 +279,36 @@ static bool stop_tests(xhci_controller*xhci,mm_pinned_region*memory,bool halted)
 	xhci->dcbaa=data+16;
 	xhci->running=true;
 	xhci->dma_quiesced=false;
+	xhci->irq.registered=true;
+	xhci->irq_enabled=true;
+	xhci->irq_observed=true;
+	xhci->irq_polling_fallback=false;
 	mmio_write32(xhci->op,XHCI_CMD_RUN|XHCI_CMD_INTERRUPT_ENABLE);
 	mmio_write32(xhci->op+4,halted?XHCI_STS_HALTED:0);
 	mmio_write32(xhci->runtime+0x20,XHCI_IMAN_ENABLE);
+	if(check(wait_fixture!=NULL,"allocate handoff stop waiter fixture")){
+		wait_fixture->xhci=xhci;
+		wait_fixture->ring.dma=mm_pinned_phys(memory);
+		usb_init_urb(&wait_fixture->urb);
+		completion_init(&wait_fixture->done,"xhci-handoff-waiter-done");
+		waiter=task_create_kernel_ex(
+			"xhci-handoff-waiter",handoff_waiter_worker,wait_fixture,TASK_PRIORITY_DEFAULT,false
+		);
+		if(waiter&&task_start(waiter)){task_free(waiter);waiter=NULL;}
+		if(check(waiter!=NULL,"start a parked USB_NO_TIMEOUT waiter before handoff stop"))
+			check(handoff_waiter_parked(waiter),"USB_NO_TIMEOUT waiter parks before handoff stop");
+	}
 	if(!check(!xhci_handoff_prepare(xhci,&prepared)&&!xhci_handoff_drain(prepared,1),"prepare and drain an idle simulated controller")){
+		if(waiter){
+			__atomic_store_n(&wait_fixture->urb.cancel_requested,true,__ATOMIC_RELEASE);
+			usb_hcd_notify_event(&xhci->hcd,false);
+			(void)task_join(waiter,NULL);
+		}
+		free(wait_fixture);
+		xhci->irq.registered=false;
+		xhci->irq_enabled=false;
+		xhci->irq_observed=false;
+		xhci->irq_polling_fallback=false;
 		xhci_handoff_rollback(prepared);
 		xhci_handoff_release(prepared);
 		return true;
@@ -267,6 +328,12 @@ static bool stop_tests(xhci_controller*xhci,mm_pinned_region*memory,bool halted)
 			!selftest_wait_completion(&reset_fixture.done),
 			"the reset emulator finishes"
 		)){
+			if(waiter){
+				__atomic_store_n(&wait_fixture->urb.cancel_requested,true,__ATOMIC_RELEASE);
+				usb_hcd_notify_event(&xhci->hcd,false);
+				(void)task_join(waiter,NULL);
+			}
+			free(wait_fixture);
 			xhci_handoff_release(prepared);
 			return false;
 		}
@@ -276,6 +343,16 @@ static bool stop_tests(xhci_controller*xhci,mm_pinned_region*memory,bool halted)
 			"the controller acknowledges HCRST before DMA retirement"
 		);
 	}
+	if(waiter){
+		check(!selftest_wait_completion(&wait_fixture->done),
+			"xhci_handoff_stop wakes a parked USB_NO_TIMEOUT waiter on both success and failure");
+		check(!task_join(waiter,NULL)&&wait_fixture->result==ENODEV,
+			"parked USB_NO_TIMEOUT waiter exits with ENODEV after handoff stop");
+	}
+	free(wait_fixture);
+	check(!xhci->running&&!xhci->irq_enabled&&!xhci->irq_observed&&!xhci->irq_polling_fallback,
+		"handoff stop clears running and IRQ state before returning");
+	xhci->irq.registered=false;
 	if(halted){
 		check(!error&&!xhci->running&&xhci->dma_quiesced,"confirmed Halted status completes hardware retirement");
 		check(!(mmio_read32(xhci->op)&(XHCI_CMD_RUN|XHCI_CMD_INTERRUPT_ENABLE)),"stop clears both running and interrupt-enable command bits");

@@ -200,6 +200,8 @@ struct hid_device{
 	char phys[64];
 	bool numbered[3];
 	bool stopping;
+	bool input_urb_poisoned;
+	bool pre_disconnect_stopped;
 	bool worker_started;
 	bool input_registered;
 	hidraw_device*hidraw;
@@ -226,6 +228,7 @@ extern void hidinput_disconnect(hid_device*hid);
 extern int hidinput_report(hid_device*hid,uint8_t*data,size_t length);
 extern int usbhid_get_report_descriptor(hid_device*hid);
 extern int usbhid_start(hid_device*hid);
+extern int usbhid_resume(hid_device*hid);
 extern int usbhid_restart(hid_device*hid);
 extern int usbhid_stop(hid_device*hid);
 extern void usbhid_release(hid_device*hid);
