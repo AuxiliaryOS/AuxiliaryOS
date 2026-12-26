@@ -9,6 +9,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<unistd.h>
+#include<sys/resource.h>
 #include<sys/window.h>
 #include<sys/wait.h>
 
@@ -1745,6 +1746,7 @@ static void test_windows_remembered(void){
 	told_window told[2]={{.birth=10},{.birth=11,.owner=getpid()}};
 	desktop_session_window*window;
 	struct pollfd ended={.fd=-1,.events=POLLIN};
+	struct rlimit files;
 	pid_t child=fork();
 	if(!child)for(;;)pause();
 	check(child>0,"start a program with a window");
@@ -1775,6 +1777,21 @@ static void test_windows_remembered(void){
 		"another output of the display does not close them");
 	check(tell_windows(&windows,2,&(told_window){.birth=12,.owner=child},1)==0&&windows.count==3,
 		"a window on another display is told apart");
+	check(!getrlimit(RLIMIT_NOFILE,&files),"read how many descriptors there may be");
+	(void)setrlimit(RLIMIT_NOFILE,&(struct rlimit){.rlim_cur=0,.rlim_max=files.rlim_max});
+	check(tell_windows(&windows,3,&(told_window){.birth=14,.owner=getpid()},1)==0&&windows.count==3,
+		"a window whose program cannot be held is not remembered");
+	(void)setrlimit(RLIMIT_NOFILE,&files);
+	check(tell_windows(&windows,3,&(told_window){.birth=14,.owner=getpid()},1)==0&&
+		(window=desktop_session_windows_find(&windows,14))&&
+		desktop_session_windows_owned(window,getpid()),"until it can");
+	check(tell_windows(&windows,3,&(told_window){.birth=14,.owner=child},1)==0&&
+		(window=desktop_session_windows_find(&windows,14))&&window->pidfd>=0&&
+		desktop_session_windows_owned(window,child)&&
+		!desktop_session_windows_owned(window,getpid()),"another program that has it is held instead");
+	check(tell_windows(&windows,3,NULL,0)==1,"it is closed");
+	desktop_session_windows_settle(&windows,3,true);
+	check(windows.count==3,"and forgotten");
 	check(!poll(&ended,1,0),"nothing is due while the program runs");
 	if(child>0){
 		kill(child,SIGKILL);

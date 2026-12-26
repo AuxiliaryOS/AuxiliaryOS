@@ -7288,7 +7288,9 @@ static int32_t wm_on_restore_focus(int bus,ipcbus_call*call,const ipcbus_message
 	if(wm_bus_known_window(message,&target)<0||wm_manager_query_ref(state,target,&window)<0)
 		return wm_bus_error(call,errno);
 	if(!wm_scene_task_window(state,&window))return wm_bus_error(call,EPERM);
-	if(state->kiosk.active||wm_frame_activation_blocked(state))return wm_bus_error(call,EBUSY);
+	/* The output is locked before the lock screen is up and the rest of the state says so. */
+	if(state->kiosk.active||state->output_locked||wm_frame_activation_blocked(state))
+		return wm_bus_error(call,EBUSY);
 	if(gui_window_client_manager_status(&state->manager,&status)<0||
 		gui_window_client_desktop_get(&state->manager,WINDOW_UAPI_DESKTOP_ACTIVE,&desktop)<0)
 		return wm_bus_error(call,errno);
@@ -7300,7 +7302,8 @@ static int32_t wm_on_restore_focus(int bus,ipcbus_call*call,const ipcbus_message
 		(wm_manager_query_ref(state,(wm_window_ref){id,0},&focused)<0||
 			!wm_same_instance(state,&window,&focused)))return wm_bus_error(call,EBUSY);
 	/* Nor from one that was launched just now, and has yet to show. */
-	if(state->launch_focus.window.id&&state->launch_focus.window.id!=target.id&&
+	if(state->launch_focus.window.id&&(state->launch_focus.window.id!=target.id||
+		state->launch_focus.window.birth!=target.birth)&&
 		wm_now_ms()-state->launch_focus.window_seen_ms<=WM_LAUNCH_FOCUS_MS)return wm_bus_error(call,EBUSY);
 	if(!(window.flags&WINDOW_STATE_VISIBLE)){
 		state->launch_focus.window=target;

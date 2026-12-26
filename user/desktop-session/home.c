@@ -62,7 +62,11 @@ static int home_together(
 	return transport[0]==transport[1]&&app[0]==app[1];
 }
 
-/* The program of window goes nowhere any more: where its windows are is their place now. */
+/*
+ * The program of window goes nowhere any more: where its windows are is their
+ * place now. They stay released: the program may close them only now, for having
+ * been told to go, and is then to open them again where they are.
+ */
 static void home_stay(
 	desktop_session_rehomes*rehomes,desktop_session_windows*windows,const desktop_session_window*window
 ){

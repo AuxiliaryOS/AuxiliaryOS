@@ -18,9 +18,17 @@ desktop_session_window*desktop_session_windows_find(
 	return NULL;
 }
 
+/* A number alone may be another program's by now, so that one not held counts as over. */
 static bool session_window_ended(const desktop_session_window*window){
 	struct pollfd program={.fd=window->pidfd,.events=POLLIN};
-	return window->pidfd>=0&&poll(&program,1,0)>0;
+	return window->pidfd<0||poll(&program,1,0)!=0;
+}
+
+static int session_window_hold(const desktop_session_window*window){
+	const int pidfd=pidfd_open(window->owner,0);
+	if(pidfd<0&&errno!=ESRCH)aux_log(AUX_LOG_WARN,"desktop-session",
+		"window %u of pid %d is not remembered: %s",window->id,(int)window->owner,strerror(errno));
+	return pidfd;
 }
 
 bool desktop_session_windows_owned(const desktop_session_window*window,pid_t owner){
@@ -188,12 +196,16 @@ int desktop_session_windows_told(
 			/* None has it behind a lock, where the one that had it before gets it back. */
 			if(output.locked&&!known->away)told.focused=known->focused,told.heir=known->heir;
 			if(known->owner==told.owner)told.pidfd=known->pidfd;
-			else if(known->pidfd>=0)(void)close(known->pidfd);
+			else if((told.pidfd=session_window_hold(&told))>=0)(void)close(known->pidfd);
+			else{
+				desktop_session_windows_remove(windows,(size_t)(known-windows->items));
+				continue;
+			}
 			session_window_from(&told,known);
 			*known=told;
 		}else if(windows->count<DESKTOP_SESSION_WINDOWS_MAX){
 			/* From now on: the number may be another program's before the window is asked for. */
-			if((told.pidfd=pidfd_open(told.owner,0))<0&&errno==ESRCH)continue;
+			if((told.pidfd=session_window_hold(&told))<0)continue;
 			windows->items[windows->count++]=told;
 		}else aux_log(AUX_LOG_WARN,"desktop-session","window %u of pid %d is not remembered: %u are",
 			told.id,(int)told.owner,DESKTOP_SESSION_WINDOWS_MAX);
@@ -208,11 +220,6 @@ static bool session_window_set_away(desktop_session_window*window){
 	window->missing=false;
 	if(window->away)return true;
 	if(session_window_ended(window))return false;
-	if(window->pidfd<0&&(window->pidfd=pidfd_open(window->owner,0))<0){
-		if(errno!=ESRCH)aux_log(AUX_LOG_WARN,"desktop-session","window %u of pid %d: %s",
-			window->id,(int)window->owner,strerror(errno));
-		return false;
-	}
 	if(window->heir)window->focused=window->heir=false;
 	return window->away=true;
 }

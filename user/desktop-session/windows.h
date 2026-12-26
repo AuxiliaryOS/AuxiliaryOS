@@ -38,7 +38,7 @@ typedef struct desktop_session_window{
 	bool away;
 	/* When it was first seen to be away, 0 before. */
 	uint64_t away_since;
-	/* The program of owner, whose number another one may get when it has ended; -1 if it could not be had. */
+	/* The program of owner, whose number another one may get when it has ended; none is remembered without. */
 	int pidfd;
 	/* Where it was before it had to go to another display; none without a placement. */
 	struct{

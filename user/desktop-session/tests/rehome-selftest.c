@@ -4,6 +4,7 @@
 #include<errno.h>
 #include<stdio.h>
 #include<string.h>
+#include<sys/pidfd.h>
 #include<unistd.h>
 
 extern unsigned desktop_session_rehome_selftest(void);
@@ -102,6 +103,13 @@ static desktop_session_display displays[2];
 static desktop_session_options options;
 static int calls[2];
 
+/* One that does not end, whatever number the window has. */
+static int rehome_program(void){
+	const int pidfd=pidfd_open(getpid(),0);
+	rehome_check(pidfd>=0,"hold a program");
+	return pidfd;
+}
+
 /* A window at the lower right of the second display, whose output is gone; the built-in one is there. */
 static void rehome_reset(void){
 	mock=(rehome_mock){.ready=true,.scope=1};
@@ -118,11 +126,12 @@ static void rehome_reset(void){
 	memset(&options,0,sizeof(options));
 	strcpy(options.mode,"auto");
 	options.displays=displays,options.display_count=2;
+	desktop_session_windows_clear(&windows);
 	memset(&windows,0,sizeof(windows));
 	windows.items[0]=(desktop_session_window){
 		.birth=10,.id=4,.display=2,.owner=100,.transport=1,.attachment=5,
 		.rect={.x=1000,.y=300,.width=1000,.height=600},
-		.placement="left",.away=true,.pidfd=-1,
+		.placement="left",.away=true,.pidfd=rehome_program(),
 	};
 	windows.count=1;
 	windows.outputs[0]=(desktop_session_windows_output){.display=1,.transport=0,.attachment=3};
@@ -228,6 +237,10 @@ static void test_rehome_refused(void){
 	rehome_check(desktop_session_rehome_ask(&rehomes,&windows,10,101,"other",&calls[0])==EACCES&&
 		desktop_session_rehome_ask(&rehomes,&windows,11,100,"program",&calls[0])==ENOENT&&!rehomes.count,
 		"a window of another program, or none, is not asked for");
+	(void)close(windows.items[0].pidfd);
+	windows.items[0].pidfd=-1;
+	rehome_check(rehome_asked()==EACCES&&!rehomes.count,"nor one of a program known by its number alone");
+	rehome_reset();
 	rehome_check(!rehome_asked()&&
 		!desktop_session_rehome_ask(&rehomes,&windows,10,100,"program",&calls[1])&&
 		mock.answers==1&&mock.call==&calls[0]&&mock.error==ECANCELED&&rehomes.count==1,
@@ -285,7 +298,7 @@ static void test_rehome_became(void){
 		"one not shown yet may lose its output as well");
 	rehome_reset();
 	windows.items[1]=(desktop_session_window){
-		.birth=20,.id=9,.display=1,.owner=100,.placement="normal",.pidfd=-1,
+		.birth=20,.id=9,.display=1,.owner=100,.placement="normal",.pidfd=rehome_program(),
 	};
 	windows.count=2;
 	rehome_check(!desktop_session_windows_became(&windows,10,20,100)&&windows.count==1&&
@@ -311,10 +324,11 @@ static void home_reset(void){
 	displays[1].attachment=6;
 	windows.outputs[1]=(desktop_session_windows_output){.display=2,.transport=1,.attachment=6};
 	windows.output_count=2;
+	desktop_session_windows_remove(&windows,0);
 	for(size_t index=0;index<2U;index++)windows.items[index]=(desktop_session_window){
 		.birth=20U+index,.id=4U+(uint32_t)index,.display=1,.owner=getpid()+(pid_t)index,
 		.transport=0,.attachment=3,.rect={.x=10,.y=20,.width=300,.height=200},
-		.placement="normal",.pidfd=-1,
+		.placement="normal",.pidfd=rehome_program(),
 		.home={.display=2,.rect={.x=1000,.y=300,.width=1000,.height=600},
 			.placement="left",.focused=!index},
 	};
@@ -443,7 +457,7 @@ static void test_home_way(void){
 		mock.place.rect.width==1000&&!strcmp(mock.place.placement,"left"),"and is where it was");
 	windows.items[2]=(desktop_session_window){
 		.birth=30,.id=9,.display=2,.owner=getpid(),.transport=1,.attachment=6,
-		.placement="left",.pidfd=-1,
+		.placement="left",.pidfd=rehome_program(),
 	};
 	windows.count=3;
 	rehome_check(!desktop_session_windows_became(&windows,20,30,getpid()),"the new one is told of");
@@ -465,6 +479,23 @@ static void test_home_late(void){
 	rehome_check(!mock.moves&&mock.placed&&mock.place.transport==0&&mock.place.rect.x==10,
 		"a program that does not close in time stays where it is");
 	desktop_session_windows_clear(&windows);
+	home_released();
+	(void)rehome_step(2000U+DESKTOP_SESSION_HOME_LEAVE_MS);
+	windows.items[0].missing=true;
+	desktop_session_windows_settle(&windows,1,true);
+	(void)desktop_session_rehome_ask(&rehomes,&windows,20,getpid(),"program",&calls[0]);
+	(void)rehome_step(20000);
+	rehome_check(!mock.moves&&mock.placed&&mock.place.transport==0&&mock.place.rect.x==10,
+		"one that closes only after that opens again where it was");
+	home_released();
+	(void)rehome_step(2000U+DESKTOP_SESSION_HOME_LEAVE_MS);
+	windows.items[0].missing=true;
+	desktop_session_windows_settle(&windows,1,true);
+	rehome_check(rehome_step(20000)==20000U+DESKTOP_SESSION_HOME_LEAVE_MS&&
+		desktop_session_windows_find(&windows,20),"nobody may have asked yet");
+	(void)rehome_step(20000U+DESKTOP_SESSION_HOME_LEAVE_MS);
+	rehome_check(!desktop_session_windows_find(&windows,20)&&desktop_session_windows_find(&windows,21)&&
+		!mock.moves&&!mock.news&&!mock.placed,"a window the user closes then is over, and nothing moves");
 	home_released();
 	windows.items[0].missing=windows.items[1].missing=true;
 	windows.items[1].owner=getpid();
