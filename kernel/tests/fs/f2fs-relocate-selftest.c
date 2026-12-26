@@ -305,12 +305,32 @@ static int hardware_key_page(optical_super*super,uint32_t ino){
 
 /* The handle that was renamed names the file where it went. */
 static int renamed_handle(file*root){
-	file*dir=NULL,*plain=NULL;
+	file*dir=NULL,*vault=NULL,*plain=NULL,*enc=NULL,*reopened=NULL;
+	uint8_t payload[64],readback[64];
+	for(unsigned i=0;i<sizeof(payload);i++)payload[i]=(uint8_t)(i*13U+7U);
 	int r=file_mkdir(root,&dir,"moved",0700);
 	if(!r)r=file_create(root,&plain,"plain",FILE_RW,0600);
 	if(!r)r=file_rename(plain,dir,"elsewhere");
 	if(!r)r=file_rename(plain,root,"plain");
 	if(r)log_error("F2FS renamed handle lost its name errno=%d",r);
+	if(!r)r=file_open(root,&vault,"vault",FILE_READ|FILE_DIR);
+	if(!r&&file_rename(plain,vault,"rejected")!=EXDEV){
+		log_error("F2FS allowed moving plaintext file into encrypted directory");
+		r=EIO;
+	}
+	if(!r)r=file_create(vault,&enc,"movable",FILE_RW,0600);
+	if(!r)r=file_pwrite(enc,0,payload,sizeof(payload));
+	if(!r)r=file_rename(enc,dir,"moved-enc");
+	if(!r)r=file_open(dir,&reopened,"moved-enc",FILE_READ);
+	if(!r)r=file_pread(reopened,0,readback,sizeof(readback));
+	if(!r&&memcmp(readback,payload,sizeof(payload))){
+		log_error("F2FS encrypted file content changed after move into plaintext dir");
+		r=EIO;
+	}
+	if(reopened)file_unref(reopened);
+	if(enc)file_unref(enc);
+	if(!r)r=file_remove_name_kernel(dir,"moved-enc");
+	if(vault)file_unref(vault);
 	if(plain)file_unref(plain);
 	if(dir)file_unref(dir);
 	return r;

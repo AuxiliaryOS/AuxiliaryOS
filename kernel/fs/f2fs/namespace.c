@@ -2218,8 +2218,9 @@ static int ns_context_permitted(const f2fs_ns_store_ops*ops,
 	uint8_t*parent_raw,*inode_raw;
 	int r;
 	if(!ops||!parent||!inode||!parent->ino||!inode->ino)return EINVAL;
-	if(parent->encrypted!=inode->encrypted)return EXDEV;
+	/* Match Linux fscrypt_has_permitted_context(): unencrypted directories may hold encrypted children. */
 	if(!parent->encrypted)return 0;
+	if(!inode->encrypted)return EXDEV;
 	if((r=ns_store_tx(ops->ctx,&store)))return r;
 	if((r=f2fs_tx_node(store->tx,parent->ino,&parent_raw)))goto out;
 	if((r=f2fs_tx_node(store->tx,inode->ino,&inode_raw)))goto out;
