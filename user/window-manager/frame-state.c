@@ -84,6 +84,11 @@ static int64_t wm_frame_clamp_signed_coordinate(
 	return value;
 }
 
+/* The room a window leaves above itself for its title. */
+static uint32_t wm_frame_title_room(const wm_state*state,const wm_frame*frame){
+	return wm_tablet_window_bare(state,frame->client_id)?0U:(uint32_t)WM_TITLEBAR_CLIENT_OFFSET;
+}
+
 int wm_frame_clamp_position(
 	const wm_state*state,const wm_frame*frame,int64_t*x,int64_t*y
 ){
@@ -99,7 +104,7 @@ int wm_frame_clamp_position(
 	maximum_x=state->output_width>outer_width?
 		(uint64_t)state->output_width-outer_width:0;
 	minimum_y=(wm_state_allows_frames(state)?wm_state_workarea_top(state):0U)+
-		WM_TITLEBAR_CLIENT_OFFSET;
+		wm_frame_title_room(state,frame);
 	bottom=state->output_height;
 	if(wm_state_allows_frames(state)){
 		bottom_inset=wm_state_workarea_bottom(state);
@@ -131,7 +136,7 @@ static int wm_frame_clamp_floating_position(
 	if(visible_width>WM_MIN_VISIBLE_TITLEBAR_WIDTH)
 		visible_width=WM_MIN_VISIBLE_TITLEBAR_WIDTH;
 	if(visible_width>state->output_width)visible_width=state->output_width;
-	minimum_y=(uint64_t)wm_state_workarea_top(state)+WM_TITLEBAR_CLIENT_OFFSET;
+	minimum_y=(uint64_t)wm_state_workarea_top(state)+wm_frame_title_room(state,frame);
 	bottom=state->output_height;
 	bottom_inset=wm_state_workarea_bottom(state);
 	if(bottom<=bottom_inset){errno=ENOSPC;return -1;}
@@ -289,8 +294,9 @@ int wm_frame_constrain_geometry(
 	wm_frame_geometry available;
 	wm_frame bounded;
 	if(!state||!frame||!geometry){errno=EINVAL;return -1;}
-	if(wm_frame_workspace_geometry(state,&available)<0||
-		wm_frame_fit_outer_geometry(frame,&available)<0)return -1;
+	if(wm_frame_workspace_geometry(state,&available)<0)return -1;
+	available.height+=WM_TITLEBAR_CLIENT_OFFSET-wm_frame_title_room(state,frame);
+	if(wm_frame_fit_outer_geometry(frame,&available)<0)return -1;
 	if(geometry->width>available.width)geometry->width=available.width;
 	if(geometry->height>available.height)geometry->height=available.height;
 	bounded=*frame;
@@ -775,12 +781,27 @@ int wm_state_reflow_output(wm_state*state){
 	);
 }
 
+int wm_frame_sync_title(wm_state*state,wm_frame*frame){
+	bool bare;
+	if(!state||!frame){errno=EINVAL;return -1;}
+	bare=wm_tablet_window_bare(state,frame->client_id);
+	if(frame->bare==bare)return 0;
+	if(frame->visible&&wm_manager_set_visible(state,frame->frame_id,!bare)<0)return -1;
+	frame->bare=bare;
+	return 0;
+}
+
 int wm_frame_set_visible(wm_state*state,wm_frame*frame,bool visible){
 	uint32_t first,second;
 	bool old;
 	int saved;
 	if(!state||!frame){errno=EINVAL;return -1;}
 	old=frame->visible;
+	if(visible&&wm_tablet_window_bare(state,frame->client_id)){
+		if(wm_manager_set_visible(state,frame->client_id,true)<0)return -1;
+		frame->visible=frame->bare=true;
+		return 0;
+	}
 	first=visible?frame->client_id:frame->frame_id;
 	second=visible?frame->frame_id:frame->client_id;
 	if(wm_manager_set_visible(state,first,visible)<0)return -1;
@@ -791,6 +812,7 @@ int wm_frame_set_visible(wm_state*state,wm_frame*frame,bool visible){
 		return -1;
 	}
 	frame->visible=visible;
+	if(visible)frame->bare=false;
 	return 0;
 }
 

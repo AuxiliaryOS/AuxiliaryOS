@@ -56,16 +56,26 @@ static int wm_tablet_split_workspace(wm_state*state,gui_rect*rect){
 	return 0;
 }
 
+/* What the sides share: up to the top where they go without titles. */
+static int wm_tablet_split_area(wm_state*state,gui_rect*rect){
+	if(wm_tablet_split_workspace(state,rect)<0)return -1;
+	if(wm_tablet_unframed(state)){
+		rect->y-=(int32_t)WM_TITLEBAR_CLIENT_OFFSET;
+		rect->height+=WM_TITLEBAR_CLIENT_OFFSET;
+	}
+	return 0;
+}
+
 /* Where the two sides go for clients with these borders. */
 static int wm_tablet_split_panes(
 	wm_state*state,uint32_t ratio,uint32_t left_border,uint32_t right_border,
 	gui_tablet_split_layout*layout
 ){
 	gui_rect workspace,panes[2];
-	uint32_t title=WM_TITLEBAR_CLIENT_OFFSET;
+	uint32_t title=wm_tablet_unframed(state)?0U:(uint32_t)WM_TITLEBAR_CLIENT_OFFSET;
 	uint32_t left_width=wm_tablet_bordered_width(left_border);
 	uint32_t right_width=wm_tablet_bordered_width(right_border);
-	if(wm_tablet_split_workspace(state,&workspace)<0)return -1;
+	if(wm_tablet_split_area(state,&workspace)<0)return -1;
 	if(!wm_fold_tabletop_active(state)||!state->tablet_layout)
 		return gui_tablet_split_layout_make(
 			&workspace,WM_TABLET_SPLIT_DIVIDER,ratio,left_width,right_width,layout
@@ -117,7 +127,14 @@ int wm_tablet_split_apply(wm_state*state){
 		errno=saved;
 		return -1;
 	}
+	(void)wm_frame_sync_title(state,left);
+	(void)wm_frame_sync_title(state,right);
 	return 0;
+}
+
+bool wm_tablet_window_bare(const wm_state*state,uint32_t client_id){
+	return client_id&&wm_tablet_unframed(state)&&
+		(state->tablet_split.left_id==client_id||state->tablet_split.right_id==client_id);
 }
 
 void wm_tablet_split_raise(wm_state*state,uint32_t client_id){
@@ -184,7 +201,10 @@ int wm_tablet_split_begin(
 		/* No frame is made for a pair that has no room. */
 		if(wm_tablet_split_panes(state,ratio,WM_BORDER_WIDTH,WM_BORDER_WIDTH,&layout)<0||
 			wm_gesture_clear_layout(state)<0)return -1;
+		/* So that the frames are made without titles. */
+		state->tablet_split=(wm_tablet_split){.left_id=left_id,.right_id=right_id};
 		if(!wm_frame_obtain(state,left_id)||!wm_frame_obtain(state,right_id)){
+			state->tablet_split=(wm_tablet_split){0};
 			wm_tablet_frame_undo(state,left_id);
 			wm_tablet_frame_undo(state,right_id);
 			return -1;
@@ -192,7 +212,11 @@ int wm_tablet_split_begin(
 	}
 	left=wm_tablet_find(state,left_id);
 	right=wm_tablet_find(state,right_id);
-	if(!left||!right){errno=ENOENT;return -1;}
+	if(!left||!right){
+		state->tablet_split=(wm_tablet_split){0};
+		errno=ENOENT;
+		return -1;
+	}
 	left_origin=(wm_frame_geometry){
 		.x=left->client_x,.y=left->client_y,
 		.width=left->client_width,.height=left->client_height,
@@ -222,6 +246,8 @@ int wm_tablet_split_begin(
 		right->normal_valid=right_normal_valid;
 		(void)wm_frame_apply_geometry(state,left,&left_origin);
 		(void)wm_frame_apply_geometry(state,right,&right_origin);
+		if(left->floating)(void)wm_frame_sync_title(state,left);
+		if(right->floating)(void)wm_frame_sync_title(state,right);
 		errno=saved;
 		wm_tablet_frame_undo(state,left_id);
 		wm_tablet_frame_undo(state,right_id);
@@ -259,6 +285,8 @@ static void wm_tablet_split_restore(wm_state*state,wm_frame*frame){
 	normal=frame->normal;
 	valid=frame->normal_valid;
 	if(valid)(void)wm_frame_apply_geometry(state,frame,&normal);
+	/* Where windows go unframed the whole frame is about to go, and shows no title before. */
+	if(!wm_tablet_unframed(state))(void)wm_frame_sync_title(state,frame);
 	frame->maximized=false;
 	frame->snap=WM_FRAME_SNAP_NONE;
 	if(valid)frame->chrome_pending=true;
@@ -450,6 +478,7 @@ static int wm_tablet_float_place(wm_state*state,uint32_t client_id){
 		return -1;
 	}
 	wm_tablet_split_forget(state,client_id);
+	(void)wm_frame_sync_title(state,frame);
 	frame->maximized=false;
 	frame->snap=WM_FRAME_SNAP_NONE;
 	frame->floating=true;
@@ -581,7 +610,7 @@ static bool wm_tablet_split_divider_hit(
 	if(!state->tablet_split.active)return false;
 	left=wm_tablet_find(state,state->tablet_split.left_id);
 	right=wm_tablet_find(state,state->tablet_split.right_id);
-	if(!left||!right||wm_tablet_split_workspace(state,&workspace)<0)return false;
+	if(!left||!right||wm_tablet_split_area(state,&workspace)<0)return false;
 	if(gui_tablet_split_layout_make(
 		&workspace,WM_TABLET_SPLIT_DIVIDER,state->tablet_split.ratio,
 		wm_tablet_minimum_width(left),wm_tablet_minimum_width(right),layout

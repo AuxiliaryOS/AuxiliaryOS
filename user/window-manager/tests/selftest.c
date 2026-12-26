@@ -5248,16 +5248,18 @@ static void test_tablet_split_manager(void){
 		)==0&&right.client_x==layout.right.x&&
 		left.client_width+right.client_width+WM_TABLET_SPLIT_DIVIDER+
 			left.client_border_width*2U+right.client_border_width*2U==workspace.width&&
-		left.client_height==workspace.height-left.client_border_width*2U&&
-		right.client_height==workspace.height-right.client_border_width*2U&&mock.count>0,
-		"the manager places both split clients and sends them their new sizes");
+		left.client_y==workspace.y-(int64_t)WM_TITLEBAR_CLIENT_OFFSET&&left.client_y==right.client_y&&
+		left.client_height==workspace.height+WM_TITLEBAR_CLIENT_OFFSET-left.client_border_width*2U&&
+		right.client_height==workspace.height+WM_TITLEBAR_CLIENT_OFFSET-right.client_border_width*2U&&
+		mock.count>0,
+		"the manager places both split clients without titles and sends them their new sizes");
 	state.hinge_posture=GUI_FOLD_TABLETOP;
 	state.hinge_selection=GUI_FOLD_TABLETOP;
 	state.hinge_gap=10;
 	wm_state_apply_layout(&state);
 	check(state.tablet_split.active&&left.client_x==right.client_x&&
 		left.client_y+left.client_height+left.client_border_width*2U==395&&
-		right.client_y-WM_TITLEBAR_CLIENT_OFFSET==405&&
+		right.client_y==405&&
 		left.client_width==right.client_width,
 		"half-fold reflows the same clients above and below the physical hinge");
 	check(wm_tablet_split_set_ratio(&state,8000)<0&&errno==ENOTSUP&&
@@ -5839,6 +5841,17 @@ static void test_tablet_split_hidden(void){
 	}
 	frames[0]=tablet_test_frame(11,21);
 	frames[1]=tablet_test_frame(12,22);
+	frames[1]->floating=true;
+	state.frame_count=2;
+	wm_test_windows[0].flags=0;
+	check(wm_tablet_split_begin(&state,11,12,5000)<0&&!frames[0]&&
+		frames[1]&&frames[1]->floating&&!frames[1]->bare,
+		"a floating window that gets no side keeps its frame and its title");
+	free(frames[0]);
+	free(frames[1]);
+	wm_test_windows[0].flags=WINDOW_STATE_VISIBLE;
+	frames[0]=tablet_test_frame(11,21);
+	frames[1]=tablet_test_frame(12,22);
 	state.frames=frames;
 	state.frame_count=state.frame_capacity=2;
 	check(wm_tablet_split_begin(&state,11,12,5000)==0&&state.tablet_split.active,
@@ -5906,10 +5919,25 @@ static void test_tablet_open_hidden(void){
 		!wm_test_windows[0].flags&&!wm_test_windows[1].flags&&frames[1]->minimized&&
 		wm_test_focused_id==13,"a split that fails leaves both as they were, and the focus too");
 	mock.transient_failures=0;
+	mock.count=0;
 	check(wm_tablet_split_open(&state,11,12,12,0)==0&&state.tablet_split.active&&
 		state.tablet_split.left_id==11&&state.tablet_split.right_id==12&&
 		wm_test_windows[0].flags&&wm_test_windows[1].flags&&!frames[1]->minimized&&
 		wm_test_focused_id==12,"a split shows both, and the one it was asked from has the focus");
+	uint32_t insets[2];
+	wm_state_workarea(&state,&insets[0],&insets[1]);
+	const int64_t top=insets[0];
+	check(frames[0]->bare&&frames[1]->bare&&frames[0]->client_y==top&&frames[1]->client_y==top&&
+		wm_mock_action_since(&mock,0,WM_TEST_SET_VISIBLE,21,0)&&
+		wm_mock_action_since(&mock,0,WM_TEST_SET_VISIBLE,22,0),
+		"neither side has a title, and both start at the top");
+	mock.count=0;
+	check(wm_tablet_float_open(&state,12)==0&&frames[1]->floating&&!frames[1]->bare&&
+		frames[1]->client_y>=top+(int64_t)WM_TITLEBAR_CLIENT_OFFSET&&
+		wm_mock_action_since(&mock,0,WM_TEST_SET_VISIBLE,22,1),
+		"a side that floats gets its title back, with room for it");
+	check(wm_tablet_split_open(&state,11,12,12,0)==0&&frames[1]->bare&&!frames[1]->floating,
+		"and is without it as a side again");
 	/* From the gesture: the application in front, and one that is put away. */
 	wm_tablet_split_forget(&state,11);
 	wm_test_windows[1].flags=0;

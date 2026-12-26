@@ -3001,7 +3001,7 @@ static int wm_sync_client_into_frame(
 	uint32_t fw,fh;
 	gui_window_manager_window frame_info;
 	int r;
-	bool have_frame=false;
+	bool have_frame=false,bare,shown;
 	if(!client){errno=EINVAL;return -1;}
 	target=(wm_frame_geometry){client->x,client->y,client->width,client->height};
 	if(state->output_reflow_pending&&
@@ -3032,11 +3032,11 @@ static int wm_sync_client_into_frame(
 		if(wm_manager_move(state,frame->frame_id,fx,fy)<0)return -1;
 	if(!have_frame||frame_info.width!=fw||frame_info.height!=fh)
 		if(wm_manager_resize(state,frame->frame_id,fw,fh)<0)return -1;
-	if(((frame_info.flags&WINDOW_STATE_VISIBLE)!=0)!=
-		((client->flags&WINDOW_STATE_VISIBLE)!=0))
-		if(wm_manager_set_visible(
-			state,frame->frame_id,(client->flags&WINDOW_STATE_VISIBLE)!=0
-		)<0)return -1;
+	bare=wm_tablet_window_bare(state,frame->client_id);
+	shown=!bare&&(client->flags&WINDOW_STATE_VISIBLE);
+	if(((frame_info.flags&WINDOW_STATE_VISIBLE)!=0)!=shown)
+		if(wm_manager_set_visible(state,frame->frame_id,shown)<0)return -1;
+	frame->bare=bare;
 	if(client->width!=target.width||client->height!=target.height)
 		if(wm_manager_resize(
 			state,frame->client_id,target.width,target.height

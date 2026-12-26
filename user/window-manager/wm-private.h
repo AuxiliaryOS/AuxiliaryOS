@@ -309,6 +309,8 @@ struct wm_frame{
 	bool activate_on_show;
 	/* Set floating on a tablet, whose other windows fill the screen without a frame. */
 	bool floating;
+	/* The title is hidden, as wm_tablet_window_bare() says. */
+	bool bare;
 	/* The changed output has no place for it: the next sync takes it away and sizes the window. */
 	bool leaving;
 	bool chrome_pending;
@@ -906,6 +908,8 @@ extern int wm_manager_move_deferred(
 	wm_state*state,uint32_t id,int64_t x,int64_t y,bool defer
 );
 extern int wm_frame_set_visible(wm_state*state,wm_frame*frame,bool visible);
+/* Hides the title of a window that goes without one now, or shows it again. */
+extern int wm_frame_sync_title(wm_state*state,wm_frame*frame);
 extern int wm_frame_minimize(wm_state*state,wm_frame*frame);
 extern int wm_frame_restore(wm_state*state,wm_frame*frame);
 extern int wm_frame_restore_placement(wm_state*state,wm_frame*frame);
@@ -954,6 +958,8 @@ extern bool wm_tablet_split_contains(const wm_state*state,uint32_t client_id);
 extern void wm_tablet_split_raise(wm_state*state,uint32_t client_id);
 /* Whether a tablet frames this window: it has a side of the split, or floats. */
 extern bool wm_tablet_window_framed(const wm_state*state,uint32_t client_id);
+/* Whether that frame is a border alone: a side of the split needs no title where windows go unframed. */
+extern bool wm_tablet_window_bare(const wm_state*state,uint32_t client_id);
 /* The window's frame, made for it when a tablet shows it without one; the focus stays where it is. */
 extern wm_frame*wm_frame_obtain(wm_state*state,uint32_t client_id);
 /* Takes back a frame that came to nothing, and lets the window fill the screen again. */
