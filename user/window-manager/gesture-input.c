@@ -147,6 +147,8 @@ int wm_gesture_choose_layout(
 		int applied=mode==WM_LAYOUT_MODE_SPLIT?
 			wm_gesture_split_windows(state):wm_gesture_float_window(state);
 		if(applied>0)wm_navigation_publish(state,WM_NAV_ACTION_LAYOUT,source_id);
+		/* What could not be placed is not chosen, and the shell can still choose another. */
+		else extra->layout_selected_id=0;
 		return applied;
 	}
 }
@@ -681,14 +683,14 @@ static int wm_gesture_split(wm_state*state,uint32_t edge,bool framed){
 	if(!status.focused_id||status.focused_id==WINDOW_UAPI_ID_AUTO)return 0;
 	/* A tablet's split has its own frames and divider. */
 	if(!framed&&(state->tablet_split.active||wm_tablet_window_framed(state,status.focused_id)))return 0;
-	/* There each request asks anew: the shell chooses, and may never have answered the last one. */
-	if(wm_tablet_unframed(state))wm_gesture_clear_chooser(extra);
 	if(gui_window_client_manager_window(&state->manager,WINDOW_QUERY_BY_ID,0,
 		status.focused_id,status.generation,&focused)<0)return errno==ENOENT?0:-1;
 	if(!wm_gesture_window_eligible(state,&focused,focused.desktop_id)||
 		focused.width<160U||focused.height<160U||
 		!(focused.capabilities&WINDOW_WINDOW_CAPABILITY_RESIZE)||
 		!(focused.capabilities&WINDOW_WINDOW_CAPABILITY_SPLIT))return 0;
+	/* Each request asks anew: the shell chooses, and may never have answered the last one. */
+	if(!extra->layout_selected_id)wm_gesture_clear_chooser(extra);
 	if(extra->layout_pending==WM_LAYOUT_MODE_SPLIT){
 		if(extra->layout_source_id!=focused.id||
 			!wm_gesture_chooser_target(extra,focused.id,extra->layout_selected_id))return 0;
@@ -781,6 +783,7 @@ int wm_gesture_float_window(wm_state*state){
 			aux_log(AUX_LOG_WARN,"window-manager","float window %u: %s",focused.id,strerror(errno));
 		return 0;
 	}
+	if(!extra->layout_selected_id)wm_gesture_clear_chooser(extra);
 	if(extra->layout_pending!=WM_LAYOUT_MODE_FLOAT){
 		for(uint32_t index=0;index<status.window_count;index++){
 			if(gui_window_client_manager_window(&state->manager,0,index,0,

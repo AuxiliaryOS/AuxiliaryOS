@@ -4998,6 +4998,18 @@ static void shell_release_child_signal(const sigset_t*previous){
 	errno=saved;
 }
 
+/*
+ * The manager's choice of a second application goes with the view that offered
+ * it: left there, the next Recents would take a tap on a card for the answer.
+ */
+static void shell_layout_choice_end(shell_state*state){
+	uint32_t mode=state->layout_chooser_mode;
+	uint32_t source=state->layout_chooser_source;
+	state->layout_chooser_mode=state->layout_chooser_source=0;
+	if(mode&&gui_wm_client_choose_layout(state->wm_path,mode,source,0)<0&&errno!=ESTALE)
+		fprintf(stderr,"desktop-shell: end the layout choice of window %u: %s\n",source,strerror(errno));
+}
+
 static void shell_go_home_apply(shell_state*state,bool defer_present){
 	if(shell_is_handheld(state)){
 		if(state->handheld.phase==DESKTOP_SHELL_HANDHELD_PAUSED&&
@@ -5036,6 +5048,7 @@ static void shell_go_home_apply(shell_state*state,bool defer_present){
 		(void)gui_wm_client_ime_hide(state->wm_path,0);
 	}
 	state->mobile_view=SHELL_MOBILE_HOME;
+	shell_layout_choice_end(state);
 	state->mobile_app_bars_due_ms=0;
 	state->mobile_home_enter_anim=false;
 	state->active_task=SIZE_MAX;
@@ -5203,6 +5216,7 @@ static int shell_go_app(shell_state*state,uint32_t window_id,uint64_t birth,cons
 	if(desktop_shell_mobile_history_push(&state->mobile_history,(uint32_t)SHELL_MOBILE_HOME)<0)
 		return -1;
 	state->mobile_view=SHELL_MOBILE_APP;
+	shell_layout_choice_end(state);
 	/* Until its window is seen to be gone, also on the way back home: the bars change once. */
 	state->mobile_foreground_app=true;
 	state->mobile_tasks_exiting=false;
@@ -7826,6 +7840,65 @@ out:
 	return good;
 }
 
+/* A manager's ChooseLayout: counts the choices that were ended for the window that asked, in order. */
+static int32_t shell_mobile_test_choice(int bus,ipcbus_call*call,const ipcbus_message*message,void*opaque){
+	static const int64_t expected[2][2]={{WM_LAYOUT_MODE_SPLIT,2},{WM_LAYOUT_MODE_FLOAT,3}};
+	unsigned*ended=opaque;
+	int64_t mode,source,target;
+	(void)bus;
+	(void)call;
+	if(*ended>=ARRAY_SIZE(expected)||
+		!ipcbus_view_int(ipcbus_view_get(message->value,"mode"),&mode)||
+		!ipcbus_view_int(ipcbus_view_get(message->value,"source"),&source)||
+		!ipcbus_view_int(ipcbus_view_get(message->value,"target"),&target)||
+		mode!=expected[*ended][0]||source!=expected[*ended][1]||target)return -EINVAL;
+	(*ended)++;
+	return 0;
+}
+
+/* Recents is left for an application, and an application for Home, with a choice unmade. */
+static bool shell_mobile_test_ends_layout_choice(void){
+	static const char path[]="/desktop/test/layout-choice";
+	static shell_state state={
+		.wm_path=path,.ui_mode=SHELL_MODE_MOBILE,.mobile_view=SHELL_MOBILE_TASKS,
+		.layout_chooser_mode=WM_LAYOUT_MODE_SPLIT,.layout_chooser_source=2,
+	};
+	int ready[2],status;
+	char byte=0;
+	bool good=false;
+	pid_t child;
+	if(pipe(ready)<0)return false;
+	if((child=fork())<0){
+		close(ready[0]);
+		close(ready[1]);
+		return false;
+	}
+	if(!child){
+		unsigned ended=0;
+		int bus=ipcbus_create();
+		if(bus<0||ipcbus_create_method(bus,path,"ChooseLayout",shell_mobile_test_choice,&ended)<0||
+			write(ready[1],&byte,1)!=1)_exit(1);
+		for(unsigned turn=0;turn<200U&&ended<2U;turn++)
+			if(ipcbus_poll(bus,20)<0&&errno!=EINTR)break;
+		_exit(ended==2U?0:1);
+	}
+	close(ready[1]);
+	if(read(ready[0],&byte,1)!=1)goto out;
+	if(shell_go_app(&state,0,0,NULL)<0||state.layout_chooser_mode||state.layout_chooser_source)goto out;
+	/* A home screen that is there already, so that it is not built. */
+	if(!(state.mobile_home_layer=lv_obj_create(NULL)))goto out;
+	state.layout_chooser_mode=WM_LAYOUT_MODE_FLOAT;
+	state.layout_chooser_source=3;
+	shell_go_home_immediate(&state);
+	lv_obj_delete(state.mobile_home_layer);
+	state.mobile_home_layer=NULL;
+	good=state.mobile_view==SHELL_MOBILE_HOME&&!state.layout_chooser_mode&&!state.layout_chooser_source;
+out:
+	close(ready[0]);
+	if(waitpid(child,&status,0)!=child)return false;
+	return good&&WIFEXITED(status)&&!WEXITSTATUS(status);
+}
+
 /* An application the shell did not start comes over the home screen, and Home leaves it again. */
 static bool shell_mobile_test_enters_foreign_app(void){
 	static const char path[]="/desktop/test/foreign-app";
@@ -8177,6 +8250,7 @@ unsigned desktop_shell_mobile_production_selftest(void){
 	}
 	if(!shell_mobile_test_follows_quick_switch())failures|=512U;
 	if(!shell_mobile_test_enters_foreign_app())failures|=8192U;
+	if(!shell_mobile_test_ends_layout_choice())failures|=262144U;
 	if(!shell_mobile_test_follows_after_abort())failures|=16384U;
 	if(!shell_mobile_test_awaits_frame())failures|=32768U;
 	if(!shell_mobile_test_turned_card(workspace))failures|=65536U;

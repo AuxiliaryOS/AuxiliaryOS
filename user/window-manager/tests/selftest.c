@@ -6811,6 +6811,24 @@ static void test_gesture_window_layout(void){
 		"split gesture opens a visible chooser without changing geometry");
 	check(wm_gesture_split_windows(&state)==0&&mock.count==0,
 		"split chooser requires target selection before placement");
+	{
+		uint64_t revision=state.navigation_revision;
+		wm_test_focused_id=second->id;
+		check(wm_gesture_split_windows(&state)==0&&mock.count==0&&state.navigation_revision!=revision&&
+			state.navigation_action==WM_NAV_ACTION_LAYOUT_SPLIT&&state.navigation_window==second->id&&
+			state.gesture_extra->layout_source_id==second->id&&
+			state.gesture_extra->layout_target_count==1&&state.gesture_extra->layout_targets[0]==first->id,
+			"a choice that was never made does not keep the next from being offered");
+		wm_test_focus_stays=true;
+		wm_test_focused_id=0;
+		check(wm_gesture_choose_layout(&state,WM_LAYOUT_MODE_SPLIT,second->id,first->id)==0&&
+			state.gesture_extra->layout_pending==WM_LAYOUT_MODE_SPLIT&&!state.gesture_extra->layout_selected_id,
+			"nor is one made that could not be placed");
+		wm_test_focus_stays=false;
+		wm_test_focused_id=first->id;
+		check(wm_gesture_split_windows(&state)==0&&state.gesture_extra->layout_source_id==first->id,
+			"and the first can ask again");
+	}
 	first->flags=second->flags=0;
 	wm_test_focused_id=0;
 	memset(&mock.actions,0,sizeof(mock.actions));
