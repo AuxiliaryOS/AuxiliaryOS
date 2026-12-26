@@ -71,6 +71,14 @@ extern int dentry_within(
  * and the folder it shows has as many above it.
  */
 extern bool dentry_below(const struct fs_dentry*d,const struct fs_dentry*folder);
+/* Whether a walk from the root of its file system gets to d; true for NULL. No further up either. */
+extern bool dentry_attached(const struct fs_dentry*d);
+/*
+ * Takes d out of the lookup for another dentry to have its name, and tells where
+ * it was; the caller puts *parent. False for a root or what has no name any more.
+ * Only for filesystem_replace_dentry, which sees that nothing is mounted there.
+ */
+extern bool dentry_replace(struct fs_dentry*d,struct fs_dentry**parent,char name[FILE_NAME_MAX]);
 /* A reference of the folder d is in, NULL for a root. */
 extern struct fs_dentry*dentry_ref_parent(struct fs_dentry*d);
 /* Copies the name d has now. */

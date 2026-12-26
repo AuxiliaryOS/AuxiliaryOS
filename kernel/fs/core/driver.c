@@ -132,6 +132,16 @@ typedef struct mount_anchor{
 	struct fs_dentry*top;
 }mount_anchor;
 
+/* Where a mount point is, which a rename by another handle does not tell its own. */
+typedef struct mount_place{
+	file*parent;
+	char name[FILE_NAME_MAX];
+	/* What a walk of its path came to, held as the point of an anchor; NULL without one. */
+	struct fs_dentry*walked;
+	/* Its name went over to another dentry before the mount was there. */
+	bool gone;
+}mount_place;
+
 typedef struct mount_entry{
 	list list;
 	mount_anchor anchor;
@@ -350,18 +360,27 @@ static size_t mount_count_locked(mnt_namespace*ns){
 	return ns?ns->mount_count:0;
 }
 
+static filesystem_mount_point_test_hook mount_point_test_hook;
+static void*mount_point_test_context;
+
 /*
  * What mounting on target needs, taken before any lock: source is what a bind
- * shows, NULL for another mount. Its parent is only known under mount_lock.
+ * shows, NULL for another mount. Its parent is only known under mount_lock, and
+ * only there whether point still has its name: dentry_attached tells.
  */
-static int mount_anchor_get(mount_anchor*anchor,const char*path,file*target,file*source){
+static int mount_anchor_get(
+	mount_anchor*anchor,const char*path,file*target,const mount_place*place,file*source
+){
 	struct fs_dentry*top=NULL,*point=NULL;
 	*anchor=(mount_anchor){0};
 	if(source&&unlikely(!(top=dentry_of(source))))RET(ENOMEM);
 	// what is mounted on "/" is not to keep the root it covers
 	if(path[1]&&unlikely(!(point=dentry_of(target))))RET(ENOMEM);
+	// the name went over to another dentry since target was opened
+	if(point&&place&&place->walked&&!dentry_attached(point))point=place->walked;
 	anchor->top=dentry_ref(top);
 	if(point)filesystem_cache_ref(point->sb),anchor->point=dentry_ref(point);
+	if(mount_point_test_hook)mount_point_test_hook(mount_point_test_context);
 	return 0;
 }
 
@@ -527,6 +546,11 @@ void filesystem_set_umount_detach_test_hook(
 void filesystem_set_mount_driver_test_hook(filesystem_mount_driver_test_hook hook,void*context){
 	mount_driver_test_context=context;
 	mount_driver_test_hook=hook;
+}
+
+void filesystem_set_mount_point_test_hook(filesystem_mount_point_test_hook hook,void*context){
+	mount_point_test_context=context;
+	mount_point_test_hook=hook;
 }
 
 int filesystem_mount_path_begin(void){
@@ -967,7 +991,7 @@ static bool mount_same_view_locked(
 		!strcmp(left->path,right->path);
 }
 
-int filesystem_mount_path_still_valid(file*at,const char*path,bool nofollow){
+static int mount_path_walk(file*at,const char*path,bool nofollow,mount_place*place){
 	file_flag flags=FILE_PATH;
 	file*check=NULL;
 	int r;
@@ -981,8 +1005,14 @@ int filesystem_mount_path_still_valid(file*at,const char*path,bool nofollow){
 	if(r!=0)
 		return r;
 	if(!file_same_inode(check,at)||check->type!=at->type)r=EBUSY;
+	else if(place&&(place->walked=dentry_ref(dentry_of(check))))
+		filesystem_cache_ref(place->walked->sb);
 	file_unref(check);
 	return r;
+}
+
+int filesystem_mount_path_still_valid(file*at,const char*path,bool nofollow){
+	return mount_path_walk(at,path,nofollow,NULL);
 }
 
 bool filesystem_mount_path_is_ancestor(const char*parent,const char*path){
@@ -1022,13 +1052,14 @@ typedef struct mount_rename{
 }mount_rename;
 static mount_rename*mount_renames;
 
-bool filesystem_mounted_below(struct fs_dentry*d){
-	bool found=false;
+bool filesystem_replace_dentry(struct fs_dentry*d,struct fs_dentry**parent,char name[FILE_NAME_MAX]){
+	bool mounted=false;
 	spinlock_lock(&mount_lock);
-	for(const mount_entry*entry=d->sb->mount_points;entry&&!found;entry=entry->point_next)
-		found=dentry_below(entry->anchor.point,d);
+	for(const mount_entry*entry=d->sb->mount_points;entry&&!mounted;entry=entry->point_next)
+		mounted=dentry_below(entry->anchor.point,d);
+	const bool replaced=!mounted&&dentry_replace(d,parent,name);
 	spinlock_unlock(&mount_lock);
-	return found;
+	return replaced;
 }
 
 /*
@@ -2533,7 +2564,7 @@ static __attribute__((noinline)) int bind_collect_descendants(
 }
 
 static __attribute__((noinline)) int bind_descendant_mounts(
-	mnt_namespace*ns,const bind_mount_desc*desc,size_t count,size_t*reserved
+	mnt_namespace*ns,const bind_mount_desc*desc,size_t count,size_t*reserved,bool*gone
 ){
 	mount_entry*candidate;
 	file*root=NULL,*parent=NULL,*node=NULL;
@@ -2588,7 +2619,7 @@ static __attribute__((noinline)) int bind_descendant_mounts(
 			r=ENOMEM;
 			goto fail;
 		}
-		if(unlikely((r=mount_anchor_get(&e->anchor,desc[index].target,node,root)))){
+		if(unlikely((r=mount_anchor_get(&e->anchor,desc[index].target,node,NULL,root)))){
 			file_mount_put(e);
 			goto fail;
 		}
@@ -2605,7 +2636,8 @@ static __attribute__((noinline)) int bind_descendant_mounts(
 		e->mounting=true;
 		e->activating_owner=task_current();
 		spinlock_lock(&mount_lock);
-		if(unlikely(mount_lookup_locked(ns,e->path)||
+		*gone=!dentry_attached(e->anchor.point);
+		if(unlikely(*gone||mount_lookup_locked(ns,e->path)||
 			mount_remove_file_blocked_locked(node)||
 			mount_top_path(e->anchor.top,NULL,e->root)||
 			mount_replaced_locked(e->anchor.point)||
@@ -2615,7 +2647,7 @@ static __attribute__((noinline)) int bind_descendant_mounts(
 			filesystem_unref(e->fs);
 			file_unref(e->alias);
 			file_mount_put(e);
-			r=EBUSY;
+			r=*gone?ENOENT:EBUSY;
 			goto fail;
 		}
 		e->id=next_mount_id++;
@@ -2682,11 +2714,17 @@ static void bind_rollback(mnt_namespace*ns,const char*target){
 /* How often what changed under a mount's feet is looked at again. */
 #define MOUNT_PATH_TRIES 16U
 
-/* Where a mount point is, which a rename by another handle does not tell its own. */
-typedef struct mount_place{
-	file*parent;
-	char name[FILE_NAME_MAX];
-}mount_place;
+static void mount_place_put(mount_place*place){
+	filesystem*fs=place->walked?place->walked->sb:NULL;
+	dentry_put(place->walked),place->walked=NULL;
+	if(fs)filesystem_cache_unref(fs);
+	file_unref(place->parent),place->parent=NULL;
+}
+
+/* Whether a mount which returned r is to look at its path once more. */
+static bool mount_place_retry(const mount_place*place,int r,bool*again){
+	return r&&place->gone&&!*again&&(*again=true);
+}
 
 static void mount_entry_set_target(mount_entry*e,file*target,const mount_place*place){
 	e->target_dev=target->fs?target->fs->dev:0;
@@ -2748,7 +2786,7 @@ static int mount_path_enter(
 ){
 	char*now=malloc(FILE_PATH_MAX);
 	int r;
-	place->parent=NULL;
+	*place=(mount_place){0};
 	if(unlikely(!now))RET(ENOMEM);
 	for(unsigned attempt=1;;attempt++){
 		bool moved=false;
@@ -2763,7 +2801,7 @@ static int mount_path_enter(
 			(source&&(!file_get_path(source,now,FILE_PATH_MAX)||strcmp(now,source_path))))moved=true;
 		else{
 			const uint64_t generation=filesystem_mount_generation();
-			if(!(r=filesystem_mount_path_still_valid(target,target_path,false))&&
+			if(!(r=mount_path_walk(target,target_path,false,place))&&
 				!(r=file_get_place(target,&place->parent,place->name))&&
 				!(r=request?mount_place_permission(target,place,request):0)&&
 				!(r=filesystem_mount_path_begin())){
@@ -2771,7 +2809,7 @@ static int mount_path_enter(
 				filesystem_mount_path_end();
 				moved=true;
 			}
-			file_unref(place->parent),place->parent=NULL;
+			mount_place_put(place);
 		}
 		if(moved||r)filesystem_mount_path_remove_end(guard);
 		if(!moved)break;
@@ -2813,11 +2851,12 @@ static void mount_guard_resume(mount_remove_guard*guard){
 static void mount_path_leave(mount_remove_guard*guard,mount_place*place){
 	filesystem_mount_path_end();
 	filesystem_mount_path_remove_end(guard);
-	file_unref(place->parent);
+	mount_place_put(place);
 }
 
-/* request NULL: for pivot_root, see mount_path_enter. */
-static int bind_mount(file*source,file*target,bool recursive,const mount_request*request){
+static int bind_mount_once(
+	file*source,file*target,bool recursive,const mount_request*request,mount_place*place
+){
 	int r;
 	char source_path[FILE_PATH_MAX],target_path[FILE_PATH_MAX];
 	file*alias;
@@ -2826,10 +2865,8 @@ static int bind_mount(file*source,file*target,bool recursive,const mount_request
 	size_t desc_count=0,reserved=0;
 	mnt_namespace*ns=NULL;
 	mount_remove_guard guard;
-	mount_place place;
 	list*l;
-	if(unlikely(!source||!target))RET(EINVAL);
-	if((r=mount_path_enter(source,source_path,target,target_path,&place,request,&guard))!=0)return r;
+	if((r=mount_path_enter(source,source_path,target,target_path,place,request,&guard))!=0)return r;
 	if(unlikely(!(ns=mnt_ns_current()))){r=ENOENT;goto done;}
 	if(unlikely(!strcmp(target_path,"/"))){
 		r=EBUSY;
@@ -2861,7 +2898,7 @@ static int bind_mount(file*source,file*target,bool recursive,const mount_request
 	// all of the tree or none of it
 	if((r=mount_reserve(ns,1+desc_count))!=0)goto done;
 	reserved=1+desc_count;
-	if(unlikely(!(alias=file_new_alias(source,place.parent,place.name)))){
+	if(unlikely(!(alias=file_new_alias(source,place->parent,place->name)))){
 		r=ENOMEM;
 		goto done;
 	}
@@ -2870,7 +2907,7 @@ static int bind_mount(file*source,file*target,bool recursive,const mount_request
 		r=ENOMEM;
 		goto done;
 	}
-	if(unlikely((r=mount_anchor_get(&e->anchor,target_path,target,source)))){
+	if(unlikely((r=mount_anchor_get(&e->anchor,target_path,target,place,source)))){
 		file_unref(alias);
 		file_mount_put(e);
 		goto done;
@@ -2879,12 +2916,13 @@ static int bind_mount(file*source,file*target,bool recursive,const mount_request
 	e->fs=filesystem_ref(source->fs);
 	e->alias=alias;
 	e->flags=file_mount_flags(source);
-	mount_entry_set_target(e,target,&place);
+	mount_entry_set_target(e,target,place);
 	e->propagation=MS_PRIVATE;
 	e->mounting=true;
 	e->activating_owner=task_current();
 	spinlock_lock(&mount_lock);
-	if(unlikely(mount_lookup_locked(ns,e->path)||mount_remove_file_blocked_locked(target)||
+	place->gone=!dentry_attached(e->anchor.point);
+	if(unlikely(place->gone||mount_lookup_locked(ns,e->path)||mount_remove_file_blocked_locked(target)||
 		mount_top_path(e->anchor.top,NULL,e->root)||
 		mount_replaced_locked(e->anchor.point)||
 		mount_overlaps_unmount_locked(ns,e->path))){
@@ -2893,7 +2931,7 @@ static int bind_mount(file*source,file*target,bool recursive,const mount_request
 		filesystem_unref(e->fs);
 		file_unref(e->alias);
 		file_mount_put(e);
-		r=EBUSY;
+		r=place->gone?ENOENT:EBUSY;
 		goto done;
 	}
 	if((l=list_first(ns->mounts)))do{
@@ -2921,7 +2959,7 @@ static int bind_mount(file*source,file*target,bool recursive,const mount_request
 	if(recursive&&source->type==FILE_FOLDER){
 		/* It looks up each target, through whatever file systems those are in. */
 		mount_guard_hold(&guard,target->fs);
-		r=bind_descendant_mounts(ns,desc,desc_count,&reserved);
+		r=bind_descendant_mounts(ns,desc,desc_count,&reserved,&place->gone);
 		mount_guard_resume(&guard);
 	}else r=0;
 	if(r){
@@ -2935,7 +2973,18 @@ done:
 	if(desc)free(desc);
 	if(reserved)mount_unreserve(ns,reserved);
 	if(ns)ns_put(&ns->ns);
-	mount_path_leave(&guard,&place);
+	mount_path_leave(&guard,place);
+	return r;
+}
+
+/* request NULL: for pivot_root, see mount_path_enter. */
+static int bind_mount(file*source,file*target,bool recursive,const mount_request*request){
+	mount_place place;
+	bool again=false;
+	int r;
+	if(unlikely(!source||!target))RET(EINVAL);
+	do r=bind_mount_once(source,target,recursive,request,&place);
+	while(mount_place_retry(&place,r,&again));
 	return r;
 }
 
@@ -2953,7 +3002,7 @@ typedef struct mount_tree_move_update{
 	char old_path[FILE_PATH_MAX];
 }mount_tree_move_update;
 
-int filesystem_move(file*source,file*target){
+static int filesystem_move_once(file*source,file*target,mount_place*place){
 	char source_path[FILE_PATH_MAX],target_path[FILE_PATH_MAX];
 	char rebase_path[FILE_PATH_MAX];
 	char old_target_name[FILE_NAME_MAX];
@@ -2969,12 +3018,9 @@ int filesystem_move(file*source,file*target){
 	mount_move_mark mark={0};
 	mount_anchor anchor={0};
 	mount_remove_guard guard;
-	mount_place place;
 	const mount_request request={.flags=MS_MOVE};
 	int r;
-	if(unlikely(!source||!target))RET(EINVAL);
-	if((r=security_sb_mount(target,NULL,request.flags,NULL)))return r;
-	if((r=mount_path_enter(source,source_path,target,target_path,&place,&request,&guard))!=0)return r;
+	if((r=mount_path_enter(source,source_path,target,target_path,place,&request,&guard))!=0)return r;
 	if(unlikely(!(ns=mnt_ns_current()))){r=ENOENT;goto done;}
 	if((source->type==FILE_FOLDER)!=(target->type==FILE_FOLDER)){
 		r=EINVAL;
@@ -2982,11 +3028,11 @@ int filesystem_move(file*source,file*target){
 	}
 	if(!strcmp(source_path,"/")||!strcmp(source_path,target_path)||
 		mount_path_contains(source_path,target_path)||
-		!place.parent||!place.name[0]){
+		!place->parent||!place->name[0]){
 		r=EINVAL;
 		goto done;
 	}
-	if(unlikely((r=mount_anchor_get(&anchor,target_path,target,NULL))))goto done;
+	if(unlikely((r=mount_anchor_get(&anchor,target_path,target,place,NULL))))goto done;
 	spinlock_lock(&mount_lock);
 	update_capacity=mount_count_locked(ns);
 	spinlock_unlock(&mount_lock);
@@ -3009,7 +3055,7 @@ int filesystem_move(file*source,file*target){
 	}
 	root=file_ref(e->alias?(e->alias->alias_of?:e->alias):source);
 	spinlock_unlock(&mount_lock);
-	if(unlikely(!(alias=file_new_alias(root,place.parent,place.name)))){
+	if(unlikely(!(alias=file_new_alias(root,place->parent,place->name)))){
 		r=ENOMEM;
 		goto done;
 	}
@@ -3070,7 +3116,7 @@ int filesystem_move(file*source,file*target){
 	old_target_parent_dev=e->target_parent_dev;
 	old_target_parent_ino=e->target_parent_ino;
 	strlcpy(old_target_name,e->target_name,sizeof(old_target_name));
-	mount_entry_set_target(e,target,&place);
+	mount_entry_set_target(e,target,place);
 	for(size_t index=0;index<update_count;index++){
 		mount_entry*entry=updates[index].entry;
 		strlcpy(entry->path,updates[index].path,sizeof(entry->path));
@@ -3085,6 +3131,11 @@ int filesystem_move(file*source,file*target){
 				goto rollback;
 			}
 		}
+	}
+	// mount_lock is not let go of from here until it is there
+	if(unlikely((place->gone=!dentry_attached(anchor.point)))){
+		r=ENOENT;
+		goto rollback;
 	}
 	old=e->alias;
 	alias->mount_id=e->id;
@@ -3124,7 +3175,18 @@ done:
 	if(alias)file_unref(alias);
 	if(old)file_unref(old);
 	if(ns)ns_put(&ns->ns);
-	mount_path_leave(&guard,&place);
+	mount_path_leave(&guard,place);
+	return r;
+}
+
+int filesystem_move(file*source,file*target){
+	mount_place place;
+	bool again=false;
+	int r;
+	if(unlikely(!source||!target))RET(EINVAL);
+	if((r=security_sb_mount(target,NULL,MS_MOVE,NULL)))return r;
+	do r=filesystem_move_once(source,target,&place);
+	while(mount_place_retry(&place,r,&again));
 	return r;
 }
 
@@ -3535,7 +3597,7 @@ static int filesystem_mount_ex_ns(
 		mount_unreserve(ns,1);
 		filesystem_unref(fs);free(e);return r;
 	}
-	if(unlikely((r=mount_anchor_get(&e->anchor,e->path,at,NULL)))){
+	if(unlikely((r=mount_anchor_get(&e->anchor,e->path,at,place,NULL)))){
 		mount_unreserve(ns,1);
 		filesystem_unref(fs);
 		file_mount_put(e);
@@ -3545,7 +3607,8 @@ static int filesystem_mount_ex_ns(
 	e->flags=flags;
 	mount_entry_set_target(e,at,place);
 	spinlock_lock(&mount_lock);
-	if(unlikely(mount_lookup_locked(ns,e->path)||mount_remove_file_blocked_locked(at)||
+	place->gone=!dentry_attached(e->anchor.point);
+	if(unlikely(place->gone||mount_lookup_locked(ns,e->path)||mount_remove_file_blocked_locked(at)||
 		mount_replaced_locked(e->anchor.point)||
 		mount_overlaps_unmount_locked(ns,e->path))){
 		spinlock_unlock(&mount_lock);
@@ -3553,7 +3616,7 @@ static int filesystem_mount_ex_ns(
 		mount_anchor_put(&e->anchor);
 		filesystem_unref(fs);
 		file_mount_put(e);
-		RET(EBUSY);
+		RET(place->gone?ENOENT:EBUSY);
 	}
 	e->id=next_mount_id++;
 	if(unlikely(next_mount_id==0))next_mount_id=(UL(1)<<31)+1;
@@ -3672,18 +3735,20 @@ int filesystem_mount_ex(
 	mount_place place;
 	const mount_request request={.type=driver,.flags=flags,.options=options};
 	char*path;
+	bool again=false;
 	int r;
 	if((r=security_sb_mount(at,driver,flags,options)))return r;
 	if(unlikely(!at))RET(EINVAL);
 	if(unlikely(!(path=malloc(FILE_PATH_MAX))))RET(ENOMEM);
-	if((r=mount_path_enter(NULL,NULL,at,path,&place,&request,&guard))!=0)goto out;
-	if(unlikely(!(ns=mnt_ns_current())))r=ENOENT;
-	else{
-		r=filesystem_mount_ex_ns(ns,at,driver,name,userdata,flags,options,out,&place,&guard);
-		ns_put(&ns->ns);
-	}
-	mount_path_leave(&guard,&place);
-out:
+	do{
+		if((r=mount_path_enter(NULL,NULL,at,path,&place,&request,&guard))!=0)break;
+		if(unlikely(!(ns=mnt_ns_current())))r=ENOENT;
+		else{
+			r=filesystem_mount_ex_ns(ns,at,driver,name,userdata,flags,options,out,&place,&guard);
+			ns_put(&ns->ns);
+		}
+		mount_path_leave(&guard,&place);
+	}while(mount_place_retry(&place,r,&again));
 	free(path);
 	return r;
 }

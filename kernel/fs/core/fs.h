@@ -186,6 +186,9 @@ extern void filesystem_set_umount_detach_test_hook(
 /* Test-only: called where a mount waits for a file system, fs_mount or a recursive bind's walk. */
 typedef void(*filesystem_mount_driver_test_hook)(void*);
 extern void filesystem_set_mount_driver_test_hook(filesystem_mount_driver_test_hook hook,void*context);
+/* Test-only: called once a mount has the name it goes on, before it is there. */
+typedef void(*filesystem_mount_point_test_hook)(void*);
+extern void filesystem_set_mount_point_test_hook(filesystem_mount_point_test_hook hook,void*context);
 /* Test-only normalized view of every mount edge in the current namespace. */
 typedef struct filesystem_mount_tree_snapshot filesystem_mount_tree_snapshot;
 extern filesystem_mount_tree_snapshot*filesystem_mount_tree_snapshot_take(void);
@@ -274,8 +277,14 @@ extern int filesystem_mount_move_prepare(
 	file*fo,file*folder,const char*name,const char*from,const char*to,
 	file*exchange,mount_move_plan**plan
 );
-/* Whether anything is mounted, in any namespace, on d or on a name below it. */
-extern bool filesystem_mounted_below(struct fs_dentry*d);
+/*
+ * dentry_replace, unless anything is mounted, in any namespace, on d or on a name
+ * below it: that would not follow a rename of the new one. No mount gets there
+ * in between.
+ */
+extern bool filesystem_replace_dentry(
+	struct fs_dentry*d,struct fs_dentry**parent,char name[FILE_NAME_MAX]
+);
 extern void filesystem_mount_move_commit(mount_move_plan*plan);
 extern void filesystem_mount_move_cancel(mount_move_plan*plan);
 extern void filesystem_mount_move_release(mount_move_plan*plan);

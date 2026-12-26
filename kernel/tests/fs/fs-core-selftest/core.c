@@ -4027,6 +4027,82 @@ static void test_mounted_name_kept(file*d){
 	file_unref(top);
 }
 
+typedef struct name_replace_test{
+	file*folder;
+	const char*name;
+	struct inode*node;
+	unsigned times,done;
+}name_replace_test;
+
+/* Another inode takes a name over once a mount knows what it goes on. */
+static void name_replace_hook(void*context){
+	name_replace_test*test=context;
+	file*again;
+	if(!test->times)return;
+	test->times--;
+	if(!(again=file_new_child(test->folder,test->name,FILE_FOLDER)))return;
+	const struct fs_dentry*had=again->dentry;
+	dentry_set_inode(again,test->node);
+	test->done+=again->dentry!=had;
+	file_unref(again);
+}
+
+static int mount_replaced_point(unsigned way,file*source,file*point,filesystem**fs){
+	if(way==0)return filesystem_mount(point,"tmpfs","replaced",NULL,fs);
+	*fs=source->fs;
+	return way==1?filesystem_bind(source,point,false):filesystem_move(source,point);
+}
+
+static void test_mount_point_replaced(file*d,unsigned way){
+	filesystem_mount_tree_snapshot*before=NULL,*after=NULL;
+	file*top=NULL,*point=NULL,*source=NULL,*view=NULL;
+	filesystem*fs=NULL;
+	char name[32],source_name[32],renamed[32],path[64];
+	int r;
+	snprintf(name,sizeof(name),"replaced-top-%u",way);
+	snprintf(source_name,sizeof(source_name),"replaced-source-%u",way);
+	snprintf(renamed,sizeof(renamed),"replaced-renamed-%u",way);
+	if(!d->f_inode||file_create(d,&top,name,FILE_DIR|FILE_READ,0755)!=0||
+		file_create(top,&point,"point",FILE_DIR|FILE_READ,0755)!=0||
+		file_create(d,&source,source_name,FILE_DIR|FILE_READ,0755)!=0||
+		(way==2&&filesystem_mount(source,"tmpfs","replaced-source",NULL,NULL)!=0)){
+		check(false,"set up a mount point to replace");
+		goto done;
+	}
+	name_replace_test test={.folder=top,.name="point",.node=d->f_inode,.times=2};
+	before=filesystem_mount_tree_snapshot_take();
+	filesystem_set_mount_point_test_hook(name_replace_hook,&test);
+	r=mount_replaced_point(way,source,point,&fs);
+	filesystem_set_mount_point_test_hook(NULL,NULL);
+	after=filesystem_mount_tree_snapshot_take();
+	check(r==ENOENT&&test.done==2,"nothing is mounted on a name which is replaced each time");
+	check(before&&after&&filesystem_mount_tree_snapshot_same(before,after),
+		"and the mounts are as they were");
+	test=(name_replace_test){.folder=d,.name=name,.node=d->f_inode,.times=1};
+	filesystem_set_mount_point_test_hook(name_replace_hook,&test);
+	r=mount_replaced_point(way,source,point,&fs);
+	filesystem_set_mount_point_test_hook(NULL,NULL);
+	check(r==0&&test.done==1,"a mount looks again once a folder above was replaced");
+	if(r)goto done;
+	// a mount on the name which is gone would stay behind here
+	snprintf(path,sizeof(path),"/usr/lib/%s",name);
+	r=file_open(NULL,&view,path,FILE_READ);
+	snprintf(path,sizeof(path),"/usr/lib/%s/point",renamed);
+	check(r==0&&file_rename(view,d,renamed)==0&&mount_uses_fs(path,fs),
+		"and is on the new name, whose folder takes it along");
+	if(view)file_unref(view),view=NULL;
+	if(r==0&&file_open(NULL,&view,path,FILE_PATH)==0)
+		check(filesystem_umount(view)==0&&!mount_uses_fs(path,fs),"unmount it there");
+	else check(false,"open what is mounted on the new name");
+done:
+	filesystem_mount_tree_snapshot_free(before);
+	filesystem_mount_tree_snapshot_free(after);
+	if(view)file_unref(view);
+	if(source)file_unref(source);
+	if(point)file_unref(point);
+	if(top)file_unref(top);
+}
+
 void test_mount(void){
 	file*d=NULL,*f=NULL,*again=NULL,*child=NULL,*move_parent=NULL;
 	file*stale_target=NULL,*stale_rename=NULL;
@@ -4109,6 +4185,7 @@ void test_mount(void){
 	}else check(false,"create a stale mount target");
 	test_mount_moved_target(d);
 	test_mounted_name_kept(d);
+	for(unsigned way=0;way<3;way++)test_mount_point_replaced(d,way);
 	if(stale_rename)file_unref(stale_rename),stale_rename=NULL;
 	if(stale_target)file_unref(stale_target),stale_target=NULL;
 	if(file_create(d,&move_parent,"rename-parent",FILE_DIR|FILE_READ,0755)==0){

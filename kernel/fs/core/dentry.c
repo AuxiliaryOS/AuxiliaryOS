@@ -61,6 +61,12 @@ static void bucket_del(struct dentry_bucket*b,struct fs_dentry*d){
 	d->hash_next=NULL,d->hashed=false;
 }
 
+/* The name of d is gone, which dentry_attached reads without the bucket. */
+static void bucket_drop(struct dentry_bucket*b,struct fs_dentry*d){
+	bucket_del(b,d);
+	__atomic_store_n(&d->deleted,true,__ATOMIC_RELAXED);
+}
+
 static struct fs_dentry*bucket_find(
 	struct dentry_bucket*b,uint64_t hash,filesystem*sb,
 	struct fs_dentry*parent,const char*name
@@ -160,8 +166,22 @@ struct fs_dentry*dentry_of(file*fo){
 void dentry_unlink(struct fs_dentry*d){
 	if(!d)return;
 	struct dentry_bucket*b=dentry_lock(d);
-	if(d->hashed)bucket_del(b,d),d->deleted=true;
+	if(d->hashed)bucket_drop(b,d);
 	spinlock_unlock(&b->lock);
+}
+
+bool dentry_replace(struct fs_dentry*d,struct fs_dentry**parent,char name[FILE_NAME_MAX]){
+	// others share d and may move it, so its place is read under the lock
+	struct dentry_bucket*b=dentry_lock(d);
+	// a root stays, or its mount points and views would part into two trees
+	const bool drop=d->parent&&d->hashed;
+	if(drop){
+		*parent=dentry_ref(d->parent);
+		strlcpy(name,d->name,FILE_NAME_MAX);
+		bucket_drop(b,d);
+	}
+	spinlock_unlock(&b->lock);
+	return drop;
 }
 
 static void buckets_lock(struct dentry_bucket*a,struct dentry_bucket*b){
@@ -183,7 +203,7 @@ struct fs_dentry*dentry_move(struct fs_dentry*d,struct fs_dentry*parent,const ch
 	if(d->hashed)bucket_del(from,d);
 	// whatever had the name there was replaced
 	struct fs_dentry*old;
-	while((old=bucket_find(to,hash,d->sb,parent,name)))bucket_del(to,old),old->deleted=true;
+	while((old=bucket_find(to,hash,d->sb,parent,name)))bucket_drop(to,old);
 	old=d->parent;
 	d->parent=dentry_ref(parent);
 	strlcpy(d->name,name,sizeof(d->name));
@@ -243,20 +263,9 @@ void dentry_set_inode(file*fo,struct inode*node){
 	 * one nobody else holds yet changes over, the others keep what they have.
 	 */
 	if(file_ref_count(fo)!=1)return;
-	// what is mounted below would not follow a rename of the new one
-	if(filesystem_mounted_below(d))return;
-	// others share d and may move it, so its place is read under the lock
-	struct dentry_bucket*b=dentry_lock(d);
-	// a root stays, or its mount points and views would part into two trees
-	if(!d->parent||!d->hashed){
-		spinlock_unlock(&b->lock);
-		return;
-	}
-	struct fs_dentry*parent=dentry_ref(d->parent);
+	struct fs_dentry*parent;
 	char name[FILE_NAME_MAX];
-	strlcpy(name,d->name,sizeof(name));
-	bucket_del(b,d),d->deleted=true;
-	spinlock_unlock(&b->lock);
+	if(!filesystem_replace_dentry(d,&parent,name))return;
 	struct fs_dentry*fresh=dentry_get(d->sb,parent,name);
 	dentry_release(parent,true);
 	if(!fresh)return;
@@ -326,6 +335,14 @@ bool dentry_below(const struct fs_dentry*d,const struct fs_dentry*folder){
 	while(d&&d!=folder&&depth--)d=d->parent;
 	spinlock_unlock(&tree_lock);
 	return d==folder;
+}
+
+bool dentry_attached(const struct fs_dentry*d){
+	unsigned depth=FILE_PATH_MAX;
+	spinlock_lock(&tree_lock);
+	while(d&&!__atomic_load_n(&d->deleted,__ATOMIC_RELAXED)&&depth--)d=d->parent;
+	spinlock_unlock(&tree_lock);
+	return !d;
 }
 
 struct fs_dentry*dentry_ref_parent(struct fs_dentry*d){
