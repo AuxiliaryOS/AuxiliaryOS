@@ -30,6 +30,9 @@ typedef struct rotated_fixture{
 	bool old_shown;
 	/* How many frames the output is to refuse, and was asked for. */
 	unsigned refuse,asked;
+	/* What the output says to a frame before it is even queued, and how often it was asked. */
+	int reject;
+	unsigned checked;
 }rotated_fixture;
 
 static int rotated_test_exec(gfx2d_engine*engine,const gfx2d_op*op,void*src,void*dst){
@@ -86,8 +89,11 @@ static int rotated_test_compose(
 }
 
 static int rotated_test_present_check(device*dev,const gfx_bo*bo){
-	(void)dev,(void)bo;
-	return 0;
+	rotated_fixture*t=container_of(
+		container_of((display_test_state*)dev->data,rotated_output,display),rotated_fixture,f);
+	(void)bo;
+	t->checked++;
+	return t->reject;
 }
 
 static int rotated_test_present_stop(device*dev){
@@ -106,12 +112,17 @@ static const display_driver rotated_test_driver={
 	.ops=&rotated_test_ops,
 };
 
-/* Whether the panel shows the picture: its bottom left is the panel's top left. */
-static bool rotated_test_shows(const rotated_fixture*t,const uint32_t*picture){
+/* Whether pixels are the picture as turned: its bottom left is the panel's top left. */
+static bool rotated_test_turned(const uint32_t*pixels,const uint32_t*picture){
 	static const unsigned from[6]={3,0,4,1,5,2};
 	for(unsigned i=0;i<ARRAY_SIZE(from);i++)
-		if((t->shown[i]&0xffffffU)!=(picture[from[i]]&0xffffffU))return false;
+		if((pixels[i]&0xffffffU)!=(picture[from[i]]&0xffffffU))return false;
 	return true;
+}
+
+/* Whether the last frame presented was the picture. */
+static bool rotated_test_shows(const rotated_fixture*t,const uint32_t*picture){
+	return rotated_test_turned(t->shown,picture);
 }
 
 static void rotated_test_pulse(rotated_fixture*t){
@@ -168,6 +179,89 @@ static int rotated_test_hold(rotated_fixture*t,uint32_t*picture,uint32_t value){
 	picture[1]=0xff000000U|(value+1U);
 	if(!r)r=screen_refresh_replace(&t->f.display.display.screen,&full);
 	return r;
+}
+
+/* Whether the picture comes to the screen buffer without being asked for, and nothing is presented. */
+static bool rotated_test_fell_back(rotated_fixture*t,const uint32_t*picture){
+	unsigned commits=t->f.commits;
+	for(unsigned i=0;i<200&&!rotated_test_turned(t->panel,picture);i++){
+		rotated_test_pulse(t);
+		flush_workqueue(system_wq);
+		task_msleep(1);
+	}
+	return rotated_test_turned(t->panel,picture)&&t->f.commits==commits;
+}
+
+/* An output which rejects frames before they are queued, first for good and then with an error each time. */
+static void rotated_test_rejected(rotated_fixture*t,uint32_t*picture){
+	display_device*display=&t->f.display.display;
+	area full={{0,0},{2,3}};
+	display_present*shown=NULL;
+	display_fence*present,*release;
+	display_fence_state presented={0},released={0};
+	uint32_t kept[6];
+	unsigned checked;
+	int r=rotated_test_settle(t,picture);
+	display_present_queue_flush(display->present_queue);
+	flush_workqueue(system_wq);
+	for(unsigned i=0;i<ARRAY_SIZE(display->fenced_present);i++){
+		if(!display->fenced_present[i])continue;
+		release=display_present_fence(display->fenced_present[i],true);
+		(void)display_fence_get_state(release,&released);
+		display_fence_put(release);
+		if(released.complete)continue;
+		shown=display->fenced_present[i];
+		display_present_get(shown);
+		memcpy(kept,display->fenced_bo[i]->cpu,sizeof(kept));
+		break;
+	}
+	check(!r&&shown,"one frame is on the panel");
+	if(!shown)return;
+	present=display_present_fence(shown,false),release=display_present_fence(shown,true);
+	(void)display_fence_get_state(present,&presented),(void)display_fence_get_state(release,&released);
+	check(presented.complete&&!released.complete,"it was presented, and keeps its buffer as long as it is shown");
+	t->reject=ENOTSUP;
+	picture[1]=0xff000000U|0x801U;
+	(void)screen_refresh_replace(&display->screen,&full);
+	check(rotated_test_fell_back(t,picture),"the picture goes to the screen buffer without waiting for that buffer");
+	(void)display_fence_get_state(release,&released);
+	{
+		bool untouched=false;
+		for(unsigned i=0;i<ARRAY_SIZE(display->fenced_present);i++)
+			if(display->fenced_present[i]==shown)untouched=!memcmp(kept,display->fenced_bo[i]->cpu,sizeof(kept));
+		check(!released.complete&&untouched,"which nothing has drawn on");
+	}
+	t->reject=0;
+	check(!display_frame_power_set(&t->f.dev,false)&&!display_frame_power_set(&t->f.dev,true)&&
+		rotated_test_redrawn(t,picture),"an output lit again is asked again");
+	(void)display_fence_get_state(release,&released);
+	check(released.complete,"and its next frame releases the buffer");
+	display_fence_put(present),display_fence_put(release);
+	display_present_put(shown);
+
+	t->reject=EIO;
+	checked=t->checked;
+	picture[1]=0xff000000U|0x802U;
+	(void)screen_refresh_replace(&display->screen,&full);
+	check(rotated_test_fell_back(t,picture)&&t->checked-checked<=8U,
+		"an output which fails before it takes a frame is not asked for ever, and gets the picture all the same");
+	t->reject=0;
+	check(!display_frame_power_set(&t->f.dev,false)&&!display_frame_power_set(&t->f.dev,true)&&
+		rotated_test_redrawn(t,picture),"until it is lit again");
+}
+
+/* A turned output which is dark before anything was presented to it. */
+static void rotated_test_dark(rotated_fixture*t,const uint32_t*picture){
+	area full={{0,0},{2,3}};
+	int r;
+	check(!display_frame_power_set(&t->f.dev,false),"the output goes dark before its first frame");
+	flush_workqueue(system_wq);
+	memset(t->panel,0,sizeof(t->panel));
+	r=screen_refresh_replace(&t->f.display.display.screen,&full);
+	flush_workqueue(system_wq);
+	check(!r&&!t->f.commits&&!rotated_test_turned(t->panel,picture),"it is drawn nothing");
+	check(!display_frame_power_set(&t->f.dev,true)&&rotated_test_redrawn(t,picture),
+		"and the whole picture once it is lit");
 }
 
 static void rotated_test_let_go(rotated_fixture*t){
@@ -238,6 +332,7 @@ static void rotated_test_races(rotated_fixture*t,uint32_t*picture,gfx2d_engine*e
 	check(!r&&t->asked-asked<=8U,"but not for ever by an output which refuses them all");
 	t->refuse=0;
 	check(!rotated_test_settle(t,picture),"and the next change is shown when it takes them again");
+	rotated_test_rejected(t,picture);
 }
 
 void test_display_rotated_present(void){
@@ -285,6 +380,7 @@ void test_display_rotated_present(void){
 	if(r)goto out;
 	picture=source->cpu;
 	for(unsigned i=0;i<6;i++)picture[i]=0xff000000U|(i+1U);
+	rotated_test_dark(t,picture);
 	r=rotated_test_draw(t,&full);
 	check(!r&&t->turns&&rotated_test_shows(t,picture)&&
 		!display_rotation_last_turn(display,&hardware,&fallback)&&hardware,

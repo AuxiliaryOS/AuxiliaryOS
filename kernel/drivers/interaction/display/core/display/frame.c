@@ -425,7 +425,7 @@ int display_frame_power_set(device*dev,bool on){
 	spinlock_unlock_irqrestore(&clock->lock,flags);
 	queue_work(system_wq,&clock->work);
 	/* Turned pictures are held back while it is dark. */
-	if(on&&display->rotation&&display->fenced_gfx_queue)display_redraw_later(display);
+	if(on&&display->rotation)display_redraw_later(display);
 	return 0;
 }
 

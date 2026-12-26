@@ -843,8 +843,9 @@ struct display_rotated{
 	bool valid;
 	/* The output shows a retained buffer, and the screen buffer lacks what was turned there. */
 	bool retained;
-	/* The output does not take retained buffers. */
+	/* The output does not take retained buffers, as long as it is of this generation. */
 	bool refused;
+	uint64_t refused_generation;
 	/* How the last turn ran, kept to log each change once. */
 	bool turned,hardware;
 	int fallback;
@@ -1825,7 +1826,9 @@ static void display_fenced_release_completed(display_device*display){
 	}
 }
 
-static int display_fenced_destroy(display_device*display);
+/* Longer than any engine takes to give up on a job. */
+#define DISPLAY_FENCED_RELEASE_MS 10000
+static int display_fenced_destroy(display_device*display,int timeout_ms);
 
 static int display_fenced_bo_free(display_device*display,unsigned slot){
 	gfx_bo*bo=display->fenced_bo[slot];
@@ -1899,7 +1902,7 @@ static int display_fenced_prepare(display_device*display){
 		display_fenced_release_completed(display);
 		for(unsigned i=0;i<ARRAYLEN(display->fenced_present);i++)
 			if(display->fenced_present[i])return ENOTSUP;
-		int r=display_fenced_destroy(display);
+		int r=display_fenced_destroy(display,DISPLAY_FENCED_RELEASE_MS);
 		if(r)return r;
 	}
 	display->fenced_gfx_queue=gfx2d_queue_create();
@@ -1962,7 +1965,12 @@ static void display_fenced_shown(display_device*display,unsigned slot,const area
 	display->fenced_slot=(slot+1)%ARRAYLEN(display->fenced_present);
 }
 
-/* No scene is still on its way: one flushed from the screen buffer now is not covered by an older one. */
+/*
+ * No scene is still on its way: one flushed from the screen buffer now is not covered by an older one. That is
+ * the present fence. The release fence is no use here: the scene which is shown keeps its buffer until the next
+ * scene or a stop, and none comes when the screen buffer is flushed instead. Nothing draws on that buffer either,
+ * as the screen buffer is another.
+ */
 static bool display_fenced_settled(display_device*display){
 	display_fenced_release_completed(display);
 	for(unsigned i=0;i<ARRAYLEN(display->fenced_present);i++){
@@ -1988,9 +1996,13 @@ static int display_rotated_take(display_device*display,int*slot){
 	display_frame_state clock;
 	gfx2d_op op;
 	unsigned taken;
-	if(display->fenced_gfx_queue&&!display_frame_get(display->dev,&clock)&&!clock.power_on){
-		*slot=DISPLAY_SLOT_DARK;
-		return 0;
+	if(!display_frame_get(display->dev,&clock)){
+		if(!clock.power_on){
+			*slot=DISPLAY_SLOT_DARK;
+			return 0;
+		}
+		/* Another mode, or lit or plugged in again: it may take them now. */
+		if(clock.generation!=rotated->refused_generation)rotated->refused=false;
 	}
 	*slot=DISPLAY_SLOT_SCREEN;
 	if(rotated->bo&&!rotated->refused&&display_hardware_layers(display)&&
@@ -2015,7 +2027,7 @@ static int display_rotated_present(display_device*display,int slot,const area*lo
 	display_present*present=NULL;
 	display_fenced_redraw*redraw;
 	display_fence*acquire,*shown;
-	display_frame_state clock;
+	display_frame_state clock={0};
 	gfx2d_op op;
 	int r;
 	if(slot==DISPLAY_SLOT_DARK){
@@ -2057,8 +2069,16 @@ static int display_rotated_present(display_device*display,int slot,const area*lo
 	display_fence_put(acquire);
 	if(r){
 		free(redraw);
-		/* It never will: the next goes to the screen buffer. */
-		if(r==ENOTSUP||r==EINVAL)display->rotated->refused=true;
+		/* No room, or another turn or mode by now: whoever ends that has it drawn again. */
+		if(r==EAGAIN||r==EBUSY||r==ESTALE)return EBUSY;
+		/* It never will, or failed as often as a frame may: the next goes to the screen buffer. */
+		if(r==ENOTSUP||r==EINVAL||
+			__atomic_add_fetch(&display->fenced_failures,1U,__ATOMIC_RELAXED)>DISPLAY_FENCED_RETRIES){
+			display->rotated->refused=true,display->rotated->refused_generation=clock.generation;
+			__atomic_store_n(&display->fenced_failures,0U,__ATOMIC_RELAXED);
+		}
+		/* The end of this flush is what queues it. */
+		display_fenced_redraw_owe(display);
 		return EBUSY;
 	}
 	display->fenced_present[slot]=present;
@@ -2199,7 +2219,11 @@ out:
 	return r;
 }
 
-static int display_fenced_destroy(display_device*display){
+/*
+ * Frees the retained buffers, waiting up to timeout_ms, or for ever if negative, for each to be released. After
+ * a timeout those not released stay, and so do the others: call it again.
+ */
+static int display_fenced_destroy(display_device*display,int timeout_ms){
 	int r=0;
 	bool had_resources=false;
 	if(!display)return 0;
@@ -2229,8 +2253,14 @@ static int display_fenced_destroy(display_device*display){
 		(void)display_present_cancel(present);
 		rel=display_present_fence(present,true);
 		if(rel){
-			(void)display_fence_wait(rel,-1);
+			display_fence_state state={0};
+			(void)display_fence_wait(rel,timeout_ms);
+			display_fence_get_state(rel,&state);
 			display_fence_put(rel);
+			if(!state.complete){
+				log_error("a retained buffer is not released: it stays");
+				return ETIMEDOUT;
+			}
 		}
 	}
 	for(unsigned i=0;i<ARRAYLEN(display->fenced_bo);i++)
@@ -2258,7 +2288,7 @@ int display_fenced_invalidate(display_device*display){
 			(void)display_present_cancel(display->fenced_present[i]);
 	r=display_present_stop(display);
 	if(r)return r;
-	return display_fenced_destroy(display);
+	return display_fenced_destroy(display,DISPLAY_FENCED_RELEASE_MS);
 }
 
 static bool display_overlay_map(const display_device*display,const display_layer*layer,area*rect){
@@ -2987,7 +3017,8 @@ int display_device_unregister(display_device*display){
 		display->fenced_redraw_stopped=true;
 		spinlock_unlock_irqrestore(&display_redraw_lock,flags);
 		cancel_work_sync(&display->fenced_redraw_work);
-		(void)display_fenced_destroy(display);
+		/* The display is freed after this, and a late release would still use it: this wait has no end. */
+		(void)display_fenced_destroy(display,-1);
 		display_frame_destroy(display);
 		display_endpoint_detach(display);
 		while(atomic_read(&display->screen_references))cpu_relax();
