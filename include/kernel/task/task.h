@@ -497,6 +497,8 @@ struct task{
 	bool cgroup_live;
 	// ended: never counted in a group again
 	bool cgroup_exited;
+	// counted by its group's pids controller until it is freed, under cgroup_lock
+	bool pids_charged;
 	/* Removed from the task list by wait, join or the detached reaper. */
 	bool reaped;
 	// getrlimit and setrlimit, kept across fork and exec, RLIM_INFINITY unlimited

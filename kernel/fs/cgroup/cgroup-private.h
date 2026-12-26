@@ -44,7 +44,14 @@ enum cg_kind{
 	CG_CPUSET_CPUS_EFFECTIVE, CG_CPUSET_MEMS, CG_CPUSET_MEMS_EFFECTIVE,
 	CG_MEMORY_CURRENT, CG_MEMORY_MAX, CG_MEMORY_EVENTS, CG_MEMORY_STAT,
 	CG_MEMORY_PEAK, CG_MEMORY_RECLAIM,
+	CG_PIDS_CURRENT, CG_PIDS_MAX, CG_PIDS_EVENTS,
 	CG_KINDS,
+};
+
+enum cgroup_pids_file{
+	CGROUP_PIDS_CURRENT,
+	CGROUP_PIDS_MAX,
+	CGROUP_PIDS_EVENTS,
 };
 
 typedef struct cgroup_perm{
@@ -91,6 +98,11 @@ struct cgroup{
 	uint64_t memory_events_oom;
 	uint64_t memory_events_oom_kill;
 	bool memory_subtree;
+	/* Pids controller state; the count includes descendants. */
+	size_t pids_current;
+	size_t pids_max;
+	uint64_t pids_events_max;
+	bool pids_subtree;
 	// held by the writer of memory.max that brings the group below it, not under cgroup_lock
 	mutex memory_max_lock;
 	char name[FILE_NAME_MAX];
@@ -124,5 +136,16 @@ extern int cgroup_cpuset_task_started(task*t);
 // memory.c
 // whether the memory controller may be switched for the children of cg
 extern int cgroup_memory_subtree_check_locked(cgroup*cg,bool enable);
+
+// pids.c, all but the last two under cgroup_lock
+// EAGAIN when one more task in cg would take it or a group above past pids.max
+extern int cgroup_pids_fork_check_locked(cgroup*cg);
+// count t into cg, which is or is about to be its group
+extern void cgroup_pids_charge_locked(task*t,cgroup*cg);
+// take t out of the count of the group it is in
+extern void cgroup_pids_uncharge_locked(task*t);
+extern int cgroup_pids_subtree_check_locked(cgroup*cg,bool enable);
+extern int cgroup_pids_set_max(cgroup*cg,const char*buffer,size_t size);
+extern int cgroup_pids_text(cgroup*cg,enum cgroup_pids_file kind,char*buffer,size_t size);
 
 #endif

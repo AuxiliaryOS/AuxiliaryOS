@@ -39,14 +39,14 @@ typedef struct cgroup_forked{
  * and once it is started, cgroup_task_started is told what the fork saw:
  * a kill of that group going on then, or begun since, kills it too, as
  * does one going on where it is now, and a thread whose process moved
- * meanwhile moves after it.
+ * meanwhile moves after it. EAGAIN, with nothing done, at pids.max.
  */
-extern void cgroup_task_fork(struct task*child,struct task*parent,cgroup_forked*seen);
+extern int cgroup_task_fork(struct task*child,struct task*parent,cgroup_forked*seen);
 extern void cgroup_task_started(struct task*child,struct task*parent,cgroup_forked*seen);
 /*
  * The same for a process the kernel starts itself: child starts in cg,
  * and cgroup_task_started is told of it with no parent. ENOENT when cg
- * has been removed.
+ * has been removed, EAGAIN at pids.max.
  */
 extern int cgroup_task_fork_into(struct task*child,cgroup*cg,cgroup_forked*seen);
 // what the fork saw, for a child that never started

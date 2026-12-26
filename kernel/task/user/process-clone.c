@@ -314,7 +314,7 @@ intn_t task_clone(
 		if((r=clone_write_tid(parent->mm,pidfd_at,pidfd))!=0)goto fail;
 	}
 	// in its parent's control group, before it can run and fork in turn
-	cgroup_task_fork(child,parent,&forked);
+	if((r=cgroup_task_fork(child,parent,&forked)))goto fail;
 	// held over the start, for the look at its group once it runs
 	held=task_get(child);
 	if(unlikely((r=task_start_forked(child,(flags&CLONE_THREAD)?NULL:parent))!=0)){

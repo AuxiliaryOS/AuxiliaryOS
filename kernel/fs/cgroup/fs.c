@@ -41,6 +41,9 @@ static const struct{
 	[CG_MEMORY_STAT]={"memory.stat",0444},
 	[CG_MEMORY_PEAK]={"memory.peak",0444},
 	[CG_MEMORY_RECLAIM]={"memory.reclaim",0200},
+	[CG_PIDS_CURRENT]={"pids.current",0444},
+	[CG_PIDS_MAX]={"pids.max",0644},
+	[CG_PIDS_EVENTS]={"pids.events",0444},
 };
 
 void cgroup_init_perms(cgroup*cg,uid_t uid,gid_t gid){
@@ -172,6 +175,15 @@ static int memory_kind(uint8_t kind,enum cgroup_memory_file*out){
 	}
 }
 
+static int pids_kind(uint8_t kind,enum cgroup_pids_file*out){
+	switch(kind){
+		case CG_PIDS_CURRENT:*out=CGROUP_PIDS_CURRENT;return 0;
+		case CG_PIDS_MAX:*out=CGROUP_PIDS_MAX;return 0;
+		case CG_PIDS_EVENTS:*out=CGROUP_PIDS_EVENTS;return 0;
+		default:return EINVAL;
+	}
+}
+
 static int cg_open(file*parent,file**out,const char*name,file_flag flag){
 	cg_handle*p=handle_of(parent);
 	cgroup*cg;
@@ -296,6 +308,7 @@ static char*content(cg_handle*h,size_t*len,bool fresh){
 	char*text=NULL;
 	enum cgroup_cpuset_file which;
 	enum cgroup_memory_file memory;
+	enum cgroup_pids_file pids;
 	switch(h->kind){
 		case CG_PROCS:return list_text(h->cg,false,len);
 		case CG_THREADS:return list_text(h->cg,true,len);
@@ -313,7 +326,17 @@ static char*content(cg_handle*h,size_t*len,bool fresh){
 			}
 			return text;
 		case CG_TYPE:return (text=strdup("domain\n"))?(*len=7,text):NULL;
-		case CG_CONTROLLERS:return (text=strdup("cpuset\nmemory\n"))?(*len=14,text):NULL;
+		case CG_CONTROLLERS:return (text=strdup("cpuset\nmemory\npids\n"))?(*len=19,text):NULL;
+		case CG_PIDS_CURRENT:
+		case CG_PIDS_MAX:
+		case CG_PIDS_EVENTS:
+			if(pids_kind(h->kind,&pids)||!(text=malloc(64)))return NULL;
+			if(cgroup_pids_text(h->cg,pids,text,64)){
+				free(text);
+				return NULL;
+			}
+			*len=strlen(text);
+			return text;
 		case CG_CPUSET_CPUS:
 		case CG_CPUSET_CPUS_EFFECTIVE:
 		case CG_CPUSET_MEMS:
@@ -432,6 +455,9 @@ static int cg_write(
 			break;
 		case CG_MEMORY_RECLAIM:
 			r=cgroup_memory_reclaim_write(h->cg,buff,to_write);
+			break;
+		case CG_PIDS_MAX:
+			r=cgroup_pids_set_max(h->cg,buff,to_write);
 			break;
 		default:r=EINVAL;
 	}

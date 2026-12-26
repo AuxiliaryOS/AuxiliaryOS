@@ -18,7 +18,7 @@
 
 spinlock cgroup_lock=spinlock_initiator;
 cgroup cgroup_root={
-	.refs=1,.children=list_queue_initiator,.id=1,.memory_max=SIZE_MAX,.name="",
+	.refs=1,.children=list_queue_initiator,.id=1,.memory_max=SIZE_MAX,.pids_max=SIZE_MAX,.name="",
 	.memory_max_lock=mutex_initiator("cgroup-memory-max"),
 };
 wait_queue cgroup_events_wait=wait_queue_initiator("cgroup-events");
@@ -86,6 +86,7 @@ static bool killing_locked(cgroup*cg){
 }
 
 static bool fork_locked(task*child,cgroup*cg,cgroup_forked*seen){
+	cgroup_pids_charge_locked(child,cg);
 	child->cgroup=cg==&cgroup_root?NULL:cgroup_get_locked(cg);
 	child->cgroup_live=true;
 	cpumask_copy(&child->cpuset_cpus,&cg->cpuset_cpus_effective);
@@ -96,15 +97,18 @@ static bool fork_locked(task*child,cgroup*cg,cgroup_forked*seen){
 	return account_locked(cg,1);
 }
 
-void cgroup_task_fork(task*child,task*parent,cgroup_forked*seen){
-	bool changed;
+int cgroup_task_fork(task*child,task*parent,cgroup_forked*seen){
+	bool changed=false;
 	spinlock_lock(&cgroup_lock);
-	changed=fork_locked(child,parent?of_locked(parent):&cgroup_root,seen);
+	cgroup*cg=parent?of_locked(parent):&cgroup_root;
+	const int r=cgroup_pids_fork_check_locked(cg);
+	if(!r)changed=fork_locked(child,cg,seen);
 	spinlock_unlock(&cgroup_lock);
 	if(changed){
 		wait_queue_wake_all(&cgroup_events_wait);
 		cgroup_ipcbus_events();
 	}
+	return r;
 }
 
 int cgroup_task_fork_into(task*child,cgroup*cg,cgroup_forked*seen){
@@ -113,7 +117,7 @@ int cgroup_task_fork_into(task*child,cgroup*cg,cgroup_forked*seen){
 	spinlock_lock(&cgroup_lock);
 	if(cg->removed)r=ENOENT;
 	else if(child->cgroup||child->cgroup_live)r=EBUSY;
-	else changed=fork_locked(child,cg,seen);
+	else if(!(r=cgroup_pids_fork_check_locked(cg)))changed=fork_locked(child,cg,seen);
 	spinlock_unlock(&cgroup_lock);
 	if(changed){
 		wait_queue_wake_all(&cgroup_events_wait);
@@ -154,6 +158,8 @@ void cgroup_task_started(task*child,task*parent,cgroup_forked*seen){
 		changed|=account_locked(of_locked(child),-1);
 		changed|=account_locked(to,1);
 		moved=true;
+		cgroup_pids_uncharge_locked(child);
+		cgroup_pids_charge_locked(child,to);
 		old=child->cgroup;
 		child->cgroup=to==&cgroup_root?NULL:cgroup_get_locked(to);
 	}
@@ -198,6 +204,7 @@ void cgroup_task_release(task*t){
 	cgroup*cg;
 	cgroup_task_exit(t);
 	spinlock_lock(&cgroup_lock);
+	cgroup_pids_uncharge_locked(t);
 	cg=t->cgroup;
 	t->cgroup=NULL;
 	spinlock_unlock(&cgroup_lock);
@@ -351,6 +358,7 @@ int cgroup_mkdir(cgroup*parent,const char*name,cgroup**out,
 	}
 	cg->id=cgroup_next_id++;
 	cg->memory_max=SIZE_MAX;
+	cg->pids_max=SIZE_MAX;
 	// one for the tree, one for the caller's handle
 	cg->refs=2;
 	cg->parent=cgroup_get_locked(parent);
@@ -518,6 +526,8 @@ int cgroup_attach(cgroup*cg,pid_t pid,bool thread,const perm_cred*source){
 		if(t->cgroup_live)population_changed|=account_locked(from,-1);
 		population_changed|=account_locked(cg,1);
 		t->cgroup_live=true;
+		cgroup_pids_uncharge_locked(t);
+		cgroup_pids_charge_locked(t,cg);
 		old[i]=t->cgroup;
 		t->cgroup=cg==&cgroup_root?NULL:cgroup_get_locked(cg);
 	}

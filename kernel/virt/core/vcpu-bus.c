@@ -561,8 +561,12 @@ static virt_bus_cpu*cpu_build(virt_bus_vm*vm,unsigned id){
 	task *parent = task_current();
 	cgroup_forked placed = { 0 };
 	bool accounted = parent && parent->mm;
-	if (accounted)
-		cgroup_task_fork(cpu->worker, parent, &placed);
+	if (accounted &&
+	    (r = cgroup_task_fork(cpu->worker, parent, &placed))) {
+		task_free(cpu->worker);
+		cpu->worker = NULL;
+		goto fail;
+	}
 	r = task_start(cpu->worker);
 	if (accounted) {
 		if (r) {

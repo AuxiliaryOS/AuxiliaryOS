@@ -165,7 +165,7 @@ static bool whitespace(const char*buffer,size_t size){
 
 static int subtree_set(cgroup*cg,const char*buffer,size_t size){
 	bool enable=false,disable=false,memory_enable=false,memory_disable=false;
-	bool cpuset_seen=false,memory_seen=false;
+	bool cpuset_seen=false,memory_seen=false,pids_seen=false,pids_enable=false,pids_disable=false;
 	size_t at=0;
 	int r=0;
 	while(at<size){
@@ -184,9 +184,14 @@ static int subtree_set(cgroup*cg,const char*buffer,size_t size){
 			at+=6;
 			if(on)memory_enable=true;
 			else memory_disable=true;
+		}else if(size-at>=4&&!memcmp(buffer+at,"pids",4)){
+			pids_seen=true;
+			at+=4;
+			if(on)pids_enable=true;
+			else pids_disable=true;
 		}else return EINVAL;
 	}
-	if((enable&&disable)||(memory_enable&&memory_disable))return EINVAL;
+	if((enable&&disable)||(memory_enable&&memory_disable)||(pids_enable&&pids_disable))return EINVAL;
 	// one write switches all it names or none
 	spinlock_lock(&cgroup_lock);
 	if(cg->removed)r=ENOENT;
@@ -196,8 +201,10 @@ static int subtree_set(cgroup*cg,const char*buffer,size_t size){
 			!nodemask_empty(&child->cpuset_mems))r=EBUSY;
 	}
 	if(!r&&memory_seen)r=cgroup_memory_subtree_check_locked(cg,memory_enable);
+	if(!r&&pids_seen)r=cgroup_pids_subtree_check_locked(cg,pids_enable);
 	if(!r&&cpuset_seen)cg->cpuset_subtree=enable;
 	if(!r&&memory_seen)cg->memory_subtree=memory_enable;
+	if(!r&&pids_seen)cg->pids_subtree=pids_enable;
 	spinlock_unlock(&cgroup_lock);
 	return r?r:cgroup_cpuset_refresh(cg);
 }
@@ -280,6 +287,9 @@ int cgroup_cpuset_text(
 			if(cg->memory_subtree)
 				used+=(size_t)snprintf(buffer+used,size-used,
 					used?" memory":"memory");
+			if(cg->pids_subtree)
+				used+=(size_t)snprintf(buffer+used,size-used,
+					used?" pids":"pids");
 			break;
 		default:
 			spinlock_unlock(&cgroup_lock);
