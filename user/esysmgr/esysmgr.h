@@ -475,8 +475,9 @@ extern bool cgroup_populated(cgroup_watch*cg);
 extern int cgroup_join(cgroup_watch*cg,pid_t pid);
 extern void cgroup_note_populated(cgroup_watch*cg);
 extern size_t cgroup_pids(cgroup_watch*cg,pid_t*out,size_t cap);
-// those of the groups below it too
-extern size_t cgroup_pids_below(cgroup_watch*cg,pid_t*out,size_t cap);
+// each of them and of the groups below, without limit: 0, or an errno when some could not be gone through
+typedef void(*cgroup_pid_fn)(void*ctx,pid_t pid);
+extern int cgroup_each_pid_below(cgroup_watch*cg,cgroup_pid_fn each,void*ctx);
 extern int cgroup_kill_all(cgroup_watch*cg);
 extern int cgroup_signal(cgroup_watch*cg,int sig);
 extern int cgroup_remove_empty_children(cgroup_watch*cg);

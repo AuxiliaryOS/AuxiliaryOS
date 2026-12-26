@@ -219,6 +219,8 @@ typedef struct service{
 	mgr_timer watchdog_timer;
 	pid_t*told;
 	size_t ntold,told_cap;
+	// that not all could be told is logged once a stop
+	bool told_warned;
 }service;
 
 enum {
@@ -2338,29 +2340,74 @@ static bool told(service*s,pid_t pid){
 	return false;
 }
 
-// sig to pid unless it was told before, which it is then remembered as; false when there is no room to
-static bool tell(service*s,pid_t pid,int sig){
-	if(told(s,pid))return true;
+// those not told are still killed at the deadline, with the whole group
+static void tell_failed(service*s,int error){
+	if(s->told_warned)return;
+	s->told_warned=true;
+	mgr_log(LOG_WARN,"cannot tell every process of %s to stop: %s",
+		s->cg?cgroup_path(s->cg):"a service",strerror(error));
+}
+
+// whether pid is in the group of s, or one below it
+static bool in_group(service*s,pid_t pid){
+	static const char root[]="/sys/fs/cgroup";
+	const char*group=cgroup_path(s->cg)+sizeof(root)-1;
+	size_t len=strlen(group);
+	char where[512];
+	return !process_cgroup(pid,where,sizeof(where))&&!strncmp(where,group,len)&&(!where[len]||where[len]=='/');
+}
+
+/*
+ * sig to pid unless it was told before, which it is then remembered as. The id
+ * was read a while ago and may be another process's by now: the process is
+ * pinned first, looked at again, and signalled through what pins it. The main
+ * process is our child, not yet reaped, and may not be in its group yet.
+ */
+static void tell(service*s,pid_t pid,int sig){
+	int fd;
+	if(told(s,pid))return;
+	if((fd=pidfd_open(pid,0))<0){
+		if(errno!=ESRCH)tell_failed(s,errno);
+		return;
+	}
+	if(pid!=s->main_pid&&!in_group(s,pid)){
+		close(fd);
+		return;
+	}
 	if(s->ntold==s->told_cap){
 		size_t cap=s->told_cap?s->told_cap*2:16;
 		pid_t*more=realloc(s->told,cap*sizeof(*more));
 		// told again next time, which is better than never
-		if(!more)return false;
+		if(!more){
+			tell_failed(s,ENOMEM);
+			close(fd);
+			return;
+		}
 		s->told=more;
 		s->told_cap=cap;
 	}
 	s->told[s->ntold++]=pid;
-	(void)kill(pid,sig);
+	(void)pidfd_send_signal(fd,sig,NULL,0);
 	// a stopped process wakes to take a terminating signal
-	if(sig!=SIGKILL&&sig!=SIGCONT)(void)kill(pid,SIGCONT);
-	return true;
+	if(sig!=SIGKILL&&sig!=SIGCONT)(void)pidfd_send_signal(fd,SIGCONT,NULL,0);
+	close(fd);
+}
+
+struct telling{
+	service*s;
+	int sig;
+};
+
+static void tell_each(void*ctx,pid_t pid){
+	const struct telling*telling=ctx;
+	tell(telling->s,pid,telling->sig);
 }
 
 // sig to each process in its group, or one below, not told before
 static void signal_new(service*s,int sig){
-	static pid_t pids[4096];
-	size_t n=cgroup_pids_below(s->cg,pids,sizeof(pids)/sizeof(*pids));
-	for(size_t i=0;i<n&&tell(s,pids[i],sig);i++);
+	struct telling telling={s,sig};
+	int error=cgroup_each_pid_below(s->cg,tell_each,&telling);
+	if(error)tell_failed(s,error);
 }
 
 /*
@@ -2378,10 +2425,11 @@ static void terminate(unit*u){
 	if(!s->stop_sent){
 		s->stop_sent=true;
 		s->ntold=0;
+		s->told_warned=false;
 		// without a group, its main process's group, once
 		if(!s->cg&&s->main_pid>0)(void)kill(-s->main_pid,sig);
 		// one just started may not be in its group yet
-		else if(s->main_pid>0)(void)tell(s,s->main_pid,sig);
+		else if(s->main_pid>0)tell(s,s->main_pid,sig);
 		stop_deadline(u);
 	}
 	if(s->cg)signal_new(s,sig);

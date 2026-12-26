@@ -1537,6 +1537,39 @@ static __attribute__((noinline)) void test_session_stop(void){
 	check(!call("DaemonReload",NULL),"restore the desktop-session unit after the stopping fixtures");
 }
 
+/* Every process of a service is told to stop, however many, and one which left meanwhile is no matter. */
+static __attribute__((noinline)) void test_stop_crowd(void){
+	const char*path="/etc/esysmgr/units/test-crowd.yaml";
+	const char*ready="/run/esysmgr-crowd-ready";
+	static const char*const cases[][2]={
+		{"crowd","every one of many processes is told to stop"},
+		{"leaving","processes which end while the others are told do not keep the service"},
+	};
+	char unit[512],group[256];
+	for(size_t i=0;i<sizeof(cases)/sizeof(*cases);i++){
+		/* Only what was not told would be left until this stop timeout. */
+		snprintf(unit,sizeof(unit),
+			"name: test-crowd\ntype: service\nrestart: none\ntimeout:\n  stopping: 120\n"
+			"service:\n  mode: foreground\n  console: log\n"
+			"  actions:\n    start:\n      command: /bin/ktests ktest --esysmgr-crowd %s\n",cases[i][0]);
+		unlink(ready);
+		check(!write_file(path,unit)&&!call("DaemonReload",NULL)&&!call("Start","test-crowd"),
+			"start a service of many processes");
+		test_wait_while(access(ready,F_OK)<0)sleep_ms(20);
+		char*made=read_file(ready);
+		printf("  %s: %s processes\n",cases[i][0],made?made:"no");
+		check(made&&atoi(made)>=64,"all the processes asked for are there");
+		free(made);
+		group[0]=0;
+		get_field("test-crowd","cgroup",group,sizeof(group));
+		check(group[0]&&!call("Stop","test-crowd")&&reaches("test-crowd","stopped",45000)&&
+			access(group,F_OK)<0&&errno==ENOENT,cases[i][1]);
+	}
+	unlink(ready);
+	unlink(path);
+	check(!call("DaemonReload",NULL),"forget the service of many processes");
+}
+
 static void test_sessions(void){
 	ipcbus_value*args=ipcbus_value_map();
 	ipcbus_result*res=calloc(1,sizeof(*res));
@@ -1595,6 +1628,7 @@ static void test_sessions(void){
 	test_session_create_exit_race();
 	test_session_name();
 	test_session_stop();
+	test_stop_crowd();
 	check(!pid1_has_periodic_switches(1500,100,25,6),
 		"esysmgr has no periodic wakeup while it owns no session scopes");
 }
@@ -4183,6 +4217,49 @@ int esysmgr_scope_owner(const char*how){
 		(void)sigsuspend(&open_mask);
 		return 5;
 	}
+	for(;;)pause();
+}
+
+#define CROWD_READY "/run/esysmgr-crowd-ready"
+
+/* More than the 4096 a list once held, where there is memory for them: threads-max goes by it. */
+static int crowd_size(void){
+	char*text=read_file("/proc/meminfo");
+	const char*line=text?strstr(text,"MemTotal:"):NULL;
+	bool ample=line&&strtoull(line+sizeof("MemTotal:")-1,NULL,10)>=UINT64_C(3)*1024*1024;
+	free(text);
+	return ample?4200:64;
+}
+
+/*
+ * A service of many processes. The ones of "leaving" end by themselves as soon
+ * as the first of them is told to, while the manager goes through the rest.
+ */
+int esysmgr_crowd(const char*how){
+	bool leaving=!strcmp(how,"leaving");
+	int fds[2],made=0,count=leaving?64:crowd_size();
+	char text[16];
+	if(pipe(fds)<0)return 1;
+	for(int i=0;i<count;i++){
+		pid_t child=fork();
+		char byte;
+		if(child<0)break;
+		if(child){
+			made++;
+			/* Only the first of them holds the end the others wait on. */
+			if(!i)close(fds[1]);
+			continue;
+		}
+		if(i&&leaving){
+			(void)read(fds[0],&byte,1);
+			_exit(0);
+		}
+		close(fds[0]);
+		if(i)close(fds[1]);
+		for(;;)pause();
+	}
+	snprintf(text,sizeof(text),"%d",made);
+	if(write_file(CROWD_READY ".new",text)||rename(CROWD_READY ".new",CROWD_READY))return 3;
 	for(;;)pause();
 }
 

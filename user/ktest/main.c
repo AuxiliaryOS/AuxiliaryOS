@@ -403,6 +403,7 @@ extern int esysmgr_watchdog(void);
 extern int esysmgr_watchdog_close(void);
 extern int esysmgr_watchdog_exit(void);
 extern int esysmgr_scope_owner(const char*how);
+extern int esysmgr_crowd(const char*how);
 extern int esysmgr_watchdog_ping(void);
 // boot.c: the test a test boot asked for
 extern int ktest_boot(void);
@@ -20635,6 +20636,8 @@ int main(int argc,char**argv){
 		return esysmgr_watchdog_exit();
 	if(argc==3&&!strcmp(argv[1],"--esysmgr-scope-owner"))
 		return esysmgr_scope_owner(argv[2]);
+	if(argc==3&&!strcmp(argv[1],"--esysmgr-crowd"))
+		return esysmgr_crowd(argv[2]);
 	if(argc==2&&!strcmp(argv[1],"--esysmgr-watchdog-ping"))
 		return esysmgr_watchdog_ping();
 	if(argc==2&&!strcmp(argv[1],"--argv0-probe")){

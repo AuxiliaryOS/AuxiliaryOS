@@ -155,24 +155,46 @@ size_t cgroup_pids(cgroup_watch*cg,pid_t*out,size_t cap){
 	return cg?dir_pids(cg->path,out,cap):0;
 }
 
-static size_t tree_pids(const char*dir,unsigned depth,pid_t*out,size_t cap){
-	char child[CGROUP_PATH_MAX+256];
-	char**names;
-	size_t n=dir_pids(dir,out,cap);
-	if(depth>=CGROUP_PRUNE_DEPTH_MAX||!(names=list_dir(dir)))return n;
-	for(char**name=names;*name&&n<cap;name++){
-		int fd;
-		if(snprintf(child,sizeof(child),"%s/%s",dir,*name)>=(int)sizeof(child))continue;
-		if((fd=open(child,O_RDONLY|O_DIRECTORY|O_CLOEXEC))<0)continue;
+/*
+ * Each process of the group at dir and of those below, however many there are.
+ * One group gone meanwhile has none; any other which cannot be gone through is
+ * told in the errno returned, the first of them.
+ */
+static int tree_each(const char*dir,unsigned depth,cgroup_pid_fn each,void*ctx){
+	char path[CGROUP_PATH_MAX+256+32],child[CGROUP_PATH_MAX+256];
+	char*text,*at,*end,**names;
+	int result=0;
+	snprintf(path,sizeof(path),"%s/cgroup.procs",dir);
+	if((text=read_text(path,NULL))){
+		for(at=text;*at;at=end){
+			long pid=strtol(at,&end,10);
+			if(end==at)break;
+			if(pid>0)each(ctx,(pid_t)pid);
+			while(*end=='\n')end++;
+		}
+		free(text);
+	}else if(errno!=ENOENT)result=errno;
+	if(depth>=CGROUP_PRUNE_DEPTH_MAX)return result?:ELOOP;
+	if(!(names=list_dir(dir)))return result?:errno==ENOENT?0:errno;
+	for(char**name=names;*name;name++){
+		int fd,r;
+		if(snprintf(child,sizeof(child),"%s/%s",dir,*name)>=(int)sizeof(child)){
+			if(!result)result=ENAMETOOLONG;
+			continue;
+		}
+		if((fd=open(child,O_RDONLY|O_DIRECTORY|O_CLOEXEC))<0){
+			if(errno!=ENOTDIR&&errno!=ENOENT&&!result)result=errno;
+			continue;
+		}
 		close(fd);
-		n+=tree_pids(child,depth+1,out+n,cap-n);
+		if((r=tree_each(child,depth+1,each,ctx))&&!result)result=r;
 	}
 	strv_free(names);
-	return n;
+	return result;
 }
 
-size_t cgroup_pids_below(cgroup_watch*cg,pid_t*out,size_t cap){
-	return cg?tree_pids(cg->path,0,out,cap):0;
+int cgroup_each_pid_below(cgroup_watch*cg,cgroup_pid_fn each,void*ctx){
+	return cg?tree_each(cg->path,0,each,ctx):ESRCH;
 }
 
 int cgroup_kill_all(cgroup_watch*cg){
