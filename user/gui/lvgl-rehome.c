@@ -13,14 +13,18 @@
 #include<string.h>
 #include<time.h>
 
-#define AUX_LV_REHOME_RETRY_MS 1000U
 #define AUX_LV_REHOME_RETRY_MAX_MS 30000U
 /* A session that does not even refuse is gone for good after so many tries, half a minute in all. */
 #define AUX_LV_REHOME_UNANSWERED 5U
+/* So often a window is refused where it went, in half a minute as well. What waits for an unlock is not. */
+#define AUX_LV_REHOME_SHOW_FAILURES 6U
 
 /* Where the session serves; a test has one of its own. */
 extern const char*aux_lv_rehome_path;
 const char*aux_lv_rehome_path=GUI_SESSION_PATH;
+/* The first wait after a failure, which a test has no time for either. */
+extern unsigned aux_lv_rehome_retry_ms;
+unsigned aux_lv_rehome_retry_ms=1000U;
 
 static uint64_t rehome_now_ms(void){
 	struct timespec now;
@@ -29,7 +33,7 @@ static uint64_t rehome_now_ms(void){
 }
 
 static void rehome_later(aux_lv_rehome*rehome){
-	rehome->delay_ms=!rehome->delay_ms?AUX_LV_REHOME_RETRY_MS:
+	rehome->delay_ms=!rehome->delay_ms?aux_lv_rehome_retry_ms:
 		rehome->delay_ms<AUX_LV_REHOME_RETRY_MAX_MS/2U?rehome->delay_ms*2U:AUX_LV_REHOME_RETRY_MAX_MS;
 	rehome->retry_at_ms=rehome_now_ms()+rehome->delay_ms;
 }
@@ -122,6 +126,7 @@ static void rehome_show_end(aux_lv_rehome*rehome){
 	if(rehome->showing)(void)ipcbus_close(rehome->call);
 	if(rehome->show_failed)rehome->retry_at_ms=0,rehome->delay_ms=0;
 	rehome->showing=rehome->shown=rehome->show_failed=rehome->unmanaged=false;
+	rehome->show_failures=0;
 }
 
 int aux_lv_rehome_step(aux_lv_rehome*rehome,aux_lv_window*window,uint32_t configured){
@@ -161,7 +166,7 @@ int aux_lv_rehome_wait_ms(const aux_lv_rehome*rehome,const aux_lv_window*window)
 	uint64_t now;
 	if(!rehome||rehome->asking)return -1;
 	if(!aux_lv_window_lost(window)){
-		if(rehome->shown||rehome->unmanaged)return 0;
+		if(rehome->shown||rehome->unmanaged||rehome->show_failures>=AUX_LV_REHOME_SHOW_FAILURES)return 0;
 		if(!rehome->show_failed)return -1;
 	}else if(rehome->placed||rehome->refused||!rehome->retry_at_ms)return 0;
 	now=rehome_now_ms();
@@ -176,6 +181,9 @@ static void rehome_show_failed(aux_lv_rehome*rehome,int error){
 	/* A manager that starts again is no news. */
 	if(error!=ECONNRESET&&error!=ECANCELED)
 		fprintf(stderr,"gui: a moved window is not shown yet: %s\n",strerror(error));
+	if(++rehome->show_failures==AUX_LV_REHOME_SHOW_FAILURES)
+		fprintf(stderr,"gui: a moved window is given up after %u tries: %s\n",
+			rehome->show_failures,strerror(error));
 	rehome->show_failed=true;
 	rehome_later(rehome);
 }
@@ -187,7 +195,7 @@ static void rehome_show_answered(int bus,int call,const ipcbus_message*message,v
 	rehome->showing=false;
 	gui_window_interrupt();
 	if(error)rehome_show_failed(rehome,error);
-	else rehome->shown=true,rehome->delay_ms=0;
+	else rehome->shown=true;
 }
 
 static void rehome_show_ask(aux_lv_rehome*rehome,aux_lv_window*window){
@@ -215,18 +223,24 @@ void aux_lv_rehome_show(aux_lv_rehome*rehome,aux_lv_window*window){
 	rehome_show_ask(rehome,window);
 }
 
-void aux_lv_rehome_run(aux_lv_rehome*rehome,aux_lv_window*window){
-	if(!rehome||!window||!aux_lv_window_alive(window))return;
+int aux_lv_rehome_run(aux_lv_rehome*rehome,aux_lv_window*window){
+	if(!rehome||!window||!aux_lv_window_alive(window))return 0;
 	if(rehome->unmanaged){
 		/* It shows itself, as it does when it starts. The kernel refuses that once there is a manager. */
 		rehome->unmanaged=false;
 		if(gui_window_client_set_visible(aux_lv_window_client(window),true,1)==0)rehome->shown=true;
 		else rehome_show_failed(rehome,errno==ENOENT?ENODEV:errno);
 	}
+	if(rehome->show_failures>=AUX_LV_REHOME_SHOW_FAILURES){
+		errno=ENODEV;
+		return -1;
+	}
 	if(rehome->shown){
 		rehome->shown=false;
+		rehome->show_failures=0,rehome->delay_ms=0;
 		aux_lv_window_reopen_transients(window);
 	}else if(rehome->show_failed&&rehome_now_ms()>=rehome->retry_at_ms)rehome_show_ask(rehome,window);
+	return 0;
 }
 
 void aux_lv_rehome_end(aux_lv_rehome*rehome){

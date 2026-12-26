@@ -4,6 +4,7 @@
 #include"../../gui/tests/window-fake.h"
 #include<gui/i18n.h>
 #include<errno.h>
+#include<limits.h>
 #include<linux/input-event-codes.h>
 #include<signal.h>
 #include<stdio.h>
@@ -1684,6 +1685,7 @@ static void test_serial(void){
 }
 
 extern const char*aux_lv_rehome_path;
+extern unsigned aux_lv_rehome_retry_ms;
 
 typedef struct terminal_session{
 	int bus;
@@ -1777,14 +1779,29 @@ static void test_other_output(void){
 		!strcmp(mock.window.title,"Renamed"),"it is shown where that said, with the title it has by now");
 	for(unsigned i=0;i<TEST_SETTLE_STEPS&&step>0;i++)step=test_step();
 	named_check(step==1&&mock.spawns==1&&ui.app.screen.columns>columns,"its grid fits the new size, its program is the same");
+	/* The next output has a place for it, but never shows it. */
+	aux_lv_rehome_retry_ms=1;
+	step=test_lose_output();
+	mock.window.fail_method="SetVisible",mock.window.fail_errno=EBUSY,mock.window.fail_count=UINT_MAX;
+	for(unsigned i=0;i<400U&&step>0;i++){
+		(void)ipcbus_poll(session.bus,5);
+		step=test_step();
+	}
+	named_check(step==0&&session.asks==2&&session.told==2&&mock.window.fail_count==UINT_MAX-6U,
+		"a window that is refused again and again is closed in the end");
+	(void)terminal_ui_close(&ui);
 	(void)ipcbus_destroy(session.bus);
 	session.bus=-1;
+	mock_reset();
+	mock.window.hook=gone_hook,output_is_gone=false;
+	if(!named_check(test_open(&config),"another terminal opens"))goto out;
 	for(step=test_lose_output()?1:0;step>0;)step=terminal_ui_step(&ui,0);
 	named_check(step==0&&!aux_lv_window_alive(ui.window),"with nobody to ask it ends, as when it is closed");
 	(void)terminal_ui_close(&ui);
 out:
 	if(session.bus>=0)(void)ipcbus_destroy(session.bus);
 	output_is_gone=false;
+	aux_lv_rehome_retry_ms=1000;
 }
 
 int main(void){

@@ -45,6 +45,8 @@ typedef struct aux_lv_rehome{
 	bool showing,shown,show_failed;
 	/* There is no manager to ask. */
 	bool unmanaged;
+	/* How often it could not be shown there. */
+	unsigned show_failures;
 }aux_lv_rehome;
 
 /*
@@ -62,8 +64,12 @@ extern int aux_lv_rehome_wait_ms(const aux_lv_rehome*rehome,const aux_lv_window*
  * nobody waits for it, the program goes on as with any window that is not shown.
  */
 extern void aux_lv_rehome_show(aux_lv_rehome*rehome,aux_lv_window*window);
-/* To be called now and then while the window is not lost: asks again, and brings its dialogs after it. */
-extern void aux_lv_rehome_run(aux_lv_rehome*rehome,aux_lv_window*window);
+/*
+ * To be called now and then while the window is not lost: asks again, and
+ * brings its dialogs after it. 0, or -1 once it was refused so often that
+ * nobody will see it: it is over then, as if it had been closed.
+ */
+extern int aux_lv_rehome_run(aux_lv_rehome*rehome,aux_lv_window*window);
 /* The program is done with the window, lost or not. */
 extern void aux_lv_rehome_end(aux_lv_rehome*rehome);
 

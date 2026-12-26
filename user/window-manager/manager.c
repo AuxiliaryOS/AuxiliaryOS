@@ -6657,6 +6657,8 @@ static void wm_show_next(wm_state*state){
 	owner.tgid=request.tgid;
 	if(wm_user_target(state,&owner,request.id,false,&window)<0)error=errno;
 	else if(window.birth!=request.birth)error=ESTALE;
+	/* One may have begun since it was asked for. */
+	else if(state->kiosk.active||!wm_kiosk_allows_window(state,request.id))error=EPERM;
 	else error=wm_show_window(state,&request)<0?errno:0;
 	wm_pin_target(state,NULL);
 	if(error)(void)wm_bus_error(request.call,error);
