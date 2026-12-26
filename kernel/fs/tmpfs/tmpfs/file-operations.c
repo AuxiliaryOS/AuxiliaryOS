@@ -449,37 +449,6 @@ int tmpfs_remove_files_atomic(file*const*files,size_t count){
 	if(!files||!count||!files[0])return EINVAL;
 	return tmpfs_replace_devices_atomic(files[0]->parent,files,count,NULL,0);
 }
-static int tmpfs_move(file*fo,file*folder){
-	int r;
-	tmpfs_node*n,*dir,*from;
-	tmpfs_dirent*entry;
-	tmpfs_super*sb=tmpfs_file_super(fo);
-	if(unlikely(!fo||!folder))RET(EINVAL);
-	if(unlikely(!sb||!(n=tmpfs_file_node(fo))||!(dir=tmpfs_file_node(folder))))RET(EBADF);
-	if(fo->alias_of)fo=fo->alias_of,n=tmpfs_file_node(fo);
-	if(folder->alias_of)dir=tmpfs_file_node(folder->alias_of);
-	if(unlikely(dir->type!=FILE_FOLDER))RET(ENOTDIR);
-	spinlock_lock(&sb->lock);
-	if(unlikely((r=file_dirent(fo,&from,&entry))!=0)){
-		spinlock_unlock(&sb->lock);
-		RET(r);
-	}
-	if(n->type==FILE_FOLDER){
-		for(tmpfs_node*parent=dir;parent;parent=parent->parent)
-			if(parent==n){
-				spinlock_unlock(&sb->lock);
-				RET(EINVAL);
-			}
-	}
-	if(unlikely(tmpfs_dir_lookup(dir,entry->name))){
-		spinlock_unlock(&sb->lock);
-		RET(EEXIST);
-	}
-	tmpfs_dir_del(from,entry);
-	tmpfs_dir_add(dir,entry);
-	spinlock_unlock(&sb->lock);
-	return 0;
-}
 
 static int tmpfs_rename(file*fo,file*folder,const char*name,file*target,unsigned flags){
 	int r;
@@ -570,6 +539,14 @@ static int tmpfs_rename(file*fo,file*folder,const char*name,file*target,unsigned
 		tmpfs_node_unref(old);
 	}
 	return 0;
+}
+
+static int tmpfs_move(file*fo,file*folder){
+	char name[FILE_NAME_MAX];
+	if(unlikely(!fo))RET(EINVAL);
+	// a copy, as the rename writes the name of fo
+	strlcpy(name,fo->name,sizeof(name));
+	return tmpfs_rename(fo,folder,name,NULL,0);
 }
 
 /*
