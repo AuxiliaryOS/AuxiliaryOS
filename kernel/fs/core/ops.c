@@ -24,6 +24,14 @@ static file_rename_target_test_hook rename_target_test_hook;
 static void*rename_target_test_context;
 static file_rename_target_test_hook remove_test_hook;
 static void*remove_test_context;
+static void(*link_test_hook)(void*);
+static void*link_test_context;
+
+/* Run before a hard link takes its mutation lock. */
+void file_link_set_test_hook(void(*hook)(void*),void*context){
+	link_test_hook=hook;
+	link_test_context=context;
+}
 
 /* Run between the checks of a removal and its mutation lock. */
 void file_remove_set_test_hook(
@@ -282,14 +290,19 @@ again:
 	// removing the folder a filesystem is mounted on would orphan it
 	if(unlikely(fo->fs->mount==fo||fo->alias_of||file_is_mount_root(fo)||
 		filesystem_has_mount_below(fo)))r=EBUSY;
-	else if(!(r=name_left(fo))&&!(r=file_may_delete(fo->parent,fo)))
-		r=fo->type==FILE_FOLDER?security_inode_rmdir(fo->parent,fo):
-			security_inode_unlink(fo->parent,fo);
+	else if(!(r=name_left(fo)))r=file_may_delete(fo->parent,fo);
 	if(r||(r=file_dir_removing(fo)))goto unguard;
 	if(remove_test_hook)remove_test_hook(remove_test_context);
 	if((r=dcache_mutation_begin_killable(fo->fs)))goto unguard;
 	// another handle may have renamed it by now, and put a file in its place
 	if((r=name_left(fo))){
+		dcache_mutation_end(fo->fs);
+		goto unguard;
+	}
+	// under the lock, as a rename moves the paths which labels go by
+	r=fo->type==FILE_FOLDER?security_inode_rmdir(fo->parent,fo):
+		security_inode_unlink(fo->parent,fo);
+	if(r){
 		dcache_mutation_end(fo->fs);
 		goto unguard;
 	}
@@ -753,11 +766,16 @@ int file_create(file*parent,file**out,const char*name,file_flag flag,mode_t mode
 	if(unlikely(!drv->fs_create&&!drv->fs_create_with_perm))RET(ENOTSUP);
 	if((r=filesystem_mount_move_path_create_check(parent,name)))return r;
 	file_create_run_conflict_test();
-	r=has_bit(flag,FILE_DIR)?security_inode_mkdir(parent,name,mode):
-		security_inode_create(parent,name,mode);
-	if(r)return r;
 	if((r=file_create_begin(parent,flag,mode,has_bit(flag,FILE_DIR),&fn)))return r;
 	if((r=namespace_add_begin(parent))){file_create_end(NULL,&fn);return r;}
+	// under the lock, as a rename moves the paths which labels go by
+	r=has_bit(flag,FILE_DIR)?security_inode_mkdir(parent,name,mode):
+		security_inode_create(parent,name,mode);
+	if(r){
+		dcache_mutation_end(parent->fs);
+		file_create_end(NULL,&fn);
+		return r;
+	}
 	if(drv->fs_create_with_perm){
 		fn.perm.mode|=fn.setid;
 		r=drv->fs_create_with_perm(parent,&fo,name,flag&~FILE_UMASK,&fn.perm);
@@ -890,10 +908,14 @@ int file_mknod(
 	if(unlikely(file_mount_flags(parent)&MS_RDONLY))RET(EROFS);
 	if(unlikely(!drv->fs_mknod))RET(ENOTSUP);
 	if((r=filesystem_mount_move_path_create_check(parent,name)))return r;
-	if((r=security_inode_mknod(parent,name,mode,rdev)))return r;
 	file_create_perm fn;
 	if((r=file_create_begin(parent,0,mode,false,&fn)))return r;
 	if((r=namespace_add_begin(parent))){file_create_end(NULL,&fn);return r;}
+	if((r=security_inode_mknod(parent,name,mode,rdev))){
+		dcache_mutation_end(parent->fs);
+		file_create_end(NULL,&fn);
+		return r;
+	}
 	r=drv->fs_mknod(parent,&fo,name,type,fn.perm.mode,rdev);
 	file_create_end(r?NULL:fo,&fn);
 	if(!r&&fo)finish=file_create_finish(fo,parent);
@@ -924,11 +946,15 @@ int file_symlink(file*parent,file**out,const char*name,const char*target){
 	if(unlikely(file_mount_flags(parent)&MS_RDONLY))RET(EROFS);
 	if(unlikely(!drv->fs_symlink&&!drv->fs_symlink_with_perm))RET(ENOTSUP);
 	if((r=filesystem_mount_move_path_create_check(parent,name)))return r;
-	if((r=security_inode_symlink(parent,name,target)))return r;
 	// a link's own mode means nothing, but its owner does in a sticky folder
 	file_create_perm fn;
 	if((r=file_create_begin(parent,0,0777,false,&fn)))return r;
 	if((r=namespace_add_begin(parent))){file_create_end(NULL,&fn);return r;}
+	if((r=security_inode_symlink(parent,name,target))){
+		dcache_mutation_end(parent->fs);
+		file_create_end(NULL,&fn);
+		return r;
+	}
 	if(drv->fs_symlink_with_perm){
 		r=drv->fs_symlink_with_perm(parent,&fo,name,target,&fn.perm);
 		file_create_end(NULL,&fn);
@@ -975,8 +1001,13 @@ int file_link(file*source,file*parent,const char*name){
 	file_perm_fini(&perm);
 	if(!owner&&(!ordinary||file_permission(source,PERM_READ|PERM_WRITE)))return EPERM;
 	if((r=filesystem_mount_move_path_create_check(parent,name)))return r;
-	if((r=security_inode_link(source,parent,name)))return r;
+	if(link_test_hook)link_test_hook(link_test_context);
 	if((r=namespace_add_begin(parent))!=0)return r;
+	// under the lock, as a rename moves the paths which labels go by
+	if((r=security_inode_link(source,parent,name))){
+		dcache_mutation_end(parent->fs);
+		return r;
+	}
 	r=drv->fs_link(source,parent,name);
 	dcache_mutation_end(parent->fs);
 	if(r)filesystem_write_failed(parent->fs,r);

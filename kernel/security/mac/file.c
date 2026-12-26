@@ -375,7 +375,8 @@ static int name_check(struct file *file,struct file *folder,const char *name,con
 	bool labelled=path_labelled(source);
 	bool tree=folder&&source->type==FILE_FOLDER&&(mac_get_mode()==2||mac_policy_locked());
 	if(!labelled&&!tree)return 0;
-	char *keys=malloc(6*FILE_PATH_MAX);
+	// the name as it is, the new one, and two more to walk what is below a folder
+	char *keys=malloc((tree?6:folder?4:2)*FILE_PATH_MAX);
 	if(!keys)return ENOMEM;
 	char *key=keys,*node=keys+FILE_PATH_MAX,*next=keys+2*FILE_PATH_MAX,*next_node=keys+3*FILE_PATH_MAX;
 	const uint32_t subject=mac_task_sid(task_current());

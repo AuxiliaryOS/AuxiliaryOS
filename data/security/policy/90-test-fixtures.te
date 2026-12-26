@@ -9,6 +9,10 @@ type test_protected_t, object_type;
 type test_path_source_t, domain, object_type;
 allow test_path_source_t file_t:dir { search add_name remove_name rename };
 allow test_path_source_t file_t:file { rename link unlink };
+type test_link_source_t, domain, object_type;
+allow test_link_source_t file_t:dir { search write add_name };
+allow test_link_source_t device_t:chr_file link;
+device_context "/tmp/mac-link/secret" system_u:object_r:test_protected_t:s0
 genfs kifs "/test-label-tree/sub" system_u:object_r:test_protected_t:s0
 bool permissive_test_denied_t false;
 

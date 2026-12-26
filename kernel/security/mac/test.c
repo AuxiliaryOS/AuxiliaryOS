@@ -642,6 +642,48 @@ static bool kernel_thread_label_test(struct mac_cred *cred)
 	return valid;
 }
 
+struct link_race { file *node,*folder; struct mac_cred *cred; uint32_t renamer; int error; };
+
+static void rename_before_link(void *context)
+{
+	struct link_race *race=context;
+	const uint32_t linker=race->cred->sid;
+	race->cred->sid=race->renamer;
+	race->error=file_rename(race->node,race->folder,"secret");
+	race->cred->sid=linker;
+}
+
+/* A hard link is judged by the name its source has when the new one is made. */
+static bool link_rename_race_test(struct mac_cred *cred)
+{
+	file *top=NULL,*base=NULL,*node=NULL;
+	uint32_t domain=0;
+	bool valid=false;
+	int error=mac_context_to_sid("system_u:system_r:test_link_source_t:s0",&domain);
+	if(!error)error=file_open(NULL,&top,"/tmp",FILE_READ|FILE_DIR);
+	if(!error)error=file_create(top,&base,"mac-link",FILE_DIR|FILE_READ,0755);
+	if(!error)error=file_mknod(base,&node,"node",FILE_CHAR,0600,makedev(1,3));
+	if(expect(!error,"set up a node to link")){
+		struct link_race race={.node=node,.folder=base,.cred=cred,.renamer=cred->sid};
+		const uint32_t saved=cred->sid;
+		cred->sid=domain;
+		valid=expect(!file_link(node,base,"copy"),"a node whose name allows it is linked");
+		file_link_set_test_hook(rename_before_link,&race);
+		const int linked=file_link(node,base,"late");
+		file_link_set_test_hook(NULL,NULL);
+		cred->sid=saved;
+		valid&=expect(!race.error&&linked==EACCES,"a rename ahead of the link is seen by its check");
+		(void)file_remove_name_kernel(base,"late");
+		(void)file_remove_name_kernel(base,"copy");
+		(void)file_remove(node);
+	}
+	if(base)(void)file_remove(base);
+	file_unref(node);
+	file_unref(base);
+	file_unref(top);
+	return valid;
+}
+
 static int mac_enforcement_test(void)
 {
 	if(!requested)return EOPNOTSUPP;
@@ -751,6 +793,7 @@ static int mac_enforcement_test(void)
 	valid&=path_name_test(cred);
 	valid&=long_path_test();
 	valid&=moved_out_of_bind_test();
+	valid&=link_rename_race_test(cred);
 	valid&=expect(!mac_vfs_test(true),"enforcing VFS changes are refused before they happen");
 	// the machine powers off next, which has to write these out first: five, and that there were more
 	struct task *task=task_current();

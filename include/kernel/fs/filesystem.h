@@ -919,6 +919,7 @@ extern int file_writeback_reserve(file*fo,filesystem**reserved_fs);
 extern void file_writeback_release_reservation(file*fo,filesystem*fs);
 extern bool file_can_direct(file*fo);
 extern int file_link(file*source,file*parent,const char*name);
+extern void file_link_set_test_hook(void(*hook)(void*),void*context);
 extern int file_move(file*fo,file*folder);
 extern int file_rename(file*fo,file*folder,const char*name);
 extern int file_rename_flags(file*fo,file*folder,const char*name,unsigned flags);
