@@ -189,27 +189,31 @@ static uint64_t next_delay_locked(writeback_domain*wb,uint64_t now){
 	return delay==UINT64_MAX?0:delay;
 }
 
-/* Charge or give back pages, the domain lock held. */
-static void writeback_account(writeback_domain*wb,unsigned pages,bool dirty){
-	if(dirty)wb->dirty_pages+=pages;
-	else wb->dirty_pages-=pages;
-	if(!wb->shared)return;
-	if(dirty)__atomic_add_fetch(&shared_pages,pages,__ATOMIC_RELAXED);
-	else __atomic_sub_fetch(&shared_pages,pages,__ATOMIC_RELAXED);
+/* Give back pages, the domain lock held. */
+static void writeback_uncharge(writeback_domain*wb,unsigned pages){
+	wb->dirty_pages-=pages;
+	if(wb->shared)__atomic_sub_fetch(&shared_pages,pages,__ATOMIC_RELAXED);
 }
 
 /*
- * Whether wb may dirty pages more, its lock held. No domain exceeds the limit. Together they keep to it too,
- * but each shared one has a reserve which the others cannot use up, of an eighth of the limit or its share of
+ * Charge wb with pages if it may dirty them, its lock held. No domain exceeds the limit. Together they keep to it
+ * too, but each shared one has a reserve which the others cannot use up, of an eighth of the limit or its share of
  * it, whichever is less, so that all of them never exceed twice the limit.
  */
-static bool writeback_admit(writeback_domain*wb,unsigned pages){
+static bool writeback_charge(writeback_domain*wb,unsigned pages){
 	const unsigned limit=dirty_limit_pages();
 	if(pages>limit||wb->dirty_pages>limit-pages)return false;
-	if(!wb->shared)return true;
-	const unsigned count=MAX(__atomic_load_n(&shared_domains,__ATOMIC_RELAXED),1U);
-	if(wb->dirty_pages+pages<=MIN(limit/8,limit/count))return true;
-	return __atomic_load_n(&shared_pages,__ATOMIC_RELAXED)<=limit-pages;
+	if(wb->shared){
+		const unsigned count=MAX(__atomic_load_n(&shared_domains,__ATOMIC_RELAXED),1U);
+		const bool reserved=wb->dirty_pages+pages<=MIN(limit/8,limit/count);
+		/* Other domains charge the total under their own locks: check and add in one. */
+		unsigned total=__atomic_load_n(&shared_pages,__ATOMIC_RELAXED);
+		do{
+			if(!reserved&&total>limit-pages)return false;
+		}while(!__atomic_compare_exchange_n(&shared_pages,&total,total+pages,true,__ATOMIC_RELAXED,__ATOMIC_RELAXED));
+	}
+	wb->dirty_pages+=pages;
+	return true;
 }
 
 static writeback_release_fn finish_entry_locked(writeback_domain*wb,
@@ -230,7 +234,7 @@ static writeback_release_fn finish_entry_locked(writeback_domain*wb,
 			if(entry->lost)entry->lost(entry->private,error);
 			list_queue_remove(&wb->dirty,&entry->node);
 			entry->queued=false;
-			writeback_account(wb,entry->pages,false);
+			writeback_uncharge(wb,entry->pages);
 			entry->retry_at=0;
 			entry->attempts=0;
 			entry->terminal=false;
@@ -254,7 +258,7 @@ static writeback_release_fn finish_entry_locked(writeback_domain*wb,
 	}
 	if(entry->redirtied){
 		unsigned written=MIN(entry->writing_pages,entry->pages);
-		writeback_account(wb,written,false);
+		writeback_uncharge(wb,written);
 		entry->pages-=written;
 		entry->writing_pages=0;
 		entry->redirtied=false;
@@ -267,7 +271,7 @@ static writeback_release_fn finish_entry_locked(writeback_domain*wb,
 	entry->writing_pages=0;
 	list_queue_remove(&wb->dirty,&entry->node);
 	entry->queued=false;
-	writeback_account(wb,entry->pages,false);
+	writeback_uncharge(wb,entry->pages);
 	entry->retry_at=0;
 	entry->attempts=0;
 	entry->last_error=0;
@@ -560,22 +564,20 @@ static int writeback_mark_dirty_scope(writeback_domain*wb,writeback_entry*entry,
 	if(entry->queued){
 		bool writing=entry->writing;
 		if(writing){
-			if(!writeback_admit(wb,pages)){
+			if(!writeback_charge(wb,pages)){
 				mutex_unlock(&wb->lock);
 				return EAGAIN;
 			}
-			writeback_account(wb,pages,true);
 			entry->pages+=pages;
 			entry->write=write;
 			entry->private=private;
 			entry->scope=scope;
 			entry->redirtied=true;
 		}else{
-			if(!writeback_admit(wb,pages)){
+			if(!writeback_charge(wb,pages)){
 				mutex_unlock(&wb->lock);
 				return EAGAIN;
 			}
-			writeback_account(wb,pages,true);
 			entry->pages+=pages;
 			entry->write=write;
 			entry->private=private;
@@ -592,7 +594,7 @@ static int writeback_mark_dirty_scope(writeback_domain*wb,writeback_entry*entry,
 		if(rearm)writeback_rearm(wb);
 		return 0;
 	}
-	if(!writeback_admit(wb,pages)){
+	if(!writeback_charge(wb,pages)){
 		mutex_unlock(&wb->lock);
 		return EAGAIN;
 	}
@@ -602,7 +604,6 @@ static int writeback_mark_dirty_scope(writeback_domain*wb,writeback_entry*entry,
 		.generation=wb->generation+1,.pages=pages,.domain=wb,
 		.dirtied_at=timer_read_milliseconds(),.queued=true,.release=release,.lost=lost};
 	list_queue_push(&wb->dirty,&entry->node);
-	writeback_account(wb,pages,true);
 	wb->generation++;
 	mutex_unlock(&wb->lock);
 	writeback_rearm(wb);
@@ -629,7 +630,7 @@ int writeback_clean(writeback_domain*wb,writeback_entry*entry){
 	}
 	list_queue_remove(&wb->dirty,&entry->node);
 	entry->queued=false;
-	writeback_account(wb,entry->pages,false);
+	writeback_uncharge(wb,entry->pages);
 	entry->retry_at=0;
 	entry->attempts=0;
 	entry->last_error=0;
