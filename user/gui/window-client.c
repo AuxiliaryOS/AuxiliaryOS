@@ -957,6 +957,22 @@ int gui_window_client_get_caps(gui_window_client*client,gui_window_caps*caps){
 	return 0;
 }
 
+bool gui_window_client_gone(gui_window_client*client){
+	gui_window_answer answer;
+	ipcbus_writer args;
+	int saved=errno,r;
+	bool gone;
+	if(!client||!client->id)return false;
+	if(client->hangup)return true;
+	/* An output that goes is not served any more before it closes the first client. */
+	gui_window_args(client,&args);
+	r=gui_window_call(client,"Caps",&args,&answer);
+	gone=r<0&&(errno==ENODEV||errno==ENOENT);
+	gui_window_answer_release(client,&answer);
+	errno=saved;
+	return gone;
+}
+
 int gui_window_caps_dpi(const gui_window_caps*caps,uint32_t*dpi){
 	if(!caps||!dpi){errno=EINVAL;return -1;}
 	if(!(caps->features&WINDOW_FEATURE_PHYSICAL_SIZE)||!caps->dpi_x||!caps->dpi_y){errno=ENODATA;return -1;}
@@ -2303,6 +2319,12 @@ int gui_window_client_wait_ready(
 	);
 }
 
+int gui_window_client_wait_any(gui_window_client*client,int wake_fd,int timeout_ms,bool*woken){
+	if(!client||!woken||timeout_ms<-1||!gui_window_ops_valid(client->ops)){errno=EINVAL;return -1;}
+	*woken=false;
+	return gui_window_client_wait_transport(client,wake_fd,gui_window_interrupt_event,timeout_ms,woken);
+}
+
 static int gui_window_client_wait_fds(
 	gui_window_client*client,struct window_event*event,int wake_fd,int interrupt_fd,
 	int timeout_ms,bool*woken
@@ -2396,10 +2418,11 @@ int gui_window_client_set_desktop(gui_window_client*client,uint32_t id){
 
 int gui_window_client_set_title(gui_window_client*client,const char*title){
 	ipcbus_writer args;
-	if(!title){errno=EINVAL;return -1;}
-	if(!gui_window_client_is_open(client)){errno=EBADF;return -1;}
+	if(!client||!title){errno=EINVAL;return -1;}
 	if(strlen(title)>=WINDOW_TITLE_MAX){errno=ENAMETOOLONG;return -1;}
 	if(!gui_window_utf8_valid(title,strlen(title))){errno=EILSEQ;return -1;}
+	if(title!=client->title)strcpy(client->title,title);
+	if(!gui_window_client_is_open(client)){errno=EBADF;return -1;}
 	gui_window_args(client,&args);
 	ipcbus_write_key(&args,"title");
 	ipcbus_write_string(&args,title);

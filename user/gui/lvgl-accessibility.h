@@ -22,6 +22,8 @@ extern aux_lv_accessibility*aux_lv_accessibility_create(const char*title);
 extern void aux_lv_accessibility_destroy(aux_lv_accessibility*accessibility);
 /* The window changed: the tree is read again once AUX_LV_ACCESSIBILITY_PERIOD_MS has passed. */
 extern void aux_lv_accessibility_invalidate(aux_lv_accessibility*accessibility);
+/* Nothing of the tree is out there any more: the next read publishes all of it, to a client of another output. */
+extern void aux_lv_accessibility_forget(aux_lv_accessibility*accessibility);
 /* True while a change waits to be read: the window has to wake for it within the period. */
 extern bool aux_lv_accessibility_pending(const aux_lv_accessibility*accessibility);
 /* True from an invalidation to the next read: actions are refused, as the tree may no longer hold. */

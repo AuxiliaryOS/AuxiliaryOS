@@ -201,6 +201,14 @@ void aux_lv_accessibility_invalidate(aux_lv_accessibility*accessibility){
 	}
 }
 
+void aux_lv_accessibility_forget(aux_lv_accessibility*accessibility){
+	if(!accessibility)return;
+	accessibility->published=false,accessibility->published_generation=0;
+	accessibility->tree_matches_published=false,accessibility->unsupported=false;
+	accessibility->last_ms=0;
+	aux_lv_accessibility_invalidate(accessibility);
+}
+
 bool aux_lv_accessibility_pending(const aux_lv_accessibility*accessibility){
 	return accessibility&&accessibility->dirty&&!accessibility->unsupported;
 }

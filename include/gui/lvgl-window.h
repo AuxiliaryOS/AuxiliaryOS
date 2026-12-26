@@ -78,6 +78,16 @@ struct aux_lv_window_create{
 	void*present_opaque;
 };
 
+/* Where a window goes that lost its output. dpi 0 keeps its density. */
+struct aux_lv_window_place{
+	unsigned output;
+	int64_t x;
+	int64_t y;
+	uint32_t width;
+	uint32_t height;
+	uint32_t dpi;
+};
+
 extern int aux_lv_init(void);
 extern void aux_lv_deinit(void);
 extern void aux_lv_tick(uint32_t milliseconds);
@@ -88,6 +98,22 @@ extern uint32_t aux_lv_timer_next_ms(void);
 
 extern aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options);
 extern void aux_lv_window_destroy(aux_lv_window*window);
+/*
+ * A movable window is lost when its output goes, and not closed with it: it
+ * is no longer alive, but keeps its objects and what is in them until it is
+ * reopened on another output or destroyed. Its dialogs are lost with it. One
+ * lost and not movable any more is not made again: it stays as if closed.
+ */
+extern int aux_lv_window_set_movable(aux_lv_window*window,bool movable);
+extern bool aux_lv_window_lost(const aux_lv_window*window);
+/*
+ * Makes a lost window again, hidden, with another id. On failure it stays
+ * lost, and may be reopened elsewhere. Sizes made for another density are the
+ * caller's to make again, as is what it set on the client but the title.
+ */
+extern int aux_lv_window_reopen(aux_lv_window*window,const struct aux_lv_window_place*place);
+/* Its dialogs after it, once it is shown; one that cannot be made again is cancelled. */
+extern void aux_lv_window_reopen_transients(aux_lv_window*window);
 extern gui_window_client*aux_lv_window_client(aux_lv_window*window);
 extern aux_lv_window*aux_lv_window_for_display(void*display);
 extern int aux_lv_window_set_transient(
@@ -132,13 +158,14 @@ extern int aux_lv_window_manager_path(const aux_lv_window*window,char*path,size_
 extern int aux_lv_window_show_ime(const aux_lv_window*window,bool shown);
 /* The same for the window an LVGL object is in. */
 extern int aux_lv_show_ime(void*object,bool shown);
-/* False once the manager has destroyed the window. */
+/* False once the manager has destroyed the window, or it is lost. */
 extern bool aux_lv_window_alive(const aux_lv_window*window);
 extern bool aux_lv_window_ui_monitor(const aux_lv_window*window);
 extern void*aux_lv_window_screen(aux_lv_window*window);
 /*
  * Returns AUX_LV_WINDOW_DESTROYED when a callback destroyed the window, or a
- * negative errno on failure. Otherwise zero.
+ * negative errno on failure. Otherwise zero. A lost window draws and runs
+ * nothing: this waits once, and lets the poll observer read what woke it.
  */
 extern int aux_lv_window_poll(aux_lv_window*window,int timeout_ms);
 extern int aux_lv_window_wait_limit(const aux_lv_window*window,int timeout_ms);

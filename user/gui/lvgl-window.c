@@ -86,6 +86,8 @@ struct aux_lv_window{
 	unsigned modal_children;
 	bool transient_modal;
 	bool transient_wm_managed;
+	/* It was as large as its parent when both were lost, and is again. */
+	bool covers_parent;
 	bool keyboard_focused;
 	lv_display_t*display;
 	lv_draw_buf_t direct;
@@ -93,6 +95,9 @@ struct aux_lv_window{
 	lv_indev_t*keypad;
 	lv_group_t*group;
 	uint32_t window_id;
+	/* As it was made, to make it again; application is the window's own copy. */
+	gui_window_create_options create;
+	char*application;
 	uint32_t width;
 	uint32_t height;
 	int32_t pointer_x;
@@ -145,6 +150,9 @@ struct aux_lv_window{
 	aux_lv_gamepad_source gamepad_sources[AUX_LV_GAMEPAD_SOURCES];
 	bool caps_lock;
 	bool alive;
+	bool movable;
+	/* Its output went: not alive, and without a client until it is reopened. */
+	bool lost;
 	bool frame_continuous;
 	bool continuous_frame;
 	bool frame_clock_unsupported;
@@ -294,6 +302,7 @@ static int aux_lv_window_scroll_focused(
 static bool aux_lv_window_focused_scrollable(aux_lv_window*window);
 static void aux_lv_window_rotary(aux_lv_window*window,int32_t value);
 static int aux_lv_direct_buffer(aux_lv_window*window);
+static bool aux_lv_window_lose(aux_lv_window*window);
 
 static uint64_t aux_lv_now_ns(void){
 	struct timespec ts;
@@ -1046,6 +1055,7 @@ static int aux_lv_reconfigure(aux_lv_window*window){
 	}
 	errno=EAGAIN;
 fail:
+	if(aux_lv_window_lose(window))return 0;
 	window->alive=false;
 	return -1;
 }
@@ -1219,13 +1229,47 @@ static int aux_lv_initial_buffer(aux_lv_window*window,const struct aux_lv_window
 	return 0;
 }
 
+/* Opens the window's client on output and makes there what window->create says, under title. */
+static int aux_lv_window_connect(aux_lv_window*window,unsigned output,const char*title){
+	gui_window_create_options*create=&window->create;
+	gui_window_caps caps;
+	const char*gpu;
+	uint32_t id=0;
+	bool uncached=false;
+	if(gui_window_client_open(&window->client,output)<0||
+		gui_window_client_get_caps(&window->client,&caps)<0)return -1;
+	/*
+	 * LVGL's LV_COLOR_FORMAT_ARGB8888 stores pixels as B,G,R,A in memory
+	 * (lv_color32_t). That matches WINDOW_FORMAT_BGRA8888 on this platform,
+	 * not WINDOW_FORMAT_ARGB8888 (A,R,G,B). Prefer BGRA so antialiased glyphs
+	 * keep correct alpha instead of looking like missing letters.
+	 */
+	if(caps.supported_formats&WINDOW_FORMAT_BIT(WINDOW_FORMAT_BGRA8888))
+		create->format=WINDOW_FORMAT_BGRA8888;
+	else if(caps.supported_formats&WINDOW_FORMAT_BIT(WINDOW_FORMAT_ARGB8888))
+		create->format=WINDOW_FORMAT_ARGB8888;
+	else{errno=ENOTSUP;return -1;}
+	gpu=getenv("AUX_LV_GFX2D");
+	if(!gpu||strcmp(gpu,"0"))(void)gui_gfx2d_available(&window->client,&uncached);
+	create->flags&=~(uint32_t)WINDOW_CREATE_UNCACHED;
+	if(uncached)create->flags|=WINDOW_CREATE_UNCACHED;
+	if(gui_window_client_create(&window->client,create,&id)<0)return -1;
+	window->window_id=id;
+	return title&&(caps.features&WINDOW_FEATURE_TITLE)?
+		gui_window_client_set_title(&window->client,title):0;
+}
+
+/* A finger moves this far before it scrolls, more on a dense screen. */
+static void aux_lv_window_set_slop(aux_lv_window*window,uint32_t dpi){
+	uint32_t slop=shell_prefs_scale(10U,dpi);
+	if(slop<10U)slop=10U;
+	if(slop>48U)slop=48U;
+	lv_indev_set_scroll_limit(window->pointer,(uint8_t)slop);
+}
+
 aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 	aux_lv_window*window;
 	lv_group_t*previous_group;
-	gui_window_create_options create;
-	uint32_t format,id=0;
-	gui_window_caps caps;
-	bool uncached=false;
 	size_t buffer_bytes;
 
 	if(!options||!options->width||!options->height){errno=EINVAL;return NULL;}
@@ -1241,28 +1285,13 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 	if(options->ops&&gui_window_client_set_ops(
 		&window->client,options->ops,options->ops_opaque
 	)<0)goto fail;
-	if(gui_window_client_open(&window->client,options->output)<0)goto fail;
-	if(gui_window_client_get_caps(&window->client,&caps)<0)goto fail;
-	/*
-	 * LVGL's LV_COLOR_FORMAT_ARGB8888 stores pixels as B,G,R,A in memory
-	 * (lv_color32_t). That matches WINDOW_FORMAT_BGRA8888 on this platform,
-	 * not WINDOW_FORMAT_ARGB8888 (A,R,G,B). Prefer BGRA so antialiased glyphs
-	 * keep correct alpha instead of looking like missing letters.
-	 */
-	if(caps.supported_formats&WINDOW_FORMAT_BIT(WINDOW_FORMAT_BGRA8888))
-		format=WINDOW_FORMAT_BGRA8888;
-	else if(caps.supported_formats&WINDOW_FORMAT_BIT(WINDOW_FORMAT_ARGB8888))
-		format=WINDOW_FORMAT_ARGB8888;
-	else{errno=ENOTSUP;goto fail;}
-	const char*gpu=getenv("AUX_LV_GFX2D");
-	if(!gpu||strcmp(gpu,"0"))(void)gui_gfx2d_available(&window->client,&uncached);
-	create=(gui_window_create_options){
+	if(options->application&&!(window->application=strdup(options->application)))goto fail;
+	window->create=(gui_window_create_options){
 		.flags=(options->start_hidden?0:WINDOW_CREATE_VISIBLE)|
 			(options->no_input?WINDOW_CREATE_NO_INPUT:0)|
 			(options->no_keyboard_focus?WINDOW_CREATE_NO_KEYBOARD_FOCUS:0)|
 			(options->activity?WINDOW_CREATE_ACTIVITY:0)|
-			(options->secure_input?WINDOW_CREATE_SECURE_INPUT:0)|
-			(uncached?WINDOW_CREATE_UNCACHED:0),
+			(options->secure_input?WINDOW_CREATE_SECURE_INPUT:0),
 		.id=WINDOW_UAPI_ID_AUTO,
 		.role=options->role,
 		.desktop_id=WINDOW_UAPI_DESKTOP_ACTIVE,
@@ -1270,9 +1299,8 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 		.y=options->y,
 		.width=options->width,
 		.height=options->height,
-		.application=options->application,
+		.application=window->application,
 		.border_width=options->decorated?WM_BORDER_WIDTH:0,
-		.format=format,
 		.border_argb=options->decorated?WM_BORDER_INACTIVE_ARGB:0,
 		/* Keep alpha-capable windows off the compositor's opaque fast path. */
 		.opacity=options->transparent?UINT8_MAX-1U:UINT8_MAX,
@@ -1280,11 +1308,8 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 		.capabilities=options->capabilities,
 		.cookie=1,
 	};
-	if(gui_window_client_create(&window->client,&create,&id)<0)goto fail;
-	if(options->title&&(caps.features&WINDOW_FEATURE_TITLE)&&
-		gui_window_client_set_title(&window->client,options->title)<0)goto fail;
+	if(aux_lv_window_connect(window,options->output,options->title)<0)goto fail;
 	if(!options->activity&&aux_lv_initial_buffer(window,options)<0)goto fail;
-	window->window_id=id;
 	window->width=options->width;
 	window->height=options->height;
 	window->event_observer=options->event_observer;
@@ -1338,20 +1363,13 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 	aux_lv_fonts_apply(window->display);
 
 	if(!options->no_input){
-		uint32_t slop = shell_prefs_scale(10U, options->dpi ? options->dpi :
-						  shell_prefs_ui_dpi());
-
-		if (slop < 10U)
-			slop = 10U;
-		if (slop > 48U)
-			slop = 48U;
 		window->pointer=lv_indev_create();
 		if(!window->pointer){errno=ENOMEM;goto fail;}
 		lv_indev_set_type(window->pointer,LV_INDEV_TYPE_POINTER);
 		lv_indev_set_read_cb(window->pointer,aux_lv_pointer_read);
 		lv_indev_set_display(window->pointer,window->display);
 		lv_indev_set_user_data(window->pointer,window);
-		lv_indev_set_scroll_limit(window->pointer, (uint8_t)slop);
+		aux_lv_window_set_slop(window,options->dpi?options->dpi:shell_prefs_ui_dpi());
 		{
 			lv_timer_t*timer=lv_indev_get_read_timer(window->pointer);
 			if(timer){
@@ -1446,6 +1464,7 @@ void aux_lv_window_destroy(aux_lv_window*window){
 	}
 	gui_window_client_close(&window->client);
 	aux_lv_accessibility_destroy(window->accessibility);
+	free(window->application);
 	free(window->partial);
 	if(destroy_observer)destroy_observer(destroy_opaque);
 	/* An observer may destroy the window while present or poll still holds it. */
@@ -1484,8 +1503,17 @@ int aux_lv_window_set_map_volume_keys(aux_lv_window*window,bool map){
 	return 0;
 }
 
-int aux_lv_window_set_transient(aux_lv_window*window,aux_lv_window*parent,bool modal){
+/* Has the manager keep the window over parent, where there is one. */
+static int aux_lv_window_tell_transient(
+	const aux_lv_window*window,const aux_lv_window*parent,bool modal
+){
 	char path[GUI_WINDOW_PATH_MAX];
+	if(!window->transient_wm_managed)return 0;
+	if(gui_wm_client_path(window->client.caps.output_index,path,sizeof(path))<0)return -1;
+	return gui_wm_client_set_transient(path,window->window_id,parent?parent->window_id:0,modal);
+}
+
+int aux_lv_window_set_transient(aux_lv_window*window,aux_lv_window*parent,bool modal){
 	unsigned depth=0;
 	if(!window||!window->alive||(!parent&&modal)||
 		(parent&&(!parent->alive||parent==window))){errno=EINVAL;return -1;}
@@ -1494,14 +1522,7 @@ int aux_lv_window_set_transient(aux_lv_window*window,aux_lv_window*parent,bool m
 		if(++depth>=64U){errno=ELOOP;return -1;}
 	}
 	if(window->transient_parent==parent&&window->transient_modal==modal)return 0;
-	if(window->transient_wm_managed){
-		if(gui_wm_client_path(
-			window->client.caps.output_index,path,sizeof(path)
-		)<0)return -1;
-		if(gui_wm_client_set_transient(
-			path,window->window_id,parent?parent->window_id:0,modal
-		)<0)return -1;
-	}
+	if(aux_lv_window_tell_transient(window,parent,modal)<0)return -1;
 	if(window->transient_parent&&window->transient_parent->modal_children)
 		window->transient_parent->modal_children--;
 	window->transient_parent=parent;
@@ -1709,7 +1730,7 @@ static int aux_lv_window_present_error(aux_lv_window*window){
 		window->needs_present=true;
 		return 0;
 	}
-	if(saved!=ETIMEDOUT)return -1;
+	if(saved!=ETIMEDOUT)return aux_lv_window_lose(window)?0:-1;
 	window->needs_present=true;
 	if(window->present_timeouts<AUX_LV_PRESENT_TIMEOUT_LIMIT)window->present_timeouts++;
 	clock_gettime(CLOCK_MONOTONIC,&now);
@@ -2789,6 +2810,8 @@ static int aux_lv_dispatch_input_event(
 	bool down,cancel;
 	int handled;
 	if(!window||!event){errno=EINVAL;return -1;}
+	if((event->type==WINDOW_EVENT_DESTROYED||(event->type==WINDOW_EVENT_ACTIVITY&&
+		event->activity.state==WINDOW_ACTIVITY_DESTROYED))&&aux_lv_window_lose(window))return 0;
 	window->input_consumed = false;
 	if(event->flags&WINDOW_EVENT_OVERFLOW)window->ui_probe_resync=true;
 	if(event->type==WINDOW_EVENT_KEYBOARD_FOCUS_IN)window->keyboard_focused=true;
@@ -3002,6 +3025,7 @@ static int aux_lv_dispatch_queued_first_count(
 	saved=errno;
 	aux_lv_flush_motion(window);
 	if(ready<0&&saved!=EAGAIN){
+		if(aux_lv_window_lose(window))return (int)drained;
 		errno=saved;
 		return -1;
 	}
@@ -3091,7 +3115,7 @@ int aux_lv_window_checkpoint(aux_lv_window*window){
 		}
 		if((r=gui_window_client_ui_probe(&window->client,&probe))<0){
 			if(errno==ENOTSUP||errno==EACCES)return 0;
-			return -1;
+			return aux_lv_window_lose(window)?0:-1;
 		}
 		window->ui_attachment=probe.attachment;
 		window->ui_serial=probe.serial;
@@ -3105,7 +3129,7 @@ int aux_lv_window_checkpoint(aux_lv_window*window){
 	);
 	if(r<0){
 		if(errno==ESTALE){window->ui_probe_pending=false;window->ui_expired=false;return 0;}
-		return -1;
+		return aux_lv_window_lose(window)?0:-1;
 	}
 	window->ui_revision=revision;
 	window->ui_probe_pending=false;
@@ -3306,7 +3330,191 @@ int aux_lv_window_schedule_frame(aux_lv_window*window){
 	return 0;
 }
 
-int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
+/* Lets go of the client and all that was made with it, before or after the output did. */
+static void aux_lv_window_release_output(aux_lv_window*window){
+	window->alive=false;
+	/* Its buffers belong to the client. */
+	aux_lv_gfx2d_display_destroy(window->display);
+	lv_display_set_draw_buffers(window->display,NULL,NULL);
+	free(window->partial);
+	window->partial=NULL,window->partial_bytes=0;
+	window->pending_damage_valid=false;
+	(void)gui_window_client_close(&window->client);
+	window->client.alt_held=false;
+	aux_lv_window_set_refresh(window,window->refresh_requested);
+}
+
+static void aux_lv_window_detach(aux_lv_window*window){
+	aux_lv_window*child;
+	struct window_event stopped={
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_ACTIVITY,.window_id=window->window_id,
+		.flags=WINDOW_EVENT_HAS_TARGET,
+		.activity={.client=window->client.id,.state=WINDOW_ACTIVITY_STOPPED},
+	};
+	bool activity=window->client.activity!=0;
+	window->lost=true;
+	for(;;){
+		for(child=aux_lv_windows;child&&(child->transient_parent!=window||
+			child->lost||child->destroying);child=child->next);
+		if(!child)break;
+		child->covers_parent=child->width==window->width&&child->height==window->height;
+		aux_lv_window_detach(child);
+	}
+	aux_lv_window_gamepad_reset(window,0);
+	aux_lv_pointer_cancel(window,window->pointer_pressed);
+	aux_lv_keyboard_reset(window);
+	memset(window->wake_keys,0,sizeof(window->wake_keys));
+	window->wake_pointer_held=window->pointer_injected_cancelled=false;
+	window->click_pending=window->motion_pending=window->keyboard_focused=false;
+	window->ui_probe_pending=window->ui_probe_resync=window->ui_expired=false;
+	window->needs_present=false,window->present_timeouts=0;
+	/* The program sees a window that is not shown, and saves what it saves then. */
+	if(activity&&window->event_observer)window->event_observer(window->event_opaque,window,&stopped);
+	aux_lv_window_release_output(window);
+}
+
+/* Whether the window is lost: asked where a call failed or the window ended, of the output. */
+static bool aux_lv_window_lose(aux_lv_window*window){
+	aux_lv_window*root=window;
+	int saved=errno;
+	if(window->lost||window->destroying)return window->lost;
+	while(root->transient_parent)root=root->transient_parent;
+	/* One that was closed before is not brought back. */
+	if(!root->movable||!root->alive||root->destroying||!gui_window_client_gone(&root->client))return false;
+	aux_lv_window_detach(root);
+	errno=saved;
+	return window->lost;
+}
+
+int aux_lv_window_set_movable(aux_lv_window*window,bool movable){
+	if(!window||window->destroying||(!window->alive&&!window->lost)||
+		(movable&&window->transient_parent)){errno=EINVAL;return -1;}
+	window->movable=movable;
+	if(!movable)window->lost=false;
+	return 0;
+}
+
+bool aux_lv_window_lost(const aux_lv_window*window){
+	return window&&window->lost;
+}
+
+static int aux_lv_window_attach(aux_lv_window*window,const struct aux_lv_window_place*place){
+	gui_window_create_options*create=&window->create;
+	const char*title=window->client.title;
+	int saved;
+	create->x=place->x,create->y=place->y;
+	create->width=place->width,create->height=place->height;
+	create->flags&=~(uint32_t)(WINDOW_CREATE_VISIBLE|WINDOW_CREATE_SECURE_INPUT);
+	if(window->secure_input)create->flags|=WINDOW_CREATE_SECURE_INPUT;
+	if(aux_lv_window_connect(window,place->output,title[0]?title:NULL)<0||
+		(window->eink_policy&&gui_window_client_set_output_eink(&window->client,true)<0))goto fail;
+	window->secure_input_unsynced=false;
+	window->screen_on=false;
+	window->frame_continuous=window->frame_clock_unsupported=false;
+	window->present_at_valid=window->render_start_valid=false;
+	window->solid_declared=false,window->solid_refused=0;
+	aux_lv_accessibility_forget(window->accessibility);
+	if(place->dpi){
+		aux_lv_window_set_dpi(window,place->dpi);
+		if(window->pointer)aux_lv_window_set_slop(window,place->dpi);
+	}
+	window->alive=true,window->lost=false;
+	if(create->flags&WINDOW_CREATE_ACTIVITY){
+		/* It gets its buffer once the manager shows it. */
+		window->width=place->width,window->height=place->height;
+		lv_display_set_resolution(window->display,(int32_t)place->width,(int32_t)place->height);
+	}else{
+		aux_lv_gfx2d_display_attach(window->display,&window->client);
+		aux_lv_gfx2d_set_opaque(window->display,!window->transparent);
+		window->gpu_enabled=aux_lv_gfx2d_active(window->display);
+		if(aux_lv_reconfigure(window)<0)goto fail;
+		if(window->lost){errno=ENODEV;goto fail;}
+	}
+	aux_lv_window_set_refresh(window,window->refresh_requested);
+	return 0;
+fail:
+	saved=errno;
+	aux_lv_window_release_output(window);
+	window->lost=true;
+	errno=saved;
+	return -1;
+}
+
+int aux_lv_window_reopen(aux_lv_window*window,const struct aux_lv_window_place*place){
+	size_t bytes;
+	if(!window||!window->lost||window->transient_parent||!place){errno=EINVAL;return -1;}
+	if(aux_lv_buffer_size(place->width,place->height,&bytes)<0)return -1;
+	return aux_lv_window_attach(window,place);
+}
+
+/* As aux_lv_dialog_show() does it for a new one. */
+static int aux_lv_window_reopen_transient(aux_lv_window*window,aux_lv_window*parent){
+	char path[GUI_WINDOW_PATH_MAX];
+	struct aux_lv_window_place place;
+	gui_window_info info;
+	if(gui_window_client_get_info(&parent->client,&info)<0)return -1;
+	place=(struct aux_lv_window_place){
+		.output=parent->client.caps.output_index,
+		.width=window->covers_parent?info.width:MIN(window->width,info.width),
+		.height=window->covers_parent?info.height:MIN(window->height,info.height),
+		.dpi=(uint32_t)lv_display_get_dpi(parent->display),
+	};
+	place.x=info.x+(info.width-place.width)/2U;
+	place.y=info.y+(info.height-place.height)/2U;
+	if(aux_lv_window_attach(window,&place)<0||
+		aux_lv_window_tell_transient(window,parent,window->transient_modal)<0)return -1;
+	lv_obj_invalidate(lv_display_get_screen_active(window->display));
+	lv_refr_now(window->display);
+	if(gui_window_client_present(&window->client,true,++window->present_cookie,NULL)<0&&
+		errno!=EINPROGRESS)return -1;
+	if(!window->transient_wm_managed)return 0;
+	return gui_wm_client_path(place.output,path,sizeof(path))<0?-1:
+		gui_wm_client_activate(path,window->window_id,0);
+}
+
+void aux_lv_window_reopen_transients(aux_lv_window*window){
+	aux_lv_window*child;
+	while(window&&window->alive){
+		for(child=aux_lv_windows;child&&(child->transient_parent!=window||
+			!child->lost||child->destroying);child=child->next);
+		if(!child)return;
+		if(aux_lv_window_reopen_transient(child,window)<0){
+			/* The new output may be gone as well: all wait for another then. */
+			if(aux_lv_window_lose(window))return;
+			fprintf(stderr,"lvgl-window: dialog of window %u: %s\n",window->window_id,strerror(errno));
+			aux_lv_window_destroy(child);
+			continue;
+		}
+		aux_lv_window_become_default(child);
+		aux_lv_window_reopen_transients(child);
+	}
+}
+
+/* The observer's turn: 0, AUX_LV_WINDOW_DESTROYED, or -1 and errno. */
+static int aux_lv_window_observe_poll(aux_lv_window*window,uint32_t*next_ms){
+	int observed;
+	if(!window->poll_observer)return 0;
+	window->callers++;
+	observed=window->poll_observer(window->poll_opaque,window,aux_lv_now_ms(),next_ms);
+	window->callers--;
+	if(window->destroying){
+		if(!window->callers)free(window);
+		return AUX_LV_WINDOW_DESTROYED;
+	}
+	return observed<0?-1:0;
+}
+
+static int aux_lv_window_poll_lost(aux_lv_window*window,int timeout_ms){
+	uint32_t next_ms=UINT32_MAX;
+	bool woken;
+	int r=aux_lv_window_observe_poll(window,&next_ms);
+	if(r||!window->lost||!timeout_ms)return r;
+	if(next_ms<=INT_MAX&&(timeout_ms<0||(int)next_ms<timeout_ms))timeout_ms=(int)next_ms;
+	r=gui_window_client_wait_any(&window->client,window->wake_fd,timeout_ms,&woken);
+	return r<0&&errno!=EINTR?-1:0;
+}
+
+static int aux_lv_window_poll_alive(aux_lv_window*window,int timeout_ms){
 	struct window_event event;
 	int ready;
 	struct timespec start,now,iter_at;
@@ -3339,23 +3547,8 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 		if(window->client.activity&&(!window->client.mapping||window->client.mapping_stale)&&
 			aux_lv_reconfigure(window)<0)return -1;
 		/* Also without a surface: only the observer reads what makes the wake fd ready. */
-		clock_gettime(CLOCK_MONOTONIC,&now);
 		observer_wait=UINT32_MAX;
-		if(window->poll_observer){
-			int observed;
-			window->callers++;
-			observed=window->poll_observer(
-				window->poll_opaque,window,
-				(uint64_t)now.tv_sec*1000U+(uint64_t)(now.tv_nsec/1000000),
-				&observer_wait
-			);
-			window->callers--;
-			if(window->destroying){
-				if(!window->callers)free(window);
-				return AUX_LV_WINDOW_DESTROYED;
-			}
-			if(observed<0)return -1;
-		}
+		if((ready=aux_lv_window_observe_poll(window,&observer_wait)))return ready;
 		if(!window->alive)return 0;
 		if(window->client.activity){
 			if(!window->client.mapping){
@@ -3522,6 +3715,13 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 	}
 }
 
+int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
+	int r;
+	if(window&&window->lost)return aux_lv_window_poll_lost(window,timeout_ms);
+	r=aux_lv_window_poll_alive(window,timeout_ms);
+	return r<0&&window&&aux_lv_window_lose(window)?0:r;
+}
+
 int aux_lv_window_idle(aux_lv_window*window,int timeout_ms){
 	struct window_event event;
 	struct timespec start,now;
@@ -3548,7 +3748,7 @@ int aux_lv_window_idle(aux_lv_window*window,int timeout_ms){
 			if(!window->alive)return 0;
 			if(aux_lv_window_dispatch_input(window)<0)return -1;
 			if(!window->alive)return 0;
-		}else if(ready<0&&errno!=EAGAIN&&errno!=ETIMEDOUT)return -1;
+		}else if(ready<0&&errno!=EAGAIN&&errno!=ETIMEDOUT)return aux_lv_window_lose(window)?0:-1;
 		if(timeout_ms>0){
 			clock_gettime(CLOCK_MONOTONIC,&now);
 			if(aux_lv_ms_since(&start,&now)>=timeout_ms)return 0;

@@ -3222,6 +3222,106 @@ static void test_manager_path(void){
 	aux_lv_window_destroy(window);
 }
 
+static int output_gone(window_fake*fake,const char*method,ipcbus_view args,gui_window_answer*answer){
+	(void)fake,(void)method,(void)args,(void)answer;
+	errno=ENODEV;
+	return -1;
+}
+
+static aux_lv_window*movable_window(window_fake*fake,aux_lv_window*parent){
+	struct aux_lv_window_create options={
+		.width=320,.height=240,.title="movable",.application="org.example.movable",
+		.start_hidden=true,.ops=&window_fake_ops,.ops_opaque=fake,
+	};
+	aux_lv_window*window=aux_lv_window_create(&options);
+	check(window!=NULL,"a window to lose is created");
+	if(window)check((parent?aux_lv_window_set_transient(window,parent,true):
+		aux_lv_window_set_movable(window,true))==0,"it can be made again elsewhere, or is a dialog of one");
+	return window;
+}
+
+/* Draws a frame for an output that takes no more. */
+static int present_gone(aux_lv_window*window,window_fake*fake){
+	fake->hook=output_gone;
+	lv_obj_invalidate(aux_lv_window_screen(window));
+	lv_refr_now(aux_lv_window_display(window));
+	return aux_lv_window_present(window);
+}
+
+/* A window whose output goes keeps what it shows, and shows it on another. */
+static __attribute__((noinline)) void test_lost_window(void){
+	const struct aux_lv_window_place place={.output=1,.x=30,.y=40,.width=320,.height=240,.dpi=200};
+	aux_lv_window*window,*child;
+	gui_window_client*client;
+	lv_obj_t*label;
+	unsigned sets;
+	mock_reset();
+	mock.caps.features|=WINDOW_FEATURE_ACCESSIBILITY;
+	window_fake_init(&transient_child_mock,320,240);
+	if(!(window=movable_window(&mock,NULL)))return;
+	child=movable_window(&transient_child_mock,window);
+	client=aux_lv_window_client(window);
+	label=lv_label_create(aux_lv_window_screen(window));
+	lv_label_set_text(label,"typed");
+	check(aux_lv_window_reopen(window,&place)<0&&errno==EINVAL,"a window that is not lost stays where it is");
+	lv_obj_invalidate(aux_lv_window_screen(window));
+	lv_refr_now(aux_lv_window_display(window));
+	check(aux_lv_window_present(window)==0&&!aux_lv_window_lost(window)&&mock.accessibility_sets,
+		"it draws and is read as any other");
+
+	transient_child_mock.hook=output_gone;
+	check(present_gone(window,&mock)==0&&aux_lv_window_lost(window)&&!aux_lv_window_alive(window)&&
+		!gui_window_client_is_open(client)&&!client->mapping,
+		"without its output it is lost, and that is no error");
+	check(aux_lv_window_lost(child),"so are its dialogs");
+	check(aux_lv_window_poll(window,0)==0&&aux_lv_window_poll(window,1)==0&&aux_lv_window_lost(window),
+		"it can be waited with");
+	check(gui_window_client_set_title(client,"Renamed")<0&&errno==EBADF,"it has no title to change now");
+
+	mock.hook=NULL,mock.caps.output_index=1,mock.create_id=77;
+	mock.fail_method="Create",mock.fail_errno=EACCES;
+	check(aux_lv_window_reopen(window,&place)<0&&errno==EACCES&&aux_lv_window_lost(window)&&
+		!gui_window_client_is_open(client),"it stays lost where it may not be");
+	sets=mock.accessibility_sets;
+	check(aux_lv_window_reopen(window,&place)==0&&aux_lv_window_alive(window)&&!aux_lv_window_lost(window)&&
+		aux_lv_window_id(window)==77&&!strcmp(mock.path,"/kernel/window/1"),"it is made again on another output");
+	check(mock.info.x==30&&mock.info.y==40&&mock.info.width==320&&mock.info.height==240&&
+		!(mock.info.flags&WINDOW_CREATE_VISIBLE)&&!strcmp(mock.title,"Renamed"),
+		"where it was told to, hidden, and with its last title");
+	check(!strcmp(lv_label_get_text(label),"typed")&&
+		lv_display_get_dpi(aux_lv_window_display(window))==200,"with what was in it, at the new density");
+	check(aux_lv_window_present(window)==0&&mock.accessibility_sets>sets,
+		"it draws again, and the same tree is published there too");
+
+	transient_child_mock.hook=NULL;
+	check(aux_lv_window_lost(child),"its dialog waits until it is shown");
+	aux_lv_window_reopen_transients(window);
+	check(aux_lv_window_alive(child)&&!aux_lv_window_lost(child)&&transient_child_mock.info.x==30&&
+		transient_child_mock.info.width==320&&transient_child_mock.info.height==240,
+		"and covers it as before");
+
+	mock_input_simple(WINDOW_EVENT_DESTROYED);
+	check(aux_lv_window_poll(window,0)==0&&!aux_lv_window_alive(window)&&!aux_lv_window_lost(window),
+		"a window that is closed while its output is there is not lost");
+	(void)present_gone(window,&mock);
+	check(aux_lv_window_poll(window,0)<0&&!aux_lv_window_lost(window),"nor when that goes later");
+	aux_lv_window_destroy(window);
+	window_fake_fini(&transient_child_mock);
+
+	mock_reset();
+	if(!(window=movable_window(&mock,NULL)))return;
+	check(present_gone(window,&mock)==0&&aux_lv_window_lost(window)&&
+		aux_lv_window_set_movable(window,false)==0&&!aux_lv_window_lost(window)&&
+		!aux_lv_window_alive(window)&&aux_lv_window_reopen(window,&place)<0,
+		"one that is given up is not made again");
+	aux_lv_window_destroy(window);
+	mock_reset();
+	if(!(window=movable_window(&mock,NULL)))return;
+	check(aux_lv_window_set_movable(window,false)==0&&present_gone(window,&mock)<0&&
+		!aux_lv_window_lost(window),"a window that is not movable fails as before");
+	aux_lv_window_destroy(window);
+}
+
 static void test_present_timeouts(void){
 	present_observer_test state={0};
 	aux_lv_window*window;
@@ -4633,6 +4733,7 @@ int main(int argc,char**argv){
 	test_accessibility_stage1_red();
 	test_accessibility_stage1_semantics();
 	test_present_observer_lifetime();
+	test_lost_window();
 	test_manager_path();
 	test_present_timeouts();
 	test_active_poll_waits();

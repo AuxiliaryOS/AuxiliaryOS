@@ -361,6 +361,8 @@ struct gui_window_client{
 	bool hangup;
 	/* Alt state of this window's own key stream, for reserved shortcuts. */
 	bool alt_held;
+	/* The last title set, open or not, for a window that is made again. */
+	char title[WINDOW_TITLE_MAX];
 	gui_window_caps caps;
 	gui_window_info info;
 	gui_window_info mapped_info;
@@ -416,6 +418,13 @@ extern bool gui_window_client_is_open(const gui_window_client*client);
 extern int gui_window_client_resolve_display_endpoint(
 	gui_window_client*client,uint64_t*endpoint_id
 );
+/*
+ * Whether the output has let go of the client and all it had there, as when
+ * it was unplugged; not so for a window that was only closed. Asks the output.
+ */
+extern bool gui_window_client_gone(gui_window_client*client);
+/* Waits for anything the transport brings, also for a client that is not open. */
+extern int gui_window_client_wait_any(gui_window_client*client,int wake_fd,int timeout_ms,bool*woken);
 /* The descriptor to poll for the client's events: the process's bus. */
 extern int gui_window_client_poll_fd(const gui_window_client*client);
 /* Whether events wait to be read, so that polling would not see them. */
