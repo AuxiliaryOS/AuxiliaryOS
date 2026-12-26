@@ -333,24 +333,17 @@ efi_status efi_variable_store_load(efi_domain*domain){
 static efi_status write_slot(efi_variable_store*store,unsigned slot,const void*bytes,size_t size){
 	char name[EFI_VARIABLE_STORE_PATH_SIZE],temp_name[EFI_VARIABLE_STORE_PATH_SIZE];
 	file*replacement=NULL,*old=store->slots[slot].file;
-	const char*base;
+	const char*base,*temp_base;
 	if(store_path(name,sizeof(name),store->directory_path,store->base,slot))return EFI_DEVICE_ERROR;
 	int length=snprintf(temp_name,sizeof(temp_name),"%s.tmp",name);
 	if(length<0||(size_t)length>=sizeof(temp_name))return EFI_DEVICE_ERROR;
-	if(file_open(store->root,&replacement,temp_name,FILE_RW|FILE_CREATE))return EFI_DEVICE_ERROR;
-	if(replacement->type!=FILE_NORMAL||file_truncate(replacement,0)||file_pwrite(replacement,0,bytes,size)||file_sync(replacement)){
-		file_remove(replacement);
-		file_unref(replacement);
-		return EFI_DEVICE_ERROR;
-	}
-	if(!(base=strrchr(name,'/'))||!base[1]){
-		file_remove(replacement);
-		file_unref(replacement);
-		return EFI_DEVICE_ERROR;
-	}
+	if(!(base=strrchr(name,'/'))||!base[1])return EFI_DEVICE_ERROR;
 	base++;
-	if(file_rename(replacement,store->directory,base)){
-		file_remove(replacement);
+	temp_base=temp_name+(base-name);
+	if(file_open(store->root,&replacement,temp_name,FILE_RW|FILE_CREATE))return EFI_DEVICE_ERROR;
+	if(replacement->type!=FILE_NORMAL||file_truncate(replacement,0)||file_pwrite(replacement,0,bytes,size)||
+		file_sync(replacement)||file_rename_at(replacement,store->directory,temp_base,store->directory,base,0)){
+		file_remove_at(replacement,store->directory,temp_base);
 		file_unref(replacement);
 		return EFI_DEVICE_ERROR;
 	}

@@ -58,13 +58,14 @@ static int unix_path_authorize(const char*path){
 	return file_path_is_url(path)?syscall_file_url_authorize(path):0;
 }
 
-int unix_path_create(const char*path,file**out){
+/* folder is where the last part of path was made */
+int unix_path_create(const char*path,file**out,file**folder){
 	char copy[UNIX_PATH_MAX+1],*slash,*leaf,*directory;
 	file*base=NULL,*parent=NULL,*node=NULL;
 	int r;
-	if(unlikely(!path||!path[0]||!out))RET(EINVAL);
+	if(unlikely(!path||!path[0]||!out||!folder))RET(EINVAL);
 	if(unlikely((r=unix_path_authorize(path))!=0))return r;
-	*out=NULL;
+	*out=*folder=NULL;
 	strlcpy(copy,path,sizeof(copy));
 	slash=strrchr(copy,'/');
 	if(!slash){
@@ -86,9 +87,11 @@ int unix_path_create(const char*path,file**out){
 	}
 	// as on Linux, the binder's umask takes from it, so a socket meant for few is never open to more
 	r=file_mknod(parent,&node,leaf,FILE_SOCKET,0777&~(task_current()?task_get_umask(task_current()):0),0);
-	file_unref(parent);
-	if(unlikely(r!=0))RET(r);
-	*out=node;
+	if(unlikely(r!=0)){
+		file_unref(parent);
+		RET(r);
+	}
+	*out=node,*folder=parent;
 	return 0;
 }
 

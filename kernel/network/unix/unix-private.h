@@ -152,7 +152,7 @@ extern void unix_endpoint_put(unix_endpoint*endpoint);
 extern void*unix_poll_owner_get(void*owner);
 extern void unix_poll_owner_put(void*owner);
 extern unix_endpoint*unix_endpoint_new(int type);
-extern int unix_path_create(const char*path,file**out);
+extern int unix_path_create(const char*path,file**out,file**folder);
 extern int unix_registry_add(
 	unix_endpoint*endpoint,const unix_name*name,file*node
 );

@@ -16,7 +16,7 @@ static int unix_release(socket*sock){
 static int unix_bind(socket*sock,const socket_address*address){
 	unix_endpoint*endpoint=sock?sock->private:NULL;
 	unix_name name;
-	file*node=NULL;
+	file*node=NULL,*folder=NULL;
 	int r;
 	if(unlikely(!endpoint))RET(EINVAL);
 	if((r=unix_address_parse(address,false,&name))!=0)return r;
@@ -30,14 +30,17 @@ static int unix_bind(socket*sock,const socket_address*address){
 	endpoint->abstract=name.abstract;
 	endpoint->local=name.address;
 	spinlock_unlock(&endpoint->lock);
-	if(!name.abstract&&(r=unix_path_create(name.path,&node))!=0)goto fail;
+	if(!name.abstract&&(r=unix_path_create(name.path,&node,&folder))!=0)goto fail;
 	if((r=unix_registry_add(endpoint,&name,node))!=0){
 		if(node){
-			file_remove(node);
+			const char*slash=strrchr(name.path,'/');
+			file_remove_at(node,folder,slash?slash+1:name.path);
 			file_unref(node);
 		}
+		file_unref(folder);
 		goto fail;
 	}
+	file_unref(folder);
 	return 0;
 	fail:
 	spinlock_lock(&endpoint->lock);

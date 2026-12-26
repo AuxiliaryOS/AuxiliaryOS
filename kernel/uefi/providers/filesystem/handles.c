@@ -33,6 +33,7 @@ void efi_file_close_object(efi_file_object*object){
 	if(object->volume->open_files&&!--object->volume->open_files)object->volume->active_root=NULL;
 	(void)file_sync(object->file);
 	file_unref(object->file),object->file=NULL;
+	file_unref(object->folder),object->folder=NULL;
 	file_unref(object->root),object->root=NULL;
 }
 
@@ -69,6 +70,8 @@ efi_status efi_file_publish(efi_domain*domain,efi_file_state*state,efi_file_volu
 	protocol->flush_ex=(void*)efi_file_stub(state,EFI_FILE_FLUSH_EX);
 	object->root=file_ref(root);
 	object->file=file_ref(f);
+	object->folder=file_ref(f->parent);
+	strlcpy(object->name,f->name,sizeof(object->name));
 	object->volume=volume;
 	object->mode=mode;
 	volume->open_files++;

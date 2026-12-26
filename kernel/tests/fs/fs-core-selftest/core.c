@@ -1864,7 +1864,7 @@ static void test_symlink_rename(file*d){
 	}else check(false,"replace a symlink with an ln -sfn style rename");
 	if(file_create(d,&move_dir,"symlink-move-dir",FILE_DIR|FILE_READ,0755)==0&&
 		file_open(NULL,&view,"/usr/lib/symlink-dangling",
-		FILE_PATH|FILE_NOFOLLOW)==0&&file_move(view,move_dir)==0){
+		FILE_PATH|FILE_NOFOLLOW)==0&&file_rename(view,move_dir,"symlink-dangling")==0){
 		check(file_open(NULL,&moved_link,"/usr/lib/symlink-move-dir/symlink-dangling",
 			FILE_PATH|FILE_NOFOLLOW)==0&&moved_link->type==FILE_SYMLINK&&
 			symlink_target_is(moved_link,"missing-target"),

@@ -477,7 +477,7 @@ static bool valid_device_path(const char*name){
 	}
 }
 
-static int device_parent(const char*name,file**out,const char**leaf){
+static int device_parent(const char*name,bool make,file**out,const char**leaf){
 	char path[FILE_PATH_MAX],*at,*next;
 	file*parent,*child=NULL;
 	int r;
@@ -487,7 +487,7 @@ static int device_parent(const char*name,file**out,const char**leaf){
 	while((next=strchr(at,'/'))){
 		*next=0;
 		r=file_lookup(parent,&child,at,FILE_READ);
-		if(r==ENOENT)r=file_mkdir(parent,&child,at,S_IRWXU|S_IRGRP|S_IXGRP|S_IROTH|S_IXOTH);
+		if(r==ENOENT&&make)r=file_mkdir(parent,&child,at,S_IRWXU|S_IRGRP|S_IXGRP|S_IROTH|S_IXOTH);
 		if(unlikely(r!=0)){
 			file_unref(parent);
 			return r;
@@ -510,7 +510,7 @@ static int populate_one(devfs_entry*e){
 	file*parent=NULL;
 	int r;
 	if(unlikely(!e||!dev_root))RET(EINVAL);
-	if(unlikely((r=device_parent(e->name,&parent,&leaf))!=0))return r;
+	if(unlikely((r=device_parent(e->name,true,&parent,&leaf))!=0))return r;
 	if(e->type==FILE_SYMLINK)
 		r=file_symlink(parent,NULL,leaf,e->target);
 	else if(e->type==FILE_FOLDER)r=file_mkdir(parent,NULL,leaf,e->mode);
@@ -520,7 +520,7 @@ static int populate_one(devfs_entry*e){
 		if(!r){
 			if(!(r=file_chown(node,e->uid,e->gid)))r=file_chmod(node,e->mode);
 			if(!r)r=devfs_acl_attach(e->acl,node);
-			if(r)(void)file_remove(node);
+			if(r)(void)file_remove_at(node,parent,leaf);
 			file_unref(node);
 		}
 	}
@@ -614,13 +614,25 @@ int devfs_cancel_unregister(const char*name,file_type type,dev_t rdev,void*owner
 	return r;
 }
 
+/* Takes the name out of the tree, which goes by names alone; one gone already is fine. */
+static int unpopulate_name(const char*name){
+	const char*leaf;
+	file*parent=NULL,*node=NULL;
+	int r=device_parent(name,false,&parent,&leaf);
+	if(!r&&!(r=file_lookup(parent,&node,leaf,FILE_READ|FILE_PATH)))
+		r=file_remove_at(node,parent,leaf);
+	else if(r==ENOENT)r=0;
+	file_unref(node);
+	file_unref(parent);
+	return r;
+}
+
 int devfs_unregister(const char*name,file_type type,dev_t rdev){
 	return devfs_unregister_reserved(name,type,rdev,NULL);
 }
 
 int devfs_unregister_reserved(const char*name,file_type type,dev_t rdev,void*owner){
 	devfs_entry*e;
-	file*node=NULL;
 	int r;
 	if(devfs_user_context()){
 		devfs_request request={.operation=DEVFS_UNREGISTER,.name=name,.type=type,.rdev=rdev,.data=owner};
@@ -645,15 +657,7 @@ int devfs_unregister_reserved(const char*name,file_type type,dev_t rdev,void*own
 	if(owner)e->reservation_active=true;
 	e->remove_active=true;
 	spinlock_unlock(&devices_lock);
-	if(dev_root){
-		r=file_open(dev_root,&node,name,FILE_READ|FILE_PATH);
-		if(r!=ENOENT&&unlikely(r!=0))goto fail;
-		if(node){
-			r=file_remove(node);
-			file_unref(node);
-			if(unlikely(r!=0))goto fail;
-		}
-	}
+	if(dev_root&&unlikely((r=unpopulate_name(name))!=0))goto fail;
 	devfs_acl_retire(e->acl);
 	spinlock_lock(&devices_lock);
 	if(lookup_name_locked(name)!=e){
@@ -969,7 +973,8 @@ int devfs_readlink(const char*name,char*target,size_t size,size_t*used){
 
 int devfs_unlink(const char*name,const char*target){
 	devfs_entry*e;
-	file*node=NULL;
+	file*node=NULL,*parent=NULL;
+	const char*leaf;
 	char current[FILE_PATH_MAX];
 	size_t used=0;
 	int r;
@@ -998,8 +1003,9 @@ int devfs_unlink(const char*name,const char*target){
 			current[used]=0;
 			if(strcmp(current,target))r=ENODEV;
 		}
-		if(r)goto fail;
-		r=file_remove(node);
+		if(r||(r=device_parent(name,false,&parent,&leaf)))goto fail;
+		r=file_remove_at(node,parent,leaf);
+		file_unref(parent);
 		file_unref(node),node=NULL;
 		if(unlikely(r!=0))goto fail;
 	}

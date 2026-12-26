@@ -47,7 +47,7 @@ static void replaced_by_move(file *root, file *source)
 	if (check(!file_mkdir(root, &src, "src", 0700) && !file_mkdir(root, &into, "into", 0700) &&
 			  !file_mkdir(into, &old, "src", 0700),
 		  "make a directory and another one to move it onto")) {
-		int r = file_move(src, into);
+		int r = file_rename(src, into, "src");
 
 		if (!r)
 			takes_nothing(old, source);

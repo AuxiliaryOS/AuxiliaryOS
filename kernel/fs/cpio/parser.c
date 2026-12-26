@@ -160,7 +160,7 @@ static int remove_existing(file*dir,const char*base){
 		file_unref(old);
 		return EISDIR;
 	}
-	r=file_remove(old);
+	r=file_remove_at(old,dir,base);
 	file_unref(old);
 	return r;
 }
@@ -176,7 +176,7 @@ static void entry_finish(struct cpio_parser*p){
 			if(r)log_warn("extract %s failed: %s",p->name,strerror(r));
 			else{
 				r=own(fo,p->uid,p->gid,p->mode,p->use_fs_config);
-				if(r&&p->use_fs_config){p->error=r;(void)file_remove(fo);}
+				if(r&&p->use_fs_config){p->error=r;(void)file_remove_at(fo,p->dir,p->base);}
 				else p->entries++;
 				file_unref(fo);
 			}
@@ -184,7 +184,7 @@ static void entry_finish(struct cpio_parser*p){
 			int r=own(p->cur,p->uid,p->gid,p->mode,p->use_fs_config);
 			if(r&&p->use_fs_config){
 				p->error=r;
-				if(p->cur->type!=FILE_FOLDER)(void)file_remove(p->cur);
+				if(p->cur->type!=FILE_FOLDER)(void)file_remove_at(p->cur,p->dir,p->base);
 			}else p->entries++;
 		}
 	}

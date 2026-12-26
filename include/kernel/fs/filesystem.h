@@ -923,9 +923,12 @@ extern int file_close(file*fo);
 // kernel/fs/core/ops.c: true when a handle was opened with every given flag
 extern bool file_has_flag(file*fo,file_flag flag);
 
+/* Removes name in folder, which the caller looked up or made fo by; ENOENT if that is not fo any more. */
+extern int file_remove_at(file*fo,file*folder,const char*name);
+/* For self tests: by the name fo was opened by. */
 extern int file_remove(file*fo);
-/* Kernel-owned removal: the caller has already fixed and trusted the name. */
-extern int file_remove_kernel(file*fo);
+/* As file_remove_at(), kernel-owned: the caller has already fixed and trusted the name. */
+extern int file_remove_kernel(file*fo,file*folder,const char*name);
 extern int file_remove_name_kernel(file*parent,const char*name);
 extern int file_sync(file*fo);
 /* Write out the file system fo is on, and report what failed there since fo last heard. */
@@ -938,7 +941,12 @@ extern void file_writeback_release_reservation(file*fo,filesystem*fs);
 extern bool file_can_direct(file*fo);
 extern int file_link(file*source,file*parent,const char*name);
 extern void file_link_set_test_hook(void(*hook)(void*),void*context);
-extern int file_move(file*fo,file*folder);
+/* Renames from_name in from, which the caller looked up or made fo by; ENOENT if that is not fo any more. */
+extern int file_rename_at(
+	file*fo,file*from,const char*from_name,
+	file*folder,const char*name,unsigned flags
+);
+/* For self tests: from the name fo was opened by. */
 extern int file_rename(file*fo,file*folder,const char*name);
 extern int file_rename_flags(file*fo,file*folder,const char*name,unsigned flags);
 extern int file_rename_target_check_cred(

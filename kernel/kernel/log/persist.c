@@ -335,7 +335,7 @@ static int klog_remove_oldest(klog_file_entry*entries,size_t*count,size_t*total)
 		file_unref(fo);
 		return ESTALE;
 	}
-	r=file_remove(fo);
+	r=file_remove_at(fo,klog.directory_file,entries[0].name);
 	file_unref(fo);
 	if(r)return r;
 	*total-=entries[0].size;

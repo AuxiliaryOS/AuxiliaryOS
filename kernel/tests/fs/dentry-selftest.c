@@ -169,6 +169,40 @@ done:
 	file_unref(mv);
 }
 
+/* A removal and a rename are of the name they are given, not of the one the handle was opened by. */
+static void tree_given_name(file *root)
+{
+	file *f = NULL, *other = NULL, *fresh = NULL, *dir = NULL, *now = NULL;
+
+	if (!check(!file_mkdir(root, &dir, "given", 0700) && !file_create(root, &f, "a", FILE_RW, 0600) &&
+			   !file_lookup(root, &other, "a", FILE_RW) && !file_rename(other, root, "b") &&
+			   !file_create(root, &fresh, "a", FILE_RW, 0600),
+		   "rename a file through another handle, and make one under its old name"))
+		goto out;
+	check(file_remove_at(f, root, "a") == ENOENT && file_remove_kernel(f, root, "a") == ENOENT &&
+		      file_rename_at(f, root, "a", root, "c", 0) == ENOENT,
+	      "the old name is not the file's any more");
+	check(file_remove_at(f, dir, "b") == ENOENT && file_rename_at(f, dir, "b", root, "c", 0) == ENOENT &&
+		      file_remove_at(f, NULL, "b") == ENOENT,
+	      "nor is the new one in another folder, or in none");
+	check(found(root, "a", fresh->dentry) && found(root, "b", other->dentry),
+	      "and both files keep their names");
+	check(!file_rename_at(f, root, "b", dir, "c", 0) && !file_lookup(dir, &now, "c", FILE_READ) &&
+		      now->dentry == other->dentry,
+	      "the old handle renames the file by the name it has");
+	check(!file_remove_at(f, dir, "c") && found(root, "a", fresh->dentry), "and removes it by that");
+out:
+	if (fresh)
+		(void)file_remove(fresh);
+	if (dir)
+		(void)file_remove(dir);
+	file_unref(now);
+	file_unref(fresh);
+	file_unref(other);
+	file_unref(f);
+	file_unref(dir);
+}
+
 /* ".." from a folder which was moved out of the root it was opened in. */
 static void tree_jail(file *root)
 {
@@ -246,7 +280,7 @@ static void take_name(void *context)
 	if (race->done)
 		return;
 	race->done = true;
-	check(!file_remove_kernel(race->other) &&
+	check(!file_remove_kernel(race->other, race->dir, "n") &&
 		      !file_create(race->dir, &race->fresh, "n", FILE_RW, 0600),
 	      "replace the file under the name");
 }
@@ -271,9 +305,9 @@ static void tree_race(filesystem *fs, file *root)
 			file_rename_target_set_test_hook(take_name, &race);
 		else
 			file_remove_set_test_hook(take_name, &race);
-		int r = op == 0 ? file_remove(f) :
-			op == 1 ? file_remove_kernel(f) :
-				  file_rename(f, root, "z");
+		int r = op == 0 ? file_remove_at(f, root, "n") :
+			op == 1 ? file_remove_kernel(f, root, "n") :
+				  file_rename_at(f, root, "n", root, "z", 0);
 
 		file_remove_set_test_hook(NULL, NULL);
 		file_rename_target_set_test_hook(NULL, NULL);
@@ -323,7 +357,7 @@ static void tree_release(filesystem *fs, file *root)
 	watched.fs_close = watched_close;
 	closes = locked_closes = 0;
 	fs->drv = &watched;
-	check(!file_move(moved, dir), "move over a file");
+	check(!file_rename(moved, dir, "m"), "move over a file");
 	check(!file_rename(renamed, root, "s"), "rename over a file");
 	fs->drv = driver;
 	check(closes && !locked_closes, "no file is closed under a rename lock");
@@ -348,7 +382,7 @@ static int hidden_open(file *parent, file **out, const char *name, file_flag fla
 	return closing_driver->fs_open(parent, out, name, flags);
 }
 
-/* The name a move takes over is judged by what has it as the driver moves. */
+/* The name a move takes over is judged by what has it while names hold still. */
 static void tree_move_over(filesystem *fs, file *root)
 {
 	fs_driver *driver = fs->drv, hidden = *fs->drv;
@@ -368,10 +402,10 @@ static void tree_move_over(filesystem *fs, file *root)
 	hidden.fs_open = hidden_open;
 	fs->drv = &hidden;
 	t->euid = 1234, t->cap_effective = 0;
-	int r = file_move(moving, sticky);
+	int r = file_rename(moving, sticky, "victim");
 	t->euid = uid, t->cap_effective = caps;
 	fs->drv = driver;
-	check(r == EPERM, "a sticky folder keeps a file which appeared after the first checks");
+	check(r == EPERM, "a sticky folder keeps another user's file from a move over it");
 out:
 	if (moving)
 		(void)file_remove(moving);
@@ -399,7 +433,7 @@ static void tree_move_same(filesystem *fs, file *root)
 		goto out;
 	dcache_invalidate(fs);
 	const size_t count = dentry_count(fs);
-	check(!file_move(moving, into), "move a name onto another of its file");
+	check(!file_rename(moving, into, "twice"), "move a name onto another of its file");
 	check(!mutex_is_locked(&fs->namespace_lock) && !mutex_is_locked(&fs->rename_mutex),
 	      "and no lock is left held");
 	dcache_invalidate(fs);
@@ -596,7 +630,7 @@ static void tree_deep(file *root)
 out:
 	/* file_remove() goes by the path, which this one has none of */
 	if (over)
-		(void)file_remove_kernel(over);
+		(void)file_remove_kernel(over, dirs[levels - 1], name);
 	if (fits)
 		(void)file_remove(fits);
 	file_unref(over);
@@ -644,6 +678,7 @@ static int dentry_selftest(void)
 	tree_bind(root);
 	tree_flags(fs, root);
 	tree_moved(root);
+	tree_given_name(root);
 	tree_jail(root);
 	tree_race(fs, root);
 	tree_release(fs, root);

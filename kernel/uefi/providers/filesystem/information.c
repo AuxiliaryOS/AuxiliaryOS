@@ -122,7 +122,7 @@ static int rename_file(efi_file_object*object,const char*name){
 	char*path=strdup(name);
 	if(!path)return ENOMEM;
 	int r=0;
-	if(!name[0]||!strcmp(name,f->name))goto done;
+	if(!name[0]||!strcmp(name,object->name))goto done;
 	if(file_same_inode(f,object->root)){
 		r=EACCES;
 		goto done;
@@ -132,12 +132,15 @@ static int rename_file(efi_file_object*object,const char*name){
 	if(last){
 		*last=0;
 		bool created=false;
-		r=efi_file_resolve(object->root,f->parent,path[0]?path:"/",EFI_FILE_MODE_READ,0,&folder,&created);
+		r=efi_file_resolve(object->root,object->folder,path[0]?path:"/",EFI_FILE_MODE_READ,0,&folder,&created);
 		if(r)goto done;
-	}else folder=file_ref(f->parent);
+	}else folder=file_ref(object->folder);
 	if(!component[0]||!strcmp(component,".")||!strcmp(component,".."))r=EINVAL;
 	else if(!file_lookup(folder,&existing,component,FILE_READ))r=EEXIST;
-	else r=file_rename(f,folder,component);
+	else if(!(r=file_rename_at(f,object->folder,object->name,folder,component,0))){
+		file_unref(object->folder),object->folder=file_ref(folder);
+		strlcpy(object->name,component,sizeof(object->name));
+	}
 done:
 	file_unref(existing);
 	file_unref(folder);
@@ -170,7 +173,7 @@ static efi_status set_file_info(efi_file_object*object,const void*data,size_t le
 	if((r=file_get_metadata(object->file,&current)))return efi_file_errno(r);
 	if(object->file->type!=FILE_FOLDER&&(r=file_get_size(object->file,&size)))return efi_file_errno(r);
 	bool resize=object->file->type!=FILE_FOLDER&&info->file_size!=size;
-	bool rename=name[0]&&strcmp(name,object->file->name);
+	bool rename=name[0]&&strcmp(name,object->name);
 	bool changed=false;
 	r=requested_time(&info->ctime,current.birth,current.birth_nsec,&request.birth,&request.birth_nsec,&changed);
 	if(r)return EFI_INVALID_PARAMETER;

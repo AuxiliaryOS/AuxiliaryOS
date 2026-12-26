@@ -643,7 +643,7 @@ static intn_t sys_unlinkat(uintn_t dirfd,uintn_t path,uintn_t flags,uintn_t a3,u
 			if((r=file_lookup(base,&fo,leaf,FILE_PATH|FILE_NOFOLLOW)))break;
 			if((dir||trailing)&&fo->type!=FILE_FOLDER)r=ENOTDIR;
 			else if(!dir&&fo->type==FILE_FOLDER)r=EISDIR;
-			else r=file_remove(fo);
+			else r=file_remove_at(fo,base,leaf);
 			file_unref(fo),fo=NULL;
 		}while(r==ENOENT&&++tries<NAME_TRIES);
 	}
@@ -672,7 +672,7 @@ intn_t syscall_file_renameat(uintn_t olddir,uintn_t oldpath,uintn_t newdir,uintn
 		if((r=file_lookup(base,&fo,oldleaf,FILE_PATH|FILE_NOFOLLOW)))goto done;
 		if((old_trailing||(new_trailing&&!(flags&RENAME_EXCHANGE)))&&fo->type!=FILE_FOLDER){r=ENOTDIR;goto done;}
 		if(new_trailing&&(flags&RENAME_EXCHANGE))flags|=FILE_RENAME_TARGET_DIR;
-		r=file_rename_flags(fo,parent,leaf,(unsigned)flags);
+		r=file_rename_at(fo,base,oldleaf,parent,leaf,(unsigned)flags);
 	}while(r==ENOENT&&++tries<NAME_TRIES);
 done:
 	if(base)file_unref(base);

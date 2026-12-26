@@ -70,7 +70,7 @@ static efi_status open_file(efi_domain*domain,efi_file_state*state,efi_file_obje
 		efi_file_close_object(efi_file_find(state,interface));
 		status=EFI_INVALID_PARAMETER;
 	}
-	if(status!=EFI_SUCCESS&&created)(void)file_remove(f);
+	if(status!=EFI_SUCCESS&&created)(void)file_remove_at(f,f->parent,f->name);
 	file_unref(f);
 	return status;
 }
@@ -225,7 +225,7 @@ static efi_status file_invoke(efi_domain*domain,void*data,unsigned method,const 
 			r=file_get_metadata(object->file,&metadata);
 			if(!r){
 				if(metadata.attributes&FILE_ATTRIBUTE_READ_ONLY)r=EACCES;
-				else r=file_remove(object->file);
+				else r=file_remove_at(object->file,object->folder,object->name);
 			}
 		}
 		if(!r)for(list*l=list_first(state->files);l;l=list_next(l)){

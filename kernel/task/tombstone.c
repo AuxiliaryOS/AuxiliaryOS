@@ -332,10 +332,11 @@ static void tombstone_stack(
 static file*tombstone_create(
 	file*directory,
 	char*path,size_t path_size,const tombstone_job*job,
-	char*created_name,size_t created_name_size,uint64_t*created_sequence
+	char*created_name,size_t created_name_size,uint64_t*created_sequence,
+	char*pending,size_t pending_size
 ){
 	file*fo=NULL;
-	char name[FILE_NAME_MAX],pending[FILE_NAME_MAX];
+	char name[FILE_NAME_MAX];
 	uint64_t winner;
 	uint64_t sequence=__atomic_add_fetch(
 		&tombstone_sequence,1,__ATOMIC_RELAXED
@@ -348,11 +349,11 @@ static file*tombstone_create(
 			(unsigned long long)job->instance,
 			(unsigned long long)(sequence+attempt));
 		if(written<0||(size_t)written>=sizeof(name))return NULL;
-		written=snprintf(pending,sizeof(pending),".%s%d-%llu-%016llx.pending",
+		written=snprintf(pending,pending_size,".%s%d-%llu-%016llx.pending",
 			job->trace?"anr-":"tombstone-",
 			(int)job->pid,(unsigned long long)job->instance,
 			(unsigned long long)(sequence+attempt));
-		if(written<0||(size_t)written>=sizeof(pending))return NULL;
+		if(written<0||(size_t)written>=pending_size)return NULL;
 		result=file_create_owner(directory,&fo,pending,
 			FILE_RW|FILE_EXCL,TOMBSTONE_FILE_MODE,0,0);
 		if(!result){
@@ -1001,7 +1002,7 @@ static void tombstone_format_snapshot(
 static void tombstone_capture_impl(tombstone_buffer*buffer,const tombstone_job*job){
 	file*directory=NULL;
 	file*fo=NULL;
-	char path[FILE_PATH_MAX],name[FILE_NAME_MAX];
+	char path[FILE_PATH_MAX],name[FILE_NAME_MAX],pending[FILE_NAME_MAX];
 	uint64_t sequence;
 	size_t slot;
 	tombstone_entry*entries=job->trace?anr_trace_entries:tombstone_entries;
@@ -1028,7 +1029,8 @@ static void tombstone_capture_impl(tombstone_buffer*buffer,const tombstone_job*j
 			log_warn("cannot rotate tombstone: %s",strerror(result));
 		goto out;
 	}
-	fo=tombstone_create(directory,path,sizeof(path),job,name,sizeof(name),&sequence);
+	fo=tombstone_create(directory,path,sizeof(path),job,name,sizeof(name),&sequence,
+		pending,sizeof(pending));
 	if(!fo){
 		if(!__atomic_exchange_n(&tombstone_error_logged,true,__ATOMIC_RELAXED))
 			log_warn("cannot create tombstone");
@@ -1038,12 +1040,12 @@ static void tombstone_capture_impl(tombstone_buffer*buffer,const tombstone_job*j
 		(unsigned long long)sequence);
 	if(!tombstone_write_all(fo,buffer->data,buffer->length) || file_sync(fo)){
 		log_warn("cannot write %s",path);
-		(void)file_remove_kernel(fo);
+		(void)file_remove_kernel(fo,directory,pending);
 	}else{
-			result=file_rename(fo,directory,name);
+		result=file_rename_at(fo,directory,pending,directory,name,0);
 		if(result){
 			log_warn("cannot publish %s",path);
-			(void)file_remove_kernel(fo);
+			(void)file_remove_kernel(fo,directory,pending);
 			}else if(file_sync(directory)){
 			log_warn("cannot sync %s",path);
 				(void)file_remove_name_kernel(directory,name);

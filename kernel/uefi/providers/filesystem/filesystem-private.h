@@ -69,6 +69,9 @@ typedef struct efi_file_object{
 	uint64_t mode;
 	file*file;
 	file*root;
+	/* What the file was opened by, or renamed to since through this handle. */
+	file*folder;
+	char name[FILE_NAME_MAX];
 	size_t directory_index;
 	bool closed;
 	bool deleted;
