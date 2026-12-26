@@ -303,9 +303,11 @@ static void rotated_test_races(rotated_fixture*t,uint32_t*picture,gfx2d_engine*e
 	*registered=false;
 	picture[1]=0xff000000U|0x503U;
 	turned=screen_refresh_replace(&display->screen,&full);
+	/* One frame is shown, one held and one behind it: there is no buffer for this one yet. */
+	check(turned==EBUSY,"with every buffer in use a frame has to wait");
 	rotated_test_let_go(t);
 	if(!r)r=rotated_test_settle(t,picture);
-	check(!r&&!turned&&!display_rotation_last_turn(display,&hardware,&fallback)&&!hardware&&fallback==ENOTSUP,
+	check(!r&&!display_rotation_last_turn(display,&hardware,&fallback)&&!hardware&&fallback==ENOTSUP,
 		"without its engine the picture follows the frames on their way, turned by the CPU");
 	commits=t->f.commits;
 	for(unsigned i=0;i<8;i++){
