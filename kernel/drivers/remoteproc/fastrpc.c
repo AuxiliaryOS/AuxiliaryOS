@@ -99,6 +99,7 @@ static void fastrpc_add_nspm(aml_bytes*scope,acpi_dt_context*context){
 	for(size_t i=0;i<ARRAY_SIZE(fastrpc_fixed_dependencies);i++)dependencies[1+i]=fastrpc_fixed_dependencies[i];
 	aml_bytes_init(&device);
 	aml_gen_name_string8(&device,"_HID",dsdt_soc_hid(context->fdt,NSPM_HID).text);
+	aml_gen_alias(&device,"\\_SB.PSUB","_SUB");
 	aml_gen_name_integer(&device,"_UID",0);
 	dsdt_add_dependencies(&device,dependencies,ARRAY_SIZE(dependencies));
 	aml_gen_device(scope,NSPM_DEVICE_NAME,&device);
