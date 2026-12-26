@@ -801,10 +801,11 @@ static bool fake_map_drop(vcodec_fakefw*fw,uint64_t iova,size_t span){
 	return found;
 }
 
-static int fake_map_fn(void*context,const struct dma_sg*sg,unsigned count,size_t span,unsigned prot,uint64_t*iova){
+static int fake_map_fn(void*context,const struct dma_sg*sg,unsigned count,size_t span,unsigned prot,uint64_t*iova,size_t*left){
 	vcodec_fakefw*fw=context;
 	int r;
 	(void)sg;
+	(void)left;
 	if(!count||!span)return EINVAL;
 	if((r=fake_map_add(fw,span,prot,iova)))return r;
 	__atomic_add_fetch(&fw->stats.maps,1,__ATOMIC_RELAXED);
@@ -813,10 +814,11 @@ static int fake_map_fn(void*context,const struct dma_sg*sg,unsigned count,size_t
 	return 0;
 }
 
-static void fake_unmap(void*context,uint64_t iova,size_t span){
+static int fake_unmap(void*context,uint64_t iova,size_t span){
 	vcodec_fakefw*fw=context;
 	if(fake_map_drop(fw,iova,span))__atomic_add_fetch(&fw->stats.unmaps,1,__ATOMIC_RELAXED);
 	else __atomic_add_fetch(&fw->stats.bad_unmaps,1,__ATOMIC_RELAXED);
+	return 0;
 }
 
 static int fake_alloc(void*context,size_t size,uint64_t*iova,void**handle){

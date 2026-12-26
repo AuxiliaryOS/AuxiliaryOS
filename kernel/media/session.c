@@ -699,11 +699,22 @@ int media_job_slot_map(media_job*job,uint16_t slot,bool writable,
 	shmem_kmapping*map=NULL;
 	int r=shmem_kmap(mslot->file,0,(size_t)mslot->size,writable,&map,addr);
 	if(!r){
+		job->maps[job->nmaps].addr=*addr;
 		job->maps[job->nmaps++].map=map;
 		session_get(session);
 	}
 	mutex_unlock(&session->lock);
 	return r;
+}
+
+struct shmem_kmapping*media_job_slot_take(media_job*job,void*addr){
+	if(!job)return NULL;
+	for(unsigned i=0;i<job->nmaps;i++)if(job->maps[i].map&&job->maps[i].addr==addr){
+		shmem_kmapping*map=job->maps[i].map;
+		job->maps[i].map=NULL;
+		return map;
+	}
+	return NULL;
 }
 
 int media_job_slot_size(media_job*job,uint16_t slot,uint64_t*size){

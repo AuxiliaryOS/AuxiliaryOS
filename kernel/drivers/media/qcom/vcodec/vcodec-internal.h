@@ -433,8 +433,10 @@ typedef struct vcodec_vote{
 struct dma_sg;
 typedef struct vcodec_map_ops{
 	void*context;
-	int(*map)(void*context,const struct dma_sg*sg,unsigned count,size_t span,unsigned prot,uint64_t*iova);
-	void(*unmap)(void*context,uint64_t iova,size_t span);
+	/* A failed map which could not be undone says how much of it is left. */
+	int(*map)(void*context,const struct dma_sg*sg,unsigned count,size_t span,unsigned prot,uint64_t*iova,size_t*left);
+	/* Nonzero: the VPU may still reach the range. */
+	int(*unmap)(void*context,uint64_t iova,size_t span);
 	int(*alloc)(void*context,size_t size,uint64_t*iova,void**handle);
 	void(*free)(void*context,void*handle,size_t size,uint64_t iova);
 }vcodec_map_ops;
@@ -444,6 +446,7 @@ typedef struct vcodec_slot_map{
 	uint64_t iova,size;		/* size: the slot's bytes */
 	size_t span;			/* mapped: whole pages */
 	void*kva;			/* the job's kernel mapping, held by the media core */
+	struct media_job*job;
 	bool write,mapped;
 }vcodec_slot_map;
 
@@ -522,6 +525,7 @@ struct vcodec_core{
 	/* Sessions (inst.c, buffers.c). */
 	const vcodec_map_ops*map;	/* NULL: the device's IOMMU */
 	mutex map_lock;
+	struct vcodec_retained*retained;	/* slot mappings still to be removed (map_lock) */
 	mutex inst_lock;
 	unsigned mapped_slots;
 	uint32_t next_session;

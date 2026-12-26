@@ -140,6 +140,12 @@ extern const void*media_job_param(media_job*job,size_t*size);
  */
 extern int media_job_slot_map(media_job*job,uint16_t slot,bool writable,
 	void**addr);
+/*
+ * Take a slot mapping over from the job, for a device which may still reach
+ * its pages: they stay until the caller passes it to shmem_kunmap().
+ */
+struct shmem_kmapping;
+extern struct shmem_kmapping*media_job_slot_take(media_job*job,void*addr);
 extern int media_job_slot_size(media_job*job,uint16_t slot,uint64_t*size);
 extern void media_job_complete(media_job*job,int result,uint32_t flags,
 	uint64_t pts,uint16_t slot,uint16_t aux16,uint32_t aux32);

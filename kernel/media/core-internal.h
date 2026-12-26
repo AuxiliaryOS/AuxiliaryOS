@@ -19,6 +19,7 @@ struct mm_struct;
 
 typedef struct media_slot_map{
 	shmem_kmapping*map;
+	void*addr;
 }media_slot_map;
 
 typedef struct media_slot{
