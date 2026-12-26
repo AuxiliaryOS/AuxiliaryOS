@@ -467,14 +467,28 @@ bool smmuv3_irq(unsigned irq,void*arg){
 	gerrorn=smmuv3_read(hw,SMMUV3_GERRORN);
 	active=(gerror^gerrorn)&SMMUV3_GERROR_ERR_MASK;
 	if(active){
+		bool locked=true;
 		dev_error(hw->dev,"global error %#x",active);
 		handled=true;
-		/* CMDQ_ERR is for the recovery alone to acknowledge, with the rest. */
-		if(!(active&SMMUV3_GERROR_CMDQ_ERR))smmuv3_write(hw,SMMUV3_GERRORN,gerror);
-		else if(spinlock_trylock(&hw->cmd_lock)==0){
-			raw_cons=smmuv3_read(hw,SMMUV3_CMDQ_CONS);
-			(void)smmuv3_cmdq_recover_locked(hw,raw_cons);
-			spinlock_unlock(&hw->cmd_lock);
+		/* Who has the queue recovers a command at fault at its next look at
+		 * CONS, and that acknowledges the other errors too.
+		 * GERRORN is written whole, so every write of it is under cmd_lock. */
+		flags=0;
+		if(active&SMMUV3_GERROR_CMDQ_ERR)locked=spinlock_trylock(&hw->cmd_lock)==0;
+		else flags=spinlock_lock_irqsave(&hw->cmd_lock);
+		if(locked){
+			if(active&SMMUV3_GERROR_CMDQ_ERR){
+				raw_cons=smmuv3_read(hw,SMMUV3_CMDQ_CONS);
+				(void)smmuv3_cmdq_recover_locked(hw,raw_cons);
+			}
+			/* What was reported here and is still pending; CMDQ_ERR is for
+			 * the recovery alone to acknowledge. */
+			gerror=smmuv3_read(hw,SMMUV3_GERROR);
+			gerrorn=smmuv3_read(hw,SMMUV3_GERRORN);
+			uint32_t pending=(gerror^gerrorn)&active&~SMMUV3_GERROR_CMDQ_ERR;
+			if(pending)smmuv3_write(hw,SMMUV3_GERRORN,gerrorn^pending);
+			if(active&SMMUV3_GERROR_CMDQ_ERR)spinlock_unlock(&hw->cmd_lock);
+			else spinlock_unlock_irqrestore(&hw->cmd_lock,flags);
 		}
 		if(active&SMMUV3_GERROR_SFM_ERR){
 			dev_error(hw->dev,"SMMU entered service failure mode");

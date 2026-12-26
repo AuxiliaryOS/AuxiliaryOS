@@ -35,6 +35,9 @@ typedef struct smmuv3_test_fixture{
 	/* CONS shows an error once, and reads turned_cons after that. */
 	bool cons_turns,cons_turned;
 	uint32_t turned_cons;
+	/* After the first read of GERRORN another CPU takes a command error and
+	 * recovers it, and one more error arrives. */
+	bool errors_move;
 }smmuv3_test_fixture;
 
 static smmuv3_test_fixture smmuv3_test;
@@ -57,6 +60,13 @@ static uint32_t smmuv3_test_read32(void*context,uint32_t reg){
 	/* The field stays after the error is acknowledged, as it may in hardware. */
 	if(reg==SMMUV3_CMDQ_CONS&&test->inject_illegal)
 		return *registers|(SMMUV3_CMDQ_ERR_ILLEGAL<<24);
+	if(reg==SMMUV3_GERRORN&&test->errors_move){
+		uint32_t value=*registers;
+		test->errors_move=false;
+		test->regs[SMMUV3_GERROR/sizeof(uint32_t)]^=SMMUV3_GERROR_CMDQ_ERR|BIT(3);
+		*registers^=SMMUV3_GERROR_CMDQ_ERR;
+		return value;
+	}
 	return *registers;
 }
 
@@ -623,6 +633,23 @@ out:
 	return r;
 }
 
+/* GERROR moves while an event queue error is handled: only that one is
+ * acknowledged, and the recovered command error stays recovered. */
+static int smmuv3_test_errors_move(void){
+	device dev={0};
+	smmuv3_hw hw;
+	int r=EIO;
+	smmuv3_test_init(&smmuv3_test,&hw,&dev);
+	smmuv3_test.regs[SMMUV3_GERROR/sizeof(uint32_t)]=BIT(2);
+	smmuv3_test.errors_move=true;
+	if(!smmuv3_irq(0,&hw)||smmuv3_test.errors_move||
+		smmuv3_test.regs[SMMUV3_GERRORN/sizeof(uint32_t)]!=
+			(SMMUV3_GERROR_CMDQ_ERR|BIT(2)))goto out;
+	r=0;
+out:
+	return r;
+}
+
 static int smmuv3_test_pending_unmap(void){
 	device dev={0};
 	smmuv3_hw hw;
@@ -742,6 +769,7 @@ static int arm_smmu_v3_selftest(void){
 	CHECK(smmuv3_test_cmdq_recovery(),"illegal command replacement advances the queue");
 	CHECK(smmuv3_test_error_interrupt(),"a command error's interrupt takes and returns the queue");
 	CHECK(smmuv3_test_stale_cons_error(),"a stale CONS.ERR leaves queued commands alone");
+	CHECK(smmuv3_test_errors_move(),"an interrupt acknowledges only what is still pending of its errors");
 	CHECK(smmuv3_test_cons_turns(0U,true),"an error gone by the second CONS read is only acknowledged");
 	CHECK(smmuv3_test_cons_turns(0U,false),"CMDQ_ERR with no command at fault is acknowledged");
 	CHECK(smmuv3_test_cons_turns(UINT32_MAX,true),"an SMMU gone by the second CONS read changes nothing");
