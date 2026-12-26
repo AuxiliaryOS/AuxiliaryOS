@@ -3,6 +3,7 @@
 #include"../assistive.h"
 #include"../../gui/tests/window-fake.h"
 #include<errno.h>
+#include<poll.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
@@ -397,6 +398,18 @@ static void test_claim_dump_activate(void){
 	check(assistive_consumer_poll(&consumer,0)==0&&announcement_count==1&&
 		strstr(announcements[0],"removed"),
 		"assistive poll preserves accessibility window removal announcements");
+	mock_announcements_clear();
+	check(assistive_consumer_poll(&consumer,-1)==0&&mock.output.wait_timeout_ms==-1&&!announcement_count,
+		"without an event the wait has no end of its own");
+	check(gui_window_interrupt_open()==0,"the interrupt that ends a wait opens");
+	assistive_consumer_request_stop(&consumer);
+	{
+		struct pollfd interrupt={.fd=gui_window_interrupt_fd(),.events=POLLIN};
+		check(poll(&interrupt,1,0)==1,"a stop ends a wait that has begun");
+	}
+	check(assistive_consumer_poll(&consumer,-1)<0&&errno==ECANCELED,
+		"a consumer told to stop does not wait again");
+	gui_window_interrupt_clear();
 	check(assistive_consumer_close(&consumer)==0&&!mock.owner&&mock.output.closes==1&&
 		!consumer.announcement&&!consumer.announcement_capacity,
 		"assistive close releases the owner claim and device");

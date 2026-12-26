@@ -43,6 +43,9 @@ static FILE *fixture_trace(void)
 	return trace;
 }
 #endif
+/* How long a dump that lost a race or its output waits, without an event, to be tried again. */
+#define ASSISTIVE_DUMP_RETRY_MS 250
+
 static assistive_consumer assistive_main;
 static volatile sig_atomic_t assistive_stopping;
 static volatile sig_atomic_t assistive_dump_requested;
@@ -50,6 +53,7 @@ static volatile sig_atomic_t assistive_dump_requested;
 static void assistive_signal(int signal_number){
 	if(signal_number==SIGUSR1)assistive_dump_requested=1;
 	else assistive_stopping=1;
+	gui_window_interrupt();
 }
 
 static void assistive_usage(const char*name){
@@ -139,6 +143,11 @@ int assistive_applet_main(int argc,char**argv){
 	parsed=assistive_parse_options(argc,argv,&output,&once,&print);
 	if(parsed>0)return 0;
 	if(parsed<0){assistive_usage(argv[0]);return 2;}
+	/* The handlers end a wait through it, one that has yet to begin too. */
+	if(gui_window_interrupt_open()<0){
+		fprintf(stderr,"assistive: interrupt: %s\n",strerror(errno));
+		return 1;
+	}
 	if(signal(SIGINT,assistive_signal)==SIG_ERR||
 		signal(SIGTERM,assistive_signal)==SIG_ERR||
 		signal(SIGUSR1,assistive_signal)==SIG_ERR){
@@ -193,7 +202,7 @@ int assistive_applet_main(int argc,char**argv){
 			}
 			break;
 		}
-		if(assistive_consumer_poll(&assistive_main,250)<0&&
+		if(assistive_consumer_poll(&assistive_main,ASSISTIVE_DUMP_RETRY_MS)<0&&
 			!assistive_transient_error(errno)){
 			fprintf(stderr,"assistive: %s\n",strerror(errno));
 			assistive_consumer_close(&assistive_main);
@@ -201,7 +210,10 @@ int assistive_applet_main(int argc,char**argv){
 		}
 	}
 	result=0;
-	if(!once)while(!assistive_stopping&&!assistive_main.stop){
+	if(!once)for(;;){
+		/* Before the flags are read: a signal after that ends the wait below. */
+		gui_window_interrupt_clear();
+		if(assistive_stopping||assistive_main.stop)break;
 		if(assistive_dump_requested){
 			if(assistive_consumer_dump(&assistive_main)==0)
 				assistive_dump_requested=0;
@@ -212,7 +224,7 @@ int assistive_applet_main(int argc,char**argv){
 				break;
 			}
 		}
-		int ready=assistive_consumer_poll(&assistive_main,250);
+		int ready=assistive_consumer_poll(&assistive_main,assistive_dump_requested?ASSISTIVE_DUMP_RETRY_MS:-1);
 		if(ready==0)continue;
 		if(ready<0){
 			if(errno==EAGAIN||errno==ETIMEDOUT||errno==ECANCELED)continue;

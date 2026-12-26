@@ -64,6 +64,7 @@ extern int assistive_consumer_activate(
 	uint64_t generation,
 	uint64_t node_id,uint64_t cookie
 );
+/* Handles one event; 0 also when timeout_ms, -1 for none, or gui_window_interrupt() ended the wait. */
 extern int assistive_consumer_poll(assistive_consumer*consumer,int timeout_ms);
 extern void assistive_consumer_request_stop(assistive_consumer*consumer);
 extern void assistive_announce_stdio(void*opaque,const char*line);

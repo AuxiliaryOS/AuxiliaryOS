@@ -476,6 +476,7 @@ int assistive_consumer_poll(assistive_consumer*consumer,int timeout_ms){
 	struct window_event event;
 	struct timespec delay={0,1000000L};
 	int ready,result,saved;
+	bool woken;
 
 	if(!consumer||!consumer->claimed){errno=EINVAL;return -1;}
 	if(consumer->stop){errno=ECANCELED;return -1;}
@@ -483,7 +484,7 @@ int assistive_consumer_poll(assistive_consumer*consumer,int timeout_ms){
 		nanosleep(&delay,NULL);
 		event=consumer->pending_event;
 	}else{
-		ready=gui_window_client_wait_event(&consumer->client,&event,timeout_ms);
+		ready=gui_window_client_wait_event_wake(&consumer->client,&event,-1,timeout_ms,&woken);
 		if(ready<=0)return ready;
 	}
 	result=assistive_consumer_handle_event(consumer,&event);
@@ -508,5 +509,7 @@ int assistive_consumer_poll(assistive_consumer*consumer,int timeout_ms){
 }
 
 void assistive_consumer_request_stop(assistive_consumer*consumer){
-	if(consumer)consumer->stop=true;
+	if(!consumer)return;
+	consumer->stop=true;
+	gui_window_interrupt();
 }
