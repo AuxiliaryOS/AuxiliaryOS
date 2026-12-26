@@ -1,9 +1,11 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"session.h"
+#include"rehome.h"
 #include"saved-state.h"
 #include<gui/app-registry.h>
 #include"../desktopd/activity-internal.h"
+#include"../notification/protocol.h"
 #include<aux-boot-trace.h>
 #include<aux-log.h>
 #include<gui/image-protocol.h>
@@ -288,12 +290,21 @@ static void desktop_session_manager_windows(
 	int bus,int watch,const ipcbus_message*message,void*userdata
 ){
 	desktop_session_manager_watch*manager=userdata;
+	const desktop_session_options*options=manager->session->options;
+	desktop_session_windows_output output={.display=manager->display};
 	int missing;
 	(void)bus,(void)watch;
 	if(message->type==IPCBUS_MSG_LOST)manager->renew=true;
+	if(message->type==IPCBUS_MSG_LOST||message->type==IPCBUS_MSG_HANGUP)
+		desktop_session_windows_unknown(&manager->session->windows,manager->display);
 	if(message->type!=IPCBUS_MSG_CHANGED)return;
+	for(size_t index=0;index<options->display_count;index++)
+		if(options->displays[index].id==manager->display){
+			output.transport=options->displays[index].transport_index;
+			output.attachment=options->displays[index].attachment;
+		}
 	if((missing=desktop_session_windows_told(
-		&manager->session->windows,manager->display,message->value))>0)manager->settle=true;
+		&manager->session->windows,&output,message->value))>0)manager->settle=true;
 	else if(missing<0)aux_log(AUX_LOG_WARN,"desktop-session","%s: windows: %s",
 		manager->path,strerror(errno));
 }
@@ -310,7 +321,10 @@ static void desktop_session_manager_ready(
 static void desktop_session_manager_unwatch(desktop_session_manager_watch*manager){
 	if(manager->ready>=0)(void)ipcbus_close(manager->ready);
 	if(manager->scene>=0)(void)ipcbus_close(manager->scene);
-	if(manager->windows>=0)(void)ipcbus_close(manager->windows);
+	if(manager->windows>=0){
+		(void)ipcbus_close(manager->windows);
+		desktop_session_windows_unknown(&manager->session->windows,manager->display);
+	}
 	manager->ready=manager->scene=manager->windows=-1;
 	manager->renew=manager->check=false;
 }
@@ -972,6 +986,262 @@ done:
 	return result;
 }
 
+static bool desktop_session_rehome_ready(void*opaque,const desktop_session_display*display){
+	const desktop_session*session=opaque;
+	for(size_t index=0;index<session->service_count;index++){
+		const desktop_session_service*manager=&session->services[index];
+		if(manager->id!=DESKTOP_SESSION_SERVICE_WINDOW_MANAGER||
+			manager->display_index>=session->options->display_count||
+			&session->options->displays[manager->display_index]!=display)continue;
+		return manager->running&&!manager->retired&&(manager->ready||!session->process->wm_ready||
+			session->process->wm_ready(session->backend_opaque,manager->wm_path,manager->pid));
+	}
+	return false;
+}
+
+/* By the group of its program, which alone says what the kernel lets it open. */
+static int desktop_session_rehome_where(
+	void*opaque,const desktop_session_window*window,unsigned*transport
+){
+	static const char unit[]="/system/desktop-session/",apps[]="/apps/";
+	struct pollfd program={.fd=window->pidfd,.events=POLLIN};
+	char text[512],*group,*end;
+	unsigned long number;
+	ssize_t length;
+	int fd,saved,ended;
+	(void)opaque;
+	snprintf(text,sizeof(text),"/proc/%d/cgroup",(int)window->owner);
+	if((fd=open(text,O_RDONLY|O_CLOEXEC))<0){
+		if(errno==ENOENT)errno=ESRCH;
+		return -1;
+	}
+	length=read(fd,text,sizeof(text)-1U);
+	saved=errno;
+	(void)close(fd);
+	if(length<0){errno=saved;return -1;}
+	text[length]=0;
+	/* While that one is still there no other has its number, and what was read is of it. */
+	if((ended=poll(&program,1,0))<0)return -1;
+	if(ended){errno=ESRCH;return -1;}
+	group=strstr(text,"\n0::");
+	group=group?group+1:text;
+	if(strncmp(group,"0::",3)||strncmp(group+3,unit,sizeof(unit)-1U)){errno=ENOTSUP;return -1;}
+	group+=3U+sizeof(unit)-1U;
+	errno=0;
+	number=strtoul(group,&end,10);
+	if(*group<'0'||*group>'9'||errno||number>WINDOW_OUTPUT_INDEX_MAX||
+		strncmp(end,apps,sizeof(apps)-1U)){errno=ENOTSUP;return -1;}
+	*transport=(unsigned)number;
+	return 0;
+}
+
+static int desktop_session_rehome_status(const ipcbus_message*message){
+	return message->error?:message->status<0?-message->status:0;
+}
+
+/* That it was asked is all there is to it: the manager tells when the lock screen is up. */
+static void desktop_session_rehome_locked(int bus,int call,const ipcbus_message*message,void*userdata){
+	const int error=desktop_session_rehome_status(message);
+	(void)bus,(void)call;
+	if(error)aux_log(AUX_LOG_WARN,"desktop-session","lock output %u: %s",
+		(unsigned)(uintptr_t)userdata,strerror(error));
+}
+
+static int desktop_session_rehome_lock(void*opaque,const desktop_session_display*display){
+	char path[DESKTOP_SESSION_WM_PATH_MAX];
+	ipcbus_writer writer;
+	int result;
+	(void)opaque;
+	if(gui_wm_client_path(display->transport_index,path,sizeof(path))<0)return -1;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_null(&writer);
+	result=ipcbus_call_method_async_writer(desktop_session_main_bus,path,"Lock",&writer,0,
+		desktop_session_rehome_locked,(void*)(uintptr_t)display->transport_index);
+	ipcbus_writer_fini(&writer);
+	return result<0?-1:0;
+}
+
+static desktop_session_rehomes desktop_session_rehoming;
+
+static void desktop_session_rehome_done(int bus,int call,const ipcbus_message*message,void*userdata){
+	(void)bus,(void)call;
+	desktop_session_rehome_moved(&desktop_session_rehoming,(uint64_t)(uintptr_t)userdata,
+		desktop_session_rehome_status(message));
+}
+
+static int desktop_session_rehome_move(
+	void*opaque,const desktop_session_window*window,unsigned from,unsigned to,uint64_t ticket
+){
+	char number[2][24];
+	ipcbus_writer writer;
+	int result;
+	(void)opaque;
+	snprintf(number[0],sizeof(number[0]),"%u",from);
+	snprintf(number[1],sizeof(number[1]),"%u",to);
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"from");ipcbus_write_string(&writer,number[0]);
+	ipcbus_write_key(&writer,"to");ipcbus_write_string(&writer,number[1]);
+	ipcbus_write_key(&writer,"process");ipcbus_write_fd(&writer,window->pidfd);
+	ipcbus_write_map_end(&writer);
+	result=ipcbus_call_method_async_writer(desktop_session_main_bus,"/system/esysmgr","MoveApp",
+		&writer,0,desktop_session_rehome_done,(void*)(uintptr_t)ticket);
+	ipcbus_writer_fini(&writer);
+	return result<0?-1:0;
+}
+
+static void desktop_session_rehome_answer(
+	void*opaque,void*call,int error,const desktop_session_rehome_place*place
+){
+	ipcbus_writer writer;
+	(void)opaque;
+	if(!place){
+		(void)desktop_session_bus_error(call,error);
+		return;
+	}
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"display");ipcbus_write_int(&writer,place->transport);
+	ipcbus_write_key(&writer,"x");ipcbus_write_int(&writer,place->rect.x);
+	ipcbus_write_key(&writer,"y");ipcbus_write_int(&writer,place->rect.y);
+	ipcbus_write_key(&writer,"width");ipcbus_write_int(&writer,place->rect.width);
+	ipcbus_write_key(&writer,"height");ipcbus_write_int(&writer,place->rect.height);
+	ipcbus_write_key(&writer,"placement");ipcbus_write_string(&writer,place->placement);
+	ipcbus_write_map_end(&writer);
+	if(ipcbus_reply_writer(call,0,&writer)<0)
+		aux_log(AUX_LOG_WARN,"desktop-session","answer Rehome: %s",strerror(errno));
+	ipcbus_writer_fini(&writer);
+}
+
+static void desktop_session_rehome_notified(int bus,int call,const ipcbus_message*message,void*userdata){
+	const int error=desktop_session_rehome_status(message);
+	(void)bus,(void)call,(void)userdata;
+	if(error)aux_log(AUX_LOG_WARN,"desktop-session","notify of a moved window: %s",strerror(error));
+}
+
+/* It may show over a lock screen, and so names the program but not what its window says. */
+static void desktop_session_rehome_notify(
+	void*opaque,const char*name,unsigned transport,enum desktop_session_rehome_news news
+){
+	notification_message message;
+	ipcbus_writer writer;
+	(void)opaque;
+	notification_message_init(&message);
+	snprintf(message.app,sizeof(message.app),NOTIFICATION_APP_SESSION);
+	if(news==DESKTOP_SESSION_REHOME_WAITS){
+		snprintf(message.title,sizeof(message.title),"%s is waiting for a display",name);
+		snprintf(message.body,sizeof(message.body),
+			"Display %u could not be locked. The window opens there once it is.",transport);
+	}else{
+		snprintf(message.title,sizeof(message.title),"A window of %s was closed",name);
+		snprintf(message.body,sizeof(message.body),
+			"Its display was disconnected, and it could not be moved to another one.");
+	}
+	ipcbus_writer_init(&writer,NULL,0);
+	notification_message_write(&writer,&message);
+	if(ipcbus_call_method_async_writer(desktop_session_main_bus,NOTIFICATION_BUS_PATH,"Submit",
+		&writer,0,desktop_session_rehome_notified,NULL)<0)
+		aux_log(AUX_LOG_WARN,"desktop-session","notify of a moved window: %s",strerror(errno));
+	ipcbus_writer_fini(&writer);
+}
+
+static const desktop_session_rehome_ops desktop_session_rehome_posix={
+	.ready=desktop_session_rehome_ready,
+	.where=desktop_session_rehome_where,
+	.lock=desktop_session_rehome_lock,
+	.move=desktop_session_rehome_move,
+	.answer=desktop_session_rehome_answer,
+	.notify=desktop_session_rehome_notify,
+};
+
+/* What a program calls itself, for people to read. */
+static void desktop_session_program_name(pid_t program,char*name,size_t size){
+	char path[64];
+	ssize_t length;
+	int fd;
+	snprintf(path,sizeof(path),"/proc/%d/comm",(int)program);
+	fd=open(path,O_RDONLY|O_CLOEXEC);
+	length=fd<0?-1:read(fd,name,size-1U);
+	if(fd>=0)(void)close(fd);
+	name[length>0?length:0]=0;
+	name[strcspn(name,"\r\n")]=0;
+	for(char*at=name;*at;at++)if(*at<' '||*at>'~')*at='?';
+	if(!name[0])snprintf(name,size,"A program");
+}
+
+/* Anybody may ask, and is answered for windows of its own only. */
+static int32_t desktop_session_on_rehome(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	desktop_session*session=userdata;
+	const pid_t owner=desktop_session_bus_owner(message);
+	char name[DESKTOP_SESSION_REHOME_NAME_MAX];
+	ipcbus_call*kept;
+	uint64_t birth;
+	int error;
+	(void)bus;
+	if(desktop_session_bus_u64(message,"birth",&birth,false)<0)return desktop_session_bus_error(call,errno);
+	/* A failure without a name is no refusal: the next session is asked again. */
+	if(session->stopping)return -ECANCELED;
+	if(!(kept=ipcbus_defer(call)))return -errno;
+	desktop_session_program_name(owner,name,sizeof(name));
+	if((error=desktop_session_rehome_ask(
+		&desktop_session_rehoming,&session->windows,birth,owner,name,kept)))
+		(void)desktop_session_bus_error(kept,error);
+	return 0;
+}
+
+static void desktop_session_rehome_canceled(int bus,int method,const ipcbus_message*message,void*userdata){
+	(void)bus,(void)method,(void)userdata;
+	for(size_t index=0;index<desktop_session_rehoming.count;index++){
+		void*call=desktop_session_rehoming.items[index].call;
+		if(ipcbus_call_id(call)!=message->call_id)continue;
+		desktop_session_rehome_cancel(&desktop_session_rehoming,call);
+		return;
+	}
+}
+
+static int32_t desktop_session_on_rehomed(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	desktop_session*session=userdata;
+	uint64_t birth,now;
+	(void)bus;
+	if(desktop_session_bus_u64(message,"birth",&birth,false)<0||
+		desktop_session_bus_u64(message,"now",&now,false)<0||
+		desktop_session_windows_became(&session->windows,birth,now,desktop_session_bus_owner(message))<0)
+		return desktop_session_bus_error(call,errno);
+	return 0;
+}
+
+static int32_t desktop_session_on_forget(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	desktop_session*session=userdata;
+	uint64_t birth;
+	(void)bus;
+	if(desktop_session_bus_u64(message,"birth",&birth,false)<0||
+		desktop_session_windows_forget(&session->windows,birth,desktop_session_bus_owner(message))<0)
+		return desktop_session_bus_error(call,errno);
+	return 0;
+}
+
+/* Programs of any user have windows, so the group that may use the rest does not do for these. */
+static int desktop_session_rehome_open(desktop_session*session,int bus){
+	static const struct{
+		const char*name;
+		uint32_t flags;
+		ipcbus_method_cb callback;
+	}methods[]={
+		{"Rehome",IPCBUS_REG_CANCEL,desktop_session_on_rehome},
+		{"Rehomed",0,desktop_session_on_rehomed},
+		{"Forget",0,desktop_session_on_forget},
+	};
+	desktop_session_rehoming.ops=&desktop_session_rehome_posix;
+	desktop_session_rehoming.opaque=session;
+	for(size_t index=0;index<sizeof(methods)/sizeof(*methods);index++){
+		int method=ipcbus_create_method_ex(bus,GUI_SESSION_PATH,methods[index].name,
+			methods[index].flags,methods[index].callback,session);
+		if(method<0||ipcbus_chmod(method,0555)<0||((methods[index].flags&IPCBUS_REG_CANCEL)&&
+			ipcbus_method_on_cancel(method,desktop_session_rehome_canceled)<0))return -1;
+	}
+	return 0;
+}
+
 /* Publish the session API before services start; -1 and errno leaves it running without a bus. */
 static int desktop_session_bus_open(desktop_session*session){
 	ipcbus_value*initial;
@@ -1048,6 +1318,7 @@ static int desktop_session_bus_open(desktop_session*session){
 			desktop_session_on_move_window_status,session)<0||
 		ipcbus_create_method(bus,GUI_SESSION_PATH,"SetWorkspace",
 			desktop_session_on_workspace,session)<0||
+		desktop_session_rehome_open(session,bus)<0||
 		ipcbus_set_mode(bus,0444)<0||
 		(desktop_session_shown_property=ipcbus_create_property(
 			bus,GUI_SESSION_PATH,"DesktopShown",0,initial,NULL,NULL
@@ -1467,6 +1738,7 @@ int desktop_session_main(int argc,char**argv){
 	static desktop_session session;
 	desktop_session_process_ops process=desktop_session_posix_process;
 	int parsed,result,bus,timeout;
+	uint64_t now;
 	bool automatic;
 	/* The components of a session that is root are its own children. */
 	if(!geteuid())process.spawn_delegated=NULL;
@@ -1613,12 +1885,15 @@ int desktop_session_main(int argc,char**argv){
 		if(session.stopping)break;
 		desktop_session_owner_watches_prune(&session);
 		desktop_session_watch_managers(&session);
+		if(!desktop_session_posix_now(NULL,&now))desktop_session_wake_at(&session,
+			desktop_session_rehome_step(&desktop_session_rehoming,&session.windows,&options,now));
 		if(desktop_session_timeout(&session,&timeout)<0||desktop_session_wait(timeout)<0){
 			aux_log(AUX_LOG_ERR,"desktop-session","wait: %s",strerror(errno));
 			desktop_session_request_stop(&session,SIGTERM);
 			break;
 		}
 	}
+	desktop_session_rehome_clear(&desktop_session_rehoming);
 	result=desktop_session_shutdown(&session);
 	desktop_session_launch_contexts_close();
 	desktop_session_bus_close(bus);

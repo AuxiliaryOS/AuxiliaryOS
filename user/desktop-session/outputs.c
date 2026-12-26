@@ -114,7 +114,7 @@ static int session_bus_output_snapshot(
 		count=ipcbus_view_count(rows);
 		for(size_t index=0;index<count;index++){
 			ipcbus_view item=ipcbus_view_at(rows,index);
-			const char*connector;
+			const char*connector,*role;
 			size_t length;
 			int64_t output,edid=0,generation=0,attachment=0,rotation=0,width=0,height=0;
 			int64_t dpi_x=0,dpi_y=0,physical_dpi=0;
@@ -139,6 +139,8 @@ static int session_bus_output_snapshot(
 				}
 				entry->transport_index=(unsigned)output;
 				entry->present=true;
+				role=ipcbus_view_string(ipcbus_view_get(item,"role"),NULL);
+				entry->internal=role&&!strcmp(role,"internal");
 				entry->workspace_count=DESKTOP_MULTIMON_MAX_WORKSPACES/2U;
 				if((ipcbus_view_int(ipcbus_view_get(item,"outputGeneration"),&generation)||
 					ipcbus_view_int(ipcbus_view_get(item,"generation"),&generation))&&generation>0)
@@ -326,6 +328,7 @@ int desktop_session_refresh_displays(
 			if(display->transport_index!=snapshot->transport_index)
 				display->relayout=true;
 			display->present=snapshot->present;
+			display->internal=snapshot->internal;
 			display->transport_index=snapshot->transport_index;
 			display->attach_generation=snapshot->attach_generation;
 			/* A known output attached again is another one to the kernel, with none of its windows. */
@@ -412,6 +415,7 @@ static int session_refresh_selected_displays(
 			display->ui_scale_milli=snapshot->ui_scale_milli;
 			display->font_scale_milli=snapshot->font_scale_milli;
 			display->present=snapshot->present;
+			display->internal=snapshot->internal;
 			if(strncmp(snapshot->key,"legacy:",7))
 				snprintf(display->key,sizeof(display->key),"%s",snapshot->key);
 			snprintf(display->text,sizeof(display->text),"%u",snapshot->transport_index);

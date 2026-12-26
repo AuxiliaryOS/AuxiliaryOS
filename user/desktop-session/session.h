@@ -94,6 +94,8 @@ struct desktop_session_display{
 	uint32_t ui_scale_milli;
 	uint32_t font_scale_milli;
 	bool present;
+	/* It is built into the machine. */
+	bool internal;
 	/* It is another output than before: its services start again for it. */
 	bool relayout;
 	/* It has a new size or rotation, which all but the boot menu lay out for as they run. */
@@ -114,6 +116,7 @@ struct desktop_session_output{
 	uint32_t font_scale_milli;
 	uint32_t workspace_count;
 	bool present;
+	bool internal;
 	bool touch;
 	bool keyboard;
 };

@@ -25,6 +25,7 @@ typedef struct session_mock session_mock;
 
 extern unsigned desktop_session_output_selftest(void);
 extern unsigned desktop_session_multimon_selftest(void);
+extern unsigned desktop_session_rehome_selftest(void);
 
 struct session_mock_child{
 	pid_t pid;
@@ -1695,12 +1696,16 @@ static int tell_windows_of(
 	desktop_session_windows*windows,uint32_t display,const told_window*told,size_t count,bool truncated
 ){
 	ipcbus_writer writer;
+	const desktop_session_windows_output from={.display=display};
 	const void*data;
 	size_t length;
 	int result=-1;
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
 	ipcbus_write_key(&writer,"truncated");ipcbus_write_bool(&writer,truncated);
+	ipcbus_write_key(&writer,"locked");ipcbus_write_bool(&writer,false);
+	ipcbus_write_key(&writer,"lockShown");ipcbus_write_bool(&writer,false);
+	ipcbus_write_key(&writer,"kiosk");ipcbus_write_bool(&writer,false);
 	ipcbus_write_key(&writer,"windows");
 	ipcbus_write_array_begin(&writer);
 	for(size_t index=0;index<count;index++){
@@ -1723,7 +1728,7 @@ static int tell_windows_of(
 	ipcbus_write_array_end(&writer);
 	ipcbus_write_map_end(&writer);
 	if(!ipcbus_writer_finish(&writer,&data,&length))
-		result=desktop_session_windows_told(windows,display,ipcbus_view_root(data,length,NULL));
+		result=desktop_session_windows_told(windows,&from,ipcbus_view_root(data,length,NULL));
 	ipcbus_writer_fini(&writer);
 	return result;
 }
@@ -1809,6 +1814,7 @@ int main(void){
 	test_options();
 	failures+=desktop_session_output_selftest();
 	failures+=desktop_session_multimon_selftest();
+	failures+=desktop_session_rehome_selftest();
 	test_argv_and_optional_service();
 	test_display_modes();
 	test_shell_settings_arguments();

@@ -25,17 +25,78 @@ void desktop_session_windows_remove(desktop_session_windows*windows,size_t index
 
 void desktop_session_windows_clear(desktop_session_windows*windows){
 	while(windows->count)desktop_session_windows_remove(windows,windows->count-1U);
+	windows->output_count=0;
+}
+
+const desktop_session_windows_output*desktop_session_windows_output_of(
+	const desktop_session_windows*windows,uint32_t display
+){
+	for(size_t index=0;index<windows->output_count;index++)
+		if(windows->outputs[index].display==display)return &windows->outputs[index];
+	return NULL;
+}
+
+void desktop_session_windows_unknown(desktop_session_windows*windows,uint32_t display){
+	for(size_t index=windows->output_count;index;index--)
+		if(windows->outputs[index-1U].display==display)
+			windows->outputs[index-1U]=windows->outputs[--windows->output_count];
+}
+
+/* now is open where window went away from another display: it knows where it was at first. */
+static void session_window_from(desktop_session_window*now,const desktop_session_window*window){
+	now->home=window->home;
+	if(window->away&&!now->home.placement[0]){
+		now->home.display=window->display;
+		now->home.rect=window->rect;
+		strcpy(now->home.placement,window->placement);
+	}
+	if(now->home.display==now->display)now->home.placement[0]=0;
+}
+
+int desktop_session_windows_became(
+	desktop_session_windows*windows,uint64_t birth,uint64_t now,pid_t owner
+){
+	desktop_session_window*window=desktop_session_windows_find(windows,birth),*known;
+	if(!window){errno=ENOENT;return -1;}
+	if(window->owner!=owner){errno=EACCES;return -1;}
+	if(!window->away||!now||now==birth){errno=EINVAL;return -1;}
+	if(!(known=desktop_session_windows_find(windows,now))){
+		/* It is not told of before it shows, which a lock can keep it from, and may go again until then. */
+		window->birth=now;
+		window->away_since=0;
+		return 0;
+	}
+	if(known->owner!=owner){errno=EACCES;return -1;}
+	session_window_from(known,window);
+	desktop_session_windows_remove(windows,(size_t)(window-windows->items));
+	return 0;
+}
+
+int desktop_session_windows_forget(
+	desktop_session_windows*windows,uint64_t birth,pid_t owner
+){
+	desktop_session_window*window=desktop_session_windows_find(windows,birth);
+	if(!window)return 0;
+	if(window->owner!=owner){errno=EACCES;return -1;}
+	if(window->away||window->missing)
+		desktop_session_windows_remove(windows,(size_t)(window-windows->items));
+	return 0;
 }
 
 static bool session_window_number(ipcbus_view map,const char*key,int64_t least,int64_t most,int64_t*number){
 	return ipcbus_view_int(ipcbus_view_get(map,key),number)&&*number>=least&&*number<=most;
 }
 
-static bool session_window_read(ipcbus_view entry,uint32_t display,desktop_session_window*window){
+static bool session_window_read(
+	ipcbus_view entry,const desktop_session_windows_output*output,desktop_session_window*window
+){
 	int64_t birth,id,owner,desktop,x,y,width,height;
 	ipcbus_view rect=ipcbus_view_get(entry,"rect");
 	const char*placement=ipcbus_view_string(ipcbus_view_get(entry,"placement"),NULL);
-	*window=(desktop_session_window){.display=display,.pidfd=-1};
+	*window=(desktop_session_window){
+		.display=output->display,.transport=output->transport,.attachment=output->attachment,
+		.locked=output->locked,.kiosk=output->kiosk,.pidfd=-1,
+	};
 	if(!session_window_number(entry,"birth",1,INT64_MAX,&birth)||
 		!session_window_number(entry,"id",1,UINT32_MAX,&id)||
 		!session_window_number(entry,"tgid",1,INT32_MAX,&owner)||
@@ -58,33 +119,48 @@ static bool session_window_read(ipcbus_view entry,uint32_t display,desktop_sessi
 }
 
 int desktop_session_windows_told(
-	desktop_session_windows*windows,uint32_t display,ipcbus_view value
+	desktop_session_windows*windows,const desktop_session_windows_output*from,ipcbus_view value
 ){
 	ipcbus_view list=ipcbus_view_get(value,"windows");
+	desktop_session_windows_output output=*from;
 	desktop_session_window told,*known;
 	size_t count;
 	bool truncated=false;
 	int missing=0;
-	if(ipcbus_view_type(list)!=IPCBUS_TYPE_ARRAY){errno=EPROTO;return -1;}
+	if(ipcbus_view_type(list)!=IPCBUS_TYPE_ARRAY||
+		!ipcbus_view_bool(ipcbus_view_get(value,"locked"),&output.locked)||
+		!ipcbus_view_bool(ipcbus_view_get(value,"lockShown"),&output.lock_shown)||
+		!ipcbus_view_bool(ipcbus_view_get(value,"kiosk"),&output.kiosk)){
+		errno=EPROTO;
+		return -1;
+	}
 	count=ipcbus_view_count(list);
 	/* All of it is believed, or none. */
 	for(size_t index=0;index<count;index++)
-		if(!session_window_read(ipcbus_view_at(list,index),display,&told)){errno=EPROTO;return -1;}
+		if(!session_window_read(ipcbus_view_at(list,index),&output,&told)){errno=EPROTO;return -1;}
 	(void)ipcbus_view_bool(ipcbus_view_get(value,"truncated"),&truncated);
-	for(size_t index=0;index<windows->count&&!truncated;index++)
-		if(windows->items[index].display==display&&!windows->items[index].away)
-			windows->items[index].missing=true;
+	desktop_session_windows_unknown(windows,output.display);
+	if(windows->output_count<DESKTOP_MULTIMON_MAX_DISPLAYS)
+		windows->outputs[windows->output_count++]=output;
+	for(size_t index=0;index<windows->count;index++){
+		desktop_session_window*window=&windows->items[index];
+		if(window->display!=output.display||window->away)continue;
+		/* One missing may have been closed before the lock came or went: it stays as it was. */
+		if(!truncated)window->missing=true;
+		else if(!window->missing)window->locked=output.locked,window->kiosk=output.kiosk;
+	}
 	for(size_t index=0;index<count;index++){
-		(void)session_window_read(ipcbus_view_at(list,index),display,&told);
+		(void)session_window_read(ipcbus_view_at(list,index),&output,&told);
 		if((known=desktop_session_windows_find(windows,told.birth))){
 			if(known->pidfd>=0)(void)close(known->pidfd);
+			session_window_from(&told,known);
 			*known=told;
 		}else if(windows->count<DESKTOP_SESSION_WINDOWS_MAX)windows->items[windows->count++]=told;
 		else aux_log(AUX_LOG_WARN,"desktop-session","window %u of pid %d is not remembered: %u are",
 			told.id,(int)told.owner,DESKTOP_SESSION_WINDOWS_MAX);
 	}
 	for(size_t index=0;index<windows->count;index++)
-		if(windows->items[index].display==display&&windows->items[index].missing)missing=1;
+		if(windows->items[index].display==output.display&&windows->items[index].missing)missing=1;
 	return missing;
 }
 
@@ -111,6 +187,7 @@ void desktop_session_windows_settle(
 }
 
 void desktop_session_windows_lost(desktop_session_windows*windows,uint32_t display){
+	desktop_session_windows_unknown(windows,display);
 	for(size_t index=windows->count;index;index--)
 		if(windows->items[index-1U].display==display&&!session_window_set_away(&windows->items[index-1U]))
 			desktop_session_windows_remove(windows,index-1U);
