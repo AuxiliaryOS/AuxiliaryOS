@@ -301,7 +301,7 @@ static const display_bridge_ops bridge_ops={
 };
 
 static unsigned panel_enable_failures,panel_stop_failures,panel_offs;
-static int panel_power_result;
+static int panel_power_result,panel_off_result;
 
 /* One which is still busy with a frame. */
 static int panel_crtc_stop(display_crtc*crtc){
@@ -333,7 +333,12 @@ static int panel_bridge_enable(display_bridge*bridge,const display_timing*mode){
 static int panel_bridge_power(display_bridge*bridge,bool on){
 	(void)bridge;
 	if(!on)panel_offs++;
-	return on?panel_power_result:0;
+	return on?panel_power_result:panel_off_result;
+}
+
+static int panel_link_trained(void*private){
+	(void)private;
+	return 0;
 }
 
 static const display_bridge_ops panel_bridge_ops={
@@ -395,8 +400,37 @@ static int test_panel_power_on(display_output*output){
 			output->current_mode!=next||state.bridge_enables!=enables+5U+stop)goto out;
 	}
 	if(display_output_set_timing(output,mode)||!output->active||output->current_mode!=mode)goto out;
+	/* One that did not go off is still on, and gets its mode at once. */
+	panel_off_result=EIO;
+	if(power(&output->display,false)!=EIO||display_frame_get(output->dev,&clock)||!clock.power_on||
+		display_output_set_timing(output,!mode)||!output->active||output->current_mode!=!mode)goto out;
+	panel_off_result=0;
+	/* One that did not go on is still off, and does with the next try, with the mode it was given meanwhile. */
+	panel_power_result=EIO;
+	if(power(&output->display,false)||power(&output->display,true)!=EIO||
+		display_frame_get(output->dev,&clock)||clock.power_on||
+		display_output_set_timing(output,mode)||output->active||
+		power(&output->display,true)||!output->active||output->current_mode!=mode||
+		display_frame_get(output->dev,&clock)||!clock.power_on)goto out;
+	panel_power_result=0;
+	/* Nor does a link which is trained again light it. */
+	if(power(&output->display,false)||display_output_update_link(output,panel_link_trained,NULL)||
+		output->active||display_frame_get(output->dev,&clock)||clock.power_on||
+		power(&output->display,true)||!output->active)goto out;
+	if(power(&output->display,false))goto out;
+	/* What the display was shown to may still hold it. */
+	selftest_wait_loop("the panel's display is replaced"){
+		int busy=display_output_refresh_link(output,panel_link_trained,NULL);
+		if(!busy)break;
+		if(busy!=EBUSY)goto out;
+		task_msleep(1);
+	}
+	if(output->active||display_frame_get(output->dev,&clock)||clock.power_on||
+		output->display.panel_power(&output->display,true)||!output->active||
+		display_frame_get(output->dev,&clock)||!clock.power_on)goto out;
 	r=0;
 out:
+	panel_power_result=panel_off_result=0;
 	panel_enable_failures=panel_stop_failures=0;
 	output->crtc->ops=kept_crtc;
 	bridge->ops=kept;
@@ -447,6 +481,14 @@ static int test_panel_power(void){
 	CHKRET(display_output_init(&output,&dev,&pipeline,&plane,&crtc,
 		&encoder,&connector,test_timings,ARRAYLEN(test_timings)));
 	r=test_panel_power_on(&output);
+	/* Set up anew it is lit, though it was dark when it went. */
+	bridge.ops=&panel_bridge_ops;
+	if(!r&&output.display.panel_power(&output.display,false))r=EFAULT;
+	CHKRET(test_panel_deinit(&output));
+	CHKRET(display_output_init(&output,&dev,&pipeline,&plane,&crtc,
+		&encoder,&connector,test_timings,ARRAYLEN(test_timings)));
+	if(!r&&(!output.active||output.panel_off||output.panel_restart))r=EFAULT;
+	bridge.ops=&bridge_ops;
 	CHKRET(test_panel_deinit(&output));
 	CHKRET(display_connector_unregister(&connector));
 	CHKRET(display_bridge_unregister(&bridge));

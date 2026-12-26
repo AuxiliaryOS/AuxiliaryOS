@@ -464,10 +464,10 @@ static int display_output_panel_power(display_device*display,bool on){
 	display_output*output=container_of(display,display_output,display);
 	display_bridge*bridge;
 	int r=ENOTSUP;
+	bool off;
 
 	CHKRET(mutex_lock(&output->commit_lock));
-	/* Also while it is stopped for a moment: what starts it again has to know. */
-	output->panel_off=!on&&display_output_has_panel_power(output);
+	off=!on&&display_output_has_panel_power(output);
 	if(output->unregistering||output->link_updating)r=ENODEV;
 	else if(output->panel_restart&&on){
 		r=display_output_panel_restart_locked(output);
@@ -475,6 +475,8 @@ static int display_output_panel_power(display_device*display,bool on){
 	}
 	/* Stopped, it is dark. If it could not be stopped its panel may be on, whatever became of it. */
 	else if(!output->active){
+		/* Even if that is an error for now: what starts it again has to know. */
+		output->panel_off=off;
 		r=output->panel_restart?0:ENODEV;
 		if(!r)(void)display_frame_power_set(display->dev,false);
 	}
@@ -485,8 +487,18 @@ static int display_output_panel_power(display_device*display,bool on){
 		if(!r)(void)display_frame_power_set(display->dev,on);
 		break;
 	}
+	/* One that did not do as it was asked is still taken for what it was, as the clock of its frames does. */
+	if(!r)output->panel_off=off;
 	mutex_unlock(&output->commit_lock);
 	return r;
+}
+
+/* Enabled it is lit. One that was switched off gets the mode, and starts with it when it is switched on. */
+static int display_output_start_locked(display_output*output,size_t index){
+	if(!output->panel_off)return display_output_enable_locked(output,index);
+	output->current_mode=index,output->panel_restart=true;
+	output->rate_millihz=output->modes[index].refresh_millihz;
+	return 0;
 }
 
 int display_output_enable_locked(display_output*output,size_t index){
@@ -587,13 +599,7 @@ int display_output_set_timing(display_output*output,size_t index){
 		if (r)
 			goto out;
 	}
-	/* Enabled it is lit, and it was switched off: it gets this mode when it is switched on. */
-	if(output->panel_off){
-		output->current_mode=index,output->panel_restart=true;
-		output->rate_millihz=output->modes[index].refresh_millihz;
-		goto out;
-	}
-	r=display_output_enable_locked(output,index);
+	r=display_output_start_locked(output,index);
 	if (r && restore && !output->crtc->enabled && !output->encoder->enabled) {
 		rollback=display_output_enable_locked(output,previous);
 		if(rollback)dev_error(
@@ -1234,7 +1240,7 @@ int display_output_update_link(display_output *output,
 	if (!error)
 		error = display_output_bridge_mode_valid(output->connector->bridge, mode);
 	if (!error)
-		error = display_output_enable_locked(output, output->current_mode);
+		error = display_output_start_locked(output, output->current_mode);
 out:
 	mutex_unlock(&output->commit_lock);
 	return error;
@@ -1456,7 +1462,7 @@ int display_output_refresh_link(display_output *output,
 	output->owns_modes = true;
 	output->generation++;
 	mutex_unlock(&output->present_check_lock);
-	error = next.count ? display_output_enable_locked(output, next.selected) : 0;
+	error = next.count ? display_output_start_locked(output, next.selected) : 0;
 	mutex_unlock(&output->commit_lock);
 	if (!old_owned) {
 		old.timings = NULL;
@@ -1479,6 +1485,9 @@ int display_output_refresh_link(display_output *output,
 
 		if (stop)
 			error = stop;
+	} else if (next.count && output->panel_off) {
+		/* The clock of the new display does not know yet that it is dark. */
+		(void)display_frame_power_set(dev, false);
 	}
 	output->link_updating = false;
 	if (!error)
@@ -1885,6 +1894,7 @@ int display_output_deinit(display_output*output){
 	output->timings=NULL,output->modes=NULL,output->owns_modes=false;
 	rate_modes=output->rate_modes,output->rate_modes=NULL;
 	output->mode_count=0,output->current_mode=0;
+	output->panel_off=output->panel_restart=false;
 	output->registered=false,output->unregistering=false;
 	output->route_owned=false;
 	atomic_set(&output->references,0);
@@ -1972,6 +1982,7 @@ initialize:
 	output->stop_error = 0;
 	output->link_updating = false;
 	output->active=false,output->hardware_composed=false;
+	output->panel_off=output->panel_restart=false;
 	output->rate_millihz=0;
 	output->rate_id_next=1,output->rate_id=0;
 	output->rate_owner_bus=0,output->rate_owner_epoch=0;
