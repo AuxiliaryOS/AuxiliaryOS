@@ -280,6 +280,8 @@ static void test_mobile_production_path(void){
 		"production launch card waits for the next frame of an open application, and goes if it closes");
 	check_named(!(failures&65536U),
 		"production launch card stays at rest and keeps its content as the output turns");
+	check_named(!(failures&1048576U),
+		"production shade keeps what a finger holds when a notification comes, and shows it after the lift");
 }
 
 static void test_axis_navigation(void){

@@ -603,6 +603,7 @@ typedef struct shell_state{
 	bool shade_stale_dark;
 	bool shade_stale_drawn;
 	bool shade_dragging;
+	bool shade_behind;
 	bool shade_drag_moved;
 	int32_t shade_press_y;
 	int32_t shade_drag_last_y;
@@ -977,6 +978,8 @@ static void shell_shade_set_progress(shell_state*state,int32_t value,bool settle
 static void shell_motion_page(shell_state*state,int direction);
 static void shell_motion_cancel(shell_state*state,enum shell_motion_owner owner);
 static void shell_motion_snap(shell_state*state,enum shell_motion_owner owner,int32_t value);
+static bool shell_build_shade(shell_state*state);
+static bool shell_refresh_held_shade(shell_state*state);
 static bool shell_refresh_shade(shell_state*state);
 static void shell_refresh_status_bar(shell_state*state);
 static bool shell_update_clock(shell_state*state);
@@ -8203,6 +8206,58 @@ out:
 }
 #endif
 
+static void shell_test_read_finger(lv_indev_t*indev,lv_indev_data_t*data){
+	data->state=*(const bool*)lv_indev_get_user_data(indev)?
+		LV_INDEV_STATE_PRESSED:LV_INDEV_STATE_RELEASED;
+}
+
+/* A notification that comes while the open shade is held waits, and is there after the lift. */
+static bool shell_mobile_test_held_shade(lv_obj_t*screen){
+	shell_state*state=calloc(1,sizeof(*state));
+	lv_indev_t*indev=lv_indev_create();
+	lv_obj_t*list;
+	bool finger=false,good=false;
+	if(!state||!indev)goto out;
+	lv_indev_set_type(indev,LV_INDEV_TYPE_POINTER);
+	lv_indev_set_display(indev,lv_obj_get_display(screen));
+	lv_indev_set_user_data(indev,&finger);
+	lv_indev_set_read_cb(indev,shell_test_read_finger);
+	lv_indev_read(indev);
+	state->ui_mode=SHELL_MODE_MOBILE;
+	state->prefs.dpi=160;
+	state->shade_open=true;
+	state->mobile_shade=lv_obj_create(screen);
+	if(!state->mobile_shade||!shell_refresh_shade(state)||!state->shade_list)goto out;
+	for(uint32_t round=1;round<=2;round++){
+		desktop_shell_notification*item=&state->notifications.items[round-1U];
+		list=state->shade_list;
+		/* First on the list or a tile, then from the status bar. */
+		if(round==1)finger=true,lv_indev_read(indev);
+		else state->shade_dragging=true;
+		item->id=round;
+		strcpy(item->title,"New");
+		state->notifications.count=round;
+		if(shell_refresh_shade(state)||shell_refresh_held_shade(state)||
+			!lv_obj_is_valid(list)||state->shade_list!=list||
+			state->shade_notification_cards[round-1U])goto out;
+		finger=state->shade_dragging=false;
+		lv_indev_read(indev);
+		if(!shell_refresh_held_shade(state)||!state->shade_notification_cards[round-1U]||
+			shell_refresh_held_shade(state))goto out;
+	}
+	/* Closed before the lift, it is left to what draws the closed shade. */
+	state->shade_dragging=true;
+	state->notifications.count=0;
+	if(shell_refresh_shade(state))goto out;
+	state->shade_dragging=state->shade_open=false;
+	good=!shell_refresh_held_shade(state)&&!state->shade_behind&&state->shade_notification_cards[1];
+out:
+	if(indev)lv_indev_delete(indev);
+	if(state&&state->mobile_shade)lv_obj_delete(state->mobile_shade);
+	free(state);
+	return good;
+}
+
 unsigned desktop_shell_mobile_production_selftest(void){
 	lv_display_t*display;
 	lv_obj_t*screen,*workspace,*grid,*content,*extent,*card,*second,*empty;
@@ -8326,6 +8381,7 @@ unsigned desktop_shell_mobile_production_selftest(void){
 	if(!shell_mobile_test_follows_after_abort())failures|=16384U;
 	if(!shell_mobile_test_awaits_frame())failures|=32768U;
 	if(!shell_mobile_test_turned_card(workspace))failures|=65536U;
+	if(!shell_mobile_test_held_shade(screen))failures|=1048576U;
 	{
 		static const struct wm_window_info untitled={
 			.id=2,.birth=4,.flags=WINDOW_STATE_VISIBLE|WINDOW_STATE_FOCUSED,
@@ -9843,7 +9899,7 @@ static void shell_paint_closed_shade(shell_state*state){
 	lv_obj_t*saved_shade=state->mobile_shade;
 	state->mobile_shade=state->shade_panel;
 	lv_obj_clear_flag(state->shade_panel,LV_OBJ_FLAG_HIDDEN);
-	shell_refresh_shade(state);
+	shell_build_shade(state);
 	lv_obj_set_y(state->shade_panel,0);
 	lv_refr_now(lv_obj_get_display(state->shade_panel));
 	/* A busy output is no error, but the frame still waits. */
@@ -10512,7 +10568,7 @@ static void shell_set_shade_open(shell_state*state,bool open){
 			lv_obj_clear_flag(state->mobile_shade,LV_OBJ_FLAG_HIDDEN);
 			shade_dirty=true;
 		}
-		if(shell_refresh_shade(state))shade_dirty=true;
+		if(shell_build_shade(state))shade_dirty=true;
 		if(state->shade_overlay&&state->shade_window){
 			lv_obj_t*screen=(lv_obj_t*)aux_lv_window_screen(state->shade_window);
 			lv_display_t*disp=screen?lv_obj_get_display(screen):NULL;
@@ -10788,7 +10844,7 @@ static uint64_t shell_signature_text(uint64_t sig,const char*text){
 	return sig;
 }
 
-/* All that shell_refresh_shade() shows but the clock and the status icons, which are kept current. */
+/* All that shell_build_shade() shows but the clock and the status icons, which are kept current. */
 static uint64_t shell_shade_state_signature(const shell_state*state){
 	uint64_t sig=UINT64_C(1469598103934665603);
 	uint32_t bits=(state->wifi_present&&state->wifi_enabled?1U:0U)|
@@ -10815,7 +10871,7 @@ static uint64_t shell_shade_state_signature(const shell_state*state){
 	return sig;
 }
 
-static bool shell_refresh_shade(shell_state*state){
+static bool shell_build_shade(shell_state*state){
 	lv_obj_t*row,*btn,*label,*list,*grab,*handle;
 	uint32_t dpi=state->prefs.dpi;
 	uint64_t sig, *cached_sig;
@@ -11163,6 +11219,27 @@ static bool shell_refresh_shade(shell_state*state){
 	return true;
 }
 
+/* A finger that is down may be on the list, the strip or a tile of the shade. */
+static bool shell_shade_held(const shell_state*state){
+	if(state->shade_dragging)return true;
+	for(lv_indev_t*indev=lv_indev_get_next(NULL);indev;indev=lv_indev_get_next(indev))
+		if(lv_indev_get_type(indev)==LV_INDEV_TYPE_POINTER&&
+			lv_indev_get_state(indev)==LV_INDEV_STATE_PRESSED)return true;
+	return false;
+}
+
+/* What changes while the shade is held is shown after the lift: building it anew ends the drag. */
+static bool shell_refresh_shade(shell_state*state){
+	state->shade_behind=shell_shade_held(state);
+	return !state->shade_behind&&shell_build_shade(state);
+}
+
+static bool shell_refresh_held_shade(shell_state*state){
+	if(!state->shade_behind||shell_shade_held(state))return false;
+	state->shade_behind=false;
+	return state->shade_open&&shell_build_shade(state);
+}
+
 /*
  * A notification or a tile that changes while the shade is closed would have
  * the next pull build and draw the whole panel before it moves. True once such
@@ -11256,7 +11333,7 @@ static void shell_shade_press_event(lv_event_t*event,bool grab){
 					lv_obj_clear_flag(shell_main.mobile_shade,LV_OBJ_FLAG_HIDDEN);
 					shade_dirty=true;
 				}
-				if(shell_refresh_shade(&shell_main))shade_dirty=true;
+				if(shell_build_shade(&shell_main))shade_dirty=true;
 				if(shell_main.shade_overlay&&shell_main.shade_window){
 					lv_obj_t*screen=(lv_obj_t*)aux_lv_window_screen(shell_main.shade_window);
 					lv_display_t*disp=screen?lv_obj_get_display(screen):NULL;
@@ -13844,7 +13921,7 @@ static void shell_build_mobile_ui(shell_state*state,lv_obj_t*screen){
 		state->mobile_shade=shell_create_shade_panel(state,screen);
 		shell_filter_apps(state);
 		shell_refresh_mobile_workspace(state);
-		shell_refresh_shade(state);
+		shell_build_shade(state);
 		if(lv_group_get_default()&&
 			!lv_group_get_focused(lv_group_get_default()))
 			lv_group_focus_next(lv_group_get_default());
@@ -13926,7 +14003,7 @@ static void shell_build_mobile_ui(shell_state*state,lv_obj_t*screen){
 	state->mobile_shade=shell_create_shade_panel(state,screen);
 	shell_filter_apps(state);
 	shell_refresh_mobile_workspace(state);
-	shell_refresh_shade(state);
+	shell_build_shade(state);
 	shell_refresh_status_bar(state);
 	shell_update_clock(state);
 	lv_obj_move_foreground(state->mobile_status);
@@ -17423,6 +17500,7 @@ int desktop_shell_main(int argc,char**argv){
 			else if(strcmp(shell_clock_shown,shell_clock_text)!=0)
 				(void)shell_present_desktop_clock(&shell_main);
 		}
+		if(shell_refresh_held_shade(&shell_main))(void)shell_present_blit(shell_main.window);
 		if(shell_closed_shade_due(&shell_main,shell_now_ms())&&shell_closed_shade_take(
 			&shell_main,shell_wallpaper_display_on_bus(gui_bus(),shell_main.output)
 		))shell_paint_closed_shade(&shell_main);
