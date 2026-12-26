@@ -61,6 +61,8 @@ int file_dir_removing(file*dir){
 
 /* The number may be handed out again at once: the next folder under it gets an inode of its own. */
 void file_dir_removed(file*dir){
+	// the name goes, of a folder or not
+	if(dir)dentry_unlink(dentry_of(dir));
 	if(!dir||dir->type!=FILE_FOLDER||!dir->f_inode)return;
 	spinlock_lock(&inode_lock);
 	if(!dir->f_inode->dead){
@@ -76,7 +78,8 @@ void iput(struct inode*node){
 	if(--node->i_count){spinlock_unlock(&inode_lock);return;}
 	if(!node->dead)unhash_inode(node);
 	spinlock_unlock(&inode_lock);
-	if(node->i_private&&node->i_sb->drv->fs_inode_put)
+	// a file system which leaked a dentry has no driver left
+	if(node->i_private&&node->i_sb->drv&&node->i_sb->drv->fs_inode_put)
 		node->i_sb->drv->fs_inode_put(node->i_private);
 	free(node);
 }
@@ -132,6 +135,7 @@ int file_attach_inode(file*fo){
 		free(spare);
 	}
 	attach:;
+	dentry_set_inode(fo,node);
 	struct inode*expected=NULL;
 	if(!__atomic_compare_exchange_n(&fo->f_inode,&expected,node,false,__ATOMIC_RELEASE,__ATOMIC_ACQUIRE))iput(node);
 	else file_writeback_sample(fo);

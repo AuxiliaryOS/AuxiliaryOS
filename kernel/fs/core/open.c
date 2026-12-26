@@ -103,6 +103,8 @@ static int cross_mount(file*fo,file**out){
 	 * driver referenced for us, permanently.
 	 */
 	if((old=file_driver(fo))&&old->fs_close&&fo->userdata)old->fs_close(fo);
+	// it is the root of the other one now, which has a name of its own
+	dentry_put(fo->dentry),fo->dentry=NULL;
 	iput(fo->f_inode);fo->f_inode=NULL;
 	if(fo->fs)filesystem_unref(fo->fs);
 	fo->fs=fs;

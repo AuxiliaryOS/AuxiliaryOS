@@ -144,6 +144,8 @@ static int file_unref_internal(file*f,bool log_deferred){
 			r=f->ops->close(f);
 			if(r)file_error=r;
 		}
+		// first, so that the inode still goes where the file's reference does
+		dentry_put(f->dentry),f->dentry=NULL;
 		if(f->f_inode){
 			struct inode*inode=f->f_inode;
 			f->f_inode=NULL;
@@ -243,6 +245,11 @@ static file*file_new_child_cred(
 	f->mount=file_mount_ref(parent->mount);
 	f->mount_id=parent->mount_id;
 	f->url_view=parent->url_view;
+	struct fs_dentry*up=dentry_of(parent);
+	if(parent->fs&&!(up&&(f->dentry=dentry_get(up->sb,up,name)))){
+		file_unref(f);
+		EPRET(ENOMEM);
+	}
 	return f;
 }
 
@@ -286,6 +293,8 @@ file*file_new_alias(file*source,file*parent,const char*name){
 	f->ino=source->ino;
 	f->f_inode=igrab(source->f_inode);
 	file_writeback_sample(f);
+	// what is reached through it is the source, a root which has none yet makes it later
+	f->dentry=dentry_ref(source->dentry);
 	f->mount_id=source->mount_id;
 	strlcpy(f->name,name,sizeof(f->name));
 	return f;
@@ -313,6 +322,7 @@ file*file_new_mount_view(file*source,struct mount_entry*mount){
 	f->ino=source->ino;
 	f->f_inode=igrab(source->f_inode);
 	file_writeback_sample(f);
+	f->dentry=dentry_ref(source->dentry);
 	f->flags=source->flags;
 	f->mount_id=mount?file_mount_id(mount):source->mount_id;
 	strlcpy(f->name,source->name,sizeof(f->name));

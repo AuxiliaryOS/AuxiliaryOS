@@ -231,7 +231,10 @@ int dcache_open_name(file*parent,file**out,const char*name,file_flag flags){
 	int r=mutex_lock_uninterruptible(&sb->namespace_lock);
 	if(r)return r;
 	r=sb->drv->fs_open(parent,out,name,flags);
+	// as any other handle, so that a folder it goes over is marked as removed
+	int attached=r?0:file_attach_inode(*out);
 	mutex_unlock(&sb->namespace_lock);
+	if(attached){file_unref(*out);*out=NULL;r=attached;}
 	return r;
 }
 

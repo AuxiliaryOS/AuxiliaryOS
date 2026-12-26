@@ -210,7 +210,7 @@ VALID_GROUPS="$VALID_GROUPS adb-tcp"
 VALID_GROUPS="$VALID_GROUPS charger-mode"
 VALID_GROUPS="$VALID_GROUPS userdata-key"
 VALID_GROUPS="$VALID_GROUPS registry bootmem bare initramfs driver fuse fuse-dcache fat fat-write-crash fd exec mm file-reclaim file-reclaim-numa writeback"
-VALID_GROUPS="$VALID_GROUPS dcache tmpfs hardlink zipfs"
+VALID_GROUPS="$VALID_GROUPS dcache dentry tmpfs hardlink zipfs"
 VALID_GROUPS="$VALID_GROUPS prot-none prot-none-smp4"
 VALID_GROUPS="$VALID_GROUPS ff-tablet-policy"
 VALID_GROUPS="$VALID_GROUPS ff-tablet-split"
@@ -365,7 +365,7 @@ arm64-mitigation-a72 arm64-mitigation-a710 arm64-mitigation-max"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES alloc-ranges-failure-smp1"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES klib-crc32c klib-lzo klib-xxhash writeback-smp1"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES shmem-uncached-smp1 shmem-uncached-smp4"
-KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES dcache tmpfs zipfs"
+KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES dcache dentry tmpfs zipfs"
 OF_CASES='of-api-smp1 of-api-smp4 of-api-unflattened-smp1 of-api-unflattened-smp4
 of-api-blob-smp1 of-api-blob-smp4 of-api-fallback-smp1 of-api-fallback-smp4
 of-api-high-auto-smp1 of-api-high-auto-smp4 of-api-high-index-smp1
@@ -5933,6 +5933,13 @@ if group_selected dcache;then
 	expect_in "dcache" "$LOGDIR/dcache.log" \
 		'dcache-test: dcache self test done: [1-9][0-9]* passed, 0 failed' \
 		"positive, negative, and namespace mutation cache checks pass"
+fi
+
+if group_selected dentry;then
+	run_case "dentry" 1 yes "loglevel=6 poweroff_after_test kernel_only_test driver_selftest=dentry"
+	expect_in "dentry" "$LOGDIR/dentry.log" \
+		'dentry self test done: [1-9][0-9]* passed, 0 failed' \
+		"the dentry tree follows creation, renames and removals"
 fi
 
 if group_selected tmpfs;then

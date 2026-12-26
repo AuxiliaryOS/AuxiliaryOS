@@ -460,6 +460,9 @@ again:
 	guarded=true;
 	from=paths,folder_path=paths+FILE_PATH_MAX,base=paths+2*FILE_PATH_MAX;
 	if((r=may_move(fo,folder,fo->name)))goto done;
+	// made now, as nothing may fail once the driver moved it
+	struct fs_dentry*dir=dentry_of(folder),*moved=dentry_of(fo),*left=NULL;
+	if(!dir||!moved){r=ENOMEM;goto done;}
 	if((r=mount_move_check(fo,folder,from,folder_path,base,fo->name,
 		false,&plan,&removing))!=0)goto done;
 	if((r=namespace_add_begin(folder))){filesystem_mount_move_cancel(plan);goto done;}
@@ -473,7 +476,9 @@ again:
 		if(!r&&target)file_dir_removed(target);
 		if(r)filesystem_write_failed(fo->fs,r);
 	}
+	if(!r)left=dentry_move(moved,dir,fo->name);
 	dcache_mutation_end(fo->fs);
+	dentry_put(left);
 	if(target)file_unref(target);
 	if(!r&&mount_move_commit_test_hook)
 		mount_move_commit_test_hook(mount_move_commit_test_context);
@@ -561,6 +566,9 @@ again:
 	if(rename_target_test_hook)
 		rename_target_test_hook(rename_target_test_context);
 	if(exchange&&target->type==FILE_FOLDER&&filesystem_mount_path_is_ancestor(base,from)){r=EINVAL;goto done;}
+	struct fs_dentry*dir=dentry_of(folder),*moved=dentry_of(fo),*left=NULL;
+	struct fs_dentry*other=exchange?dentry_of(target):NULL;
+	if(!dir||!moved||(exchange&&!other)){r=ENOMEM;goto done;}
 	if((r=mount_move_check(fo,folder,from,folder_path,base,name,exchange,&plan,&removing))!=0)goto done;
 	if((r=namespace_add_begin(folder))){filesystem_mount_move_cancel(plan);goto done;}
 	if((r=rename_target_changed(drv,folder,name,target,&changed))||changed){
@@ -572,7 +580,12 @@ again:
 	r=drv->fs_rename(fo,folder,name,target,flags&~FILE_RENAME_TARGET_DIR);
 	// a folder renamed over is removed, unless both names were one folder
 	if(!r&&target&&!exchange&&!file_same_inode(fo,target))file_dir_removed(target);
+	if(!r){
+		if(exchange)dentry_exchange(moved,other);
+		else left=dentry_move(moved,dir,name);
+	}
 	dcache_mutation_end(fo->fs);
+	dentry_put(left);
 	if(r)filesystem_write_failed(fo->fs,r);
 	if(!r&&mount_move_commit_test_hook)
 		mount_move_commit_test_hook(mount_move_commit_test_context);

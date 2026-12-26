@@ -3083,6 +3083,9 @@ static int filesystem_mount_ex_ns(
 	}
 	old_inode=at->f_inode;old_ino=at->ino;old_mode=at->mode;old_rdev=at->rdev;old_time=at->cache_time;
 	at->f_inode=NULL;
+	// as the root of the new one it gets a name there once something needs it
+	struct fs_dentry*old_dentry=at->dentry;
+	at->dentry=NULL;
 	at->cache_time=0;
 	at->fs=fs;
 	at->mount_id=e->id;
@@ -3111,6 +3114,7 @@ static int filesystem_mount_ex_ns(
 	}
 	mount_guard_resume(guard);
 	if(unlikely(r!=0)){
+		dentry_put(at->dentry),at->dentry=old_dentry;
 		iput(at->f_inode);
 		at->fs=old;
 		at->mount_id=old_mount_id;
@@ -3125,6 +3129,7 @@ static int filesystem_mount_ex_ns(
 		RET(r);
 	}
 	// the mount succeeded, only now is the old filesystem finished with
+	dentry_put(old_dentry);
 	if(old){
 		iput(old_inode);
 		filesystem_unref(old);

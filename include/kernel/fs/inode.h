@@ -28,6 +28,7 @@ extern bool file_same_inode(const file*left,const file*right);
 /*
  * Removing a folder: the first before anything removes it, giving up if it fails, so that the second, with the
  * filesystem's namespace_lock held once it is gone, cannot. Neither does anything to other files.
+ * The second also takes the name of dir, folder or not, out of the dentry lookup.
  */
 extern int file_dir_removing(file*dir);
 extern void file_dir_removed(file*dir);

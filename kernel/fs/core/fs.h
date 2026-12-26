@@ -30,6 +30,7 @@
 #include<kernel/fs/filesystem.h>
 #include<kernel/fs/inode.h>
 #include<kernel/fs/dcache.h>
+#include<kernel/fs/dentry.h>
 #include<kernel/fs/devtmpfs.h>
 #include<kernel/security/security.h>
 

@@ -56,6 +56,7 @@ struct fiemap_ctx;
 struct record_request;
 struct inode;
 struct dentry;
+struct fs_dentry;
 struct gendisk;
 typedef enum file_type file_type;
 typedef enum file_flag file_flag;
@@ -490,6 +491,8 @@ struct filesystem{
 	struct dentry*dentries,*dentry_tail;
 	size_t dentry_count;
 	uint64_t cache_generation;
+	/* Names still referenced by files of it, see kernel/fs/dentry.h. */
+	size_t dentry_live;
 	fs_driver*drv;
 	/* Anonymous URL filesystems never participate in the global mount table. */
 	bool anonymous;
@@ -587,6 +590,8 @@ struct file{
 	file*parent;
 	/* Temporary intrusive link used while dropping a deep path iteratively. */
 	file*release_next;
+	/* Holds a reference, NULL until made and for what has no name. */
+	struct fs_dentry*dentry;
 	// holds a reference, NULL for the bare rootfs placeholder
 	filesystem*fs;
 	/* Retains mount identity and flags across lazy unmount. */

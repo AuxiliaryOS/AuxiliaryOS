@@ -9,6 +9,7 @@
 #include<sys/stat.h>
 #include<kernel/core/initdata.h>
 #include<kernel/fs/metadata.h>
+#include<kernel/fs/dentry.h>
 #include<kernel/fs/perm.h>
 #include<kernel/task/perm.h>
 #include<kernel/time/timer.h>
@@ -161,6 +162,7 @@ static int fuse_open_file(file*path,file**out,file_flag flags){
 	state->path=file_ref(source->path?:path);state->root=true;
 	fo->userdata=state;fo->fs=filesystem_ref(path->fs);fo->parent=file_ref(path->parent);
 	strlcpy(fo->name,path->name,sizeof(fo->name));
+	fo->dentry=dentry_ref(path->dentry);
 	fo->type=path->type;fo->mode=path->mode;fo->ino=path->ino;fo->rdev=path->rdev;
 	if((r=fuse_open_node(fo,flags))){file_unref(fo);return r;}
 	fo->f_mapping=&state->node->mapping;

@@ -51,6 +51,8 @@ static filesystem_release_result filesystem_finish_release(filesystem*f){
 	 * superblock data.
 	 */
 	drv=f->drv;
+	// while the driver can still take back the inode of that name
+	if(f->mount)dentry_put(f->mount->dentry),f->mount->dentry=NULL;
 	dcache_invalidate(f);
 	if(drv&&drv->fs_umount&&f->userdata){
 		int r=drv->fs_umount(f);
@@ -85,7 +87,13 @@ static filesystem_release_result filesystem_finish_release(filesystem*f){
 	 */
 	mount=f->mount;
 	f->mount=NULL,f->drv=NULL,f->source=NULL,f->source_release=NULL,f->userdata=NULL;
-	mm_mem_free(f);
+	/*
+	 * Every file holding a name of it holds a reference too, so only now,
+	 * with the last gone, none is left; until then, open files, mappings,
+	 * working folders and lazy unmounts keep theirs. One left over still
+	 * points here and is looked up by that address, so keep the memory.
+	 */
+	if(!WARN_ON(dentry_count(f)))mm_mem_free(f);
 	if(mount)file_unref(mount);
 	if(source_release)source_release(source);
 	return FILESYSTEM_RELEASE_DONE;

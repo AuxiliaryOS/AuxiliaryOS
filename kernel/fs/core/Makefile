@@ -2,6 +2,7 @@ target-kernel-fs-core += $(O)/kernel/fs/core/file.c.o
 target-kernel-fs-core += $(O)/kernel/fs/core/inode.c.o
 target-kernel-fs-core += $(O)/kernel/fs/core/node-index.c.o
 target-kernel-fs-core += $(O)/kernel/fs/core/dcache.c.o
+target-kernel-fs-core += $(O)/kernel/fs/core/dentry.c.o
 target-kernel-fs-core += $(O)/kernel/fs/core/file-lock.c.o
 target-kernel-fs-core += $(O)/kernel/fs/core/lock-quota.c.o
 target-kernel-fs-core += $(O)/kernel/fs/core/record-lock.c.o
