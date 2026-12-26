@@ -50,7 +50,8 @@ and `qcom,mca-cell-maker-v2`. The names without `-v2` are never published:
 
 | Windows `qcpmicglink` | Effect |
 | --- | --- |
-| 5484.1559 (`be37130`) and later | Reads the `-v2` names; with any old name beside them it uses no table |
+| 5484.1653 (`8f47241`) and later | Reads the `-v2` names; with any old name beside them it uses no table |
+| 5484.1559 to 5484.1620 | Withdrawn, never to be installed: they read the `-v2` names too, but may miss a hard temperature limit |
 | `6d72ba3` to `9140e4b` (5484.1541) | Knows only the old names, so it sees no table and stays at 5 V and 500 mA. It may charge on past a hard temperature limit, which is why the names changed |
 | Before `6d72ba3` | Carries tables of its own, which the new names do not switch off |
 
