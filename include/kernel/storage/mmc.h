@@ -220,6 +220,7 @@ struct mmc_host{
 	void(*test_before_submit)(mmc_host*host,mmc_request*mrq);
 	void(*test_after_done)(mmc_host*host,mmc_request*mrq);
 	void(*test_before_cancel)(mmc_host*host,mmc_request*mrq);
+	void(*test_on_lock)(mmc_host*host);
 #endif
 };
 struct mmc_card{
@@ -274,6 +275,7 @@ extern void mmc_free_card(mmc_card*card);
 extern int mmc_wait_for_req(mmc_host*host,mmc_request*mrq);
 #ifdef CONFIG_FULL_SELFTEST
 extern void mmc_test_set_alloc_failure(mmc_host*host,bool fail);
+extern int sdhci_pci_selftest_irqsave(device*dev);
 #endif
 extern int mmc_send_cmd(mmc_host*host,mmc_command*cmd,mmc_data*data);
 extern int mmc_go_idle(mmc_host*host);

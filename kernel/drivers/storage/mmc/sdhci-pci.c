@@ -267,19 +267,34 @@ static void sdhci_complete_locked(sdhci_pci_host*host,int error,mmc_request**com
 	*completed=request;
 }
 
+#ifdef CONFIG_FULL_SELFTEST
+typedef void(*sdhci_pci_lock_hook)(void*arg);
+static sdhci_pci_lock_hook sdhci_pci_test_hook;
+static void*sdhci_pci_test_hook_arg;
+
+static inline void sdhci_pci_notify_lock_hook(void){
+	sdhci_pci_lock_hook hook=sdhci_pci_test_hook;
+	if(hook)hook(sdhci_pci_test_hook_arg);
+}
+#else
+static inline void sdhci_pci_notify_lock_hook(void){}
+#endif
+
 static bool sdhci_pci_irq(unsigned irq,void*argument){
 	sdhci_pci_host*host=argument;
 	mmc_request*completed=NULL;
 	void(*done)(mmc_request*request)=NULL;
 	uint32_t status;
 	uint32_t required;
+	uintn_t flags;
 	bool sdio=false;
 	(void)irq;
 	if(unlikely(!host||!host->base))return false;
-	spinlock_lock(&host->lock);
+	flags=spinlock_lock_irqsave(&host->lock);
+	sdhci_pci_notify_lock_hook();
 	status=sdhci_read32(host,SDHCI_INT_STATUS);
 	if(!(status&SDHCI_INT_HANDLED_MASK)){
-		spinlock_unlock(&host->lock);
+		spinlock_unlock_irqrestore(&host->lock,flags);
 		return false;
 	}
 	if(status&SDHCI_INT_CARD_DETECT_MASK)sdhci_update_card_detection_locked(host);
@@ -297,7 +312,7 @@ static bool sdhci_pci_irq(unsigned irq,void*argument){
 			sdhci_complete_locked(host,0,&completed);
 	}
 	if(completed)done=completed->done;
-	spinlock_unlock(&host->lock);
+	spinlock_unlock_irqrestore(&host->lock,flags);
 	if(sdio)mmc_signal_sdio_irq(&host->host);
 	if(done)done(completed);
 	return true;
@@ -431,6 +446,7 @@ static int sdhci_pci_enable_sdio_irq(mmc_host*mmc,bool enable){
 	uint32_t interrupt_enable;
 	uint32_t signal_enable;
 	uintn_t flags=spinlock_lock_irqsave(&host->lock);
+	sdhci_pci_notify_lock_hook();
 	interrupt_enable=sdhci_read32(host,SDHCI_INT_ENABLE);
 	signal_enable=sdhci_read32(host,SDHCI_SIGNAL_ENABLE);
 	if(enable){
@@ -574,3 +590,81 @@ static pci_driver sdhci_pci_driver={
 };
 
 REGISTER_PCI_DRIVER(sdhci_pci_driver);
+
+#ifdef CONFIG_FULL_SELFTEST
+typedef struct sdhci_pci_lock_probe{
+	unsigned calls;
+	unsigned unmasked;
+}sdhci_pci_lock_probe;
+
+typedef struct sdhci_pci_sdio_probe{
+	unsigned calls;
+	bool irq_was_enabled;
+}sdhci_pci_sdio_probe;
+
+static void sdhci_pci_probe_lock(void*arg){
+	sdhci_pci_lock_probe*probe=arg;
+	probe->calls++;
+	if(irq_enabled())probe->unmasked++;
+}
+
+static void sdhci_pci_probe_sdio(mmc_host*mmc,void*arg){
+	sdhci_pci_sdio_probe*probe=arg;
+	(void)mmc;
+	probe->calls++;
+	probe->irq_was_enabled=irq_enabled();
+}
+
+int sdhci_pci_selftest_irqsave(device*dev){
+	sdhci_pci_host*host;
+	uint8_t*regs;
+	sdhci_pci_lock_probe lock_probe={0};
+	sdhci_pci_sdio_probe sdio_probe={0};
+	uintn_t outer;
+	bool ok=true,nested_ok;
+	if(!dev||!irq_enabled())return EIO;
+	host=zalloc(sizeof(*host));
+	regs=zalloc(SDHCI_PCI_MIN_REGS);
+	if(!host||!regs){free(regs);free(host);return ENOMEM;}
+	host->base=regs;
+	host->mmio_size=SDHCI_PCI_MIN_REGS;
+	spinlock_init(&host->lock);
+	host->host=(mmc_host){
+		.name="sdhci-pci-irqsave-test",
+		.dev=dev,
+		.ops=&sdhci_pci_ops,
+		.f_min=SDHCI_PCI_MIN_CLOCK,
+		.f_max=SDHCI_PCI_DEFAULT_CLOCK,
+		.max_req_size=SDHCI_PCI_MAX_REQUEST,
+		.max_blk_size=512U,
+		.max_blk_count=1U,
+		.bus_width=4U,
+	};
+	if(mmc_add_host(&host->host)!=0){free(regs);free(host);return EIO;}
+	sdhci_pci_test_hook=sdhci_pci_probe_lock;
+	sdhci_pci_test_hook_arg=&lock_probe;
+	sdhci_write32(host,SDHCI_INT_STATUS,0);
+	ok=ok&&!sdhci_pci_irq(0,host)&&irq_enabled();
+	ok=ok&&mmc_claim_sdio_irq(&host->host,sdhci_pci_probe_sdio,&sdio_probe)==0&&
+		irq_enabled();
+	sdhci_write32(host,SDHCI_INT_STATUS,SDHCI_INT_CARD_INT);
+	ok=ok&&sdhci_pci_irq(0,host)&&irq_enabled()&&
+		sdio_probe.calls==1U&&sdio_probe.irq_was_enabled;
+	outer=irq_save();
+	nested_ok=!irq_enabled();
+	sdhci_write32(host,SDHCI_INT_STATUS,0);
+	nested_ok=nested_ok&&!sdhci_pci_irq(0,host)&&!irq_enabled();
+	irq_restore(outer);
+	nested_ok=nested_ok&&irq_enabled();
+	ok=ok&&mmc_release_sdio_irq(&host->host,sdhci_pci_probe_sdio,&sdio_probe)==0&&
+		irq_enabled();
+	sdhci_pci_test_hook=NULL;
+	sdhci_pci_test_hook_arg=NULL;
+	ok=ok&&mmc_remove_host(&host->host)==0;
+	free(regs);
+	free(host);
+	if(!ok||!nested_ok||lock_probe.calls!=5U||lock_probe.unmasked!=0U)
+		return EIO;
+	return 0;
+}
+#endif

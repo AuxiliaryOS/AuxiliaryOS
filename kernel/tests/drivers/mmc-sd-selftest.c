@@ -10,6 +10,7 @@
 #include<string.h>
 #include<libfdt.h>
 #include<kernel/core/fdt.h>
+#include<kernel/core/irq.h>
 #include<kernel/core/log.h>
 #include<kernel/core/driver.h>
 #include<kernel/task/task.h>
@@ -194,10 +195,12 @@ static int sd_test_detach(sd_test*test){
 	}
 	r=mmc_sd_detach(&test->host);
 	if(!r||!disk)return r;
-	spinlock_lock(&test->host.lock);
-	registered=test->host.registered,removing=test->host.removing;
-	active=test->host.active_requests;
-	spinlock_unlock(&test->host.lock);
+	{
+		uintn_t flags=spinlock_lock_irqsave(&test->host.lock);
+		registered=test->host.registered,removing=test->host.removing;
+		active=test->host.active_requests;
+		spinlock_unlock_irqrestore(&test->host.lock,flags);
+	}
 	log_error("SD detach failed=%d registered=%u removing=%u host_active=%u openers=%u disk_in_flight=%u queue_in_flight=%u queued=%u completed=%u",
 		r,registered,removing,active,openers,in_flight,queue_in_flight,
 		queued,completed);
@@ -413,6 +416,139 @@ detach:
 	(void)sd_test_detach(test);
 }
 
+static int sd_irqsave_request(mmc_host*host,mmc_request*request){
+	(void)host;
+	(void)request;
+	return ENOTSUP;
+}
+
+static int sd_irqsave_ios(mmc_host*host,unsigned clock,unsigned width,bool power){
+	(void)host;
+	(void)clock;
+	(void)width;
+	(void)power;
+	return 0;
+}
+
+static int sd_irqsave_hw_reset(mmc_host*host){
+	(void)host;
+	return 0;
+}
+
+static int sd_irqsave_voltage(mmc_host*host,mmc_signal_voltage voltage){
+	(void)host;
+	(void)voltage;
+	return 0;
+}
+
+static int sd_irqsave_timing(mmc_host*host,mmc_timing timing){
+	(void)host;
+	(void)timing;
+	return 0;
+}
+
+static int sd_irqsave_tuning(mmc_host*host,uint32_t opcode){
+	(void)host;
+	(void)opcode;
+	return 0;
+}
+
+static int sd_irqsave_sdio_enable(mmc_host*host,bool enable){
+	(void)host;
+	(void)enable;
+	return 0;
+}
+
+static const mmc_host_ops sd_irqsave_ops={
+	.request=sd_irqsave_request,
+	.set_ios=sd_irqsave_ios,
+	.hw_reset=sd_irqsave_hw_reset,
+	.set_signal_voltage=sd_irqsave_voltage,
+	.set_timing=sd_irqsave_timing,
+	.execute_tuning=sd_irqsave_tuning,
+	.enable_sdio_irq=sd_irqsave_sdio_enable,
+};
+
+typedef struct mmc_irqsave_probe{
+	unsigned calls;
+	unsigned unmasked;
+}mmc_irqsave_probe;
+
+typedef struct mmc_sdio_irq_probe{
+	unsigned calls;
+	bool irq_was_enabled;
+}mmc_sdio_irq_probe;
+
+static mmc_irqsave_probe*sd_active_lock_probe;
+
+static void sd_irqsave_on_lock(mmc_host*host){
+	mmc_irqsave_probe*probe=sd_active_lock_probe;
+	(void)host;
+	if(!probe)return;
+	probe->calls++;
+	if(irq_enabled())probe->unmasked++;
+}
+
+static void sd_irqsave_sdio_handler(mmc_host*host,void*arg){
+	mmc_sdio_irq_probe*probe=arg;
+	(void)host;
+	probe->calls++;
+	probe->irq_was_enabled=irq_enabled();
+}
+
+static void sd_test_host_lock_irqsave(device*dev){
+	mmc_host host={
+		.name="mmc-host-irqsave-test",
+		.dev=dev,
+		.ops=&sd_irqsave_ops,
+		.f_min=400000U,
+		.f_max=50000000U,
+		.max_blk_size=512U,
+		.max_blk_count=1U,
+		.bus_width=4U,
+		.caps=MMC_CAP_SD_HIGHSPEED,
+	};
+	mmc_irqsave_probe lock_probe={0};
+	mmc_sdio_irq_probe sdio_probe={0};
+	mmc_card*card;
+	uintn_t outer;
+	bool ok=true,nested_ok;
+	check(irq_enabled(),"MMC irqsave test starts with interrupts enabled");
+	if(mmc_add_host(&host)!=0){
+		check(false,"register host for MMC irqsave lock test");
+		return;
+	}
+	sd_active_lock_probe=&lock_probe;
+	host.test_on_lock=sd_irqsave_on_lock;
+	ok=ok&&mmc_set_ios(&host,400000U,4U,true)==0&&irq_enabled();
+	ok=ok&&mmc_hw_reset(&host)==0&&irq_enabled();
+	ok=ok&&mmc_set_signal_voltage(&host,MMC_SIGNAL_VOLTAGE_180)==0&&irq_enabled();
+	ok=ok&&mmc_set_timing(&host,MMC_TIMING_SD_HS)==0&&irq_enabled();
+	ok=ok&&mmc_execute_tuning(&host,19U)==0&&irq_enabled();
+	ok=ok&&mmc_claim_sdio_irq(&host,sd_irqsave_sdio_handler,&sdio_probe)==0&&
+		irq_enabled();
+	mmc_signal_sdio_irq(&host);
+	ok=ok&&irq_enabled()&&sdio_probe.calls==1U&&sdio_probe.irq_was_enabled;
+	ok=ok&&mmc_release_sdio_irq(&host,sd_irqsave_sdio_handler,&sdio_probe)==0&&
+		irq_enabled();
+	card=mmc_alloc_card(&host);
+	ok=ok&&card!=NULL&&irq_enabled();
+	if(card)mmc_free_card(card);
+	ok=ok&&irq_enabled();
+	outer=irq_save();
+	nested_ok=!irq_enabled();
+	nested_ok=nested_ok&&mmc_hw_reset(&host)==0&&!irq_enabled();
+	irq_restore(outer);
+	nested_ok=nested_ok&&irq_enabled();
+	ok=ok&&mmc_remove_host(&host)==0&&irq_enabled();
+	host.test_on_lock=NULL;
+	sd_active_lock_probe=NULL;
+	check(ok&&nested_ok&&lock_probe.calls==27U&&lock_probe.unmasked==0U,
+		"mmc_host::lock masks interrupts across all core sites");
+	check(sdhci_pci_selftest_irqsave(dev)==0,
+		"sdhci-pci host::lock masks interrupts in IRQ handler");
+}
+
 static int mmc_sd_selftest(void){
 	static sd_test test;
 	static char blob[256];
@@ -437,6 +573,7 @@ static int mmc_sd_selftest(void){
 	test.host.dev=&test.dev;
 	check(!(r=mmc_add_host(&test.host)),"register a native SD host");
 	if(r)goto done;
+	sd_test_host_lock_irqsave(&test.dev);
 	sd_test_uninterruptible_request_wait(&test,false);
 	check(mmc_sd_attach(&test.host)==ENOMEDIUM&&!test.host.card,
 		"an empty removable slot does not publish storage");
