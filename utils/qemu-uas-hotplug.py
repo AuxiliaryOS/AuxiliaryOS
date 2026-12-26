@@ -9,6 +9,8 @@ from pathlib import Path
 
 
 QMP_TIMEOUT=10.0
+# QEMU answers its first command only once it has the guest set up, which a busy host takes long for.
+QMP_START_TIMEOUT=60.0
 UAS_DEVICE='uas0-usb'
 UAS_DISK='uas0'
 UAS_MULTI_DISK='uas2'
@@ -221,10 +223,10 @@ def main():
     connection=connect(socket_path,deadline_after(10))
     sys.stderr.write("qemu-uas-hotplug: connected\n")
     stream=QmpStream(connection)
+    started=deadline_after(QMP_START_TIMEOUT)
     try:
-        json.loads(stream.readline(
-            deadline_after(QMP_TIMEOUT),'greeting').decode())
-        result=command(stream,'qmp_capabilities')
+        json.loads(stream.readline(started,'greeting').decode())
+        result=command(stream,'qmp_capabilities',deadline=started)
         sys.stderr.write(f"qemu-uas-hotplug: qmp_capabilities={json.dumps(result)}\n")
         marker=wait_for_log(log,('UAS hotremove remove','UAS hotremove abort',
                                  'UAS error complete','UAS tag-wrap complete',
