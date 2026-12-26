@@ -3,20 +3,26 @@
 #include<defines.h>
 #include<errno.h>
 #include<kernel/core/initdata.h>
+#include<kernel/core/kernel.h>
 #include<kernel/core/log.h>
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/mm/writeback.h>
 #include<kernel/task/task-api.h>
 #include<kernel/task/wait-event.h>
 #include<kernel/time/timer.h>
+#include<stdio.h>
+#include<stdlib.h>
 #include<string.h>
 
 static mutex settings_lock=mutex_initiator("mm-writeback-settings");
 static mutex queue_lock=mutex_initiator("mm-writeback-queue");
 static mutex global_lock=mutex_initiator("mm-writeback-global");
 static mutex domains_lock=mutex_initiator("mm-writeback-domains");
+static mutex devices_lock=mutex_initiator("mm-writeback-devices");
 static workqueue*writeback_queue;
-static list*domains;
+static list*domains,*devices;
+/* Dirty pages of the shared domain and the devices' together, and how many domains that is. */
+static unsigned shared_pages,shared_domains;
 static writeback_domain global_domain;
 static bool global_ready;
 static unsigned expire_msecs=WRITEBACK_DEFAULT_EXPIRE_MSECS;
@@ -183,6 +189,29 @@ static uint64_t next_delay_locked(writeback_domain*wb,uint64_t now){
 	return delay==UINT64_MAX?0:delay;
 }
 
+/* Charge or give back pages, the domain lock held. */
+static void writeback_account(writeback_domain*wb,unsigned pages,bool dirty){
+	if(dirty)wb->dirty_pages+=pages;
+	else wb->dirty_pages-=pages;
+	if(!wb->shared)return;
+	if(dirty)__atomic_add_fetch(&shared_pages,pages,__ATOMIC_RELAXED);
+	else __atomic_sub_fetch(&shared_pages,pages,__ATOMIC_RELAXED);
+}
+
+/*
+ * Whether wb may dirty pages more, its lock held. No domain exceeds the limit. Together they keep to it too,
+ * but each shared one has a reserve which the others cannot use up, of an eighth of the limit or its share of
+ * it, whichever is less, so that all of them never exceed twice the limit.
+ */
+static bool writeback_admit(writeback_domain*wb,unsigned pages){
+	const unsigned limit=dirty_limit_pages();
+	if(pages>limit||wb->dirty_pages>limit-pages)return false;
+	if(!wb->shared)return true;
+	const unsigned count=MAX(__atomic_load_n(&shared_domains,__ATOMIC_RELAXED),1U);
+	if(wb->dirty_pages+pages<=MIN(limit/8,limit/count))return true;
+	return __atomic_load_n(&shared_pages,__ATOMIC_RELAXED)<=limit-pages;
+}
+
 static writeback_release_fn finish_entry_locked(writeback_domain*wb,
 	writeback_entry*entry,int error,uint64_t now,void**release_private,
 	bool*terminal){
@@ -201,7 +230,7 @@ static writeback_release_fn finish_entry_locked(writeback_domain*wb,
 			if(entry->lost)entry->lost(entry->private,error);
 			list_queue_remove(&wb->dirty,&entry->node);
 			entry->queued=false;
-			wb->dirty_pages-=entry->pages;
+			writeback_account(wb,entry->pages,false);
 			entry->retry_at=0;
 			entry->attempts=0;
 			entry->terminal=false;
@@ -225,7 +254,7 @@ static writeback_release_fn finish_entry_locked(writeback_domain*wb,
 	}
 	if(entry->redirtied){
 		unsigned written=MIN(entry->writing_pages,entry->pages);
-		wb->dirty_pages-=written;
+		writeback_account(wb,written,false);
 		entry->pages-=written;
 		entry->writing_pages=0;
 		entry->redirtied=false;
@@ -238,7 +267,7 @@ static writeback_release_fn finish_entry_locked(writeback_domain*wb,
 	entry->writing_pages=0;
 	list_queue_remove(&wb->dirty,&entry->node);
 	entry->queued=false;
-	wb->dirty_pages-=entry->pages;
+	writeback_account(wb,entry->pages,false);
 	entry->retry_at=0;
 	entry->attempts=0;
 	entry->last_error=0;
@@ -334,22 +363,120 @@ int writeback_init(writeback_domain*wb){
 	return 0;
 }
 
+static void writeback_share(writeback_domain*wb){
+	wb->shared=true;
+	__atomic_add_fetch(&shared_domains,1,__ATOMIC_RELAXED);
+}
+
 static int writeback_global_ensure(void){
 	int r=0;
+	if(__atomic_load_n(&global_ready,__ATOMIC_ACQUIRE))return 0;
 	mutex_lock_uninterruptible(&global_lock);
 	if(!global_ready){
 		r=writeback_init(&global_domain);
-		if(!r)global_ready=true;
+		if(!r){
+			writeback_share(&global_domain);
+			__atomic_store_n(&global_ready,true,__ATOMIC_RELEASE);
+		}
 	}
 	mutex_unlock(&global_lock);
 	return r;
 }
 
+/* The last holder may be one of its own releases, so another worker ends it. */
+static void writeback_bdi_destroy(work_struct*work){
+	writeback_domain*wb=container_of(work,writeback_domain,destroy);
+	if(WARN_ON(writeback_destroy(wb)))return;
+	destroy_workqueue(wb->queue);
+	free(wb);
+}
+
+static writeback_domain*writeback_bdi_create(uint64_t key,const char*name){
+	char queue[24];
+	writeback_domain*wb=zalloc(sizeof(*wb));
+	if(!wb)return NULL;
+	snprintf(queue,sizeof(queue),"wb-%s",name?:"");
+	workqueue*own=alloc_ordered_workqueue(queue,0);
+	if(!own||writeback_init(wb)){
+		if(own)destroy_workqueue(own);
+		free(wb);
+		return NULL;
+	}
+	wb->queue=own;
+	wb->key=key;
+	wb->refs=1;
+	INIT_WORK(&wb->destroy,writeback_bdi_destroy);
+	writeback_share(wb);
+	list_obj_add(&devices,&wb->device);
+	return wb;
+}
+
+writeback_domain*writeback_bdi_get(uint64_t key,const char*name){
+	task*current=task_current();
+	writeback_domain*found=NULL;
+	if(!current)return NULL;
+	mutex_lock_uninterruptible(&devices_lock);
+	for(list*node=list_first(devices);node&&!found;node=list_next(node)){
+		writeback_domain*wb=container_of(node,writeback_domain,device);
+		if(wb->key==key)found=wb,wb->refs++;
+	}
+	/*
+	 * A task which is reclaiming allocates nothing here. Any other one must not
+	 * come to reclaim either, as reclaim may wait for this very device's writes.
+	 */
+	if(!found&&!current->memalloc){
+		current->memalloc=true;
+		if(!writeback_global_ensure())found=writeback_bdi_create(key,name);
+		current->memalloc=false;
+	}
+	mutex_unlock(&devices_lock);
+	return found;
+}
+
+void writeback_bdi_put(writeback_domain*wb){
+	if(!wb)return;
+	mutex_lock_uninterruptible(&devices_lock);
+	const bool last=!--wb->refs;
+	if(last)list_obj_strip(&devices,&wb->device);
+	mutex_unlock(&devices_lock);
+	if(last)(void)schedule_work(&wb->destroy);
+}
+
+/* The device domain after previous, or the first, holding it and letting previous go. */
+static writeback_domain*writeback_bdi_next(writeback_domain*previous){
+	mutex_lock_uninterruptible(&devices_lock);
+	list*node=previous?list_next(&previous->device):list_first(devices);
+	writeback_domain*wb=node?container_of(node,writeback_domain,device):NULL;
+	if(wb)wb->refs++;
+	mutex_unlock(&devices_lock);
+	writeback_bdi_put(previous);
+	return wb;
+}
+
+/* Every shared domain in turn. One with nothing of the scope queued is passed without waiting. */
+static int writeback_shared_sync(writeback_match_fn match,void*private){
+	if(writeback_global_ensure())return ENOMEM;
+	int first=writeback_sync_match(&global_domain,match,private);
+	for(writeback_domain*wb=NULL;(wb=writeback_bdi_next(wb));){
+		const int r=writeback_sync_match(wb,match,private);
+		if(r&&!first)first=r;
+	}
+	return first;
+}
+
+int writeback_domain_mark_dirty_scope(writeback_domain*wb,writeback_entry*entry,unsigned pages,
+	writeback_fn write,void*private,void*scope){
+	if(!wb){
+		const int r=writeback_global_ensure();
+		if(r)return r;
+		wb=&global_domain;
+	}
+	return writeback_mark_dirty_scope(wb,entry,pages,write,private,scope);
+}
+
 int writeback_global_mark_dirty_scope(writeback_entry*entry,unsigned pages,
 	writeback_fn write,void*private,void*scope){
-	int r=writeback_global_ensure();
-	if(r)return r;
-	return writeback_mark_dirty_scope(&global_domain,entry,pages,write,private,scope);
+	return writeback_domain_mark_dirty_scope(NULL,entry,pages,write,private,scope);
 }
 
 int writeback_global_mark_dirty(writeback_entry*entry,unsigned pages,
@@ -358,28 +485,25 @@ int writeback_global_mark_dirty(writeback_entry*entry,unsigned pages,
 }
 
 unsigned writeback_global_dirty_pages(void){
-	if(writeback_global_ensure())return 0;
-	return writeback_dirty_pages(&global_domain);
+	return __atomic_load_n(&shared_pages,__ATOMIC_RELAXED);
 }
 
 int writeback_global_sync(void){
-	if(writeback_global_ensure())return ENOMEM;
-	return writeback_sync_match(&global_domain,writeback_match_all,NULL);
+	return writeback_shared_sync(writeback_match_all,NULL);
 }
 
 int writeback_global_sync_scope(void*scope){
-	if(writeback_global_ensure())return ENOMEM;
-	return writeback_sync_match(&global_domain,writeback_match_scope,scope);
+	return writeback_shared_sync(writeback_match_scope,scope);
 }
 
 int writeback_global_clean(writeback_entry*entry){
-	if(writeback_global_ensure())return ENOMEM;
-	return writeback_clean(&global_domain,entry);
+	if(!entry||writeback_global_ensure())return ENOMEM;
+	return writeback_clean(entry->domain?:&global_domain,entry);
 }
 
 int writeback_global_retry(writeback_entry*entry){
-	if(writeback_global_ensure())return ENOMEM;
-	return writeback_retry(&global_domain,entry);
+	if(!entry||writeback_global_ensure())return ENOMEM;
+	return writeback_retry(entry->domain?:&global_domain,entry);
 }
 
 int writeback_destroy(writeback_domain*wb){
@@ -393,6 +517,10 @@ int writeback_destroy(writeback_domain*wb){
 		return EBUSY;
 	}
 	cancel_delayed_work_sync(&wb->work);
+	if(wb->shared){
+		__atomic_sub_fetch(&shared_domains,1,__ATOMIC_RELAXED);
+		wb->shared=false;
+	}
 	if(wb->registered){
 		list_obj_strip(&domains,&wb->registry);
 		wb->registered=false;
@@ -409,24 +537,22 @@ static int writeback_mark_dirty_scope(writeback_domain*wb,writeback_entry*entry,
 	if(entry->queued){
 		bool writing=entry->writing;
 		if(writing){
-			unsigned limit=dirty_limit_pages();
-			if(pages>limit||wb->dirty_pages>limit-pages){
+			if(!writeback_admit(wb,pages)){
 				mutex_unlock(&wb->lock);
 				return EAGAIN;
 			}
-			wb->dirty_pages+=pages;
+			writeback_account(wb,pages,true);
 			entry->pages+=pages;
 			entry->write=write;
 			entry->private=private;
 			entry->scope=scope;
 			entry->redirtied=true;
 		}else{
-			unsigned limit=dirty_limit_pages();
-			if(pages>limit||wb->dirty_pages>limit-pages){
+			if(!writeback_admit(wb,pages)){
 				mutex_unlock(&wb->lock);
 				return EAGAIN;
 			}
-			wb->dirty_pages+=pages;
+			writeback_account(wb,pages,true);
 			entry->pages+=pages;
 			entry->write=write;
 			entry->private=private;
@@ -443,18 +569,17 @@ static int writeback_mark_dirty_scope(writeback_domain*wb,writeback_entry*entry,
 		if(rearm)writeback_rearm(wb);
 		return 0;
 	}
-	unsigned limit=dirty_limit_pages();
-	if(pages>limit||wb->dirty_pages>limit-pages){
+	if(!writeback_admit(wb,pages)){
 		mutex_unlock(&wb->lock);
 		return EAGAIN;
 	}
 	writeback_release_fn release=entry->release;
 	writeback_lost_fn lost=entry->lost;
 	*entry=(writeback_entry){.write=write,.private=private,.scope=scope,
-		.generation=wb->generation+1,.pages=pages,
+		.generation=wb->generation+1,.pages=pages,.domain=wb,
 		.dirtied_at=timer_read_milliseconds(),.queued=true,.release=release,.lost=lost};
 	list_queue_push(&wb->dirty,&entry->node);
-	wb->dirty_pages+=pages;
+	writeback_account(wb,pages,true);
 	wb->generation++;
 	mutex_unlock(&wb->lock);
 	writeback_rearm(wb);
@@ -481,7 +606,7 @@ int writeback_clean(writeback_domain*wb,writeback_entry*entry){
 	}
 	list_queue_remove(&wb->dirty,&entry->node);
 	entry->queued=false;
-	wb->dirty_pages-=entry->pages;
+	writeback_account(wb,entry->pages,false);
 	entry->retry_at=0;
 	entry->attempts=0;
 	entry->last_error=0;

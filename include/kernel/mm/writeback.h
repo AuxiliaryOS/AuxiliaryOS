@@ -30,6 +30,8 @@ typedef struct writeback_entry{
 	writeback_release_fn release;
 	/* The entry is given up with its data unwritten. Called under the domain lock: it must not sleep. */
 	writeback_lost_fn lost;
+	/* The domain it was last queued in. */
+	struct writeback_domain*domain;
 	/* Pages captured by the callback currently in flight. */
 	unsigned writing_pages;
 	bool queued,writing,redirtied,terminal;
@@ -55,6 +57,13 @@ typedef struct writeback_domain{
 	/* Syncs under way; the domain stays while there is one. */
 	unsigned syncers;
 	bool registered;
+	/* The shared domain or a device's: its dirty pages count in the total of them all. */
+	bool shared;
+	/* Of a device's domain: what it is found by, its holders, and its end. */
+	list device;
+	uint64_t key;
+	unsigned refs;
+	work_struct destroy;
 }writeback_domain;
 
 #define WRITEBACK_DEFAULT_EXPIRE_MSECS 2000U
@@ -82,6 +91,17 @@ extern uint64_t writeback_error_sequence(writeback_domain*wb);
 extern int writeback_last_error(writeback_domain*wb);
 /* Retry an entry after its caller has repaired the backing store. */
 extern int writeback_retry(writeback_domain*wb,writeback_entry*entry);
+
+/*
+ * The domain of one device, with a worker of its own so that a write which hangs holds up no other device's
+ * background writeback. Made at the first call for a key and kept while referenced. Making it never reclaims,
+ * and a task which is reclaiming makes none: NULL then, or without memory, and the caller uses the shared one.
+ */
+extern writeback_domain*writeback_bdi_get(uint64_t key,const char*name);
+extern void writeback_bdi_put(writeback_domain*wb);
+/* Dirty an entry in a device's domain, or in the shared one when wb is NULL. */
+extern int writeback_domain_mark_dirty_scope(writeback_domain*wb,writeback_entry*entry,
+	unsigned pages,writeback_fn write,void*private,void*scope);
 
 /* The VFS uses one domain for dirty file handles without a page-cache inode. */
 extern int writeback_global_mark_dirty(writeback_entry*entry,unsigned pages,
