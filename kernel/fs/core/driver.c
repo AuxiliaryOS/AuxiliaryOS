@@ -2122,6 +2122,8 @@ static int filesystem_sync_devices(filesystem**mounted,size_t used,uint32_t stal
 	writeback_sync_request*head=NULL,**tail=&head,*next;
 	const bool reboot=stall_ms!=0;
 	writeback_domain*shared=writeback_shared_domain();
+	/* A file system without a disk is in the shared domain: all which waits there is given its time. */
+	bool shared_diskless=false;
 	int first=shared?0:ENOMEM,r;
 	if(shared&&!(reboot&&mount_sync_queue(&tail,shared,NULL,true)))first=writeback_sync(shared);
 	for(writeback_domain*wb=NULL;(wb=writeback_bdi_next(wb));){
@@ -2144,12 +2146,14 @@ static int filesystem_sync_devices(filesystem**mounted,size_t used,uint32_t stal
 			if(!first)first=ETIMEDOUT;
 			continue;
 		}
+		if(wb&&wb==shared&&!fs->drv->requires_device)shared_diskless=true;
 		if(wb&&mount_sync_queue(&tail,wb,fs,reboot))continue;
 		if((r=filesystem_sync_one(fs))&&!first)first=r;
 	}
 	for(writeback_sync_request*item=head;item;item=next){
 		next=item->next;
-		const uint32_t limit=mount_sync_limit(item,stall_ms);
+		uint32_t limit=mount_sync_limit(item,stall_ms);
+		if(limit&&shared_diskless&&item->domain==shared)limit=REBOOT_SYNC_DISKLESS_STALL_MS;
 		if(!item->skipped&&!mount_sync_wait(item,limit)){
 			mount_sync_report_skip(item,limit);
 			/*
