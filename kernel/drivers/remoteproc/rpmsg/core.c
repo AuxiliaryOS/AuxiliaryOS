@@ -268,7 +268,9 @@ int rpmsg_device_register(rpmsg_device*rpdev){
 		return EEXIST;
 	}
 	for(entry=rpmsg_devices;entry;entry=entry->next){
-		bool duplicate=entry->registered&&entry->parent==rpdev->parent&&entry->src==rpdev->src&&entry->dst==rpdev->dst;
+		/* Two processors may have a channel of one name each, below the same parent. */
+		bool duplicate=entry->registered&&entry->parent==rpdev->parent&&entry->edge==rpdev->edge&&
+			entry->src==rpdev->src&&entry->dst==rpdev->dst;
 		if(duplicate)duplicate=strncmp(entry->id.name,rpdev->id.name,RPMSG_NAME_SIZE)==0;
 		if(entry==rpdev||duplicate){
 			spinlock_unlock(&rpmsg_registry_lock);
