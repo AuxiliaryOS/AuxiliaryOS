@@ -890,7 +890,43 @@ typedef struct mount_rename{
 	/* The name is over FILE_PATH_MAX and only its beginning is held. */
 	bool from_long,to_long;
 	char from[FILE_PATH_MAX],to[FILE_PATH_MAX];
+	/* While what is at to may be replaced, under mount_lock. */
+	struct mount_rename*next;
+	task*owner;
+	bool replaces;
 }mount_rename;
+static mount_rename*mount_renames;
+
+/* Whether path, on above, is name in the file system or something below it. */
+static bool mount_point_within(const mount_entry*above,const char*path,const char*name){
+	const char*root=above?above->root:"";
+	const size_t shown=strlen(root);
+	if(strlen(name)<=shown)return mount_path_contains(name,root);
+	return !strncmp(name,root,shown)&&
+		mount_path_contains(name+shown,path+mount_base_length(above));
+}
+
+/* Whether path in ns is on what a rename by another task may replace. */
+static bool mount_replaced_locked(mnt_namespace*ns,const char*path){
+	if(!mount_renames)return false;
+	const mount_entry*above=mount_covering_parent_locked(ns,path);
+	const filesystem*fs=mount_filesystem(above);
+	for(const mount_rename*move=mount_renames;move;move=move->next)
+		if(move->fs==fs&&move->owner!=task_current()&&
+			mount_point_within(above,path,move->to))return true;
+	return false;
+}
+
+/* The same for the path of a mount which MS_MOVE is about to put there. */
+static bool mount_arrives_within_locked(const mount_rename*move){
+	for(const mount_move_mark*mark=mount_moves;mark;mark=mark->next){
+		if(mark->what.kind!=MOUNT_GUARD_PIN||!mark->what.other)continue;
+		const mount_entry*above=mount_covering_parent_locked(mark->what.ns,mark->what.other);
+		if(mount_filesystem(above)==move->fs&&
+			mount_point_within(above,mark->what.other,move->to))return true;
+	}
+	return false;
+}
 
 /* The name which what was at path in the file system has after the rename. */
 static int mount_renamed_fs_path(const mount_rename*move,const char*path,char*out){
@@ -982,6 +1018,13 @@ struct mount_move_plan{
 
 static void mount_move_plan_free(mount_move_plan*plan){
 	if(unlikely(!plan))return;
+	if(plan->rename.replaces){
+		mount_rename**at;
+		spinlock_lock(&mount_lock);
+		for(at=&mount_renames;*at!=&plan->rename;at=&(*at)->next);
+		*at=plan->rename.next;
+		spinlock_unlock(&mount_lock);
+	}
 	mount_move_end(&plan->mark);
 	for(size_t index=0;index<plan->namespace_count;index++)
 		ns_put(&plan->namespaces[index]->ns);
@@ -1026,6 +1069,12 @@ int filesystem_mount_move_prepare(
 		r=mount_fs_path(mount_covering_parent_locked(current,to),to,move->to);
 		if(r==ENAMETOOLONG)move->to_long=true,r=0;
 	}
+	// nothing is mounted there from here on, by any path; an exchange replaces nothing
+	if(!r&&move->fs&&!exchange&&!move->to_long){
+		move->owner=task_current(),move->replaces=true;
+		move->next=mount_renames,mount_renames=move;
+		if(mount_arrives_within_locked(move))r=EBUSY;
+	}
 	spinlock_unlock(&mount_lock);
 	for(size_t index=0;index<plan->namespace_count&&!r;index++){
 		mnt_namespace*ns=plan->namespaces[index];
@@ -1045,6 +1094,12 @@ int filesystem_mount_move_prepare(
 			mount_entry*entry=container_of(l,mount_entry,list);
 			if(!entry->path[1])continue;
 			if(mount_filesystem(entry->above)==move->fs){
+				// below what is replaced, where a mount which moves could end up too
+				if(move->replaces&&mount_point_within(entry->above,entry->path,move->to)&&
+					(move->from_long||!mount_point_within(entry->above,entry->path,move->from))){
+					r=EBUSY;
+					break;
+				}
 				r=mount_fs_path(entry->above,entry->path,plan->scratch);
 				if(r&&r!=ENAMETOOLONG)break;
 				// this may be on what would be replaced, whose name is too long
@@ -1370,7 +1425,7 @@ static bool mount_overlaps_guard_locked(mnt_namespace*ns,const char*path){
 static bool mount_overlaps_unmount_locked(mnt_namespace*ns,const char*path){
 	list*l;
 	if(unlikely(!path))return true;
-	if(mount_overlaps_guard_locked(ns,path))return true;
+	if(mount_overlaps_guard_locked(ns,path)||mount_replaced_locked(ns,path))return true;
 	if(ns&&(l=list_first(ns->mounts)))do{
 		container_val(entry,l,mount_entry,list);
 		if(!entry->unmounting)continue;

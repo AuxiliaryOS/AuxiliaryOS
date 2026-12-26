@@ -19,6 +19,7 @@
 #include<sys/mount.h>
 #include<sys/pidfd.h>
 #include<sys/stat.h>
+#include<sys/syscall.h>
 #include<sys/wait.h>
 
 extern void ktest_check(bool ok,const char*what);
@@ -35,12 +36,16 @@ extern void ktest_check(bool ok,const char*what);
 #define GUARD_MS 20000
 
 static bool stuck,renamed;
+/* The server has both folders, and lets one be renamed over the other. */
+static bool both;
 static int entered=-1,never=-1;
 
 static int peer_getattr(const char*path,struct stat*st,struct fuse_file_info*fi){
 	(void)fi;
 	memset(st,0,sizeof(*st));
-	if(!strcmp(path,"/")||!strcmp(path,renamed?"/d2":"/dir")||
+	if(both&&(!strcmp(path,"/dir")||!strcmp(path,"/dir/inner")||
+		!strcmp(path,"/d2")||!strcmp(path,"/d2/inner")))st->st_mode=S_IFDIR|0755,st->st_nlink=2;
+	else if(!strcmp(path,"/")||!strcmp(path,renamed?"/d2":"/dir")||
 		!strcmp(path,renamed?"/d2/inner":"/dir/inner"))st->st_mode=S_IFDIR|0755,st->st_nlink=2;
 	else if(!strcmp(path,"/a"))st->st_mode=S_IFREG|0644,st->st_nlink=1;
 	else return -ENOENT;
@@ -49,7 +54,7 @@ static int peer_getattr(const char*path,struct stat*st,struct fuse_file_info*fi)
 static int peer_rename(const char*from,const char*to,unsigned flags){
 	char byte;
 	(void)from,(void)to,(void)flags;
-	if(!stuck)return rename(BACK "/x",BACK "/y")?-errno:0;
+	if(!stuck)return both?0:rename(BACK "/x",BACK "/y")?-errno:0;
 	(void)write(entered,"r",1);
 	// a byte lets the rename go through
 	// and an 'f' has it fail, with the server still there
@@ -509,7 +514,12 @@ static void refused_case(void){
 	check(rename(A "/full",A "/dir/x")&&errno==EBUSY,"as is a rename over it");
 	check(rename(A "/dir",A "/full")&&errno==ENOTEMPTY&&seen(B "/dir/x"),
 		"a rename which fails moves nothing");
-	check(!umount(B "/dir/x"),"unmount it");
+	check(marked(A "/full/x"),"mount below the other folder too");
+	check(rename(A "/dir",A "/full")&&errno==EBUSY&&seen(B "/dir/x")&&seen(A "/full/x"),
+		"a rename does not replace a folder with a mount below");
+	check(!syscall(SYS_renameat2,AT_FDCWD,A "/dir",AT_FDCWD,A "/full",RENAME_EXCHANGE)&&
+		seen(B "/full/x")&&seen(A "/dir/x"),"but the two folders change places");
+	check(!umount(B "/full/x")&&!umount(A "/dir/x"),"unmount both");
 	two_paths_end();
 }
 
@@ -631,6 +641,54 @@ static void failed_case(void){
 	close(p.entered);close(p.never);
 }
 
+static bool both_start(peer*p,bool holds){
+	both=true;
+	const bool started=peer_start_at(p,holds,SAME);
+	both=false;
+	if(started&&!mount(SAME,B,NULL,MS_BIND,NULL))return true;
+	check(false,"a server with two folders, at two paths");
+	return false;
+}
+
+static void both_end(peer*p){
+	const bool down=!umount(B)&&!umount(SAME);
+	check(down,"take them down");
+	if(!down){(void)umount2(B,MNT_DETACH);(void)umount2(SAME,MNT_DETACH);}
+	(void)ends(p->pid,NULL);
+	close(p->entered);close(p->never);
+}
+
+/* No two mounts end up at one path, whatever a server allows. */
+static void collision_case(void){
+	peer p;
+	struct stat st;
+	char byte;
+	int status=0;
+	if(!both_start(&p,false))return;
+	check(marked(SAME "/dir/inner")&&marked(SAME "/d2/inner"),"a mount below each folder");
+	check(rename(SAME "/dir",SAME "/d2")&&errno==EBUSY,"one does not replace the other");
+	check(seen(SAME "/dir/inner")&&seen(SAME "/d2/inner"),"and both mounts are where they were");
+	check(!umount(SAME "/dir/inner")&&!umount(SAME "/d2/inner"),"unmount them");
+	both_end(&p);
+	if(!both_start(&p,true))return;
+	check(marked(B "/dir/inner"),"a mount below the first, by the other path");
+	// the mount below finds this folder cached, and asks the server nothing
+	check(!stat(B "/d2/inner",&st),"walk to the second");
+	const pid_t child=fork();
+	if(!child)_exit(rename(SAME "/dir",SAME "/d2")?errno:0);
+	check(child>0&&read(p.entered,&byte,1)==1,"the server has the rename");
+	const pid_t late=fork();
+	if(!late)_exit(mount("tmpfs",B "/d2/inner","tmpfs",0,"size=64k")?errno:0);
+	(void)ends(late,&status);
+	check(WIFEXITED(status)&&WEXITSTATUS(status)==EBUSY,"nothing is mounted on what it replaces");
+	check(write(p.never,"f",1)==1,"let it fail");
+	(void)ends(child,&status);
+	check(WIFEXITED(status)&&WEXITSTATUS(status)==EIO,"the rename fails");
+	check(marked(B "/d2/inner")&&!umount(B "/d2/inner"),"and then a mount goes there again");
+	check(!umount(B "/dir/inner"),"unmount the first");
+	both_end(&p);
+}
+
 /* A walk held by one rename does not go on to wait for another. */
 static void own_move_case(void){
 	peer hung,held;
@@ -678,6 +736,7 @@ static void paths_cases(void){
 	rebound_namespace_case();
 	long_case();
 	failed_case();
+	collision_case();
 	own_move_case();
 	rmdir(A);rmdir(B);rmdir(S);
 }
