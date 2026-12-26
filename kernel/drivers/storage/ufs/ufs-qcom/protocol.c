@@ -999,10 +999,22 @@ int qcom_ufs_rpmb_validate(const scsi_command*cmd){
 
 #define QCOM_UFS_RESENDS 2U
 
+static void qcom_ufs_build_command(qcom_ufs*q,const scsi_command*cmd,unsigned direction){
+	uint32_t expected=ufs_be32((uint32_t)cmd->data_len);
+	memzero(q->request,QCOM_UFS_UPIU_SIZE);
+	q->request[0]=UFS_UPIU_COMMAND;
+	q->request[1]=direction==UFS_UTP_DIR_HOST_TO_DEVICE?UFS_UPIU_FLAG_WRITE:
+		direction==UFS_UTP_DIR_DEVICE_TO_HOST?UFS_UPIU_FLAG_READ:0;
+	q->request[2]=(uint8_t)cmd->device->lun;
+	memcpy(q->request+12,&expected,sizeof(expected));
+	memcpy(q->request+16,cmd->cdb,cmd->cdb_len);
+}
+
 /*
- * Issue the command the UCD describes and, after a successful recovery from a
- * timeout, issue it again: the same blocks with the same data. RPMB requests
- * carry a counter and are never repeated.
+ * Issue the command and, after a successful recovery, issue it again: the same
+ * blocks with the same data. The UPIU is built anew each time, as a host reset
+ * sends queries through the same UCD. RPMB requests carry a counter and are
+ * never repeated.
  */
 static int qcom_ufs_execute(qcom_ufs*q,scsi_command*cmd,unsigned direction,bool*answered){
 	bool disturbed=false;
@@ -1017,6 +1029,7 @@ static int qcom_ufs_execute(qcom_ufs*q,scsi_command*cmd,unsigned direction,bool*
 			if(qcom_ufs_recover(q,cmd,direction,&result,&completed))return EIO;
 			disturbed=true;
 		}
+		qcom_ufs_build_command(q,cmd,direction);
 		r=qcom_ufs_issue(
 			q,UFS_UTP_CMD_SCSI,direction,cmd->data_len,cmd->crypt_keyslot,
 			cmd->crypt_key?cmd->crypt_dun:NULL
@@ -1070,7 +1083,6 @@ static int qcom_ufs_account_flush(qcom_ufs*q,const scsi_command*cmd,int r){
 
 static int qcom_ufs_scsi_queue(scsi_command*cmd){
 	qcom_ufs*q;
-	uint32_t expected=0;
 	unsigned direction;
 	bool invalid,answered;
 	int r;
@@ -1124,14 +1136,6 @@ static int qcom_ufs_scsi_queue(scsi_command*cmd){
 		UFS_UTP_DIR_NONE;
 	if(cmd->direction==SCSI_DATA_TO_DEVICE&&cmd->data_len)
 		memcpy(q->bounce,cmd->data,cmd->data_len);
-	memzero(q->request,QCOM_UFS_UPIU_SIZE);
-	q->request[0]=UFS_UPIU_COMMAND;
-	q->request[1]=direction==UFS_UTP_DIR_HOST_TO_DEVICE?UFS_UPIU_FLAG_WRITE:
-		direction==UFS_UTP_DIR_DEVICE_TO_HOST?UFS_UPIU_FLAG_READ:0;
-	q->request[2]=(uint8_t)cmd->device->lun;
-	expected=ufs_be32((uint32_t)cmd->data_len);
-	memcpy(q->request+12,&expected,sizeof(expected));
-	memcpy(q->request+16,cmd->cdb,cmd->cdb_len);
 	r=qcom_ufs_execute(q,cmd,direction,&answered);
 	if(!answered){
 		qcom_ufs_readonly_complete_locked(q,cmd,r);

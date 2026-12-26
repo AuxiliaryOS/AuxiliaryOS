@@ -352,6 +352,9 @@ static void fake_test_host_reset(fake_test*t,bool mcq){
 	f->hang=1,f->tm_dead=true,f->contend=true,f->issued=0;
 	fake_check(t,!fake_read(f)&&f->resets==1U&&!f->q.dead,
 		"a host reset follows failed task management and the read is issued again",mcq);
+	/* The reset's queries went through the same UCD as the command. */
+	fake_check(t,f->issued>=2U&&f->q.request[0]==UFS_UPIU_COMMAND&&f->q.request[16]==SCSI_OP_READ_10,
+		"the command UPIU is rebuilt after a reset",mcq);
 	fake_check(t,f->contender&&!kthread_stop(f->contender)&&f->issued==3U,
 		"a request arriving during the reset is served after it",mcq);
 	f->tm_dead=false;
