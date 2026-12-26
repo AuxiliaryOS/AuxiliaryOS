@@ -3843,6 +3843,139 @@ out:
 	return r;
 }
 
+static int bounce_scaling_steps(struct coherent_test *test, device *dev, uint8_t *buffer,
+				unsigned int count, unsigned long *steps)
+{
+	dma_addr_t *addresses = calloc(count, sizeof(*addresses));
+	unsigned int made = 0;
+	unsigned long before;
+	int r = EIO;
+
+	require(test, addresses, "allocate the bounce buffer ledger");
+	for (; made < count; made++) {
+		addresses[made] = dma_map_single(dev, buffer, 128, DMA_BIDIRECTIONAL);
+		require(test, addresses[made] != UINT64_MAX,
+			"map bounce buffers beside the measured one");
+	}
+	/* Measure the oldest bounce, which a list walk from the newest reaches last. */
+	before = dma_iommu_test_steps;
+	dma_sync_single_for_cpu(dev, addresses[0] + 16, 32, DMA_BIDIRECTIONAL);
+	dma_sync_single_for_device(dev, addresses[0] + 16, 32, DMA_BIDIRECTIONAL);
+	dma_unmap_single(dev, addresses[0], 128, DMA_BIDIRECTIONAL);
+	addresses[0] = dma_map_single(dev, buffer, 128, DMA_BIDIRECTIONAL);
+	require(test, addresses[0] != UINT64_MAX, "map a bounce buffer beside others");
+	*steps = dma_iommu_test_steps - before;
+	r = 0;
+out:
+	for (unsigned int i = 0; i < made; i++)
+		if (addresses[i] != UINT64_MAX)
+			dma_unmap_single(dev, addresses[i], 128, DMA_BIDIRECTIONAL);
+	free(addresses);
+	return r;
+}
+
+static int bounce_overlap_sync_case(struct coherent_test *test)
+{
+	static device overlap_dev = {.dma_mask = UINT64_MAX};
+	uint8_t *wide_cpu = zalloc(1024);
+	uint8_t *narrow_cpu = zalloc(128);
+	dma_bounce *wide = NULL, *narrow = NULL;
+	int r = EIO;
+
+	require(test, wide_cpu && narrow_cpu, "allocate overlapping bounce sync buffers");
+	memset(wide_cpu, 0x22, 1024);
+	memset(narrow_cpu, 0x44, 128);
+	wide = dma_bounce_new(&overlap_dev, wide_cpu, 1024, UINT64_MAX);
+	narrow = dma_bounce_new(&overlap_dev, narrow_cpu, 128, UINT64_MAX);
+	require(test, wide && narrow, "create overlapping bounce records");
+	dma_bounce_add(wide, 0x100000);
+	dma_bounce_add(narrow, 0x100080);
+	((uint8_t *)dma_bounce_copy(wide))[0x220] = 0x7a;
+	dma_bounce_sync(&overlap_dev, 0x100200, 64, DMA_BIDIRECTIONAL, true);
+	require(test, wide_cpu[0x220] == 0x7a && wide_cpu[0] == 0x22,
+		"interval lookup finds an earlier wider bounce behind a later narrower one for CPU");
+	wide_cpu[0x224] = 0x9c;
+	dma_bounce_sync(&overlap_dev, 0x100200, 64, DMA_BIDIRECTIONAL, false);
+	require(test, ((uint8_t *)dma_bounce_copy(wide))[0x224] == 0x9c,
+		"interval lookup finds an earlier wider bounce behind a later narrower one for device");
+	r = 0;
+out:
+	if (narrow) {
+		dma_bounce *taken = dma_bounce_take(&overlap_dev, 0x100080);
+		dma_bounce_free(taken ?: narrow);
+	}
+	if (wide) {
+		dma_bounce *taken = dma_bounce_take(&overlap_dev, 0x100000);
+		dma_bounce_free(taken ?: wide);
+	}
+	free(narrow_cpu);
+	free(wide_cpu);
+	return r;
+}
+
+static int bounce_index_case(struct coherent_test *test)
+{
+	static device direct = {.dma_mask = UINT64_MAX};
+	page *block = alloc_pages(1);
+	uint8_t *map = NULL, *buffer;
+	unsigned long direct_few = 0, direct_many = 0;
+	unsigned long stream_few = 0, stream_many = 0;
+	dma_addr_t address;
+	int r = EIO;
+
+	r = bounce_overlap_sync_case(test);
+	if (r)
+		goto out;
+	r = EIO;
+
+	if (block) {
+		page_split(block, 1);
+		map = vmap_pages((page *[]){block + 1, block}, 2,
+				 (memory_map_flags){.num = MEM_FLAG_RW});
+	}
+	require(test, map, "map two non-adjacent pages for bounce indexing");
+	buffer = map + PAGE_SIZE - 64;
+	memset(buffer, 0x3c, 128);
+	address = dma_map_single(&direct, buffer, 128, DMA_BIDIRECTIONAL);
+	require(test, address != UINT64_MAX, "map a direct bounce buffer");
+	((uint8_t *)mm_phys_to_virt((uintn_t)address))[20] = 0x91;
+	dma_sync_single_for_cpu(&direct, address + 16, 16, DMA_BIDIRECTIONAL);
+	require(test, buffer[20] == 0x91 && buffer[0] == 0x3c,
+		"sub-range bounce sync for CPU updates only its slice");
+	buffer[24] = 0x52;
+	dma_sync_single_for_device(&direct, address + 16, 16, DMA_BIDIRECTIONAL);
+	require(test, ((uint8_t *)mm_phys_to_virt((uintn_t)address))[24] == 0x52,
+		"sub-range bounce sync for device copies its slice");
+	dma_unmap_single(&direct, address, 128, DMA_BIDIRECTIONAL);
+
+	test->count_only = true;
+	r = bounce_scaling_steps(test, &direct, buffer, 64, &direct_few);
+	if (!r)
+		r = bounce_scaling_steps(test, &direct, buffer, 512, &direct_many);
+	if (!r)
+		r = bounce_scaling_steps(test, test->consumer_dev, buffer, 64, &stream_few);
+	if (!r)
+		r = bounce_scaling_steps(test, test->consumer_dev, buffer, 512, &stream_many);
+	test->count_only = false;
+	if (r)
+		goto out;
+	log_debug("DMA bounce: direct %lu steps beside 64, %lu beside 512; translated %lu vs %lu",
+		  direct_few, direct_many, stream_few, stream_many);
+	r = EIO;
+	require(test, direct_few && direct_many < 3 * direct_few &&
+		stream_few && stream_many < 3 * stream_few,
+		"bounce buffers are found as fast beside many others");
+	r = 0;
+out:
+	if (map)
+		vfree(map);
+	if (block) {
+		free_page(block);
+		free_page(block + 1);
+	}
+	return r;
+}
+
 static int mapping_batch_alloc_failure_case(struct coherent_test *test)
 {
 	device *dev = test->consumer_dev;
@@ -4093,6 +4226,8 @@ static int coherent_run(unsigned int mode)
 			r = stream_scaling_case(test);
 		if (!r)
 			r = coherent_index_case(test);
+		if (!r)
+			r = bounce_index_case(test);
 		goto out;
 	}
 	if (mode == 10) {
