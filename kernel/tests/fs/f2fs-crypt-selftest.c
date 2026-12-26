@@ -43,6 +43,23 @@ typedef struct f2fs_ct_slot{
 	uint8_t raw_key[64];
 }f2fs_ct_slot;
 
+typedef enum ct_io_kind{
+	CT_IO_NONE=0,
+	CT_IO_DATA_WRITE,
+	CT_IO_DATA_FLUSH,
+	CT_IO_NODE_WRITE,
+	CT_IO_SIT_WRITE,
+	CT_IO_NAT_WRITE,
+	CT_IO_SSA_WRITE,
+	CT_IO_CP_HEADER_WRITE,
+	CT_IO_CP_SUMMARY_WRITE,
+	CT_IO_PRE_FOOTER_FLUSH,
+	CT_IO_CP_FOOTER_WRITE,
+	CT_IO_POST_FOOTER_FLUSH,
+	CT_IO_OTHER_WRITE,
+	CT_IO_KIND_COUNT,
+}ct_io_kind;
+
 typedef struct f2fs_ct_disk{
 	gendisk disk;
 	request_queue queue;
@@ -62,7 +79,13 @@ typedef struct f2fs_ct_disk{
 	unsigned page_count,page_cap;
 	unsigned reads,writes,flushes;
 	unsigned hw_reads,hw_writes;
-	unsigned io_count,io_fail_at;
+	unsigned kind_seen[CT_IO_KIND_COUNT];
+	ct_io_kind fail_kind;
+	unsigned fail_kind_occ;
+	bool fail_triggered;
+	bool cp_header_written;
+	bool cp_footer_written;
+	uint32_t cp_pack_total;
 	uint32_t fail_read_block;
 }f2fs_ct_disk;
 
@@ -164,6 +187,41 @@ static f2fs_ct_page*ct_page_find_locked(f2fs_ct_disk*g,uint64_t block){
 	return NULL;
 }
 
+static ct_io_kind ct_classify_write_locked(f2fs_ct_disk*g,uint64_t block,const bio*b,
+	uint32_t*cp_total_out){
+	if(cp_total_out)*cp_total_out=0;
+	if(block>=F2FS_CT_MAIN_BLK&&block<F2FS_CT_NODE_BASE)return CT_IO_DATA_WRITE;
+	if(block>=F2FS_CT_NODE_BASE&&block<F2FS_CT_BLOCKS)return CT_IO_NODE_WRITE;
+	if(block>=F2FS_CT_SIT_BLK&&block<F2FS_CT_NAT_BLK)return CT_IO_SIT_WRITE;
+	if(block>=F2FS_CT_NAT_BLK&&block<F2FS_CT_SSA_BLK)return CT_IO_NAT_WRITE;
+	if(block>=F2FS_CT_SSA_BLK&&block<F2FS_CT_MAIN_BLK)return CT_IO_SSA_WRITE;
+	if(block>=F2FS_CT_CP_BLK&&block<F2FS_CT_SIT_BLK){
+		uint32_t cp_off=(uint32_t)((block-F2FS_CT_CP_BLK)%F2FS_BLOCKS_PER_SEG);
+		if(cp_off==0){
+			if(cp_total_out&&b->vec_count>0&&b->vecs[0].data&&b->vecs[0].len>=140U)
+				*cp_total_out=optical_le32((const uint8_t*)b->vecs[0].data+136U);
+			return CT_IO_CP_HEADER_WRITE;
+		}
+		if(g->cp_pack_total>=2U&&cp_off==g->cp_pack_total-1U)
+			return CT_IO_CP_FOOTER_WRITE;
+		return CT_IO_CP_SUMMARY_WRITE;
+	}
+	return CT_IO_OTHER_WRITE;
+}
+
+static void ct_reset_fault_state(f2fs_ct_disk*g){
+	spinlock_lock(&g->lock);
+	memset(g->kind_seen,0,sizeof(g->kind_seen));
+	g->fail_kind=CT_IO_NONE;
+	g->fail_kind_occ=0;
+	g->fail_triggered=false;
+	g->cp_header_written=false;
+	g->cp_footer_written=false;
+	g->cp_pack_total=0;
+	g->fail_read_block=0;
+	spinlock_unlock(&g->lock);
+}
+
 static int ct_submit(gendisk*disk,bio*b){
 	f2fs_ct_disk*g=disk?disk->private:NULL;
 	uint8_t*scratch=NULL;
@@ -171,6 +229,7 @@ static int ct_submit(gendisk*disk,bio*b){
 	if(!g||!b)return EINVAL;
 	if(b->op==BIO_WRITE){
 		uint64_t offset=b->sector*512U;
+		uint64_t first_block=offset/F2FS_BLOCK_SIZE;
 		bio_crypt_ctx ctx={0};
 		bool hw=b->crypt_ctx!=NULL;
 		unsigned slot_idx=0;
@@ -194,12 +253,23 @@ static int ct_submit(gendisk*disk,bio*b){
 		spinlock_lock(&g->lock);
 		g->writes++;
 		if(hw)g->hw_writes++;
-		g->io_count++;
-		if(g->io_fail_at&&g->io_count==g->io_fail_at){
+		uint32_t cp_total=0;
+		ct_io_kind kind=ct_classify_write_locked(g,first_block,b,&cp_total);
+		unsigned occ=++g->kind_seen[kind];
+		bool fail=g->fail_kind==kind&&(!g->fail_kind_occ||occ==g->fail_kind_occ);
+		if(fail){
+			g->fail_triggered=true;
 			spinlock_unlock(&g->lock);
 			if(scratch)f2fs_free(scratch,F2FS_BLOCK_SIZE);
 			bio_endio(b,EIO);
 			return 0;
+		}
+		if(kind==CT_IO_CP_HEADER_WRITE){
+			g->cp_header_written=true;
+			g->cp_footer_written=false;
+			g->cp_pack_total=cp_total;
+		}else if(kind==CT_IO_CP_FOOTER_WRITE){
+			g->cp_footer_written=true;
 		}
 		spinlock_unlock(&g->lock);
 		for(size_t i=0;i<b->vec_count&&!r;i++){
@@ -298,8 +368,11 @@ static int ct_flush(gendisk*disk){
 	if(!g)return EINVAL;
 	spinlock_lock(&g->lock);
 	g->flushes++;
-	g->io_count++;
-	bool fail=g->io_fail_at&&g->io_count==g->io_fail_at;
+	ct_io_kind kind=g->cp_footer_written?CT_IO_POST_FOOTER_FLUSH:
+		g->cp_header_written?CT_IO_PRE_FOOTER_FLUSH:CT_IO_DATA_FLUSH;
+	unsigned occ=++g->kind_seen[kind];
+	bool fail=g->fail_kind==kind&&(!g->fail_kind_occ||occ==g->fail_kind_occ);
+	if(fail)g->fail_triggered=true;
 	spinlock_unlock(&g->lock);
 	return fail?EIO:0;
 }
@@ -494,7 +567,13 @@ static void ct_snapshot_restore(f2fs_ct_disk*g,const f2fs_ct_snapshot*snap){
 	spinlock_lock(&g->lock);
 	g->page_count=snap->page_count;
 	if(snap->page_count)memcpy(g->pages,snap->pages,snap->page_count*sizeof(*g->pages));
-	g->io_count=g->io_fail_at=0;
+	memset(g->kind_seen,0,sizeof(g->kind_seen));
+	g->fail_kind=CT_IO_NONE;
+	g->fail_kind_occ=0;
+	g->fail_triggered=false;
+	g->cp_header_written=false;
+	g->cp_footer_written=false;
+	g->cp_pack_total=0;
 	g->fail_read_block=0;
 	g->reads=g->writes=g->flushes=g->hw_reads=g->hw_writes=0;
 	spinlock_unlock(&g->lock);
@@ -715,6 +794,26 @@ static void ct_test_eio_points(bool hw_wrapped,const uint8_t sw_key[64],
 	const blk_crypto_key*hw_key,const uint8_t key_id[FSCRYPT_KEY_IDENTIFIER_SIZE],
 	unsigned*passed,unsigned*failed){
 	#define check(c,w) do{if(c)(*passed)++;else{(*failed)++;log_error("FAIL (%s EIO): %s",hw_wrapped?"hw":"sw",w);}}while(0)
+	static const struct{
+		const char*name;
+		ct_io_kind kind;
+		unsigned match_occ;
+		bool commit_window;
+		bool allow_new_on_remount;
+	}cases[]={
+		{"tail-zeroed data block write",CT_IO_DATA_WRITE,1U,false,false},
+		{"extending data block write",CT_IO_DATA_WRITE,2U,false,false},
+		{"post-data flush",CT_IO_DATA_FLUSH,1U,false,false},
+		{"inode node block write",CT_IO_NODE_WRITE,1U,false,false},
+		{"SIT table block write",CT_IO_SIT_WRITE,1U,false,false},
+		{"NAT table block write",CT_IO_NAT_WRITE,1U,false,false},
+		{"checkpoint header write",CT_IO_CP_HEADER_WRITE,1U,false,false},
+		{"checkpoint summary write",CT_IO_CP_SUMMARY_WRITE,1U,false,false},
+		{"pre-footer flush",CT_IO_PRE_FOOTER_FLUSH,1U,false,false},
+		{"checkpoint footer write",CT_IO_CP_FOOTER_WRITE,1U,true,false},
+		{"post-footer commit flush",CT_IO_POST_FOOTER_FLUSH,1U,true,true},
+	};
+	const size_t case_count=sizeof(cases)/sizeof(cases[0]);
 	f2fs_ct_disk*g=zalloc(sizeof(*g));
 	f2fs_ct_snapshot snap={0};
 	filesystem*fs=NULL;
@@ -722,7 +821,7 @@ static void ct_test_eio_points(bool hw_wrapped,const uint8_t sw_key[64],
 	uint8_t*buf=malloc(8192U);
 	uint8_t payload[32];
 	uint64_t base_cp_ver=0;
-	unsigned total_io=0;
+	unsigned baseline_seen[CT_IO_KIND_COUNT]={0};
 	size_t done=0,fsize=0;
 	off_t pos=5000;
 	int r;
@@ -731,7 +830,8 @@ static void ct_test_eio_points(bool hw_wrapped,const uint8_t sw_key[64],
 	if((r=ct_disk_init(g,key_id))){check(false,"init disk for EIO sweep");goto out;}
 
 	/* Establish clean baseline: size=100 with dirty tail 0xdd so extending write at 5000
-	 * writes tail-zeroed block 0, new block 1, node, tables, CP header, summaries, CP footer, and flushes. */
+	 * writes tail-zeroed block 0, new block 1, node, SIT/NAT tables, CP header, summaries,
+	 * CP footer, and all three flush stages. */
 	if((r=ct_mount(g,false,&fs,&root,&enc))||
 	   (r=ct_install_key(fs->userdata,hw_wrapped,sw_key,hw_key,key_id))||
 	   (r=ct_plant_dirty_tail(fs->userdata,enc,100U,0x5a,0xdd))){
@@ -742,68 +842,83 @@ static void ct_test_eio_points(bool hw_wrapped,const uint8_t sw_key[64],
 	ct_unmount(&fs,&root,&enc);
 	if((r=ct_snapshot_take(g,&snap))){check(false,"snapshot EIO baseline");goto out;}
 
-	/* Measure exact write+flush count of one extending encrypted write transaction. */
+	/* Dry run: verify every semantic I/O phase in cases[] is genuinely exercised. */
 	if((r=ct_mount(g,false,&fs,&root,&enc))||
 	   (r=ct_install_key(fs->userdata,hw_wrapped,sw_key,hw_key,key_id))){
 		check(false,"mount for EIO dry run");
 		goto out;
 	}
-	g->io_count=0;
+	ct_reset_fault_state(g);
 	pos=5000;done=0;
 	r=f2fs_file_write(enc,payload,sizeof(payload),&done,&pos);
-	total_io=g->io_count;
-	check(!r&&done==sizeof(payload)&&total_io>=12U,
-		"baseline extending encrypted write succeeds and exercises >=12 write/flush points");
+	memcpy(baseline_seen,g->kind_seen,sizeof(baseline_seen));
+	bool phases_seen=!r&&done==sizeof(payload);
+	for(size_t i=0;i<case_count&&phases_seen;i++){
+		unsigned need=cases[i].match_occ?:1U;
+		if(baseline_seen[cases[i].kind]<need){
+			log_error("EIO dry run missing semantic phase %s (seen=%u need=%u)",
+				cases[i].name,baseline_seen[cases[i].kind],need);
+			phases_seen=false;
+		}
+	}
+	check(phases_seen,
+		"baseline extending encrypted write exercises all semantic write and flush phases");
 	ct_unmount(&fs,&root,&enc);
-	if(r||total_io<12U)goto out;
+	if(!phases_seen)goto out;
 
-	/* Inject EIO at every single write and flush point 1..total_io. */
+	/* Inject EIO by semantic I/O phase (block class + checkpoint stage), not global ordinal. */
 	bool sweep_ok=true;
-	for(unsigned cut=1U;cut<=total_io;cut++){
+	for(size_t i=0;i<case_count;i++){
 		ct_snapshot_restore(g,&snap);
 		if((r=ct_mount(g,false,&fs,&root,&enc))||
 		   (r=ct_install_key(fs->userdata,hw_wrapped,sw_key,hw_key,key_id))){
-			log_error("EIO cut %u: mount/key setup failed errno=%d",cut,r);
+			log_error("EIO phase %s: mount/key setup failed errno=%d",cases[i].name,r);
 			sweep_ok=false;
 			break;
 		}
 		f2fs_volume*v=f2fs_volume_of(fs->userdata);
-		g->io_count=0;
-		g->io_fail_at=cut;
+		ct_reset_fault_state(g);
+		g->fail_kind=cases[i].kind;
+		g->fail_kind_occ=cases[i].match_occ;
 		pos=5000;done=0;
 		r=f2fs_file_write(enc,payload,sizeof(payload),&done,&pos);
-		g->io_fail_at=0;
-		bool is_commit_window=cut>=total_io-1U;
-		if(done!=0||(is_commit_window?r!=EUCLEAN:r!=EIO)){
-			log_error("EIO cut %u/%u: unexpected result r=%d done=%zu",cut,total_io,r,done);
+		bool hit=g->fail_triggered;
+		g->fail_kind=CT_IO_NONE;
+		g->fail_kind_occ=0;
+		if(!hit){
+			log_error("EIO phase %s: fault point was never triggered",cases[i].name);
 			sweep_ok=false;
 		}
-		if(is_commit_window){
+		if(done!=0||(cases[i].commit_window?r!=EUCLEAN:r!=EIO)){
+			log_error("EIO phase %s: unexpected result r=%d done=%zu",cases[i].name,r,done);
+			sweep_ok=false;
+		}
+		if(cases[i].commit_window){
 			if(!v->write_poisoned){
-				log_error("EIO cut %u/%u: commit-window EIO did not poison volume",cut,total_io);
+				log_error("EIO phase %s: commit-window EIO did not poison volume",cases[i].name);
 				sweep_ok=false;
 			}
 			unsigned before_writes=g->writes;
 			pos=5000;done=0;
 			int again=f2fs_file_write(enc,payload,sizeof(payload),&done,&pos);
 			if(again!=EUCLEAN||g->writes!=before_writes){
-				log_error("EIO cut %u/%u: poisoned volume did not fail closed (%d)",cut,total_io,again);
+				log_error("EIO phase %s: poisoned volume did not fail closed (%d)",cases[i].name,again);
 				sweep_ok=false;
 			}
 		}else{
 			if(v->write_poisoned||v->cp_version!=base_cp_ver){
-				log_error("EIO cut %u/%u: pre-commit EIO poisoned or bumped cp_version",cut,total_io);
+				log_error("EIO phase %s: pre-commit EIO poisoned or bumped cp_version",cases[i].name);
 				sweep_ok=false;
 			}
 			if(f2fs_file_size(enc,&fsize)||fsize!=100U||ct_read_full(enc,buf,100U)||
 				!ct_bytes_eq(buf,100U,0x5a)){
-				log_error("EIO cut %u/%u: pre-commit EIO altered live file contents",cut,total_io);
+				log_error("EIO phase %s: pre-commit EIO altered live file contents",cases[i].name);
 				sweep_ok=false;
 			}
 		}
 		/* Key remove must never deadlock after an aborted/failed transaction. */
 		if(f2fs_fscrypt_key_remove(fs->userdata,key_id)!=0){
-			log_error("EIO cut %u/%u: key remove failed after EIO",cut,total_io);
+			log_error("EIO phase %s: key remove failed after EIO",cases[i].name);
 			sweep_ok=false;
 		}
 		ct_unmount(&fs,&root,&enc);
@@ -811,27 +926,27 @@ static void ct_test_eio_points(bool hw_wrapped,const uint8_t sw_key[64],
 		/* Remount RO and verify on-disk checkpoint integrity. */
 		if((r=ct_mount(g,true,&fs,&root,&enc))||
 		   (r=ct_install_key(fs->userdata,hw_wrapped,sw_key,hw_key,key_id))){
-			log_error("EIO cut %u/%u: RO remount failed errno=%d",cut,total_io,r);
+			log_error("EIO phase %s: RO remount failed errno=%d",cases[i].name,r);
 			sweep_ok=false;
-		}else if(cut<total_io){
+		}else if(!cases[i].allow_new_on_remount){
 			if(f2fs_file_size(enc,&fsize)||fsize!=100U||ct_read_full(enc,buf,100U)||
 				!ct_bytes_eq(buf,100U,0x5a)){
-				log_error("EIO cut %u/%u: RO remount saw corrupted data (size=%zu)",cut,total_io,fsize);
+				log_error("EIO phase %s: RO remount saw corrupted data (size=%zu)",cases[i].name,fsize);
 				sweep_ok=false;
 			}
 		}else{
-			/* Final post-footer flush failed: checkpoint is either cleanly old (100) or cleanly new (5032). */
+			/* Post-footer flush failed: checkpoint is either cleanly old (100) or cleanly new (5032). */
 			if(f2fs_file_size(enc,&fsize)||(fsize!=100U&&fsize!=5032U)||
 				ct_read_full(enc,buf,fsize)||!ct_bytes_eq(buf,100U,0x5a)||
 				(fsize==5032U&&(!ct_bytes_eq(buf+100U,4900U,0)||!ct_bytes_eq(buf+5000U,32U,0x77)))){
-				log_error("EIO cut %u/%u: post-footer flush left torn state (size=%zu)",cut,total_io,fsize);
+				log_error("EIO phase %s: post-footer flush left torn state (size=%zu)",cases[i].name,fsize);
 				sweep_ok=false;
 			}
 		}
 		ct_unmount(&fs,&root,&enc);
 		if(!sweep_ok)break;
 	}
-	check(sweep_ok,"EIO injection at every write and flush point aborts or poisons cleanly without corruption");
+	check(sweep_ok,"semantic EIO injection across all write and flush phases aborts or poisons cleanly");
 
 	/* Inject EIO on the exact encrypted tail data block read during write and truncate. */
 	ct_snapshot_restore(g,&snap);
@@ -858,11 +973,14 @@ static void ct_test_eio_points(bool hw_wrapped,const uint8_t sw_key[64],
 		check(r==EIO&&!v->write_poisoned&&v->cp_version==base_cp_ver,
 			"EIO reading old tail block during encrypted truncate aborts cleanly");
 
-		g->io_count=0;
-		g->io_fail_at=1U;
+		ct_reset_fault_state(g);
+		g->fail_kind=CT_IO_DATA_WRITE;
+		g->fail_kind_occ=1U;
 		r=f2fs_file_truncate(enc,50U);
-		g->io_fail_at=0;
-		check(r==EIO&&!v->write_poisoned&&v->cp_version==base_cp_ver&&
+		bool trunc_hit=g->fail_triggered;
+		g->fail_kind=CT_IO_NONE;
+		g->fail_kind_occ=0;
+		check(trunc_hit&&r==EIO&&!v->write_poisoned&&v->cp_version==base_cp_ver&&
 			!f2fs_file_size(enc,&fsize)&&fsize==100U&&!ct_read_full(enc,buf,100U)&&
 			ct_bytes_eq(buf,100U,0x5a),
 			"EIO writing tail-zeroed block during encrypted truncate preserves old data");
@@ -886,6 +1004,7 @@ typedef struct ct_stress_ctx{
 	const blk_crypto_key*hw_key;
 	const uint8_t*key_id;
 	volatile bool stop;
+	unsigned done_workers;
 	unsigned key_cycles;
 	unsigned writes_ok,writes_enokey;
 	unsigned trunc_ok,trunc_enokey;
@@ -895,7 +1014,7 @@ typedef struct ct_stress_ctx{
 
 static int ct_key_cycler_worker(void*arg){
 	ct_stress_ctx*c=arg;
-	for(unsigned i=0;i<40U;i++){
+	for(unsigned i=0;i<40U&&!__atomic_load_n(&c->stop,__ATOMIC_ACQUIRE);i++){
 		int r=f2fs_fscrypt_key_remove(c->super,c->key_id);
 		if(r&&r!=ENOKEY)__atomic_add_fetch(&c->bad_errors,1U,__ATOMIC_RELAXED);
 		task_yield();
@@ -905,6 +1024,7 @@ static int ct_key_cycler_worker(void*arg){
 		task_yield();
 	}
 	__atomic_store_n(&c->stop,true,__ATOMIC_RELEASE);
+	__atomic_add_fetch(&c->done_workers,1U,__ATOMIC_RELEASE);
 	return 0;
 }
 
@@ -913,6 +1033,7 @@ static int ct_writer_worker(void*arg){
 	uint8_t*page=malloc(F2FS_BLOCK_SIZE);
 	if(!page){
 		__atomic_add_fetch(&c->bad_errors,1U,__ATOMIC_RELAXED);
+		__atomic_add_fetch(&c->done_workers,1U,__ATOMIC_RELEASE);
 		return ENOMEM;
 	}
 	unsigned iter=0;
@@ -950,6 +1071,7 @@ static int ct_writer_worker(void*arg){
 		task_yield();
 	}
 	f2fs_free(page,F2FS_BLOCK_SIZE);
+	__atomic_add_fetch(&c->done_workers,1U,__ATOMIC_RELEASE);
 	return 0;
 }
 
@@ -958,6 +1080,7 @@ static int ct_reader_worker(void*arg){
 	uint8_t*buf=malloc(F2FS_BLOCK_SIZE);
 	if(!buf){
 		__atomic_add_fetch(&c->bad_errors,1U,__ATOMIC_RELAXED);
+		__atomic_add_fetch(&c->done_workers,1U,__ATOMIC_RELEASE);
 		return ENOMEM;
 	}
 	while(!__atomic_load_n(&c->stop,__ATOMIC_ACQUIRE)){
@@ -986,6 +1109,7 @@ static int ct_reader_worker(void*arg){
 		task_yield();
 	}
 	f2fs_free(buf,F2FS_BLOCK_SIZE);
+	__atomic_add_fetch(&c->done_workers,1U,__ATOMIC_RELEASE);
 	return 0;
 }
 
@@ -999,6 +1123,7 @@ static void ct_test_key_remove_stress(bool hw_wrapped,const uint8_t sw_key[64],
 	uint8_t*init_buf=malloc(F2FS_BLOCK_SIZE);
 	task*t_key=NULL,*t_writer=NULL,*t_reader=NULL;
 	bool s_key=false,s_writer=false,s_reader=false;
+	bool watchdog_armed=false;
 	ct_stress_ctx ctx={0};
 	size_t done=0;
 	off_t pos=0;
@@ -1023,6 +1148,8 @@ static void ct_test_key_remove_stress(bool hw_wrapped,const uint8_t sw_key[64],
 		.hw_key=hw_key,
 		.key_id=key_id,
 	};
+	selftest_watchdog_arm(selftest_wait_budget());
+	watchdog_armed=true;
 	t_key=task_create_kernel_ex("f2fs-key-cyc",ct_key_cycler_worker,&ctx,TASK_PRIORITY_DEFAULT,false);
 	t_writer=task_create_kernel_ex("f2fs-tx-wr",ct_writer_worker,&ctx,TASK_PRIORITY_DEFAULT,false);
 	t_reader=task_create_kernel_ex("f2fs-tx-rd",ct_reader_worker,&ctx,TASK_PRIORITY_DEFAULT,false);
@@ -1031,6 +1158,17 @@ static void ct_test_key_remove_stress(bool hw_wrapped,const uint8_t sw_key[64],
 	if(t_reader)s_reader=!task_start(t_reader);
 	check(s_key&&s_writer&&s_reader,"start concurrent key-remove, tx-writer, and reader workers");
 	if(!s_key||!s_writer||!s_reader)__atomic_store_n(&ctx.stop,true,__ATOMIC_RELEASE);
+	unsigned started=(unsigned)s_key+(unsigned)s_writer+(unsigned)s_reader;
+	selftest_wait_while_state(
+		__atomic_load_n(&ctx.done_workers,__ATOMIC_ACQUIRE)<started,
+		"done=%u/%u key_cycles=%u writes=%u/%u reads=%u/%u",
+		__atomic_load_n(&ctx.done_workers,__ATOMIC_ACQUIRE),started,
+		__atomic_load_n(&ctx.key_cycles,__ATOMIC_RELAXED),
+		__atomic_load_n(&ctx.writes_ok,__ATOMIC_RELAXED),
+		__atomic_load_n(&ctx.writes_enokey,__ATOMIC_RELAXED),
+		__atomic_load_n(&ctx.reads_ok,__ATOMIC_RELAXED),
+		__atomic_load_n(&ctx.reads_enokey,__ATOMIC_RELAXED))
+		task_msleep(1);
 	if(s_key)(void)selftest_task_join(t_key,NULL);
 	else if(t_key)task_free(t_key);
 	if(s_writer)(void)selftest_task_join(t_writer,NULL);
@@ -1060,6 +1198,7 @@ static void ct_test_key_remove_stress(bool hw_wrapped,const uint8_t sw_key[64],
 			"RO remount after concurrent key-remove stress reads clean encrypted data");
 	}else check(false,"RO remount after concurrent key-remove stress");
 out:
+	if(watchdog_armed)selftest_watchdog_disarm();
 	ct_unmount(&fs,&root,&enc);
 	if(init_buf)f2fs_free(init_buf,F2FS_BLOCK_SIZE);
 	if(g){ct_disk_fini(g);free(g);}
