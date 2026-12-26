@@ -1054,6 +1054,12 @@ static int adreno_exec_selftest(void){
 			m->exec.fault_record_retry_pending&&m->exec.fault_record_retries==1U&&
 			delayed_work_pending(&m->exec.fault_retry_work),
 			"schedule an event-driven retry when CP fault record cannot be read");
+		m->regs[m->cfg.info->backend->int_status]=m->cfg.info->backend->irq_fence;
+		REQUIRE(adreno_exec_irq(&m->exec)&&!m->exec.irq_error&&
+			m->exec.fault_record_retry_pending&&m->exec.fault_record_retries==1U&&
+			delayed_work_pending(&m->exec.fault_retry_work),
+			"an ordinary fence IRQ does not cancel a pending CP fault record retry");
+		m->regs[m->cfg.info->backend->int_status]=0U;
 		m->cfg.mmio[0].size=saved_mmio_size;
 		(void)flush_delayed_work(&m->exec.fault_retry_work);
 		REQUIRE(m->exec.irq_error==BIT(18)&&m->exec.fault_count&&
@@ -1061,8 +1067,33 @@ static int adreno_exec_selftest(void){
 			m->exec.fault_regs[0].value==BIT(18)&&
 			!m->exec.fault_record_retry_pending&&!m->exec.fault_record_retries&&
 			!m->regs[m->cfg.info->backend->int_mask],
-			"deferred CP fault record retry captures the fault once readable");
+			"deferred CP fault record retry captures the fault after an intervening fence IRQ");
 		REQUIRE(!adreno_exec_recover(&m->exec),"recover after deferred CP fault record capture");
+		m->regs[AD_CP_FAULT_RECORD]|=BIT(19);
+		m->cfg.mmio[0].size=AD_CP_FAULT_RECORD*4U;
+		REQUIRE(!adreno_exec_irq(&m->exec)&&m->exec.fault_record_retry_pending&&
+			delayed_work_pending(&m->exec.fault_retry_work),
+			"arm CP fault record retry before a failed stop and handoff");
+		m->regs[AD_GMU_BUSY]=BIT(23);
+		REQUIRE(adreno_exec_stop(&m->exec)==ETIMEDOUT&&
+			m->exec.state==ADRENO_EXEC_RUNNING&&
+			m->exec.fault_record_retry_pending&&
+			delayed_work_pending(&m->exec.fault_retry_work),
+			"a failed non-force stop keeps the pending CP fault record retry alive");
+		REQUIRE(adreno_exec_handoff(&m->exec)==ETIMEDOUT&&
+			m->exec.state==ADRENO_EXEC_RUNNING&&
+			m->exec.fault_record_retry_pending&&
+			delayed_work_pending(&m->exec.fault_retry_work),
+			"a failed handoff keeps the pending CP fault record retry alive");
+		m->regs[AD_GMU_BUSY]=0U;
+		m->cfg.mmio[0].size=saved_mmio_size;
+		(void)flush_delayed_work(&m->exec.fault_retry_work);
+		REQUIRE(m->exec.irq_error==BIT(19)&&m->exec.fault_count&&
+			m->exec.fault_regs[0].reg==AD_CP_FAULT_RECORD&&
+			m->exec.fault_regs[0].value==BIT(19)&&
+			!m->exec.fault_record_retry_pending&&!m->exec.fault_record_retries,
+			"pending retry still captures the CP fault after failed stop and handoff");
+		REQUIRE(!adreno_exec_recover(&m->exec),"recover before persistently unreadable retry test");
 		m->cfg.mmio[0].size=AD_CP_FAULT_RECORD*4U;
 		REQUIRE(!adreno_exec_irq(&m->exec)&&m->exec.fault_record_retry_pending,
 			"arm bounded retries for a persistently unreadable CP fault record");
