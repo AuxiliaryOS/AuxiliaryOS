@@ -1,6 +1,35 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"vma-private.h"
+#include<kernel/core/cmdline.h>
+
+/* As Linux's vm.max_map_count. */
+static uint64_t map_count_max=65530;
+REGISTER_EARLY_CMDLINE(max_map_count){
+	.key="max_map_count=",.type=cmd_cb_unsigned,
+	.target.ptr=&map_count_max,.val_len=sizeof(map_count_max),
+	.min.uint64=64,.max.uint64=UINT32_MAX,
+};
+
+uint64_t mm_map_count_max(void){
+	return map_count_max;
+}
+
+bool map_count_full_locked(const mm_struct*mm,size_t count){
+	return (uint64_t)mm->map_count+count>map_count_max;
+}
+
+bool map_replace_full_locked(const mm_struct*mm,uintn_t start,uintn_t end){
+	// one new region, and at most the tail of one it cuts in two
+	if(!map_count_full_locked(mm,2))return false;
+	uint64_t count=(uint64_t)mm->map_count+1;
+	for(list*l=list_first(mm->areas);l;l=list_next(l)){
+		container_val(area,l,vm_area,node);
+		if(area->start>=start&&area->end<=end)count--;
+		else if(area->start<start&&area->end>end)count++;
+	}
+	return count>map_count_max;
+}
 
 vm_area*find_area_locked(mm_struct*mm,uintn_t addr){
 	for(unsigned i=0;i<ARRAY_SIZE(mm->lookup_areas);i++){
@@ -63,6 +92,7 @@ void insert_area_locked(mm_struct*mm,vm_area*area){
 		list_add(&previous->node,&area->node);
 	}else list_obj_insert(&mm->areas,&area->node);
 	avl_insert(&mm->area_index,&area->index,parent,link);
+	mm->map_count++;
 	vma_file_link(mm,area);
 	mm_area_account_locked(mm,area);
 }
@@ -73,6 +103,7 @@ void remove_area_locked(mm_struct*mm,vm_area*area){
 	vma_file_unlink(area);
 	avl_erase(&mm->area_index,&area->index);
 	list_obj_strip(&mm->areas,&area->node);
+	mm->map_count--;
 }
 
 void mm_vma_refresh_exec_stats(mm_struct*mm){

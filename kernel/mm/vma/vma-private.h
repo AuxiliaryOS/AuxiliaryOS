@@ -79,6 +79,10 @@ extern bool area_accessible(const vm_area*a);
 extern int split_area_locked(mm_struct*mm,vm_area*a,uintn_t addr);
 extern void insert_area_locked(mm_struct*mm,vm_area*n);
 extern void remove_area_locked(mm_struct*mm,vm_area*area);
+/* Whether count more regions would take mm past max_map_count=. */
+extern bool map_count_full_locked(const mm_struct*mm,size_t count);
+/* The same for mapping one region over [start,end), which it replaces. */
+extern bool map_replace_full_locked(const mm_struct*mm,uintn_t start,uintn_t end);
 /* Translation cache regions are single pages in mm->cache_areas, not in the
  * sorted list. The caller grows the table first: inserting never allocates. */
 extern vm_area*find_cache_area_locked(mm_struct*mm,uintn_t address);

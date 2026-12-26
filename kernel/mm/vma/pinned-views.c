@@ -46,6 +46,7 @@ static int prepare_map(view_plan*plan){
 		container_val(area,l,vm_area,node);
 		if(area->start<v->address+v->size&&area->end>v->address)return EEXIST;
 	}
+	if(map_count_full_locked(v->mm,1))return ENOMEM;
 	vm_area*area=alloc_area_locked();
 	if(!area)return ENOMEM;
 	area->start=v->address;
@@ -82,6 +83,7 @@ static int prepare_existing(view_plan*plan,mm_pinned_view_operation operation){
 		}
 		cursor=MIN(end,area->end);
 	}
+	if(plan->changed&&splits&&map_count_full_locked(v->mm,splits))return ENOMEM;
 	if(plan->changed)for(unsigned i=0;i<splits;i++)if(!(plan->prepared[i]=alloc_area_locked()))return ENOMEM;
 	return 0;
 }

@@ -627,6 +627,7 @@ static int map_area_unmapped(mm_struct*mm,uintn_t hint,size_t len,
 		}
 	}
 	start=0;
+	if(!r&&map_count_full_locked(mm,1))r=ENOMEM;
 	if(!r){
 		start=find_free_area_locked(mm,hint,len);
 		if(exact&&start!=hint)start=0;
@@ -661,6 +662,12 @@ int mm_map_area_unmapped_reserved(mm_struct*mm,uintn_t hint,size_t len,
 	return map_area_unmapped(
 		mm,hint,len,prot,flags,backing,offset,address,false
 	);
+}
+
+// whether the region below the break may simply grow into what area would be
+static bool brk_extends(const vm_area*last,const vm_area*area){
+	return last->prot==area->prot&&(last->flags&~VM_COW)==area->flags&&
+		!last->backing&&!last->pinned&&!last->mempolicy;
 }
 
 uintn_t mm_adjust_brk(mm_struct*mm,uintn_t address){
@@ -708,10 +715,19 @@ uintn_t mm_adjust_brk(mm_struct*mm,uintn_t address){
 			populate=false;
 			goto done;
 		}
-		area->start=old;
-		area->end=want;
-		insert_area_locked(mm,area);
-		area=NULL;
+		/* One region however often the break is moved, or each move would count. */
+		vm_area*last=find_area_locked(mm,old-1);
+		if(last&&last->end==old&&brk_extends(last,area))mm_area_resize_locked(mm,last,last->start,want);
+		else if(map_count_full_locked(mm,1)){
+			want=old;
+			populate=false;
+			goto done;
+		}else{
+			area->start=old;
+			area->end=want;
+			insert_area_locked(mm,area);
+			area=NULL;
+		}
 		mm->map_generation++;
 		mm->brk_end=want;
 	}else if(want<old){
@@ -771,6 +787,7 @@ int mm_map_area(
 			populate=!mm->lock_future_onfault;
 		}
 	}
+	if(!error&&map_replace_full_locked(mm,start,end))error=ENOMEM;
 	if(!error){
 		mm_invalidation range={0};
 		error=mm_notify_begin_locked(mm,&range,start,end,MM_INVALIDATE_UNMAP);
@@ -811,9 +828,11 @@ int unmap_areas_locked(mm_struct*mm,uintn_t start,uintn_t end,vm_area**prepared,
 			* the head.
 			*/
 			if(prepared&&*prepared){
+				// whoever prepared it has seen to max_map_count
 				tail=*prepared;
 				*prepared=NULL;
-			}else tail=alloc_area_locked();
+			}else if(map_count_full_locked(mm,1))RET(ENOMEM);
+			else tail=alloc_area_locked();
 			if(unlikely(!tail)){
 				/*
 				* Reporting success here would tell the caller

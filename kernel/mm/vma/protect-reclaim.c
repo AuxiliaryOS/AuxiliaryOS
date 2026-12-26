@@ -10,6 +10,7 @@
 int split_area_locked(mm_struct*mm,vm_area*a,uintn_t addr){
 	vm_area*tail;
 	if(addr<=a->start||addr>=a->end)return 0;
+	if(map_count_full_locked(mm,1))return ENOMEM;
 	if(unlikely(!(tail=alloc_area_locked())))return ENOMEM;
 	tail->start=addr;
 	tail->end=a->end;
@@ -212,6 +213,11 @@ uintn_t mm_remap_area(
 		goto done;
 	}
 	if(!may_move||!(addr=find_free_area_locked(mm,0,new_len)))goto done;
+	// the destination, and the tail that removing the source may leave: checked before anything moves
+	if(map_count_full_locked(mm,a->start<old_addr&&a->end>old_end?2:1)){
+		addr=0;
+		goto done;
+	}
 	destination=alloc_area_locked();
 	if(!destination){
 		addr=0;

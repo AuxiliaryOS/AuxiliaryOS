@@ -116,6 +116,10 @@ static int protect(mm_struct*mm,uintn_t address,size_t size,uint32_t set,uint32_
 		cursor=MIN(end,area->end);
 	}
 	if(!changed)goto done;
+	if(map_count_full_locked(mm,splits)){
+		error=ENOMEM;
+		goto done;
+	}
 	for(unsigned i=0;i<splits;i++)if(!(prepared[i]=alloc_area_locked())){
 		error=ENOMEM;
 		goto done;

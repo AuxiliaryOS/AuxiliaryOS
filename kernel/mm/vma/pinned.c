@@ -211,6 +211,10 @@ static int map_pinned_flags(mm_struct*mm,uintn_t address,mm_pinned_region*region
 	a->offset=offset;
 	a->pinned=mm_pinned_ref(region);
 	spinlock_lock(&mm->lock);
+	if(map_replace_full_locked(mm,address,end)){
+		r=ENOMEM;
+		goto fail;
+	}
 	if(flags&VM_FIXED){
 		if((r=mm_notify_begin_locked(mm,&range,address,end,MM_INVALIDATE_UNMAP)))goto fail;
 		if((r=unmap_areas_locked(mm,address,end,NULL,&released)))goto fail;

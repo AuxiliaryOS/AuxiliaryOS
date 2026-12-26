@@ -198,6 +198,8 @@ struct mm_struct{
 	uintn_t start_stack;
 	// how many pages this address space currently has mapped
 	size_t mapped_pages;
+	/* Regions in areas, which max_map_count= bounds; protected by lock. */
+	size_t map_count;
 	/* O(1) virtual-memory and resident-page accounting for procfs. */
 	size_t total_vm;
 	size_t locked_vm;
@@ -276,6 +278,12 @@ extern int mm_map_area(
 );
 /* Move the program break without replacing another VMA. */
 extern uintn_t mm_adjust_brk(mm_struct*mm,uintn_t address);
+
+/*
+ * How many regions one address space takes: mapping, splitting or moving one
+ * past that is ENOMEM.
+ */
+extern uint64_t mm_map_count_max(void);
 
 /* Choose/insert under mm->lock; VM_FIXED requires the exact hint, no replace. */
 extern int mm_map_area_unmapped(mm_struct*mm,uintn_t hint,size_t len,
