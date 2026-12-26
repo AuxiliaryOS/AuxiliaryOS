@@ -1061,9 +1061,10 @@ done:
 	if(base_ns)nsproxy_put(base_ns);
 	file_unref(bound);
 	if(sub_mounted)check(filesystem_umount(sub)==0,"mount limit: unmount the sub-mount");
+	/* No longer a mount root, it is an open folder of the tree. */
+	file_unref(sub);
 	file_unref(under);
 	if(tree_mounted)check(filesystem_umount(tree)==0,"mount limit: unmount the tree");
-	file_unref(sub);
 	file_unref(tree);
 	for(size_t i=0;i<ARRAYLEN(names);i++)file_unref(at[i]);
 	if(base_mounted)check(filesystem_umount(base)==0,"mount limit: unmount the parent");
