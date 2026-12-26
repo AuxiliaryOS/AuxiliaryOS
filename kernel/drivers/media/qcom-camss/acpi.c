@@ -160,25 +160,34 @@ static int camera_regulator(const void*fdt,int sensor){
 	return chip;
 }
 
-/* A single SPB connection is meaningful only if all sensors share it. */
-static void camera_add_regulator(acpi_dt_context*context,int chip,aml_bytes*resources,const char**bus_path){
+/* The downstream alias maps qcom,i2c-geni to qcom,geni-i2c. */
+static bool camera_serial_bus(const void*fdt,int bus){
+	return bus>=0&&(acpi_dt_is_compatible(fdt,bus,"qcom,geni-i2c")||
+	                acpi_dt_is_compatible(fdt,bus,"qcom,geni-i2c-master-hub"));
+}
+
+static void camera_add_dependency(const char**dependencies,size_t*count,const char*path){
+	for(size_t i=0;i<*count;i++)if(!strcmp(dependencies[i],path))return;
+	dependencies[(*count)++]=path;
+}
+
+static bool camera_add_connection(acpi_dt_context*context,int chip,aml_bytes*resources,
+                                  const char**dependencies,size_t*count){
 	const void*fdt=context->fdt;
 	uint64_t address,speed;
 	int bus=acpi_dt_parent(fdt,chip);
-	/* The downstream alias maps qcom,i2c-geni to qcom,geni-i2c. */
-	if(!acpi_dt_is_compatible(fdt,bus,"qcom,geni-i2c")&&
-	   !acpi_dt_is_compatible(fdt,bus,"qcom,geni-i2c-master-hub")){
+	if(!camera_serial_bus(fdt,bus)){
 		camera_skip_regulator(fdt,bus,"unsupported camera bus");
-		return;
+		return false;
 	}
 	const char*path=acpi_namespace_lookup(&context->namespace,bus);
 	if(!path){
 		camera_skip_regulator(fdt,bus,"unpublished camera bus");
-		return;
+		return false;
 	}
 	if(acpi_dt_get_integer(fdt,chip,"reg",&address)||address<8||address>0x77){
 		camera_skip_regulator(fdt,chip,"invalid camera I2C address");
-		return;
+		return false;
 	}
 	if(acpi_dt_get_integer(fdt,bus,"clock-frequency",&speed)){
 		if(fdt_getprop(fdt,bus,"clock-frequency",NULL)||fdt_getprop(fdt,bus,"qcom,clk-freq-out",NULL))
@@ -187,10 +196,11 @@ static void camera_add_regulator(acpi_dt_context*context,int chip,aml_bytes*reso
 	}
 	if(!speed||speed>UINT32_MAX){
 		camera_skip_regulator(fdt,bus,"invalid camera bus speed");
-		return;
+		return false;
 	}
 	aml_gen_rd_i2c(resources,(uint16_t)address,(uint32_t)speed,path);
-	*bus_path=path;
+	camera_add_dependency(dependencies,count,path);
+	return true;
 }
 
 /* False without a reset. One that cannot be read leaves no cells. */
@@ -231,8 +241,7 @@ static void camera_add_resets(
 		if(j<used)continue;
 		pins[used++]=cells;
 		aml_gen_rd_gpio_io(resources,(uint16_t)fdt32_to_cpu(cells[1]),(fdt32_to_cpu(cells[2])&1)!=0,path);
-		for(j=0;j<*count;j++)if(!strcmp(dependencies[j],path))break;
-		if(j==*count)dependencies[(*count)++]=path;
+		camera_add_dependency(dependencies,count,path);
 	}
 }
 
@@ -268,6 +277,16 @@ static bool camera_find_sensors(const void*fdt,int node,camss_resources*r){
 		}
 	}
 	return found;
+}
+
+/* A sensor can also be a client of an ordinary bus. It has no part in the
+ * choice of the regulator which the sensors on the CCI share. */
+static void camera_find_serial(const void*fdt,camss_resources*r){
+	for(int node=-1;(node=acpi_dt_next_compatible(fdt,node,"qcom,cam-i2c-sensor"))>=0;){
+		if(!acpi_dt_is_enabled(fdt,node)||!camera_serial_bus(fdt,acpi_dt_parent(fdt,node)))continue;
+		if(r->sensor_count<ARRAY_SIZE(r->sensors))r->sensors[r->sensor_count++]=node;
+		else acpi_dt_warn("%s: too many camera sensors",fdt_get_name(fdt,node,NULL));
+	}
 }
 
 #ifdef DSDT_CAMERA_POWER
@@ -652,7 +671,7 @@ bool dsdt_camera_power_plan(acpi_dt_context*context,dsdt_camera_plan*plan){
 	const void*fdt=context->fdt;
 	camss_resources r={.only_clocks=true};
 	bool phy=false,csid=false,ife=false;
-	int aggregate=-1,owner[ARRAY_SIZE(plan->mclk)];
+	int aggregate=-1;
 	unsigned users[ARRAY_SIZE(plan->mclk)]={0};
 	memset(plan,0,sizeof(*plan));
 	plan->soc=&dsdt_sm8750_camera;
@@ -679,6 +698,7 @@ bool dsdt_camera_power_plan(acpi_dt_context*context,dsdt_camera_plan*plan){
 		plan->buses++;
 	}
 	if(!plan->buses||!r.sensor_count)return false;
+	camera_find_serial(fdt,&r);
 	for(int node=-1;(node=acpi_dt_next_matching(context,&camss_acpi,node))>=0;){
 		if(acpi_dt_is_compatible(fdt,node,"qcom,sm8750-camss")){
 			aggregate=node;
@@ -726,12 +746,12 @@ bool dsdt_camera_power_plan(acpi_dt_context*context,dsdt_camera_plan*plan){
 		if(j==ARRAY_SIZE(plan->mclk))return false;
 		plan->mclk_pads[j]=pad;
 		plan->mclk[plan->sensors++]=clock;
-		owner[j]=sensor;
+		plan->nodes[j]=sensor;
 		users[j]=1;
 		camera_add_phy(fdt,sensor,aggregate,plan);
 	}
 	/* Every pin is known now. The component of a shared clock cannot tell its sensors apart. */
-	for(unsigned i=0;i<plan->sensors;i++)if(users[i]==1)camera_supplies(fdt,&r,owner[i],i,plan);
+	for(unsigned i=0;i<plan->sensors;i++)if(users[i]==1)camera_supplies(fdt,&r,plan->nodes[i],i,plan);
 	if(plan->receivers&&aggregate<0)camera_pipeline(fdt,&r,plan);
 	return true;
 }
@@ -957,24 +977,41 @@ invalid:
 	acpi_dt_warn("camera branch registers unavailable, omitting clock status");
 }
 
+#define CAMERA_UNREACHABLE UINT8_MAX
+
+/* Connect the powered sensors which are not behind a CCI. The connections
+ * count from one in the order of the resources. */
+static void camera_add_serial(acpi_dt_context*context,aml_bytes*resources,const char**dependencies,
+                              size_t*count,unsigned used,uint8_t*connections){
+	const dsdt_camera_plan*plan=context->camera_plan;
+	for(unsigned i=0;plan&&i<plan->sensors;i++){
+		int node=plan->nodes[i];
+		if(!plan->supplied[i]||!camera_serial_bus(context->fdt,acpi_dt_parent(context->fdt,node)))continue;
+		connections[i]=camera_add_connection(context,node,resources,dependencies,count)?
+			(uint8_t)++used:CAMERA_UNREACHABLE;
+	}
+}
+
 /* Name the sensor clocks whose components power the sensor as well, and which
- * of its supplies, so that the driver does not look for a regulator. */
-static void camera_supply_method(aml_bytes*device,const dsdt_camera_plan*plan){
+ * of its supplies, so that the driver does not look for a regulator. The last
+ * number is the serial connection of the sensor, or zero behind a CCI. */
+static void camera_supply_method(aml_bytes*device,const dsdt_camera_plan*plan,const uint8_t*connections){
 	aml_bytes fields,package,body;
 	unsigned count=0;
-	for(unsigned i=0;i<plan->sensors;i++)if(plan->supplied[i])count++;
+	for(unsigned i=0;i<plan->sensors;i++)count+=plan->supplied[i]&&connections[i]!=CAMERA_UNREACHABLE;
 	if(!count)return;
 	aml_bytes_init(&fields);
 	aml_gen_integer(&fields,1);
 	aml_gen_integer(&fields,count);
 	for(unsigned i=0;i<plan->sensors;i++){
-		if(!plan->supplied[i])continue;
+		if(!plan->supplied[i]||connections[i]==CAMERA_UNREACHABLE)continue;
 		aml_gen_integer(&fields,plan->mclk[i].index);
 		aml_gen_integer(&fields,plan->supplied[i]);
 		aml_gen_integer(&fields,plan->mclk[i].rate);
+		aml_gen_integer(&fields,connections[i]);
 	}
 	aml_bytes_init(&package);
-	aml_gen_package(&package,2+3*count,&fields);
+	aml_gen_package(&package,2+4*count,&fields);
 	aml_bytes_init(&body);
 	aml_gen_return(&body,&package);
 	aml_gen_method(device,"CSUP",0,false,&body);
@@ -987,7 +1024,7 @@ static void camera_supply_method(aml_bytes*device,const dsdt_camera_plan*plan){
 /* Return the exact order used by the PEP components. A controller can
  * have several sensors, or several sensors can share one master clock.
  * The driver must not infer the PoFx component number from the GPIO. */
-static bool camera_clock_method(aml_bytes*device,acpi_dt_context*context){
+static bool camera_clock_method(aml_bytes*device,acpi_dt_context*context,const uint8_t*connections){
 	const dsdt_camera_plan*plan=context->camera_plan;
 	aml_bytes fields,package,body;
 	if(!plan)return false;
@@ -1017,7 +1054,7 @@ static bool camera_clock_method(aml_bytes*device,acpi_dt_context*context){
 	aml_bytes_free(&body);
 	aml_bytes_free(&package);
 	aml_bytes_free(&fields);
-	camera_supply_method(device,plan);
+	camera_supply_method(device,plan,connections);
 	return true;
 }
 #endif
@@ -1073,6 +1110,7 @@ static void camss_end(aml_bytes*scope,acpi_dt_context*context,size_t claimed){
 		if(claimed)acpi_dt_info("no enabled camera sensor");
 		return;
 	}
+	camera_find_serial(fdt,&r);
 	for(int node=acpi_dt_next_owned(context,&camss_acpi,-1);node>=0;node=acpi_dt_next_owned(context,&camss_acpi,node)){
 		if(acpi_dt_is_compatible(fdt,node,"qcom,sm8750-camss")){
 			aggregate=node;
@@ -1106,12 +1144,20 @@ static void camss_end(aml_bytes*scope,acpi_dt_context*context,size_t claimed){
 	aml_gen_name_integer(&device,"_UID",0);
 	aml_gen_alias(&device,"\\_SB.PSUB","_SUB");
 	aml_gen_name_integer(&device,"_STA",0x0f);
-	const char*dependencies[CAMSS_MAX_BANKS+2]={0};
-	if(!r.mixed&&r.regulator>0)camera_add_regulator(context,r.regulator,&resources,dependencies);
-	size_t count=dependencies[0]?1:0;
+	const char*dependencies[CAMSS_MAX_BANKS+10]={0};
+	size_t count=0;
+	/* A regulator connection is meaningful only if all sensors on the CCI share it. */
+	bool regulator=!r.mixed&&r.regulator>0&&
+		camera_add_connection(context,r.regulator,&resources,dependencies,&count);
+#ifdef DSDT_CAMERA_POWER
+	uint8_t connections[8]={0};
+	camera_add_serial(context,&resources,dependencies,&count,regulator,connections);
+#else
+	(void)regulator;
+#endif
 	camera_add_resets(context,&r,&resources,dependencies,&count);
 #ifdef DSDT_CAMERA_POWER
-	if(camera_clock_method(&device,context))dependencies[count++]="\\_SB.PEP0";
+	if(camera_clock_method(&device,context,connections))dependencies[count++]="\\_SB.PEP0";
 #endif
 	if(count)dsdt_add_dependencies(&device,dependencies,count);
 	aml_gen_current_resources(&device,&resources);
