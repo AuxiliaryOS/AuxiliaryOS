@@ -53,6 +53,9 @@ static void gui_window_activity_unlock(gui_window_client*client){
 	if(client&&client->activity_lock_ready)(void)pthread_mutex_unlock(&client->activity_lock);
 }
 
+/* What a Close gets at least. */
+#define GUI_WINDOW_CLOSE_LEAST_MS 10U
+
 static uint64_t gui_window_now_ms(void){
 	struct timespec now;
 	clock_gettime(CLOCK_MONOTONIC,&now);
@@ -1220,6 +1223,9 @@ int gui_window_client_close(gui_window_client*client){
 	if(client->mapping&&gui_window_client_unmap(client)<0)saved=errno;
 	if(client->id){
 		ipcbus_writer args;
+		uint64_t least=gui_window_now_ms()+GUI_WINDOW_CLOSE_LEAST_MS;
+		/* As long as this process lives nothing else ends it: it is sent even when the time for the output is up. */
+		if(client->call_until_ms&&client->call_until_ms<least)client->call_until_ms=least;
 		gui_window_args(client,&args);
 		/* The output closes it on its own once the process has gone; gone already, nothing is left to do. */
 		if(gui_window_call(client,"Close",&args,NULL)<0&&errno!=ENOENT&&!client->hangup&&!saved)saved=errno;
