@@ -74,6 +74,10 @@ static void qmi_peer_indication(void*priv,unsigned id,const void*data,size_t len
 		p->indications++;
 }
 
+static void qmi_test_wake(void*priv){
+	(*(unsigned*)priv)++;
+}
+
 #define CHECK(_expr) do{if(!(_expr)){log_error("line %u: %s",__LINE__,#_expr);r=EIO;goto out;}}while(0)
 
 static int qmi_handle_selftest(void){
@@ -235,6 +239,28 @@ static int qmi_handle_selftest(void){
 	CHECK(!qmi_handle_init(&qmi,7000,NULL,NULL));
 	CHECK(!qmi_connect_service(qmi,0x45,0,7,17));
 	CHECK(!qmi_get_service(qmi,&selected)&&selected.version==4);
+	qmi_handle_release(qmi);
+	qmi=NULL;
+	{
+		/* Whoever waits for a service hears of it, of its messages, and of its end, and of nothing else. */
+		unsigned wakes=0;
+		CHECK(!qmi_handle_init(&qmi,7000,NULL,NULL));
+		CHECK(!qmi_handle_set_wake(qmi,qmi_test_wake,&wakes));
+		CHECK(qmi_handle_set_wake(qmi,qmi_test_wake,&wakes)==EBUSY);
+		CHECK(!qmi_add_lookup(qmi,0x45,0,9,17)&&qmi_handle_poll(qmi,0)==ENOENT&&!wakes);
+		CHECK(!qmi_peer_service(&p,QRTR_TYPE_NEW_SERVER,1,9,46)&&wakes==1);
+		CHECK(!qmi_handle_poll(qmi,0)&&wakes==1);
+		CHECK(!qmi_txn_init(qmi,&first,response_ei,&a));
+		CHECK(!qmi_send_request(qmi,&first,0x24,0,NULL,NULL,1000)&&wakes==1);
+		CHECK(!qmi_peer_reply(&p,45,QMI_RESPONSE,first.id,0x24,true)&&wakes==1);
+		CHECK(!qmi_peer_reply(&p,46,QMI_RESPONSE,first.id,0x24,true)&&wakes==2);
+		CHECK(!qmi_handle_poll(qmi,timer_read_milliseconds())&&!qmi_txn_result(&first));
+		CHECK(!qmi_peer_control(&p,QRTR_TYPE_BYE)&&wakes==3);
+		CHECK(qmi_handle_poll(qmi,0)==ENETRESET);
+		qmi_handle_release(qmi);
+		qmi=NULL;
+		CHECK(!qmi_peer_service(&p,QRTR_TYPE_NEW_SERVER,1,9,46)&&wakes==3);
+	}
 	r=0;
 out:
 	qmi_handle_release(qmi);

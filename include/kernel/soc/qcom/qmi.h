@@ -101,6 +101,10 @@ typedef void(*qmi_request_fn)(
 extern int qmi_handle_init(qmi_handle**out,size_t max_msg_len,qmi_indication_fn indication,void*priv);
 extern void qmi_handle_release(qmi_handle*qmi);
 extern int qmi_handle_set_peer_down(qmi_handle*qmi,qmi_peer_down_fn callback,void*priv);
+/* Called when there may be something for poll: a message, or other services than before. The owner need not poll
+ * without it, but for the deadline of a request. In task context; it must not use the handle, only see to it that
+ * poll is called. None runs any more once release returned. */
+extern int qmi_handle_set_wake(qmi_handle*qmi,void(*wake)(void*priv),void*priv);
 /* Zero version/instance are wildcards; a selection must be unique.
  * node == QRTR_NODE_BCAST accepts a unique service on any node. */
 extern int qmi_connect_service(qmi_handle*qmi,uint32_t service,uint32_t version,uint32_t instance,uint32_t node);

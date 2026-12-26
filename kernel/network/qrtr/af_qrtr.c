@@ -146,12 +146,14 @@ int qrtr_endpoint_register(qrtr_endpoint*ep,uint32_t nid){
 	return r;
 }
 
-static void qrtr_notify_node_down(uint32_t node){
+/* Tells the clients that a node went down, or only that there are other services than before. */
+static void qrtr_notify(bool down,uint32_t node){
 	int id=0;
 	for(;;){
 		qrtr_client*client;
 		qrtr_node_down_fn callback;
-		void*priv;
+		qrtr_services_fn changed;
+		void*priv,*changed_priv;
 		(void)mutex_lock_uninterruptible(&qrtr_lock);
 		client=idr_get_next(&qrtr_ports,&id);
 		if(!client){
@@ -159,14 +161,15 @@ static void qrtr_notify_node_down(uint32_t node){
 			break;
 		}
 		id++;
-		callback=client->node_down;
+		callback=down?client->node_down:NULL;
 		priv=client->node_down_priv;
-		if(callback)kref_get(&client->ref.ref);
+		changed=client->services_changed;
+		changed_priv=client->services_priv;
+		if(callback||changed)kref_get(&client->ref.ref);
 		mutex_unlock(&qrtr_lock);
-		if(callback){
-			callback(priv,node);
-			qrtr_ref_put(&client->ref);
-		}
+		if(callback)callback(priv,node);
+		if(changed)changed(changed_priv);
+		if(callback||changed)qrtr_ref_put(&client->ref);
 	}
 }
 
@@ -189,7 +192,7 @@ void qrtr_endpoint_unregister(qrtr_endpoint*ep){
 	qrtr_ns_remove(node);
 	while(node->flows){qrtr_flow*flow=node->flows;node->flows=flow->next;free(flow);}
 	free(node);
-	if(notify)qrtr_notify_node_down(nid);
+	if(notify)qrtr_notify(true,nid);
 }
 
 int qrtr_endpoint_hello(qrtr_endpoint*ep){
@@ -271,6 +274,15 @@ int qrtr_client_set_node_down(
 	(void)mutex_lock_uninterruptible(&qrtr_lock);
 	client->node_down=callback;
 	client->node_down_priv=priv;
+	mutex_unlock(&qrtr_lock);
+	return 0;
+}
+
+int qrtr_client_set_services_changed(qrtr_client*client,qrtr_services_fn callback,void*priv){
+	if(!client)return EINVAL;
+	(void)mutex_lock_uninterruptible(&qrtr_lock);
+	client->services_changed=callback;
+	client->services_priv=priv;
 	mutex_unlock(&qrtr_lock);
 	return 0;
 }
@@ -402,7 +414,7 @@ int qrtr_endpoint_post(qrtr_endpoint*ep,const void*data,size_t len){
 	bool confirm,hello=false,announce=false,lookup=false;
 	uint32_t lookup_svc=0,lookup_inst=0;
 	uint32_t down_node=0;
-	bool notify_down=false;
+	bool notify_down=false,services=false;
 	int r;
 	if(!ep||!data||len<16||(len&3))return EINVAL;
 	if(p[0]==1){
@@ -484,10 +496,11 @@ int qrtr_endpoint_post(qrtr_endpoint*ep,const void*data,size_t len){
 		if(type==QRTR_TYPE_EXIT)node->hello=false;
 		notify_down=was_online&&
 			(type==QRTR_TYPE_BYE||type==QRTR_TYPE_EXIT);
+		services=!r&&(type==QRTR_TYPE_NEW_SERVER||type==QRTR_TYPE_DEL_SERVER||type==QRTR_TYPE_DEL_CLIENT);
 		down_node=node->nid;
 	}
 	mutex_unlock(&qrtr_lock);
-	if(notify_down)qrtr_notify_node_down(down_node);
+	if(notify_down||services)qrtr_notify(notify_down,down_node);
 	if(hello)r=qrtr_hello(node);
 	if(announce&&!r)qrtr_announce_local_servers(node,0,0);
 	if(lookup)qrtr_announce_local_servers(node,lookup_svc,lookup_inst);

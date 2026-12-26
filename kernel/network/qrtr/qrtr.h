@@ -48,6 +48,8 @@ struct qrtr_client{
 	void*priv;
 	qrtr_node_down_fn node_down;
 	void*node_down_priv;
+	qrtr_services_fn services_changed;
+	void*services_priv;
 };
 
 extern mutex qrtr_lock;

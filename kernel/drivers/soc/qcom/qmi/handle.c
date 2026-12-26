@@ -20,6 +20,8 @@ struct qmi_handle{
 	qmi_request_fn request_handler;
 	void*priv;
 	void*request_priv;
+	void(*wake)(void*priv);
+	void*wake_priv;
 	workqueue*server_wq;
 	work_struct server_work;
 	size_t max_msg_len;
@@ -61,8 +63,10 @@ static void qmi_receive(void*priv,const qrtr_address*source,const void*data,size
 		}
 	}
 	bool schedule_server=false;
+	void(*wake)(void*)=NULL;
 	uintn_t flags=spinlock_lock_irqsave(&qmi->rx.lock);
 	if(qmi->connected&&source->node==qmi->service.address.node&&source->port==qmi->service.address.port){
+		wake=qmi->wake;
 		if(!skb)qmi->rx_error=len>qmi->max_msg_len?EMSGSIZE:len<sizeof(qmi_header)?EBADMSG:ENOMEM;
 		else if(qmi->rx.qlen==QMI_MAX_RX)qmi->rx_error=ENOBUFS;
 		else{__skb_queue_tail(&qmi->rx,skb);skb=NULL;}
@@ -73,6 +77,7 @@ static void qmi_receive(void*priv,const qrtr_address*source,const void*data,size
 	}
 	spinlock_unlock_irqrestore(&qmi->rx.lock,flags);
 	if(schedule_server&&qmi->server_wq)queue_work(qmi->server_wq,&qmi->server_work);
+	if(wake)wake(qmi->wake_priv);
 	kfree_skb(skb);
 }
 
@@ -95,6 +100,18 @@ int qmi_handle_init(qmi_handle**out,size_t max_msg_len,qmi_indication_fn indicat
 int qmi_handle_set_peer_down(qmi_handle*qmi,qmi_peer_down_fn callback,void*priv){
 	if(!qmi)return EINVAL;
 	return qrtr_client_set_node_down(qmi->client,callback,priv);
+}
+
+int qmi_handle_set_wake(qmi_handle*qmi,void(*wake)(void*priv),void*priv){
+	uintn_t flags;
+	if(!qmi)return EINVAL;
+	/* Set once: a wake under way must not meet the data of another. */
+	if(qmi->wake)return EBUSY;
+	flags=spinlock_lock_irqsave(&qmi->rx.lock);
+	qmi->wake_priv=priv;
+	qmi->wake=wake;
+	spinlock_unlock_irqrestore(&qmi->rx.lock,flags);
+	return qrtr_client_set_services_changed(qmi->client,wake,priv);
 }
 
 static void qmi_txn_complete(qmi_txn*txn,int result){
