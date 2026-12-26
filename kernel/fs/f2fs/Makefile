@@ -1,6 +1,7 @@
 target-kernel-fs-f2fs += $(O)/kernel/fs/f2fs/super.c.o
 target-kernel-fs-f2fs += $(O)/kernel/fs/f2fs/checkpoint.c.o
 target-kernel-fs-f2fs += $(O)/kernel/fs/f2fs/node.c.o
+target-kernel-fs-f2fs += $(O)/kernel/fs/f2fs/quota.c.o
 target-kernel-fs-f2fs += $(O)/kernel/fs/f2fs/dir.c.o
 target-kernel-fs-f2fs += $(O)/kernel/fs/f2fs/compress.c.o
 target-kernel-fs-f2fs += $(O)/kernel/fs/f2fs/transaction.c.o

@@ -306,6 +306,7 @@ static int f2fs_probe_mode(optical_super*super,bool recovery){
 		log_info("metadata f2fs counters s_stop_reason=%s",stop);
 	}
 	if((r=f2fs_load_root(super)))goto fail;
+	if(!super->exclusive)f2fs_quota_warn_readonly(super);
 	super->block_size=F2FS_BLOCK_SIZE;
 	super->blocks=volume->block_count>volume->segment0_blkaddr?volume->block_count-volume->segment0_blkaddr:0;
 	super->free_blocks=volume->user_block_count>volume->valid_block_count?volume->user_block_count-volume->valid_block_count:0;

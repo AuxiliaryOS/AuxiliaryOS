@@ -321,4 +321,54 @@ extern int f2fs_sync_volume(filesystem*fs);
 extern int f2fs_inode_verify_checksum(optical_super*super,const uint8_t*raw);
 extern int f2fs_recover_mount(optical_super*super);
 
+typedef enum f2fs_quota_type{
+	F2FS_QUOTA_USR=0,
+	F2FS_QUOTA_GRP=1,
+	F2FS_QUOTA_PRJ=2,
+}f2fs_quota_type;
+
+#define F2FS_QUOTA_BLKSIZE 1024U
+#define F2FS_QUOTA_MAX_BLOCKS 65536U
+#define F2FS_QUOTA_MAX_BYTES ((uint64_t)F2FS_QUOTA_MAX_BLOCKS*F2FS_QUOTA_BLKSIZE)
+#define F2FS_QUOTA_MAX_ENTRIES 65536U
+
+typedef struct f2fs_quota_entry{
+	uint32_t id;
+	uint64_t ihard;
+	uint64_t isoft;
+	uint64_t curinodes;
+	uint64_t bhard;
+	uint64_t bsoft;
+	uint64_t curspace;
+	uint64_t btime;
+	uint64_t itime;
+}f2fs_quota_entry;
+
+typedef struct f2fs_quota_file_info{
+	bool present;
+	bool verified;
+	uint32_t ino;
+	uint32_t dqi_bgrace;
+	uint32_t dqi_igrace;
+	uint32_t dqi_flags;
+	uint32_t dqi_blocks;
+	uint32_t dqi_free_blk;
+	uint32_t dqi_free_entry;
+	uint32_t entry_count;
+}f2fs_quota_file_info;
+
+typedef struct f2fs_quota_state{
+	bool enabled;
+	bool verified;
+	f2fs_quota_file_info files[F2FS_MAX_QUOTAS];
+}f2fs_quota_state;
+
+extern void f2fs_quota_warn_readonly(optical_super*super);
+extern int f2fs_quota_verify_file(optical_super*super,f2fs_quota_type type,
+	f2fs_quota_file_info*out);
+extern int f2fs_quota_verify_volume(optical_super*super,f2fs_quota_state*out);
+extern int f2fs_quota_lookup(optical_super*super,f2fs_quota_type type,
+	uint32_t id,f2fs_quota_entry*out);
+extern int f2fs_quota_verify_accounting(optical_super*super);
+
 #endif

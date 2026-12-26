@@ -21,6 +21,7 @@ target-kernel-tests-fs += $(if $(CONFIG_F2FS_FS),$(O)/kernel/tests/fs/f2fs-reloc
 target-kernel-tests-fs += $(if $(CONFIG_F2FS_FS),$(O)/kernel/tests/fs/f2fs-shrink-selftest.c.o)
 target-kernel-tests-fs += $(if $(CONFIG_F2FS_FS),$(O)/kernel/tests/fs/f2fs-namespace-selftest.c.o)
 target-kernel-tests-fs += $(if $(CONFIG_F2FS_FS),$(O)/kernel/tests/fs/f2fs-crypt-selftest.c.o)
+target-kernel-tests-fs += $(if $(CONFIG_F2FS_FS),$(O)/kernel/tests/fs/f2fs-quota-selftest.c.o)
 # These selftests are resident in the same constrained KVM image as the MM
 # test; size optimization preserves their coverage while reducing allocator
 # pressure during the OOM/reclaim checks.
@@ -31,6 +32,7 @@ target-flags-kernel-tests-fs-f2fs-resize-selftest.c.o += -Os
 target-kernel-tests-fs += $(if $(CONFIG_F2FS_FS),$(O)/kernel/tests/fs/f2fs-shrink-guard-selftest.c.o)
 target-flags-kernel-tests-fs-f2fs-namespace-selftest.c.o += -Os
 target-flags-kernel-tests-fs-f2fs-crypt-selftest.c.o += -Os
+target-flags-kernel-tests-fs-f2fs-quota-selftest.c.o += -Os
 target-kernel-tests-fs += $(O)/kernel/tests/fs/file-metadata-selftest.c.o
 target-kernel-tests-fs += $(O)/kernel/tests/fs/fscrypt-context-selftest.c.o
 target-kernel-tests-fs += $(O)/kernel/tests/fs/fscrypt-software-selftest.c.o
