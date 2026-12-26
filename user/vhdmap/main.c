@@ -50,6 +50,7 @@ typedef struct dm_spec_entry{
 	uint64_t length;
 	uint64_t file_sector;
 	bool is_zero;
+	const struct fiemap_extent*extent; /* it is in, NULL for zeros */
 }dm_spec_entry;
 
 typedef struct dm_builder{
@@ -110,11 +111,14 @@ static int load_fiemap(int fd,uint64_t file_size,file_extents*out){
 	return r;
 }
 
-static int push_entry(dm_builder*b,uint64_t start,uint64_t length,uint64_t file_sector,bool is_zero){
+/* The kernel takes a file target only if one extent holds all of it, so entries never span two. */
+static int push_entry(dm_builder*b,uint64_t start,uint64_t length,uint64_t file_sector,
+	const struct fiemap_extent*extent){
+	bool is_zero=!extent;
 	if(!length)return 0;
 	if(b->count>0){
 		dm_spec_entry*prev=&b->entries[b->count-1];
-		if(prev->is_zero==is_zero&&prev->start+prev->length==start&&
+		if(prev->extent==extent&&prev->start+prev->length==start&&
 		   (is_zero||prev->file_sector+prev->length==file_sector)){
 			prev->length+=length;
 			return 0;
@@ -128,7 +132,7 @@ static int push_entry(dm_builder*b,uint64_t start,uint64_t length,uint64_t file_
 		b->entries=n;b->cap=ncap;
 	}
 	b->entries[b->count++]=(dm_spec_entry){
-		.start=start,.length=length,.file_sector=file_sector,.is_zero=is_zero,
+		.start=start,.length=length,.file_sector=file_sector,.is_zero=is_zero,.extent=extent,
 	};
 	return 0;
 }
@@ -136,7 +140,7 @@ static int push_entry(dm_builder*b,uint64_t start,uint64_t length,uint64_t file_
 static int map_block_cb(void*ctx,uint64_t virt_off,uint64_t file_off,uint64_t length,bool present){
 	dm_builder*b=ctx;
 	if((virt_off%SECTOR_SIZE)||(length%SECTOR_SIZE))return EINVAL;
-	if(!present)return push_entry(b,virt_off/SECTOR_SIZE,length/SECTOR_SIZE,0,true);
+	if(!present)return push_entry(b,virt_off/SECTOR_SIZE,length/SECTOR_SIZE,0,NULL);
 	if(file_off%SECTOR_SIZE)return EINVAL;
 
 	uint64_t cur_v=virt_off,cur_f=file_off,rem=length;
@@ -147,18 +151,18 @@ static int map_block_cb(void*ctx,uint64_t virt_off,uint64_t file_off,uint64_t le
 		if(e->fe_logical>cur_f){
 			uint64_t hole=e->fe_logical-cur_f;
 			if(hole>rem)hole=rem;
-			int r=push_entry(b,cur_v/SECTOR_SIZE,hole/SECTOR_SIZE,0,true);
+			int r=push_entry(b,cur_v/SECTOR_SIZE,hole/SECTOR_SIZE,0,NULL);
 			if(r)return r;
 			cur_v+=hole;cur_f+=hole;rem-=hole;
 			if(!rem)break;
 		}
 		uint64_t take=e_end-cur_f;
 		if(take>rem)take=rem;
-		int r=push_entry(b,cur_v/SECTOR_SIZE,take/SECTOR_SIZE,cur_f/SECTOR_SIZE,false);
+		int r=push_entry(b,cur_v/SECTOR_SIZE,take/SECTOR_SIZE,cur_f/SECTOR_SIZE,e);
 		if(r)return r;
 		cur_v+=take;cur_f+=take;rem-=take;
 	}
-	if(rem)return push_entry(b,cur_v/SECTOR_SIZE,rem/SECTOR_SIZE,0,true);
+	if(rem)return push_entry(b,cur_v/SECTOR_SIZE,rem/SECTOR_SIZE,0,NULL);
 	return 0;
 }
 
@@ -359,7 +363,7 @@ static int map_one_vhdx(const char*path,const char*label_arg,const map_options*o
 	}
 	dm_builder b={.extents=&ext};
 	r=vhdx_for_each_block(fd,&info,map_block_cb,&b);
-	free(ext.items);
+	free(ext.items); /* the entries only compared these pointers */
 	if(r){
 		fprintf(stderr,"vhdmap: %s: block map failed: %s\n",path,strerror(r));
 		free(b.entries);close(fd);return 1;
