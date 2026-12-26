@@ -8,6 +8,7 @@
 #include<kernel/fs/filesystem.h>
 #include<kernel/soc/cpu.h>
 #include<kernel/task/task-api.h>
+#include<kernel/task/workqueue.h>
 #include<kernel/time/timer.h>
 #include"../../drivers/storage/ufs/ufs-qcom/ufs-qcom.h"
 
@@ -78,8 +79,16 @@ static int submit(gendisk*d,bio*b){
 
 static const block_device_operations block_ops={.submit=submit};
 
+/* A read driven by its waiter can leave the queue's own work still listed: it goes before the fake does. */
+static void drain(readonly_fake*f){
+	(void)flush_work(&f->queue.work);
+	(void)flush_work(&f->queue.progress_work);
+	(void)flush_work(&f->queue.complete_work);
+}
+
 static int init(readonly_fake*f){
 	int r;
+	drain(f);
 	memzero(f,sizeof(*f));memset(f->key,0x59,sizeof(f->key));
 	f->now=&f->view;
 	f->device.sector_size=4096;
@@ -296,7 +305,7 @@ static int revoke_in_use_test(void){
 		"the new view ends as usual");
 	blk_crypto_readonly_free(next);
 	free(data);
-	if(!failed)free(f);
+	if(!failed){drain(f);free(f);}
 	log_info("read-only view revoked in use: %u passed, %u failed",passed,failed);
 	#undef check
 	return failed?EIO:0;
@@ -324,7 +333,7 @@ static int view_without_firewall_test(void){
 	check(!blk_crypto_readonly_destroy(&f->view)&&f->clears==1&&!f->view.key.bytes[0]&&
 		!blk_crypto_profile_destroy(&f->profile),"the key leaves its slot and memory");
 	free(data);
-	if(!failed)free(f);
+	if(!failed){drain(f);free(f);}
 	log_info("read-only view without a firewall: %u passed, %u failed",passed,failed);
 	#undef check
 	return failed?EIO:0;
@@ -936,6 +945,7 @@ static int storage_readonly_selftest(void){
 			"key handoff rejects out-of-bounds range");
 	}
 out:
+	drain(f);
 	free(descriptors);free(q);free(f);
 	log_info("=== Storage read-only self test: %u passed, %u failed ===",passed,failed);
 	#undef check
