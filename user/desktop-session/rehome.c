@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
-#include"rehome.h"
+#include"home.h"
 #include<aux-log.h>
 #include<errno.h>
 #include<stdio.h>
@@ -20,8 +20,9 @@ int desktop_session_rehome_ask(
 ){
 	const desktop_session_window*window=desktop_session_windows_find(windows,birth);
 	if(!birth||!window)return ENOENT;
-	if(window->owner!=owner)return EACCES;
+	if(!desktop_session_windows_owned(window,owner))return EACCES;
 	if(window->kiosk)return ENOENT;
+	desktop_session_home_drop(rehomes,birth,ECANCELED);
 	for(size_t index=rehomes->count;index;index--)
 		if(rehomes->items[index-1U].birth==birth)rehome_end(rehomes,index-1U,ECANCELED,NULL);
 	if(rehomes->count>=DESKTOP_SESSION_WINDOWS_MAX)return ENOSPC;
@@ -37,10 +38,17 @@ void desktop_session_rehome_cancel(desktop_session_rehomes*rehomes,const void*ca
 			rehome_end(rehomes,index,ECANCELED,NULL);
 			return;
 		}
+	for(size_t index=0;index<rehomes->home_count;index++)
+		if(rehomes->homes[index].call==call){
+			desktop_session_home_drop(rehomes,rehomes->homes[index].birth,ECANCELED);
+			return;
+		}
 }
 
 void desktop_session_rehome_clear(desktop_session_rehomes*rehomes){
 	while(rehomes->count)rehome_end(rehomes,rehomes->count-1U,ECANCELED,NULL);
+	while(rehomes->home_count)
+		desktop_session_home_drop(rehomes,rehomes->homes[rehomes->home_count-1U].birth,ECANCELED);
 }
 
 void desktop_session_rehome_moved(desktop_session_rehomes*rehomes,uint64_t ticket,int error){
@@ -56,8 +64,13 @@ static uint64_t rehome_earlier(uint64_t wake,uint64_t when){
 	return when<wake?when:wake;
 }
 
-/* Whether windows may come to a display at all: a kiosk's own is the only one there. */
-static bool rehome_open(
+static bool rehome_asked(const desktop_session_rehomes*rehomes,uint64_t birth){
+	for(size_t index=0;index<rehomes->count;index++)
+		if(rehomes->items[index].birth==birth)return true;
+	return false;
+}
+
+bool desktop_session_rehome_admits(
 	const desktop_session_rehomes*rehomes,const desktop_session_windows*windows,
 	const desktop_session_display*display
 ){
@@ -66,29 +79,37 @@ static bool rehome_open(
 		rehomes->ops->ready(rehomes->opaque,display);
 }
 
+/* Whether display is the one window was on, listed as it was then: that it is gone has yet to be heard. */
+static bool rehome_stale(const desktop_session_window*window,const desktop_session_display*display){
+	return display->id==window->display&&!window->returning&&window->attachment&&
+		display->attachment==window->attachment;
+}
+
 /*
- * The display a window goes to, NULL for none now: where its program was moved
- * to already with another window, its own if that is back, the built-in one, or
- * the one of the lowest number. scope is the output its program belongs to.
+ * The display a window goes to, NULL for none now: home if its program was told
+ * to go there, where that was moved to already with another window, its own if
+ * that is back, the built-in one, or the one of the lowest number. scope is the
+ * output its program belongs to.
  */
 static const desktop_session_display*rehome_choose(
-	const desktop_session_rehomes*rehomes,const desktop_session_windows*windows,
+	desktop_session_rehomes*rehomes,desktop_session_windows*windows,
 	const desktop_session_options*options,const desktop_session_window*window,
 	unsigned scope,uint64_t now,uint64_t*wake
 ){
 	const desktop_session_display*best=NULL;
 	uint64_t others=window->away_since+DESKTOP_SESSION_REHOME_RETURN_MS;
+	int home=desktop_session_home_way(rehomes,windows,options,window,scope,now,wake,&best);
+	if(home>=0)return home?best:NULL;
+	best=NULL;
 	for(size_t index=0;index<options->display_count;index++){
 		const desktop_session_display*display=&options->displays[index];
 		if(!display->present||display->transport_index!=scope||scope==window->transport)continue;
-		return rehome_open(rehomes,windows,display)?display:NULL;
+		return desktop_session_rehome_admits(rehomes,windows,display)?display:NULL;
 	}
 	for(size_t index=0;index<options->display_count;index++){
 		const desktop_session_display*display=&options->displays[index];
-		/* Listed as it was then it is not back: that it is gone has yet to be heard. */
-		if(!display->present||display->id!=window->display||
-			(window->attachment&&display->attachment==window->attachment))continue;
-		if(rehome_open(rehomes,windows,display))return display;
+		if(!display->present||display->id!=window->display||rehome_stale(window,display))continue;
+		if(desktop_session_rehome_admits(rehomes,windows,display))return display;
 		/* Its manager has yet to start. */
 		others+=DESKTOP_SESSION_WM_WAIT_MS;
 	}
@@ -98,9 +119,7 @@ static const desktop_session_display*rehome_choose(
 	}
 	for(size_t index=0;index<options->display_count;index++){
 		const desktop_session_display*display=&options->displays[index];
-		if(!rehome_open(rehomes,windows,display)||
-			(display->id==window->display&&window->attachment&&
-				display->attachment==window->attachment))continue;
+		if(!desktop_session_rehome_admits(rehomes,windows,display)||rehome_stale(window,display))continue;
 		if(!best||(display->internal&&!best->internal)||
 			(display->internal==best->internal&&display->transport_index<best->transport_index))
 			best=display;
@@ -213,10 +232,30 @@ static bool rehome_failed(
 	return false;
 }
 
-/* Only a desktop puts a window at a side; what an automatic mode comes to, its manager knows. */
-static bool rehome_floats(const desktop_session_options*options,const desktop_session_display*display){
+bool desktop_session_rehome_floats(
+	const desktop_session_options*options,const desktop_session_display*display
+){
 	const char*mode=display->mode?:options->mode;
 	return !mode[0]||!strcmp(mode,"auto")||!strcmp(mode,"desktop");
+}
+
+/*
+ * A window that went home, or was to, counts as on the display it is opened on
+ * from here, should that go before the new one is told of.
+ */
+static void rehome_returned(desktop_session_window*window,const desktop_session_display*target){
+	if(!window->returning)return;
+	window->returning=false;
+	if(window->home.placement[0]&&window->home.display==target->id){
+		window->rect=window->home.rect;
+		window->focused=window->home.focused;
+		strcpy(window->placement,window->home.placement);
+		window->home.placement[0]=0;
+		window->display=target->id;
+		window->transport=target->transport_index;
+	}
+	/* It is there as it was, and that does not tell of a loss. */
+	if(window->display==target->id)window->attachment=0;
 }
 
 static void rehome_try(
@@ -229,6 +268,7 @@ static void rehome_try(
 	const desktop_session_display*target;
 	desktop_session_rehome_place place;
 	unsigned scope;
+	uint64_t app;
 	/* Closed after all, forgotten, or its program has ended. */
 	if(!window||window->kiosk){rehome_end(rehomes,index,ENOENT,NULL);return;}
 	if(rehome->ticket&&!rehome->done)return;
@@ -245,7 +285,7 @@ static void rehome_try(
 		*wake=rehome_earlier(*wake,rehome->retry_at);
 		return;
 	}
-	if(rehomes->ops->where(rehomes->opaque,window,&scope)<0){
+	if(rehomes->ops->where(rehomes->opaque,window,&scope,&app)<0){
 		(void)rehome_failed(rehomes,windows,index,DESKTOP_SESSION_REHOME_ANYWHERE,errno,now,wake);
 		return;
 	}
@@ -264,10 +304,11 @@ static void rehome_try(
 		(void)rehome_failed(rehomes,windows,index,target->transport_index,errno,now,wake);
 		return;
 	}
+	rehome_returned(window,target);
 	place=(desktop_session_rehome_place){
 		.transport=target->transport_index,
 		.rect=rehome_rect(options,window,target),
-		.placement=rehome_floats(options,target)?window->placement:"normal",
+		.placement=desktop_session_rehome_floats(options,target)?window->placement:"normal",
 	};
 	/* Should that output go before its manager tells of the window, it was behind this lock too. */
 	if((output=desktop_session_windows_output_of(windows,target->id))&&output->locked)window->locked=true;
@@ -279,9 +320,16 @@ uint64_t desktop_session_rehome_step(
 	const desktop_session_options*options,uint64_t now
 ){
 	uint64_t wake=UINT64_MAX;
-	for(size_t index=0;index<windows->count;index++)
-		if(windows->items[index].away&&!windows->items[index].away_since)
-			windows->items[index].away_since=now?now:1U;
+	for(size_t index=windows->count;index;index--){
+		desktop_session_window*window=&windows->items[index-1U];
+		if(window->away&&!window->away_since)window->away_since=now?now:1U;
+		if(!window->away||!window->returning||rehome_asked(rehomes,window->birth))continue;
+		/* It was closed for good, only just when its program was told to go home. */
+		if(now>=window->away_since+DESKTOP_SESSION_HOME_LEAVE_MS)
+			desktop_session_windows_remove(windows,index-1U);
+		else wake=rehome_earlier(wake,window->away_since+DESKTOP_SESSION_HOME_LEAVE_MS);
+	}
+	wake=rehome_earlier(wake,desktop_session_home_step(rehomes,windows,options,now));
 	/* The last takes the place of one that is over, and has been seen to. */
 	for(size_t index=rehomes->count;index;index--)
 		rehome_try(rehomes,windows,options,index-1U,now,&wake);

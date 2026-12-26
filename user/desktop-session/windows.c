@@ -4,6 +4,7 @@
 #include<aux-log.h>
 #include<errno.h>
 #include<limits.h>
+#include<poll.h>
 #include<stdio.h>
 #include<string.h>
 #include<sys/pidfd.h>
@@ -15,6 +16,15 @@ desktop_session_window*desktop_session_windows_find(
 	for(size_t index=0;index<windows->count;index++)
 		if(windows->items[index].birth==birth)return &windows->items[index];
 	return NULL;
+}
+
+static bool session_window_ended(const desktop_session_window*window){
+	struct pollfd program={.fd=window->pidfd,.events=POLLIN};
+	return window->pidfd>=0&&poll(&program,1,0)>0;
+}
+
+bool desktop_session_windows_owned(const desktop_session_window*window,pid_t owner){
+	return window->owner==owner&&!session_window_ended(window);
 }
 
 void desktop_session_windows_remove(desktop_session_windows*windows,size_t index){
@@ -42,13 +52,27 @@ void desktop_session_windows_unknown(desktop_session_windows*windows,uint32_t di
 			windows->outputs[index-1U]=windows->outputs[--windows->output_count];
 }
 
-/* now is open where window went away from another display: it knows where it was at first. */
+/*
+ * now is window as its manager tells of it, or open where window went away from
+ * another display: it knows where it was at first.
+ */
 static void session_window_from(desktop_session_window*now,const desktop_session_window*window){
 	now->home=window->home;
-	if(window->away&&!now->home.placement[0]){
-		now->home.display=window->display;
-		now->home.rect=window->rect;
-		strcpy(now->home.placement,window->placement);
+	if(!window->away){
+		now->seat=window->seat;
+		now->released=window->released;
+		now->leaving=window->leaving;
+		now->refocus=window->refocus;
+	}else{
+		if(!now->home.placement[0]){
+			now->home.display=window->display;
+			now->home.rect=window->rect;
+			now->home.focused=window->focused;
+			strcpy(now->home.placement,window->placement);
+		}
+		/* A lock screen has the focus of its own, and gives it back as it sees fit. */
+		if(!window->locked&&!now->locked)now->refocus=now->display==window->display?
+			window->focused:now->display==now->home.display&&now->home.focused;
 	}
 	if(now->home.display==now->display)now->home.placement[0]=0;
 }
@@ -58,7 +82,7 @@ int desktop_session_windows_became(
 ){
 	desktop_session_window*window=desktop_session_windows_find(windows,birth),*known;
 	if(!window){errno=ENOENT;return -1;}
-	if(window->owner!=owner){errno=EACCES;return -1;}
+	if(!desktop_session_windows_owned(window,owner)){errno=EACCES;return -1;}
 	if(!window->away||!now||now==birth){errno=EINVAL;return -1;}
 	if(!(known=desktop_session_windows_find(windows,now))){
 		/* It is not told of before it shows, which a lock can keep it from, and may go again until then. */
@@ -66,7 +90,7 @@ int desktop_session_windows_became(
 		window->away_since=0;
 		return 0;
 	}
-	if(known->owner!=owner){errno=EACCES;return -1;}
+	if(!desktop_session_windows_owned(known,owner)){errno=EACCES;return -1;}
 	session_window_from(known,window);
 	desktop_session_windows_remove(windows,(size_t)(window-windows->items));
 	return 0;
@@ -77,7 +101,7 @@ int desktop_session_windows_forget(
 ){
 	desktop_session_window*window=desktop_session_windows_find(windows,birth);
 	if(!window)return 0;
-	if(window->owner!=owner){errno=EACCES;return -1;}
+	if(!desktop_session_windows_owned(window,owner)){errno=EACCES;return -1;}
 	if(window->away||window->missing)
 		desktop_session_windows_remove(windows,(size_t)(window-windows->items));
 	return 0;
@@ -107,6 +131,7 @@ static bool session_window_read(
 		!session_window_number(rect,"height",1,UINT32_MAX,&height)||
 		!placement||strlen(placement)>=sizeof(window->placement)||
 		!ipcbus_view_bool(ipcbus_view_get(entry,"minimized"),&window->minimized))return false;
+	(void)ipcbus_view_bool(ipcbus_view_get(entry,"focused"),&window->focused);
 	window->birth=(uint64_t)birth;
 	window->id=(uint32_t)id;
 	window->owner=(pid_t)owner;
@@ -125,7 +150,7 @@ int desktop_session_windows_told(
 	desktop_session_windows_output output=*from;
 	desktop_session_window told,*known;
 	size_t count;
-	bool truncated=false;
+	bool truncated=false,lost=false;
 	int missing=0;
 	if(ipcbus_view_type(list)!=IPCBUS_TYPE_ARRAY||
 		!ipcbus_view_bool(ipcbus_view_get(value,"locked"),&output.locked)||
@@ -151,12 +176,26 @@ int desktop_session_windows_told(
 	}
 	for(size_t index=0;index<count;index++){
 		(void)session_window_read(ipcbus_view_at(list,index),&output,&told);
+		if((known=desktop_session_windows_find(windows,told.birth))&&!known->away)known->missing=false;
+	}
+	for(size_t index=0;index<windows->count;index++)
+		if(windows->items[index].display==output.display&&windows->items[index].missing&&
+			windows->items[index].focused)lost=true;
+	for(size_t index=0;index<count;index++){
+		(void)session_window_read(ipcbus_view_at(list,index),&output,&told);
+		told.heir=told.focused&&lost;
 		if((known=desktop_session_windows_find(windows,told.birth))){
-			if(known->pidfd>=0)(void)close(known->pidfd);
+			/* None has it behind a lock, where the one that had it before gets it back. */
+			if(output.locked&&!known->away)told.focused=known->focused,told.heir=known->heir;
+			if(known->owner==told.owner)told.pidfd=known->pidfd;
+			else if(known->pidfd>=0)(void)close(known->pidfd);
 			session_window_from(&told,known);
 			*known=told;
-		}else if(windows->count<DESKTOP_SESSION_WINDOWS_MAX)windows->items[windows->count++]=told;
-		else aux_log(AUX_LOG_WARN,"desktop-session","window %u of pid %d is not remembered: %u are",
+		}else if(windows->count<DESKTOP_SESSION_WINDOWS_MAX){
+			/* From now on: the number may be another program's before the window is asked for. */
+			if((told.pidfd=pidfd_open(told.owner,0))<0&&errno==ESRCH)continue;
+			windows->items[windows->count++]=told;
+		}else aux_log(AUX_LOG_WARN,"desktop-session","window %u of pid %d is not remembered: %u are",
 			told.id,(int)told.owner,DESKTOP_SESSION_WINDOWS_MAX);
 	}
 	for(size_t index=0;index<windows->count;index++)
@@ -168,11 +207,13 @@ int desktop_session_windows_told(
 static bool session_window_set_away(desktop_session_window*window){
 	window->missing=false;
 	if(window->away)return true;
-	if((window->pidfd=pidfd_open(window->owner,0))<0){
+	if(session_window_ended(window))return false;
+	if(window->pidfd<0&&(window->pidfd=pidfd_open(window->owner,0))<0){
 		if(errno!=ESRCH)aux_log(AUX_LOG_WARN,"desktop-session","window %u of pid %d: %s",
 			window->id,(int)window->owner,strerror(errno));
 		return false;
 	}
+	if(window->heir)window->focused=window->heir=false;
 	return window->away=true;
 }
 
@@ -182,13 +223,21 @@ void desktop_session_windows_settle(
 	for(size_t index=windows->count;index;index--){
 		desktop_session_window*window=&windows->items[index-1U];
 		if(window->display!=display||!window->missing)continue;
-		if(attached||!session_window_set_away(window))desktop_session_windows_remove(windows,index-1U);
+		if((attached&&!window->released)||!session_window_set_away(window))
+			desktop_session_windows_remove(windows,index-1U);
+		else if(attached)window->returning=true;
 	}
+	/* What had the focus before was closed, so that the next has it by right. */
+	for(size_t index=0;index<windows->count&&attached;index++)
+		if(windows->items[index].display==display)windows->items[index].heir=false;
 }
 
 void desktop_session_windows_lost(desktop_session_windows*windows,uint32_t display){
 	desktop_session_windows_unknown(windows,display);
-	for(size_t index=windows->count;index;index--)
-		if(windows->items[index-1U].display==display&&!session_window_set_away(&windows->items[index-1U]))
+	for(size_t index=windows->count;index;index--){
+		if(windows->items[index-1U].display!=display)continue;
+		windows->items[index-1U].returning=false;
+		if(!session_window_set_away(&windows->items[index-1U]))
 			desktop_session_windows_remove(windows,index-1U);
+	}
 }

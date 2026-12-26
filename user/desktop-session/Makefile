@@ -6,6 +6,7 @@ target-user-desktop-session-core += $(O)/user/desktop-session/saved-state.c.o
 target-user-desktop-session-core += $(O)/user/desktop-session/multimon.c.o
 target-user-desktop-session-core += $(O)/user/desktop-session/windows.c.o
 target-user-desktop-session-core += $(O)/user/desktop-session/rehome.c.o
+target-user-desktop-session-core += $(O)/user/desktop-session/home.c.o
 
 target-user-desktop-session += $(O)/user/desktop-session/main.c.o
 target-user-desktop-session += $(target-user-desktop-session-core)

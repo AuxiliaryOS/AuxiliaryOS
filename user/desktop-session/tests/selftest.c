@@ -1769,6 +1769,8 @@ static void test_windows_remembered(void){
 	check(windows.count==2&&window&&window->away&&window->pidfd>=0&&window->rect.height==200,
 		"those are kept as they were");
 	if(window)ended.fd=window->pidfd;
+	check(window&&desktop_session_windows_owned(window,child)&&
+		!desktop_session_windows_owned(window,getpid()),"by the program that has them");
 	check(tell_windows(&windows,1,NULL,0)==0&&windows.count==2,
 		"another output of the display does not close them");
 	check(tell_windows(&windows,2,&(told_window){.birth=12,.owner=child},1)==0&&windows.count==3,
@@ -1779,6 +1781,14 @@ static void test_windows_remembered(void){
 		while(waitpid(child,NULL,0)<0&&errno==EINTR);
 	}
 	check(poll(&ended,1,5000)==1,"its end is told");
+	/* As if another program had got the number since. */
+	window=desktop_session_windows_find(&windows,12);
+	check(window&&window->pidfd>=0&&!desktop_session_windows_owned(window,child)&&
+		desktop_session_windows_became(&windows,10,12,child)<0&&errno==EACCES&&
+		desktop_session_windows_forget(&windows,10,child)<0&&errno==EACCES&&windows.count==3,
+		"the next program with its number has none of its windows");
+	check(tell_windows(&windows,3,&(told_window){.birth=13,.owner=child},1)==0&&windows.count==3,
+		"nor is one of a program that has ended taken up");
 	desktop_session_windows_lost(&windows,2);
 	check(!desktop_session_windows_find(&windows,12)&&windows.count==2,
 		"a window of a program that has ended is not kept");

@@ -23,6 +23,10 @@ typedef struct desktop_session_window{
 	desktop_multimon_rect rect;
 	char placement[16];
 	bool minimized;
+	/* It had the focus of its display; never, where the manager does not tell. */
+	bool focused;
+	/* It got that while a window that had it was missing, and may have only inherited it. */
+	bool heir;
 	/* The output it was on: its number, and the kernel's for that time it was attached. */
 	unsigned transport;
 	uint64_t attachment;
@@ -30,17 +34,41 @@ typedef struct desktop_session_window{
 	bool locked,kiosk;
 	/* Its manager told of it no more, which says nothing yet: the output may be the one that went. */
 	bool missing;
-	/* It went with its output. pidfd tells of the end of its program, which nothing brings back then. */
+	/* It went with its output. */
 	bool away;
 	/* When it was first seen to be away, 0 before. */
 	uint64_t away_since;
+	/* The program of owner, whose number another one may get when it has ended; -1 if it could not be had. */
 	int pidfd;
 	/* Where it was before it had to go to another display; none without a placement. */
 	struct{
 		uint32_t display;
 		desktop_multimon_rect rect;
 		char placement[16];
+		bool focused;
 	}home;
+	/* How it was put on the display it had to go to: whoever changes that wants it there. */
+	struct{
+		/* When the display last changed, 0 before it was looked at. */
+		uint64_t since;
+		desktop_multimon_rect workarea;
+		bool floats;
+		/* What follows is known: the window has been let settle. */
+		bool known;
+		desktop_multimon_rect rect;
+		char placement[16];
+		uint32_t desktop;
+		/* When it was first seen to be different, 0 while it is not. */
+		uint64_t changed;
+	}seat;
+	/* Its program was told to go home: that it closes may be for that, however late. */
+	bool released;
+	/* It has to close before this for the program to go, 0 if it does not go. */
+	uint64_t leaving;
+	/* It is away because it was released. Its output never went. */
+	bool returning;
+	/* It is back where it had the focus, and has yet to get it. */
+	bool refocus;
 }desktop_session_window;
 
 /* A display whose manager tells of its windows; none is known of others. */
@@ -89,12 +117,14 @@ extern int desktop_session_windows_became(
 extern int desktop_session_windows_forget(
 	desktop_session_windows*windows,uint64_t birth,pid_t owner
 );
-/* Those missing on display are closed if its output is still there, or else away. */
+/* Those missing on display are closed if its output is still there, unless released, or else away. */
 extern void desktop_session_windows_settle(
 	desktop_session_windows*windows,uint32_t display,bool attached
 );
 /* The output of display is gone, with all windows on it. */
 extern void desktop_session_windows_lost(desktop_session_windows*windows,uint32_t display);
+/* Whether window is of the program that has the number owner now. */
+extern bool desktop_session_windows_owned(const desktop_session_window*window,pid_t owner);
 extern void desktop_session_windows_remove(desktop_session_windows*windows,size_t index);
 extern void desktop_session_windows_clear(desktop_session_windows*windows);
 extern desktop_session_window*desktop_session_windows_find(

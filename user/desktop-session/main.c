@@ -1001,7 +1001,7 @@ static bool desktop_session_rehome_ready(void*opaque,const desktop_session_displ
 
 /* By the group of its program, which alone says what the kernel lets it open. */
 static int desktop_session_rehome_where(
-	void*opaque,const desktop_session_window*window,unsigned*transport
+	void*opaque,const desktop_session_window*window,unsigned*transport,uint64_t*app
 ){
 	static const char unit[]="/system/desktop-session/",apps[]="/apps/";
 	struct pollfd program={.fd=window->pidfd,.events=POLLIN};
@@ -1032,6 +1032,9 @@ static int desktop_session_rehome_where(
 	if(*group<'0'||*group>'9'||errno||number>WINDOW_OUTPUT_INDEX_MAX||
 		strncmp(end,apps,sizeof(apps)-1U)){errno=ENOTSUP;return -1;}
 	*transport=(unsigned)number;
+	group=end+sizeof(apps)-1U;
+	*app=strtoull(group,&end,10);
+	if(*group<'0'||*group>'9'||errno){errno=ENOTSUP;return -1;}
 	return 0;
 }
 
@@ -1057,6 +1060,31 @@ static int desktop_session_rehome_lock(void*opaque,const desktop_session_display
 	ipcbus_write_null(&writer);
 	result=ipcbus_call_method_async_writer(desktop_session_main_bus,path,"Lock",&writer,0,
 		desktop_session_rehome_locked,(void*)(uintptr_t)display->transport_index);
+	ipcbus_writer_fini(&writer);
+	return result<0?-1:0;
+}
+
+/* Something else having the focus by now is no failure. */
+static void desktop_session_rehome_focused(int bus,int call,const ipcbus_message*message,void*userdata){
+	const int error=desktop_session_rehome_status(message);
+	(void)bus,(void)call;
+	if(error)aux_log(error==EBUSY||error==ENOENT||error==ESTALE?AUX_LOG_DEBUG:AUX_LOG_WARN,
+		"desktop-session","focus a window of output %u: %s",(unsigned)(uintptr_t)userdata,strerror(error));
+}
+
+static int desktop_session_rehome_focus(void*opaque,const desktop_session_window*window){
+	char path[DESKTOP_SESSION_WM_PATH_MAX];
+	ipcbus_writer writer;
+	int result;
+	(void)opaque;
+	if(gui_wm_client_path(window->transport,path,sizeof(path))<0)return -1;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"id");ipcbus_write_int(&writer,window->id);
+	ipcbus_write_key(&writer,"birth");ipcbus_write_int(&writer,(int64_t)window->birth);
+	ipcbus_write_map_end(&writer);
+	result=ipcbus_call_method_async_writer(desktop_session_main_bus,path,"RestoreFocus",&writer,0,
+		desktop_session_rehome_focused,(void*)(uintptr_t)window->transport);
 	ipcbus_writer_fini(&writer);
 	return result<0?-1:0;
 }
@@ -1095,11 +1123,18 @@ static void desktop_session_rehome_answer(
 ){
 	ipcbus_writer writer;
 	(void)opaque;
-	if(!place){
+	if(!place&&error){
 		(void)desktop_session_bus_error(call,error);
 		return;
 	}
 	ipcbus_writer_init(&writer,NULL,0);
+	if(!place){
+		ipcbus_write_null(&writer);
+		if(ipcbus_reply_writer(call,0,&writer)<0)
+			aux_log(AUX_LOG_WARN,"desktop-session","answer Home: %s",strerror(errno));
+		ipcbus_writer_fini(&writer);
+		return;
+	}
 	ipcbus_write_map_begin(&writer);
 	ipcbus_write_key(&writer,"display");ipcbus_write_int(&writer,place->transport);
 	ipcbus_write_key(&writer,"x");ipcbus_write_int(&writer,place->rect.x);
@@ -1149,6 +1184,7 @@ static const desktop_session_rehome_ops desktop_session_rehome_posix={
 	.ready=desktop_session_rehome_ready,
 	.where=desktop_session_rehome_where,
 	.lock=desktop_session_rehome_lock,
+	.focus=desktop_session_rehome_focus,
 	.move=desktop_session_rehome_move,
 	.answer=desktop_session_rehome_answer,
 	.notify=desktop_session_rehome_notify,
@@ -1189,8 +1225,29 @@ static int32_t desktop_session_on_rehome(int bus,ipcbus_call*call,const ipcbus_m
 	return 0;
 }
 
+/* The same of a window that was opened on another display, about the way back. */
+static int32_t desktop_session_on_home(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	desktop_session*session=userdata;
+	ipcbus_call*kept;
+	uint64_t birth;
+	int error;
+	(void)bus;
+	if(desktop_session_bus_u64(message,"birth",&birth,false)<0)return desktop_session_bus_error(call,errno);
+	if(session->stopping)return -ECANCELED;
+	if(!(kept=ipcbus_defer(call)))return -errno;
+	if((error=desktop_session_home_ask(&desktop_session_rehoming,&session->windows,birth,
+		desktop_session_bus_owner(message),kept)))(void)desktop_session_bus_error(kept,error);
+	return 0;
+}
+
 static void desktop_session_rehome_canceled(int bus,int method,const ipcbus_message*message,void*userdata){
 	(void)bus,(void)method,(void)userdata;
+	for(size_t index=0;index<desktop_session_rehoming.home_count;index++){
+		void*call=desktop_session_rehoming.homes[index].call;
+		if(ipcbus_call_id(call)!=message->call_id)continue;
+		desktop_session_rehome_cancel(&desktop_session_rehoming,call);
+		return;
+	}
 	for(size_t index=0;index<desktop_session_rehoming.count;index++){
 		void*call=desktop_session_rehoming.items[index].call;
 		if(ipcbus_call_id(call)!=message->call_id)continue;
@@ -1229,6 +1286,7 @@ static int desktop_session_rehome_open(desktop_session*session,int bus){
 	}methods[]={
 		{"Rehome",IPCBUS_REG_CANCEL,desktop_session_on_rehome},
 		{"Rehomed",0,desktop_session_on_rehomed},
+		{"Home",IPCBUS_REG_CANCEL,desktop_session_on_home},
 		{"Forget",0,desktop_session_on_forget},
 	};
 	desktop_session_rehoming.ops=&desktop_session_rehome_posix;

@@ -17,6 +17,10 @@
 /* A move that may do later is tried again after this, doubled each time. */
 #define DESKTOP_SESSION_REHOME_RETRY_MS 250U
 #define DESKTOP_SESSION_REHOME_RETRIES 3U
+/* How long a window stays as it is before that is taken for where it was put. */
+#define DESKTOP_SESSION_HOME_SETTLE_MS 1000U
+/* How long a program has to close its windows, and to ask where to open them again. */
+#define DESKTOP_SESSION_HOME_LEAVE_MS 10000U
 /* No display chosen moves a program more often than this before it is given up. */
 #define DESKTOP_SESSION_REHOME_MOVES 16U
 #define DESKTOP_SESSION_REHOME_NAME_MAX 64U
@@ -40,8 +44,11 @@ enum desktop_session_rehome_news{
 typedef struct desktop_session_rehome_ops{
 	/* Whether the manager of a display holds its output now. */
 	bool(*ready)(void*opaque,const desktop_session_display*display);
-	/* The output number whose windows the program of window may open: 0, or -1 and errno. */
-	int(*where)(void*opaque,const desktop_session_window*window,unsigned*transport);
+	/*
+	 * The output number whose windows the program of window may open, and the
+	 * number of its launch there: 0, or -1 and errno.
+	 */
+	int(*where)(void*opaque,const desktop_session_window*window,unsigned*transport,uint64_t*app);
 	/* Asks for the lock screen of a display; its manager tells when it is up. */
 	int(*lock)(void*opaque,const desktop_session_display*display);
 	/*
@@ -50,7 +57,9 @@ typedef struct desktop_session_rehome_ops{
 	 */
 	int(*move)(void*opaque,const desktop_session_window*window,
 		unsigned from,unsigned to,uint64_t ticket);
-	/* Answers call, which is over then: with place, or without one with error. */
+	/* Gives window the focus, unless another program has it by now. */
+	int(*focus)(void*opaque,const desktop_session_window*window);
+	/* Answers call, which is over then: with place, or without one with error, 0 for success. */
 	void(*answer)(void*opaque,void*call,int error,const desktop_session_rehome_place*place);
 	void(*notify)(void*opaque,const char*name,unsigned transport,
 		enum desktop_session_rehome_news news);
@@ -74,12 +83,20 @@ typedef struct desktop_session_rehome{
 	bool told;
 }desktop_session_rehome;
 
+/* The window of birth is on another display, and call is over when it is to go home. */
+typedef struct desktop_session_home{
+	uint64_t birth;
+	void*call;
+}desktop_session_home;
+
 /* Programs that lost a window with its output, and wait to hear where to open it again. */
 typedef struct desktop_session_rehomes{
 	const desktop_session_rehome_ops*ops;
 	void*opaque;
 	desktop_session_rehome items[DESKTOP_SESSION_WINDOWS_MAX];
 	size_t count;
+	desktop_session_home homes[DESKTOP_SESSION_WINDOWS_MAX];
+	size_t home_count;
 	uint64_t tickets;
 }desktop_session_rehomes;
 
@@ -92,6 +109,17 @@ typedef struct desktop_session_rehomes{
 extern int desktop_session_rehome_ask(
 	desktop_session_rehomes*rehomes,desktop_session_windows*windows,
 	uint64_t birth,pid_t owner,const char*name,void*call
+);
+/*
+ * owner waits for the window of birth to go back to the display it was on first.
+ * 0 keeps call until it is to: answered 0 it closes the window, and asks where to
+ * open it again as if it had been lost. All windows of a program go together.
+ * Otherwise an errno, now or later: ENOENT for a window that stays, as the user
+ * has put it, or another of its program, somewhere else since.
+ */
+extern int desktop_session_home_ask(
+	desktop_session_rehomes*rehomes,desktop_session_windows*windows,
+	uint64_t birth,pid_t owner,void*call
 );
 /* The caller waits no more. The call is answered, though nobody hears it. */
 extern void desktop_session_rehome_cancel(desktop_session_rehomes*rehomes,const void*call);
