@@ -48,7 +48,10 @@ page*mempolicy_alloc_accounted(
 	(void)offset;
 	(void)by_offset;
 	if(!allowed||nodemask_empty(allowed))EPRET(ENOMEM);
-	task_memory_mask(&effective);
+	/* the cgroup's limit only: the page allocator narrows to nodes with memory */
+	task*t=task_current();
+	nodemask_fill(&effective);
+	if(t)cgroup_task_mems_allowed(t,&effective);
 	nodemask_and(&effective,&effective,allowed);
 	if(nodemask_empty(&effective))EPRET(ENOMEM);
 	p=alloc_pages_policy_node(strict?NUMA_NO_NODE:preferred,0,flags,&effective,strict);

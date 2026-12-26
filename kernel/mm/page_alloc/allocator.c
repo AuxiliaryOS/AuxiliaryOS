@@ -168,7 +168,8 @@ static unsigned alloc_node_order(const mm_alloc_request_t*request,int*node_order
 	unsigned count=0;
 	for(unsigned nid=0;nid<mm_zone_count;nid++){
 		if(!nodemask_test(&request->allowed,nid)||!mm_zones[nid].managed_pages)continue;
-		unsigned distance=alloc_node_distance(request,nid);
+		/* one node has no order to keep, and its distance costs a lock */
+		unsigned distance=mm_zone_count>1?alloc_node_distance(request,nid):0;
 		unsigned at=count++;
 		while(at&&(
 			alloc_node_distance(request,node_order[at-1])>distance||
@@ -387,13 +388,10 @@ static page*alloc_pages_request(mm_alloc_request_t*request){
 	struct mm_page_watermarks wm;
 	nodemask_t memory,wake={};
 	uintn_t irq_flags;
-	bool unconstrained,can_reclaim;
+	bool can_reclaim;
 	if(unlikely(request->order>=MAX_ORDER||
 		request->max_pfn<UL(1)<<request->order))EPRET(EINVAL);
 	need=UL(1)<<request->order;
-	numa_memory_mask(&memory);
-	unconstrained=request->max_pfn==UINTN_MAX&&
-		nodemask_equal(&request->allowed,&memory);
 	/* Above low, allocation is the one-lock fast path. */
 	irq_flags=spinlock_lock_irqsave(&page_lock);
 	p=alloc_pages_locked(request,&wake);
@@ -422,11 +420,14 @@ static page*alloc_pages_request(mm_alloc_request_t*request){
 		if(p)return p;
 	}
 	/* The existing compactor cannot preserve node and physical constraints. */
-	if(can_reclaim&&request->order>0&&unconstrained&&
+	if(can_reclaim&&request->order>0&&request->max_pfn==UINTN_MAX&&
 		has_bit(request->flags,MM_ALLOC_RECLAIM)&&
 		!(request->flags&(MM_ALLOC_NORETRY|MM_ALLOC_NOFS|MM_ALLOC_NOIO))){
-		p=mm_compact_alloc(request->order,request->flags);
-		if(p)return p;
+		numa_memory_mask(&memory);
+		if(nodemask_equal(&request->allowed,&memory)){
+			p=mm_compact_alloc(request->order,request->flags);
+			if(p)return p;
+		}
 	}
 	/* Only memory pressure warrants a victim; fragmentation does not. */
 	free=mm_page_free_count();
