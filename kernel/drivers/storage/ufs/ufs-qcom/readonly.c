@@ -642,22 +642,36 @@ bool qcom_ufs_readonly_ready(gendisk*d){
 		!q->readonly_window_open&&!q->readonly_window_closing;
 }
 
+/* The first logical unit of this controller as it is now, if d is a partition of it that holds whole data units. */
+static scsi_device*own_unit_locked(qcom_ufs*q,const gendisk*d){
+	scsi_device*s;
+	for(s=q->host->devices;s&&&s->disk!=d->parent;s=s->next);
+	return s&&!s->target&&!s->lun&&s->sector_size&&s->sector_size<=4096U&&!(4096U%s->sector_size)&&
+		!(d->start_sector%8U)?s:NULL;
+}
+
+static bool own_unit(qcom_ufs*q,const gendisk*d){
+	bool own;
+	(void)mutex_lock_uninterruptible(&q->host->lock);
+	own=own_unit_locked(q,d)!=NULL;
+	mutex_unlock(&q->host->lock);
+	return own;
+}
+
 int qcom_ufs_readonly_bind(gendisk*d,const blk_crypto_key*key){
 	qcom_ufs*q=owner(d);
 	scsi_device*s;
 	int r;
 	if(!q||!key||!qcom_ufs_readonly_ready(d))return EROFS;
 	if(!valid_wrapped_xts_key(q,key))return EROFS;
-	/* The firewall has to know the key it lets through; without it the slots are the block layer's to give. */
-	if(!q->readonly.enabled)return q->crypto_initialized?0:EROFS;
 	if((r=mutex_lock(&q->host->lock)))return r;
-	for(s=q->host->devices;s&&&s->disk!=d->parent;s=s->next);
+	s=own_unit_locked(q,d);
 	if(q->readonly_bound||q->readonly_finished||q->readonly_fs_verified||q->readonly_s11_used||
 		q->readonly_stage||q->readonly_window_open||q->readonly_window_closing||
-		!s||s->target||s->lun||!s->sector_size||s->sector_size>4096U||
-		4096U%s->sector_size||d->start_sector%8U||!q->crypto_initialized||qcom_ufs_slot_busy(q)||
+		!s||!q->crypto_initialized||qcom_ufs_slot_busy(q)||
 		blk_readonly_stopped(&q->readonly))r=EROFS;
-	else{
+	/* The firewall has to know the key it lets through; without it the slots are the block layer's to give. */
+	else if(q->readonly.enabled){
 		q->readonly_key=key,q->readonly_start=d->start_sector,q->readonly_sectors=d->capacity;
 		q->readonly_lun=s->lun,q->readonly_block_size=s->sector_size,q->readonly_bound=true;
 		q->readonly_slot0_programmed=false,q->readonly_slot0_cleared=false;
@@ -673,11 +687,12 @@ int qcom_ufs_readonly_bind(gendisk*d,const blk_crypto_key*key){
 int qcom_ufs_readonly_bind_fbe(gendisk*d,const blk_crypto_key*key){
 	qcom_ufs*q=owner(d);
 	int r;
-	if(q&&!q->readonly.enabled)return q->crypto_initialized&&valid_wrapped_xts_key(q,key)?0:EROFS;
-	if(!q||!key||!q->readonly_bound||q->readonly_finished||blk_readonly_stopped(&q->readonly)||
-		!valid_wrapped_xts_key(q,key))return EROFS;
+	if(!q||!valid_wrapped_xts_key(q,key))return EROFS;
+	if(q->readonly.enabled&&(!q->readonly_bound||q->readonly_finished||blk_readonly_stopped(&q->readonly)))return EROFS;
 	if((r=mutex_lock(&q->host->lock)))return r;
-	if(!q->crypto_initialized||qcom_ufs_slot_busy(q)||key==q->readonly_key||
+	if(!own_unit_locked(q,d)||!q->crypto_initialized||qcom_ufs_slot_busy(q))r=EROFS;
+	else if(!q->readonly.enabled)r=0;
+	else if(key==q->readonly_key||
 		q->readonly_fbe_count>=QCOM_UFS_READONLY_MAX_FBE_KEYS||
 		q->readonly_fbe_count+1U>=q->crypto_profile.num_slots)r=EROFS;
 	else{
@@ -701,9 +716,10 @@ int qcom_ufs_readonly_bind_fbe(gendisk*d,const blk_crypto_key*key){
 int qcom_ufs_readonly_finish(gendisk*d,const blk_crypto_key*key){
 	qcom_ufs*q=owner(d);
 	int r;
+	if(!q||!key)return EINVAL;
 	/* Nothing was bound, and writes of the running system are no finding. */
-	if(q&&key&&!q->readonly.enabled)return 0;
-	if(!q||!q->readonly_bound||q->readonly_key!=key)return EINVAL;
+	if(!q->readonly.enabled)return own_unit(q,d)?0:EINVAL;
+	if(!q->readonly_bound||q->readonly_key!=key)return EINVAL;
 	(void)mutex_lock_uninterruptible(&q->host->lock);
 	/* Refused before any state is touched while the controller still has a request. */
 	r=qcom_ufs_slot_busy(q)||q->readonly_pending||q->readonly_window_open||
@@ -744,8 +760,9 @@ int qcom_ufs_readonly_finish(gendisk*d,const blk_crypto_key*key){
 int qcom_ufs_readonly_retain(gendisk*d,const blk_crypto_key*key){
 	qcom_ufs*q=owner(d);
 	int r;
-	if(q&&key&&!q->readonly.enabled)return 0;
-	if(!q||!key||!q->readonly_bound||q->readonly_finished||q->readonly_key!=key)return EINVAL;
+	if(!q||!key)return EINVAL;
+	if(!q->readonly.enabled)return own_unit(q,d)?0:EINVAL;
+	if(!q->readonly_bound||q->readonly_finished||q->readonly_key!=key)return EINVAL;
 	if((r=mutex_lock(&q->host->lock)))return r;
 	q->readonly_retained=true;
 	mutex_unlock(&q->host->lock);

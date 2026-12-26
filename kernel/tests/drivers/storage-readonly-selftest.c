@@ -759,12 +759,30 @@ static int storage_readonly_selftest(void){
 	}
 	{
 		blk_crypto_ll_ops kept=q->crypto_profile.ll_ops;
+		static scsi_device unit;
+		scsi_device*devices=q->host->devices;
+		unit=(scsi_device){.host=q->host,.sector_size=4096,.online=true,
+			.disk={.capacity=1024,.logical_block_size=4096,.readonly_policy=&f->policy}};
+		q->host->devices=&unit,f->part.parent=&unit.disk;
 		q->crypto_profile.ll_ops=qcom_ufs_crypto_ops,q->crypto_profile.private=q;
 		f->queue.crypto_profile=&q->crypto_profile;
 		q->readonly.enabled=q->readonly_bound=false,q->readonly_key=NULL,q->readonly_fbe_count=0;
 		check(qcom_ufs_readonly_bind_fbe(&f->part,&f->view.key)==EROFS&&qcom_ufs_readonly_finish(&f->part,&f->view.key)==EINVAL,
 			"a disk with a firewall this controller does not have is not its own");
-		f->parent.readonly_policy=NULL;
+		unit.disk.readonly_policy=NULL;
+		for(unsigned mutation=0;mutation<6;mutation++){
+			if(mutation==0)q->host->devices=NULL;
+			if(mutation==1)unit.lun=1;
+			if(mutation==2)unit.target=1;
+			if(mutation==3)unit.sector_size=8192;
+			if(mutation==4)unit.sector_size=0;
+			if(mutation==5)f->part.start_sector=132;
+			check(qcom_ufs_readonly_bind_fbe(&f->part,&f->view.key)==EROFS&&
+				qcom_ufs_readonly_retain(&f->part,&f->view.key)==EINVAL&&
+				qcom_ufs_readonly_finish(&f->part,&f->view.key)==EINVAL,
+				"without a firewall the disk has to be the first unit of this controller just the same");
+			q->host->devices=&unit,unit.lun=unit.target=0,unit.sector_size=4096,f->part.start_sector=128;
+		}
 		check(!qcom_ufs_readonly_bind_fbe(&f->part,&f->view.key)&&!qcom_ufs_readonly_retain(&f->part,&f->view.key)&&
 			!qcom_ufs_readonly_finish(&f->part,&f->view.key),"without a firewall a key needs no leave of it");
 		check(!q->readonly_bound&&!q->readonly_key&&!q->readonly_retained&&!q->readonly_fbe_count&&!q->readonly_finished,
@@ -775,7 +793,8 @@ static int storage_readonly_selftest(void){
 		q->readonly.enabled=true;
 		check(qcom_ufs_readonly_bind_fbe(&f->part,&f->view.key)==EROFS,"nor does a disk without one pass for a guarded one");
 		q->crypto_profile.ll_ops=kept,q->crypto_profile.private=f;
-		f->queue.crypto_profile=&f->profile,f->parent.readonly_policy=&f->policy;
+		q->host->devices=devices,f->part.parent=&f->parent;
+		f->queue.crypto_profile=&f->profile;
 	}
 	blk_crypto_put_keyslot(other);
 	check(!blk_crypto_evict_key(&q->crypto_profile,&f->view.key)&&!blk_crypto_profile_destroy(&q->crypto_profile)&&
