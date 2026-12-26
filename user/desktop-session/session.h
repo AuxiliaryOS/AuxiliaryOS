@@ -256,6 +256,8 @@ struct desktop_session_service{
 	/* It has served once: what waits for it goes ahead from then on. */
 	bool ready;
 	bool retired;
+	/* It has been started at least once, whatever became of it. */
+	bool has_spawned;
 	/* A boot menu retired before anything was chosen in it: it may come back. */
 	bool interrupted;
 };

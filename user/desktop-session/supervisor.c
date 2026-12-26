@@ -642,7 +642,7 @@ static int session_spawn(
 		if(!errno)errno=EAGAIN;
 		return -1;
 	}
-	service->pid=pid,service->running=true,service->next_restart=0;
+	service->pid=pid,service->running=true,service->has_spawned=true,service->next_restart=0;
 	/* A manager that is started again must say again that it holds its output. */
 	if(service->id==DESKTOP_SESSION_SERVICE_WINDOW_MANAGER)service->ready=false;
 	service->shell_grant=(desktop_session_grant){0};
@@ -785,7 +785,7 @@ static int session_sync_multimon(desktop_session*session){
 static bool session_shell_started(const desktop_session*session){
 	for(size_t index=0;index<session->service_count;index++)
 		if(session->services[index].id==DESKTOP_SESSION_SERVICE_SHELL&&
-			(session->services[index].running||session->services[index].spawned_at))return true;
+			session->services[index].has_spawned)return true;
 	return false;
 }
 
@@ -797,7 +797,7 @@ static void session_menu_return(desktop_session*session,desktop_session_service*
 	bool interrupted=menu->interrupted;
 	menu->interrupted=false,menu->retire_deadline=0;
 	if(!interrupted||session->menu_continued||session_shell_started(session))return;
-	if(menu->spawned_at){
+	if(menu->has_spawned){
 		if(menu->restart_count>=DESKTOP_SESSION_MENU_RESUMES){
 			aux_log(AUX_LOG_INFO,"desktop-session",
 				"boot menu interrupted too often; starting desktop");
