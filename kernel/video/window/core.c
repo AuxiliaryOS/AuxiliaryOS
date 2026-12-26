@@ -180,8 +180,7 @@ bool window_apply_pending_layer_states(window_compositor*compositor){
 			old_logical=win->layer_state_old_visible;
 			update=(display_layer_visibility){
 				.layer=win->layer,
-				.visible = win->visible && !win->content_pending &&
-					   win->desktop == compositor->active_desktop,
+				.visible = window_shown_on(win, win->desktop, compositor->active_desktop),
 			};
 			old_visible=update.visible;
 			spinlock_unlock_irqrestore(&compositor->lock,flags);
@@ -623,7 +622,6 @@ static int window_create_prepared(window_compositor *compositor,
 	window *win;
 	window_desktop *desktop = NULL;
 	display_layer_state state;
-	bool active = false;
 
 	win = zalloc(sizeof(*win));
 	if (unlikely(!win))
@@ -641,7 +639,6 @@ static int window_create_prepared(window_compositor *compositor,
 		r = window_allocate_id_locked(compositor, config->id, &id);
 	if (!r) {
 		desktop = requested ?: compositor->active_desktop;
-		active = desktop == compositor->active_desktop;
 		compositor->updating = true;
 	}
 	spinlock_unlock_irqrestore(&compositor->lock, flags);
@@ -652,12 +649,13 @@ static int window_create_prepared(window_compositor *compositor,
 		window_end_update(compositor);
 		goto fail;
 	}
+	win->visible = config->visible;
 	state = (display_layer_state){
 		.x = config->x,
 		.y = config->y,
 		.z = z,
 		.opacity = config->opacity,
-		.visible = config->visible && active,
+		.visible = window_shown_on(win, desktop, compositor->active_desktop),
 		.opaque = config->opacity == 255 && !config->input_ignore,
 		.overlay = false,
 		.corner_radius = (uint32_t)window_surface_corner_radius(
@@ -675,7 +673,6 @@ static int window_create_prepared(window_compositor *compositor,
 	win->id = id;
 	win->desktop = desktop;
 	win->sequence = sequence;
-	win->visible = config->visible;
 	win->input_ignore = config->input_ignore;
 	win->keyboard_focus_ignore = config->keyboard_focus_ignore;
 	win->role = config->role;
@@ -1314,8 +1311,7 @@ static int window_set_visible_int(window *win, bool visible, bool flush)
 		goto update_error;
 	}
 	{
-		bool shown=visible&&!win->content_pending&&
-			win->desktop==transaction->active_desktop;
+		bool shown=window_shown_on(win,win->desktop,transaction->active_desktop);
 		need_flush=state.visible!=shown;
 		state.visible=shown;
 	}

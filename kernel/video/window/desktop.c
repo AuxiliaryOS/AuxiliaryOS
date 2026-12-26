@@ -263,7 +263,7 @@ int window_desktop_activate(window_desktop*desktop){
 			}
 			updates[current++]=(display_layer_visibility){
 				.layer=win->layer,
-				.visible=win->desktop==desktop&&win->visible&&!win->content_pending,
+				.visible=window_shown_on(win,win->desktop,desktop),
 			};
 		}
 	if(!r&&unlikely(current!=count))r=EFAULT;
@@ -311,8 +311,7 @@ int window_set_desktop(window*win,window_desktop*desktop){
 	else{
 		compositor->updating=true;
 		update=(display_layer_visibility){.layer=win->layer,
-			.visible=desktop==compositor->active_desktop&&win->visible&&
-				!win->content_pending};
+			.visible=window_shown_on(win,desktop,compositor->active_desktop)};
 		change=true;
 	}
 	spinlock_unlock_irqrestore(&compositor->lock,flags);

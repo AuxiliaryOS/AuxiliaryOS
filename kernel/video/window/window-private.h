@@ -93,6 +93,13 @@ struct window_compositor{
 	delayed_work replay_work;
 };
 
+/* Whether the window's layer is shown, with its home desktop and the active one as given. */
+static inline bool window_shown_on(
+	const window*win,const window_desktop*home,const window_desktop*active
+){
+	return win->visible&&!win->content_pending&&home==active;
+}
+
 extern bool window_valid_locked(window*win,window_compositor*compositor);
 extern bool window_desktop_valid_locked(window_desktop*desktop,window_compositor*compositor);
 extern window_desktop*window_desktop_get_locked(
