@@ -1567,6 +1567,8 @@ static void test_window_missing_output(void){
 /* An output that turned and does not say its size at once is asked again, and its card moves. */
 static void test_window_output_turns(void){
 	notification_message message=test_message("Turned");
+	/* The card stays while the output is asked. */
+	message.timeout_ms=NOTIFICATION_TIMEOUT_MAX;
 	memset(&test_daemon,0,sizeof(test_daemon)),test_window_reset(),test_daemon_now=100;
 	check(gui_window_output_set_transport(&window_fake_ops,&test_window)==0&&
 		notification_daemon_init(&test_daemon,&test_daemon_config)==0&&
@@ -1588,6 +1590,27 @@ static void test_window_output_turns(void){
 			test_daemon.outputs[0]->width==TEST_WINDOW_HEIGHT&&
 			test_daemon.outputs[0]->height==TEST_WINDOW_WIDTH,
 			"the next answer moves the card to the output's new size");
+		test_window.caps.features|=WINDOW_FEATURE_PHYSICAL_SIZE;
+		test_window.caps.dpi_x=test_window.caps.dpi_y=2U*SHELL_PREFS_DPI_DEFAULT;
+		test_daemon.outputs_changed=true;
+		check(notification_daemon_step(&test_daemon,0)>=0&&test_window.creates==3&&
+			test_daemon.outputs[0]->dpi==2U*SHELL_PREFS_DPI_DEFAULT,
+			"another density alone makes the card again");
+		test_window.fail_method="Caps",test_window.fail_errno=EIO,test_window.fail_count=1000;
+		test_daemon.outputs_changed=true;
+		unsigned tries=0;
+		while(test_daemon.outputs_changed&&tries<1000U){
+			if(notification_daemon_step(&test_daemon,0)<0)break;
+			tries++;
+			test_daemon_now+=DESKTOP_SHELL_TURN_MAX_MS;
+		}
+		check(!test_daemon.outputs_changed&&tries>1U&&tries<100U&&test_daemon.output_count==1,
+			"an output that never answers is given up");
+		tries=test_window.calls;
+		test_daemon_now+=DESKTOP_SHELL_TURN_MAX_MS;
+		check(notification_daemon_step(&test_daemon,0)>=0&&test_window.calls==tries,
+			"and not asked again until something is told of it");
+		test_window.fail_method=NULL,test_window.fail_count=0;
 	}
 	check(notification_daemon_destroy(&test_daemon)==0,"the turned output's daemon closes");
 	(void)gui_window_output_set_transport(NULL,NULL);

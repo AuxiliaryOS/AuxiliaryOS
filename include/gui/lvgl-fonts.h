@@ -39,6 +39,13 @@ extern const lv_font_t*aux_lv_font_px(uint32_t base_px);
  */
 extern const lv_font_t*aux_lv_font_px_get(uint32_t base_px);
 extern void aux_lv_font_px_put(uint32_t base_px);
+/*
+ * The UI face at px pixels for a window with a density of its own: unlike the
+ * others it is not made again when that of the process changes. NULL and errno
+ * when it cannot be made; free it once no widget has it.
+ */
+extern const lv_font_t*aux_lv_font_make(uint32_t px);
+extern void aux_lv_font_free(const lv_font_t*font);
 /* Changes when a font was freed, whose address another one may have now. */
 extern unsigned aux_lv_font_serial(void);
 /* The monospaced face at base_px, likewise; the UI face where it cannot be made. */

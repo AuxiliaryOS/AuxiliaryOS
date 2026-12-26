@@ -16,10 +16,36 @@
 /* Lengths at SHELL_PREFS_DPI_DEFAULT. */
 #define SHELL_LOCK_KEY_SIZE 72
 #define SHELL_LOCK_KEY_GAP 16
+/* Smaller keys than this take the place of the text over them. */
+#define SHELL_LOCK_KEY_LEAST 32
 #define SHELL_LOCK_SWIPE_DISTANCE 80
 
 static int32_t shell_lock_px(const shell_lock*lock,int32_t length){
 	return (int32_t)shell_prefs_scale((uint32_t)length,lock->dpi);
+}
+
+/* The font of px pixels, made when it is first asked for. */
+static const lv_font_t*shell_lock_text(shell_lock*lock,int32_t px){
+	const lv_font_t*font;
+	for(unsigned index=0;index<SHELL_LOCK_FONTS;index++){
+		shell_lock_font*entry=&lock->fonts[index];
+		if(entry->font&&entry->px==(uint32_t)px)return entry->font;
+		if(entry->font)continue;
+		if(!(font=aux_lv_font_make((uint32_t)px)))break;
+		*entry=(shell_lock_font){.px=(uint32_t)px,.font=font};
+		return font;
+	}
+	return aux_lv_font_small();
+}
+
+static void shell_lock_free_fonts(shell_lock_font*fonts){
+	for(unsigned index=0;index<SHELL_LOCK_FONTS;index++)
+		if(fonts[index].font)aux_lv_font_free(fonts[index].font);
+}
+
+/* Nothing of a PIN is left in memory, also not after its end. */
+static void shell_lock_forget_pin(shell_lock*lock){
+	explicit_bzero(lock->pin_buf,sizeof(lock->pin_buf));
 }
 
 /* A dot per digit typed, spaced so the count reads at a glance. */
@@ -93,10 +119,10 @@ static void shell_lock_try_unlock(shell_lock*lock){
 	if(!lock->prefs->lock_pin_hash[0]||
 		shell_prefs_pin_matches(lock->prefs,lock->pin_buf)){
 		lock->unlocked_pending=true;
-		explicit_bzero(lock->pin_buf,sizeof(lock->pin_buf));
+		shell_lock_forget_pin(lock);
 		shell_lock_refresh_pin(lock);
 	}else{
-		explicit_bzero(lock->pin_buf,sizeof(lock->pin_buf));
+		shell_lock_forget_pin(lock);
 		shell_lock_refresh_pin(lock);
 		shell_lock_set_hint(lock,_("Wrong PIN"),true);
 	}
@@ -121,7 +147,7 @@ static void shell_lock_pin_backspace(lv_event_t*event){
 	size_t length;
 	if(!lock)return;
 	length=strlen(lock->pin_buf);
-	if(length)lock->pin_buf[length-1]=0;
+	if(length)explicit_bzero(&lock->pin_buf[length-1],1);
 	shell_lock_refresh_pin(lock);
 }
 
@@ -146,7 +172,9 @@ static void shell_lock_gesture(lv_event_t*event){
 		lock->dragging=false;
 		if(!indev)return;
 		lv_indev_get_point(indev,&point);
-		if(lock->drag_start_y-point.y>shell_lock_px(lock,SHELL_LOCK_SWIPE_DISTANCE)){
+		/* As far as a small screen lets a finger go. */
+		if(lock->drag_start_y-point.y>
+			LV_MIN(shell_lock_px(lock,SHELL_LOCK_SWIPE_DISTANCE),(int32_t)lock->height/3)){
 			if(lock->prefs&&lock->prefs->lock_pin_hash[0]){
 				lock->pin_mode=true;
 				shell_lock_set_hint(lock,_("Enter PIN"),false);
@@ -170,16 +198,18 @@ static lv_obj_t*shell_lock_box(lv_obj_t*parent,lv_flex_flow_t flow){
 	return box;
 }
 
-static lv_obj_t*shell_lock_label(lv_obj_t*parent,const char*text,uint32_t size,lv_color_t color){
+static lv_obj_t*shell_lock_label(
+	shell_lock*lock,lv_obj_t*parent,const char*text,int32_t size,lv_color_t color
+){
 	lv_obj_t*label=lv_label_create(parent);
 	lv_label_set_text(label,text);
-	lv_obj_set_style_text_font(label,aux_lv_font_px(size),0);
+	lv_obj_set_style_text_font(label,shell_lock_text(lock,shell_lock_px(lock,size)),0);
 	lv_obj_set_style_text_color(label,color,0);
 	return label;
 }
 
 static lv_obj_t*shell_lock_key(
-	shell_lock*lock,lv_obj_t*grid,const aux_m3_scheme*scheme,const char*text,
+	shell_lock*lock,lv_obj_t*grid,const aux_m3_scheme*scheme,const lv_font_t*font,const char*text,
 	uint32_t column,uint32_t row,lv_event_cb_t callback
 ){
 	lv_obj_t*button=lv_button_create(grid);
@@ -191,7 +221,7 @@ static lv_obj_t*shell_lock_key(
 	lv_obj_set_style_shadow_width(button,0,0);
 	lv_obj_set_style_border_width(button,0,0);
 	lv_obj_set_style_text_color(button,scheme->on_surface,0);
-	lv_obj_set_style_text_font(label,aux_lv_font_px(28),0);
+	lv_obj_set_style_text_font(label,font,0);
 	lv_label_set_text(label,text);
 	lv_obj_center(label);
 	lv_obj_set_grid_cell(button,LV_GRID_ALIGN_STRETCH,(int32_t)column,1,LV_GRID_ALIGN_STRETCH,(int32_t)row,1);
@@ -222,20 +252,22 @@ void shell_lock_set_backdrop(shell_lock*lock,lv_image_dsc_t*image){
 	free(old);
 }
 
-static int32_t shell_lock_line(uint32_t size){
-	return lv_font_get_line_height(aux_lv_font_px(size));
+static int32_t shell_lock_line(shell_lock*lock,int32_t size){
+	return lv_font_get_line_height(shell_lock_text(lock,shell_lock_px(lock,size)));
 }
 
 /* The keys as large as they are meant to be, or as the screen has room for: all of them stay on it. */
 static void shell_lock_measure(shell_lock*lock,int32_t*pad,int32_t*key,int32_t*gap){
 	int32_t width=(int32_t)lock->width,height=(int32_t)lock->height,room;
-	int32_t top=shell_lock_line(88)+shell_lock_px(lock,4)+shell_lock_line(18);
-	int32_t prompt=shell_lock_line(18)+shell_lock_line(28)+2*shell_lock_px(lock,12);
+	int32_t top=shell_lock_line(lock,88)+shell_lock_px(lock,4)+shell_lock_line(lock,18);
+	int32_t prompt=shell_lock_line(lock,18)+shell_lock_line(lock,28)+2*shell_lock_px(lock,12);
 	*pad=shell_lock_px(lock,48);
 	*key=shell_lock_px(lock,SHELL_LOCK_KEY_SIZE);
 	*gap=shell_lock_px(lock,SHELL_LOCK_KEY_GAP);
 	lock->cramped=2**pad+top+prompt+4**key+3**gap>height;
 	if(lock->cramped)*pad=LV_MIN(shell_lock_px(lock,12),height/16);
+	lock->bare=lock->cramped&&(height-2**pad-prompt)/4<shell_lock_px(lock,SHELL_LOCK_KEY_LEAST);
+	if(lock->bare)prompt=0;
 	room=LV_MAX(LV_MIN((height-2**pad-prompt)/4,width/3),2);
 	if(*key+*gap<=room)return;
 	*gap=LV_MIN(*gap,room/5);
@@ -247,8 +279,10 @@ static void shell_lock_build(shell_lock*lock){
 	lv_obj_t*screen=(lv_obj_t*)aux_lv_window_screen(lock->window);
 	aux_m3_scheme scheme;
 	lv_obj_t*top,*button;
+	const lv_font_t*digits;
 	int32_t pad,key,gap;
 	shell_lock_measure(lock,&pad,&key,&gap);
+	digits=shell_lock_text(lock,LV_MAX(LV_MIN(shell_lock_px(lock,28),key*3/5),1));
 	/* The lock screen keeps the dark scheme whatever the desktop's, over its own backdrop. */
 	aux_m3_scheme_for(&scheme,lock->prefs&&lock->prefs->theme==SHELL_PREFS_THEME_HIGH_CONTRAST?
 		SHELL_PREFS_THEME_HIGH_CONTRAST:SHELL_PREFS_THEME_DARK);
@@ -269,15 +303,19 @@ static void shell_lock_build(shell_lock*lock){
 
 	lock->top=top=shell_lock_box(lock->root,LV_FLEX_FLOW_COLUMN);
 	lv_obj_set_style_pad_row(top,shell_lock_px(lock,4),0);
-	lock->clock=shell_lock_label(top,"--:--",88,scheme.on_surface);
-	lock->date=shell_lock_label(top,"",18,scheme.on_surface_variant);
+	lock->clock=shell_lock_label(lock,top,"--:--",88,scheme.on_surface);
+	lock->date=shell_lock_label(lock,top,"",18,scheme.on_surface_variant);
 	lv_obj_set_flex_grow(shell_lock_box(lock->root,LV_FLEX_FLOW_ROW),1);
 
 	lock->keypad=shell_lock_box(lock->root,LV_FLEX_FLOW_COLUMN);
 	lv_obj_set_style_pad_row(lock->keypad,shell_lock_px(lock,12),0);
-	lock->hint=shell_lock_label(lock->keypad,_("Enter PIN"),18,scheme.on_surface);
-	lock->pin_label=shell_lock_label(lock->keypad,"",28,scheme.primary);
-	lv_obj_set_style_min_height(lock->pin_label,lv_font_get_line_height(aux_lv_font_px(28)),0);
+	lock->hint=shell_lock_label(lock,lock->keypad,_("Enter PIN"),18,scheme.on_surface);
+	lock->pin_label=shell_lock_label(lock,lock->keypad,"",28,scheme.primary);
+	lv_obj_set_style_min_height(lock->pin_label,shell_lock_line(lock,28),0);
+	if(lock->bare){
+		lv_obj_add_flag(lock->hint,LV_OBJ_FLAG_HIDDEN);
+		lv_obj_add_flag(lock->pin_label,LV_OBJ_FLAG_HIDDEN);
+	}
 	{
 		lv_obj_t*grid=lv_obj_create(lock->keypad);
 		lv_obj_remove_style_all(grid);
@@ -291,21 +329,22 @@ static void shell_lock_build(shell_lock*lock){
 		lv_obj_remove_flag(grid,LV_OBJ_FLAG_SCROLLABLE);
 		for(uint32_t digit=1;digit<=9U;digit++){
 			char text[2]={(char)('0'+digit),0};
-			button=shell_lock_key(lock,grid,&scheme,text,(digit-1U)%3U,(digit-1U)/3U,shell_lock_pin_digit);
+			button=shell_lock_key(lock,grid,&scheme,digits,text,
+				(digit-1U)%3U,(digit-1U)/3U,shell_lock_pin_digit);
 			lv_obj_set_user_data(button,(void*)(uintptr_t)digit);
 		}
-		(void)shell_lock_key(lock,grid,&scheme,LV_SYMBOL_BACKSPACE,0,3,shell_lock_pin_backspace);
-		button=shell_lock_key(lock,grid,&scheme,"0",1,3,shell_lock_pin_digit);
+		(void)shell_lock_key(lock,grid,&scheme,digits,LV_SYMBOL_BACKSPACE,0,3,shell_lock_pin_backspace);
+		button=shell_lock_key(lock,grid,&scheme,digits,"0",1,3,shell_lock_pin_digit);
 		lv_obj_set_user_data(button,(void*)(uintptr_t)0);
-		button=shell_lock_key(lock,grid,&scheme,LV_SYMBOL_OK,2,3,shell_lock_pin_enter);
+		button=shell_lock_key(lock,grid,&scheme,digits,LV_SYMBOL_OK,2,3,shell_lock_pin_enter);
 		lv_obj_set_style_bg_color(button,scheme.primary,0);
 		lv_obj_set_style_text_color(button,scheme.on_primary,0);
 	}
 
 	lock->swipe=shell_lock_box(lock->root,LV_FLEX_FLOW_COLUMN);
 	lv_obj_set_style_pad_row(lock->swipe,shell_lock_px(lock,4),0);
-	(void)shell_lock_label(lock->swipe,LV_SYMBOL_UP,20,scheme.on_surface_variant);
-	(void)shell_lock_label(lock->swipe,_("Swipe up to unlock"),16,scheme.on_surface_variant);
+	(void)shell_lock_label(lock,lock->swipe,LV_SYMBOL_UP,20,scheme.on_surface_variant);
+	(void)shell_lock_label(lock,lock->swipe,_("Swipe up to unlock"),16,scheme.on_surface_variant);
 
 	shell_lock_refresh_pin(lock);
 	shell_lock_update_mode(lock);
@@ -353,6 +392,8 @@ void shell_lock_close(shell_lock*lock){
 	if(lock->ticker)lv_timer_delete(lock->ticker);
 	shell_lock_set_backdrop(lock,NULL);
 	if(lock->window)aux_lv_window_destroy(lock->window);
+	shell_lock_free_fonts(lock->fonts);
+	shell_lock_forget_pin(lock);
 	memset(lock,0,sizeof(*lock));
 }
 
@@ -364,7 +405,7 @@ int shell_lock_prepare(shell_lock*lock){
 	lock->unlocked_pending=lock->dragging=false;
 	lock->active=true;
 	lock->pin_mode=false;
-	lock->pin_buf[0]=0;
+	shell_lock_forget_pin(lock);
 	shell_lock_set_hint(lock,_("Enter PIN"),false);
 	shell_lock_refresh_pin(lock);
 	shell_lock_update_mode(lock);
@@ -391,14 +432,19 @@ static void shell_lock_rebuild(shell_lock*lock){
 	lv_display_t*display=lv_display_get_default();
 	lv_group_t*group=lv_group_get_default();
 	lv_image_dsc_t*backdrop=lock->backdrop_image;
-	explicit_bzero(lock->pin_buf,sizeof(lock->pin_buf));
+	shell_lock_font old[SHELL_LOCK_FONTS];
+	shell_lock_forget_pin(lock);
 	lock->dragging=false;
+	/* What is there has them until it is built again. */
+	memcpy(old,lock->fonts,sizeof(old));
+	memset(lock->fonts,0,sizeof(lock->fonts));
 	/* Its object goes with the others, its picture stays. */
 	lock->backdrop=NULL;
 	lock->backdrop_image=NULL;
 	aux_lv_window_set_dpi(lock->window,lock->dpi);
 	aux_lv_window_become_default(lock->window);
 	shell_lock_build(lock);
+	shell_lock_free_fonts(old);
 	shell_lock_set_backdrop(lock,backdrop);
 	lv_display_set_default(display);
 	lv_group_set_default(group);
@@ -421,6 +467,7 @@ int shell_lock_fit(shell_lock*lock,uint32_t width,uint32_t height,uint32_t dpi){
 void shell_lock_hide(shell_lock*lock,bool lower){
 	if(!lock||!lock->window)return;
 	lock->active=false;
+	shell_lock_forget_pin(lock);
 	shell_lock_schedule(lock);
 	(void)aux_lv_window_set_screen_on(lock->window,false);
 	if(lower)(void)gui_window_client_restack(

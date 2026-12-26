@@ -11,6 +11,14 @@
 
 typedef struct shell_lock shell_lock;
 
+/* Each size of text on it, in pixels. */
+#define SHELL_LOCK_FONTS 8U
+
+typedef struct shell_lock_font{
+	uint32_t px;
+	const lv_font_t*font;
+}shell_lock_font;
+
 struct shell_lock{
 	aux_lv_window*window;
 	lv_obj_t*root;
@@ -32,6 +40,8 @@ struct shell_lock{
 	bool pin_mode;
 	/* The screen has no room for the clock over the keypad. */
 	bool cramped;
+	/* Nor for a line of text over keys that can be told apart. */
+	bool bare;
 	bool active;
 	/* The display is off: the clock stands until it is lit. */
 	bool dark;
@@ -42,6 +52,8 @@ struct shell_lock{
 	uint32_t width;
 	uint32_t height;
 	uint32_t dpi;
+	/* Its own, for that density: the shell may have another, or go back to it. */
+	shell_lock_font fonts[SHELL_LOCK_FONTS];
 	shell_prefs*prefs;
 };
 

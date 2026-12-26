@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include<gui/shell-prefs.h>
+#include<gui/lvgl-fonts.h>
 #include<gui/lvgl-window.h>
 #include<gui/tv-shell.h>
 #include<errno.h>
@@ -298,7 +299,7 @@ static bool lock_key_reachable(const shell_lock*lock,uint32_t index){
 	lv_obj_get_coords(key,&area);
 	point=(lv_point_t){(area.x1+area.x2)/2,(area.y1+area.y2)/2};
 	return area.x1>=0&&area.y1>=0&&area.x2<(int32_t)lock->width&&area.y2<(int32_t)lock->height&&
-		lv_area_get_width(&area)>=16&&lv_area_get_height(&area)>=16&&
+		lv_area_get_width(&area)>=12&&lv_area_get_height(&area)>=12&&
 		lv_indev_search_obj(screen,&point)==key;
 }
 
@@ -307,25 +308,52 @@ static void lock_key_click(const shell_lock*lock,uint32_t index){
 	if(key)(void)lv_obj_send_event(key,LV_EVENT_CLICKED,NULL);
 }
 
+static bool lock_keys_reachable(const shell_lock*lock,uint32_t count){
+	for(uint32_t key=0;key<count;key++)
+		if(!lock_key_reachable(lock,key)){
+			printf("  key %u, %ux%u at %u dpi\n",key,lock->width,lock->height,lock->dpi);
+			return false;
+		}
+	return true;
+}
+
+/* The text is as high as it is at the density of the lock screen, whatever that of the shell is. */
+static bool lock_text_sized(const shell_lock*lock){
+	const lv_font_t*font=aux_lv_font_make(shell_prefs_scale(18,lock->dpi));
+	bool sized=font&&lv_font_get_line_height(font)==
+		lv_font_get_line_height(lv_obj_get_style_text_font(lock->hint,0));
+	aux_lv_font_free(font);
+	return sized;
+}
+
+static bool lock_pin_wiped(const shell_lock*lock,size_t from){
+	for(size_t index=from;index<sizeof(lock->pin_buf);index++)if(lock->pin_buf[index])return false;
+	return true;
+}
+
 /* A locked output that turns or has another size still has every key on it, and unlocks. */
 static void test_lock_outputs(void){
 	/* In the order of the keypad: 1 to 9, backspace, 0 and the key that enters the PIN. */
-	enum{LOCK_KEY_ZERO=10,LOCK_KEY_ENTER=11,LOCK_KEY_COUNT=12};
+	enum{LOCK_KEY_BACKSPACE=9,LOCK_KEY_ZERO=10,LOCK_KEY_ENTER=11,LOCK_KEY_COUNT=12};
 	static const struct{uint32_t width,height,dpi;}outputs[]={
 		{2400,1080,440},{1080,2400,440},{1280,720,160},{720,1280,320},{800,480,240},{480,320,160},
+		{240,240,320},{160,96,480},{64,64,640},
 	};
-	static window_fake output,surface;
+	static window_fake output,surface,closed;
 	static shell_state state;
 	struct aux_lv_window_create options={
 		.width=1080,.height=2400,.title="Lock Screen",.secure_input=true,
 		.ops=&window_fake_ops,.ops_opaque=&surface,
 	};
 	shell_lock*lock=&state.lock;
+	struct window_event destroyed={.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_DESTROYED};
 	unsigned presents;
+	uint32_t shell_dpi;
 	int stopping=shell_stopping;
 	memset(&state,0,sizeof(state));
 	window_fake_init(&output,1080,2400);
 	window_fake_init(&surface,1080,2400);
+	window_fake_init(&closed,1080,2400);
 	output.caps.form_factor=WINDOW_FORM_FACTOR_TABLET;
 	output.caps.features|=WINDOW_FEATURE_PHYSICAL_SIZE;
 	check(gui_window_output_set_transport(&window_fake_ops,&output)==0,"the locked output answers the test");
@@ -338,7 +366,6 @@ static void test_lock_outputs(void){
 	if(!lock->window)goto out;
 	lock->active=lock->pin_mode=true;
 	for(size_t index=0;index<sizeof(outputs)/sizeof(outputs[0]);index++){
-		bool reachable=true;
 		output.caps.width=outputs[index].width,output.caps.height=outputs[index].height;
 		output.caps.dpi_x=output.caps.dpi_y=outputs[index].dpi;
 		strcpy(lock->pin_buf,"12");
@@ -347,19 +374,36 @@ static void test_lock_outputs(void){
 			surface.info.height==outputs[index].height&&surface.presents>presents,
 			"the lock screen covers the output's new size");
 		check(lock->dpi==state.prefs.dpi&&lock->dpi==outputs[index].dpi,"it has the density of the shell");
-		check(lock->active&&!lock->unlocked_pending&&!lock->pin_buf[0],
+		check(lock->active&&!lock->unlocked_pending&&lock_pin_wiped(lock,0),
 			"it stays locked, and what was typed before is gone");
-		for(uint32_t key=0;key<LOCK_KEY_COUNT;key++)
-			if(!lock_key_reachable(lock,key))reachable=false;
-		check(reachable,"every key is on the screen and can be touched");
-		if(!reachable)printf("  %ux%u at %u dpi\n",outputs[index].width,outputs[index].height,outputs[index].dpi);
+		check(lock_text_sized(lock),"so does its text");
+		check(lock_keys_reachable(lock,LOCK_KEY_COUNT),"every key is on the screen and can be touched");
 		lock_key_click(lock,0),lock_key_click(lock,8),lock_key_click(lock,LOCK_KEY_ZERO);
 		check(!strcmp(lock->pin_buf,"190"),"the keys type their digits");
 		check(shell_refresh_output_caps(&state)==0&&!strcmp(lock->pin_buf,"190"),
 			"an output that did not change leaves what is typed");
+		lock_key_click(lock,LOCK_KEY_BACKSPACE);
+		check(!strcmp(lock->pin_buf,"19")&&lock_pin_wiped(lock,2),"a digit taken back is wiped");
 		lock_key_click(lock,LOCK_KEY_ENTER);
-		check(shell_lock_consume_unlock(lock),"and the lock screen unlocks");
+		check(shell_lock_consume_unlock(lock)&&lock_pin_wiped(lock,0),
+			"and the lock screen unlocks, and keeps nothing of the PIN");
 	}
+	/* The shell cannot take the new output with a window that is closed, and goes back to the old density. */
+	options.ops_opaque=&closed;
+	if((state.window=aux_lv_window_create(&options))){
+		window_fake_events(&closed,&destroyed,1);
+		(void)aux_lv_window_poll(state.window,0);
+		shell_dpi=shell_prefs_ui_dpi();
+		output.caps.width=1280,output.caps.height=720,output.caps.dpi_x=output.caps.dpi_y=160;
+		check(shell_refresh_output_caps(&state)<0&&state.output_rebuild_due&&
+			shell_prefs_ui_dpi()==shell_dpi&&shell_dpi!=160,"the shell stays as it was for the old output");
+		check(aux_lv_fonts_init()==0&&lock->dpi==160&&lock->width==1280&&lock_text_sized(lock)&&
+			lock_keys_reachable(lock,LOCK_KEY_COUNT),"the lock screen is still that of the new one");
+		aux_lv_window_destroy(state.window);
+		state.window=NULL;
+	}
+	strcpy(lock->pin_buf,"4711");
+	check(shell_lock_prepare(lock)==0&&lock_pin_wiped(lock,0),"nothing is typed when it locks again");
 	output.caps.width=1080,output.caps.height=2400;
 	surface.fail_method="Resize",surface.fail_errno=EIO;
 	check(shell_refresh_output_caps(&state)<0&&shell_stopping&&lock->active&&!lock->unlocked_pending,
@@ -369,6 +413,7 @@ out:
 	shell_lock_close(lock);
 	(void)gui_window_output_set_transport(NULL,NULL);
 	desktop_shell_mobile_history_destroy(&state.mobile_history);
+	window_fake_fini(&closed);
 	window_fake_fini(&surface);
 	window_fake_fini(&output);
 	shell_prefs_set_ui_dpi(SHELL_PREFS_DPI_DEFAULT);

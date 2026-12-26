@@ -76,16 +76,25 @@ static void notification_output_observe(void*opaque,aux_lv_window*window,const s
 	if(event->type==WINDOW_EVENT_DESTROYED)output->destroyed=true;
 }
 
+/* Cards are sized like the other apps. */
+static uint32_t notification_caps_dpi(const gui_window_caps*caps){
+	shell_prefs prefs;
+	uint32_t detected;
+	shell_prefs_init(&prefs);
+	(void)shell_prefs_load(&prefs,NULL);
+	if(gui_window_caps_dpi(caps,&detected)<0)detected=0;
+	return shell_prefs_resolve_dpi(prefs.dpi,detected);
+}
+
 static int notification_output_open(
 	notification_daemon*daemon,notification_output*output,size_t item_count
 ){
 	struct aux_lv_window_create options;
-	uint32_t width,height,detected=0,dpi;
+	uint32_t width,height,dpi;
 	int64_t x,y;
 	size_t visible;
 	gui_window_caps caps;
 	gui_window_client probe;
-	shell_prefs prefs;
 	int saved;
 	gui_window_client_init(&probe);
 	if(daemon->window_ops&&gui_window_client_set_ops(
@@ -99,11 +108,8 @@ static int notification_output_open(
 		return -1;
 	}
 	(void)gui_window_client_close(&probe);
-	/* Size like the other apps; px() and the theme styles use this density. */
-	shell_prefs_init(&prefs);
-	(void)shell_prefs_load(&prefs,NULL);
-	if(gui_window_caps_dpi(&caps,&detected)<0)detected=0;
-	dpi=shell_prefs_resolve_dpi(prefs.dpi,detected);
+	/* px() and the theme styles use this density. */
+	dpi=notification_caps_dpi(&caps);
 	output->dpi=dpi;
 	output->width=caps.width,output->height=caps.height,output->rotation=caps.rotation;
 	shell_prefs_set_ui_dpi(dpi);
@@ -419,7 +425,7 @@ int notification_outputs_fit(notification_daemon*daemon){
 			continue;
 		}
 		if(caps.width==output->width&&caps.height==output->height&&
-			caps.rotation==output->rotation)continue;
+			caps.rotation==output->rotation&&notification_caps_dpi(&caps)==output->dpi)continue;
 		(void)notification_output_destroy(output);
 		daemon->dirty=true;
 	}
