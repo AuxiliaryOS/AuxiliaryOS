@@ -201,7 +201,7 @@ static int mock_now(void*opaque,uint64_t*value){
 	return 0;
 }
 
-static int mock_sleep(void*opaque,unsigned milliseconds){
+static int mock_wait_ms(void*opaque,unsigned milliseconds){
 	session_mock*state=opaque;
 	state->now+=milliseconds;
 	return 0;
@@ -288,8 +288,25 @@ static const desktop_session_process_ops mock_process_touchpad={
 
 static const desktop_session_clock_ops mock_clock={
 	.now_ms=mock_now,
-	.sleep_ms=mock_sleep,
+	.wait_ms=mock_wait_ms,
 };
+
+/* How long the session would wait now: -1 for until something happens, -2 when it cannot tell. */
+static int next_wait(void){
+	int milliseconds;
+	return desktop_session_timeout(&session,&milliseconds)<0?-2:milliseconds;
+}
+
+/* Steps at the times the session asks for and at no other, with nothing else happening. */
+static bool run_until_idle(void){
+	for(unsigned steps=0;steps<100;steps++){
+		int wait;
+		if(desktop_session_step(&session)<0||(wait=next_wait())<-1)return false;
+		if(wait<0)return true;
+		mock.now+=(unsigned)wait;
+	}
+	return false;
+}
 
 static void mark_exit(pid_t pid,int status){
 	for(size_t index=0;index<mock.child_count;index++)if(mock.children[index].pid==pid){
@@ -705,8 +722,10 @@ static unsigned authorize_asks(int error){
 	bool started=add_fixture_display(&options,"0",0)==0&&desktop_session_init(
 		&session,&options,&mock_process_touchpad,&mock_clock,&mock
 	)==0&&desktop_session_start(&session)==0;
-	for(unsigned i=0;started&&i<1200;i++,mock.now+=100)
-		if(desktop_session_step(&session)<0)started=false;
+	started=started&&run_until_idle();
+	/* However often it is woken for something else, it asks no more. */
+	for(unsigned i=0;started&&i<100;i++,mock.now+=100)
+		if(desktop_session_step(&session)<0||next_wait()!=-1)started=false;
 	unsigned asks=started?mock.shell_authorize_count:0;
 	stop_session();
 	return asks;
@@ -1047,6 +1066,7 @@ static void test_output_removal(void){
 	check(desktop_session_refresh_displays(&options,&listing,&count)==0&&
 		desktop_session_update_displays(&session)==0&&desktop_session_step(&session)==0&&
 		mock.spawn_count==8,"readd waits for retiring children to exit");
+	check(next_wait()==(int)DESKTOP_SESSION_STOP_GRACE_MS,"and is due when their time to do so is over");
 	mock.now+=DESKTOP_SESSION_STOP_GRACE_MS;
 	check(desktop_session_step(&session)==0&&mock.spawn_count==8&&
 		desktop_session_step(&session)==0&&mock.spawn_count==11&&
@@ -1185,7 +1205,8 @@ static void test_image_daemon(void){
 		desktop_session_start(&session)==0&&mock.spawn_count==1&&!strcmp(mock.paths[0],"/bin/desktopd"),
 		"the managers and shells wait while imaged is not serving yet");
 	mock.now+=100U;
-	check(desktop_session_step(&session)==0&&mock.spawn_count==1,"they keep waiting until it serves");
+	check(desktop_session_step(&session)==0&&mock.spawn_count==1&&
+		next_wait()==(int)DESKTOP_SESSION_IMAGES_WAIT_MS-100,"they keep waiting until it serves");
 	mock.images_ready=true,mock.now+=10U;
 	check(desktop_session_step(&session)==0&&mock.spawn_count==5&&
 		!strcmp(mock.paths[1],"/bin/desktopd")&&!strcmp(mock.paths[2],"/bin/desktopd"),
@@ -1211,7 +1232,8 @@ static void test_window_manager_gate(void){
 		mock.service_ids[0]==DESKTOP_SESSION_SERVICE_WINDOW_MANAGER,
 		"the shell waits while its window manager does not hold the output yet");
 	mock.now+=100U;
-	check(desktop_session_step(&session)==0&&mock.spawn_count==1&&mock.wm_ready_checks>0,
+	check(desktop_session_step(&session)==0&&mock.spawn_count==1&&mock.wm_ready_checks>0&&
+		next_wait()==(int)DESKTOP_SESSION_WM_WAIT_MS-100,
 		"it keeps waiting until the manager says so");
 	strcpy(mock.wm_ready_path,"/desktop/wm/0"),mock.now+=10U;
 	check(desktop_session_step(&session)==0&&mock.spawn_count==2&&
@@ -1240,11 +1262,11 @@ static void test_window_manager_gate(void){
 		session.multimon.displays[0].present&&!session.multimon.displays[0].restore_pending,
 		"nothing is asked of a manager that is not up");
 	strcpy(mock.wm_ready_path,"/desktop/wm/0"),mock.now+=10U;
-	check(desktop_session_step(&session)==0&&session.multimon.displays[0].restore_pending,
-		"a manager that came up may take the windows parked there");
+	check(desktop_session_step(&session)==0&&session.multimon.displays[0].restore_pending&&
+		next_wait()==0,"a manager that came up may take the windows parked there, at once");
 	check(desktop_session_step(&session)==0&&!session.multimon.displays[0].restore_pending&&
-		desktop_session_step(&session)==0&&!session.multimon.displays[0].restore_pending,
-		"it is asked once");
+		desktop_session_step(&session)==0&&!session.multimon.displays[0].restore_pending&&
+		next_wait()==-1,"it is asked once");
 	stop_session();
 	mock_reset();
 	check(desktop_session_init(&session,&options,&mock_process_wm,&mock_clock,&mock)==0&&
@@ -1633,6 +1655,29 @@ static void test_signals_and_once(void){
 	check(stop_session()==7,"once mode preserves shell exit status");
 }
 
+/* An idle session waits for something to happen; a time it waits for is that time and no sooner. */
+static void test_waits(void){
+	pid_t service;
+	check(start_session(false,true,true)==0&&desktop_session_step(&session)==0&&next_wait()==-1,
+		"a session with nothing to do waits for as long as nothing happens");
+	service=session.services[1].pid;
+	mark_exit(service,1);
+	check(desktop_session_step(&session)==0&&!session.services[1].running&&
+		next_wait()==(int)DESKTOP_SESSION_RESTART_BASE_MS,"a restart is due after its delay");
+	mock.now+=40;
+	check(next_wait()==(int)DESKTOP_SESSION_RESTART_BASE_MS-40&&desktop_session_step(&session)==0&&
+		!session.services[1].running&&next_wait()==(int)DESKTOP_SESSION_RESTART_BASE_MS-40,
+		"a step for another reason leaves it due when it was");
+	mock.now+=DESKTOP_SESSION_RESTART_BASE_MS-40;
+	check(next_wait()==0&&desktop_session_step(&session)==0&&session.services[1].running&&
+		session.services[1].pid!=service&&next_wait()==-1,"it starts then, and nothing is due any more");
+	mock.fail_spawns=1;
+	mark_exit(session.services[1].pid,1);
+	check(run_until_idle()&&session.services[1].running&&session.services[1].restart_count==3,
+		"one that could not be started is tried again at its own time");
+	stop_session();
+}
+
 static void test_window_validation_fail_closed(void){
 	check(start_session(false,true,true)==0,"validation fixture starts a desktop session");
 	session.window_validation_backend=false;
@@ -1681,6 +1726,7 @@ int main(void){
 	test_bootmenu_resources();
 	test_restart_limit();
 	test_signals_and_once();
+	test_waits();
 	test_window_validation_fail_closed();
 	test_delegated_channel_loss();
 	desktop_session_destroy(&session);

@@ -185,29 +185,20 @@ static const desktop_multimon_migration_ops session_migration_ops={
 	.route_input=session_migration_route,.show_placeholder=session_migration_placeholder,
 };
 
-int desktop_session_validate_window_lease(
-	desktop_session*session,uint32_t display,uint32_t handle,pid_t owner_tgid,
-	char*lease_name,size_t lease_capacity
+int desktop_session_validate_window(
+	desktop_session*session,uint32_t display,uint32_t handle,pid_t owner_tgid
 ){
 	pid_t kernel_owner;
 	const desktop_session_display*entry;
-	if(!session||!handle||!lease_name||lease_capacity<2U){errno=EINVAL;return -1;}
+	char lease_name[32];
+	if(!session||!handle){errno=EINVAL;return -1;}
 	if(!session->window_validation_backend){errno=ENOTSUP;return -1;}
 	entry=session_display_by_id(session,display);
 	if(!entry||!entry->present||!gui_window_output_validate){errno=ENOTSUP;return -1;}
 	if(gui_window_output_validate(entry->transport_index,handle,&kernel_owner,
-		lease_name,lease_capacity)<0)return -1;
+		lease_name,sizeof(lease_name))<0)return -1;
 	if(owner_tgid<=0||kernel_owner!=owner_tgid){errno=EPERM;return -1;}
 	return 0;
-}
-
-int desktop_session_validate_window(
-	desktop_session*session,uint32_t display,uint32_t handle,pid_t owner_tgid
-){
-	char lease_name[32];
-	return desktop_session_validate_window_lease(
-		session,display,handle,owner_tgid,lease_name,sizeof(lease_name)
-	);
 }
 
 static int session_status_code(int status){
@@ -219,6 +210,21 @@ static int session_status_code(int status){
 static int session_now(desktop_session*session,uint64_t*value){
 	if(!session->clock||!session->clock->now_ms){errno=ENOSYS;return -1;}
 	return session->clock->now_ms(session->backend_opaque,value);
+}
+
+void desktop_session_wake_at(desktop_session*session,uint64_t when){
+	if(session&&when<session->next_wake)session->next_wake=when;
+}
+
+int desktop_session_timeout(desktop_session*session,int*milliseconds){
+	uint64_t now;
+	if(!session||!milliseconds){errno=EINVAL;return -1;}
+	*milliseconds=-1;
+	if(session->next_wake==UINT64_MAX)return 0;
+	if(session_now(session,&now)<0)return -1;
+	if(session->next_wake<=now)*milliseconds=0;
+	else *milliseconds=session->next_wake-now>INT_MAX?INT_MAX:(int)(session->next_wake-now);
+	return 0;
 }
 
 static size_t session_add_arg(
@@ -541,6 +547,7 @@ static int session_schedule_restart(
 	if(delay>DESKTOP_SESSION_RESTART_MAX_DELAY_MS)
 		delay=DESKTOP_SESSION_RESTART_MAX_DELAY_MS;
 	service->next_restart=now>UINT64_MAX-delay?UINT64_MAX:now+delay;
+	desktop_session_wake_at(session,service->next_restart);
 	return 0;
 }
 
@@ -661,9 +668,17 @@ static bool session_has_children(const desktop_session*session){
 	return false;
 }
 
-/* It holds its output, and can take the windows that waited for it. */
+/* Whether a wait since then is not over yet; a step is due when it is. */
+static bool session_waits(desktop_session*session,uint64_t since,uint64_t length,uint64_t now){
+	if(now-since>=length)return false;
+	desktop_session_wake_at(session,since+length);
+	return true;
+}
+
+/* It holds its output, and can take the windows that waited for it, which the next step has it do. */
 static void session_manager_up(desktop_session*session,desktop_session_service*manager){
 	manager->ready=true;
+	desktop_session_wake_at(session,0);
 	desktop_multimon_request_restore(&session->multimon,
 		session->options->displays[manager->display_index].id);
 }
@@ -683,7 +698,7 @@ static bool session_images_pending(desktop_session*session,uint64_t now){
 			return false;
 		}
 		if(!images->running)return images->restart_count==0;
-		return now-images->spawned_at<DESKTOP_SESSION_IMAGES_WAIT_MS;
+		return session_waits(session,images->spawned_at,DESKTOP_SESSION_IMAGES_WAIT_MS,now);
 	}
 	return false;
 }
@@ -733,7 +748,7 @@ static bool session_manager_pending(
 			session_manager_up(session,manager);
 			return false;
 		}
-		return now-manager->spawned_at<DESKTOP_SESSION_WM_WAIT_MS;
+		return session_waits(session,manager->spawned_at,DESKTOP_SESSION_WM_WAIT_MS,now);
 	}
 	return false;
 }
@@ -841,6 +856,7 @@ static int session_output_presence(desktop_session*session,uint64_t now){
 				if(session_signal(session,service,SIGKILL)<0&&errno!=ESRCH)return -1;
 				service->retire_deadline=0;
 			}
+			if(service->retire_deadline)desktop_session_wake_at(session,service->retire_deadline);
 			continue;
 		}
 		if(session->options->displays[service->display_index].present){
@@ -974,13 +990,14 @@ int desktop_session_init(
 	int saved;
 	if(!session||!options||!session_options_valid(options)||!process||!clock||
 		(!process->spawn&&!process->spawn_delegated)||!process->wait||
-		!process->signal_group||!clock->now_ms||!clock->sleep_ms){
+		!process->signal_group||!clock->now_ms||!clock->wait_ms){
 		errno=EINVAL;
 		return -1;
 	}
 	memset(session,0,sizeof(*session));
 	session->options=options,session->process=process,session->clock=clock;
 	session->backend_opaque=opaque;
+	session->next_wake=UINT64_MAX;
 	desktop_multimon_init(&session->multimon);
 	desktop_multimon_set_migration_ops(&session->multimon,&session_migration_ops,session);
 	session->window_validation_backend=gui_window_output_validate!=NULL;
@@ -1106,12 +1123,18 @@ int desktop_session_reap(desktop_session*session){
 static int session_start_due(desktop_session*session,uint64_t now){
 	for(size_t index=0;index<session->service_count;index++){
 		desktop_session_service*service=&session->services[index];
-		if(!service->enabled||service->running||service->failed||now<service->next_restart||
-			session_service_held(session,service,now))continue;
+		if(!service->enabled||service->running||service->failed)continue;
+		if(now<service->next_restart){
+			desktop_session_wake_at(session,service->next_restart);
+			continue;
+		}
+		if(session_service_held(session,service,now))continue;
 		if(session_spawn(session,service)<0){
-			/* Without a menu the desktop still has to come up. */
-			if(service->id==DESKTOP_SESSION_SERVICE_BOOTMENU)service->enabled=false;
-			else if(session_schedule_restart(session,service,now)<0)return -1;
+			/* Without a menu the desktop still has to come up, a shell passed over already too. */
+			if(service->id==DESKTOP_SESSION_SERVICE_BOOTMENU){
+				service->enabled=false;
+				desktop_session_wake_at(session,0);
+			}else if(session_schedule_restart(session,service,now)<0)return -1;
 		}
 	}
 	return 0;
@@ -1129,7 +1152,11 @@ static void session_authorize(
 		grant->asked=wm->pid,grant->after=0;
 		grant->failures=0,grant->stopped=false;
 	}
-	if(grant->stopped||now<grant->after)return;
+	if(grant->stopped)return;
+	if(now<grant->after){
+		desktop_session_wake_at(session,grant->after);
+		return;
+	}
 	if(!authorize(session->backend_opaque,wm->wm_path,shell)){
 		grant->authorized=wm->pid;
 		return;
@@ -1137,6 +1164,7 @@ static void session_authorize(
 	error=errno;
 	if(error!=EPERM&&error!=EACCES&&++grant->failures<DESKTOP_SESSION_AUTHORIZE_ATTEMPTS){
 		grant->after=now+(500U<<(grant->failures-1U));
+		desktop_session_wake_at(session,grant->after);
 		return;
 	}
 	grant->stopped=true;
@@ -1184,6 +1212,7 @@ static void session_bind_shells(desktop_session*session,uint64_t now){
 int desktop_session_step(desktop_session*session){
 	uint64_t now;
 	if(!session||!session->started){errno=EINVAL;return -1;}
+	session->next_wake=UINT64_MAX;
 	if(desktop_session_reap(session)<0)return -1;
 	if(session_now(session,&now)<0)return -1;
 	{
@@ -1192,6 +1221,7 @@ int desktop_session_step(desktop_session*session){
 		changed+=desktop_session_release_disconnected_windows(session);
 		changed+=desktop_multimon_restore_windows(&session->multimon);
 		if(changed)(void)desktop_session_publish_multimon(session);
+		desktop_session_wake_at(session,desktop_multimon_next_expiry(&session->multimon));
 	}
 	if(!session->stopping&&session_output_presence(session,now)<0)return -1;
 	if(!session->stopping&&session_start_due(session,now)<0)return -1;
@@ -1237,10 +1267,11 @@ int desktop_session_shutdown(desktop_session*session){
 		if(session_now(session,&now)<0){session->result=session->result?:1;break;}
 		if(now>=session->stop_deadline)break;
 		remaining=session->stop_deadline-now;
-		if(session->clock->sleep_ms(
-			session->backend_opaque,
-			remaining<DESKTOP_SESSION_POLL_MS?(unsigned)remaining:DESKTOP_SESSION_POLL_MS
-		)<0){session->result=session->result?:1;break;}
+		if(session->clock->wait_ms(session->backend_opaque,
+			remaining>UINT_MAX?UINT_MAX:(unsigned)remaining)<0){
+			session->result=session->result?:1;
+			break;
+		}
 	}
 	for(size_t index=0;index<session->service_count;index++)
 		if(session->services[index].running){

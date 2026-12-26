@@ -20,7 +20,6 @@
 #define DESKTOP_SESSION_RESTART_WINDOW_MS 10000U
 #define DESKTOP_SESSION_RESTART_BASE_MS 100U
 #define DESKTOP_SESSION_RESTART_MAX_DELAY_MS 2000U
-#define DESKTOP_SESSION_POLL_MS 50U
 #define DESKTOP_SESSION_STOP_GRACE_MS 1000U
 /* Its countdown starts over each time, so an output that keeps changing ends in the desktop. */
 #define DESKTOP_SESSION_MENU_RESUMES 3U
@@ -47,12 +46,10 @@ typedef struct desktop_session_input desktop_session_input;
 typedef struct desktop_session_service desktop_session_service;
 typedef struct desktop_session desktop_session;
 
+/* A program with registered windows: its pidfd is readable once it is gone. */
 typedef struct desktop_session_owner_watch{
-	uint32_t window;
 	uint64_t owner_bus;
-	int handle;
-	char path[DESKTOP_SESSION_WM_PATH_MAX];
-	char name[32];
+	int pidfd;
 }desktop_session_owner_watch;
 
 enum desktop_session_service_id{
@@ -204,7 +201,8 @@ extern void desktop_session_launch_contexts_close(void);
 
 struct desktop_session_clock_ops{
 	int(*now_ms)(void*opaque,uint64_t*value);
-	int(*sleep_ms)(void*opaque,unsigned milliseconds);
+	/* That long at most: a child that ends or a message that comes is to be looked at sooner. */
+	int(*wait_ms)(void*opaque,unsigned milliseconds);
 };
 
 struct desktop_session_output_ops{
@@ -273,6 +271,8 @@ struct desktop_session{
 	size_t service_capacity;
 	size_t display_count;
 	uint64_t stop_deadline;
+	/* When the last step wants the next, UINT64_MAX for not before something happens. */
+	uint64_t next_wake;
 	int stop_signal;
 	int result;
 	bool stopping;
@@ -327,10 +327,6 @@ extern int desktop_session_publish_multimon(desktop_session*session);
 extern int desktop_session_validate_window(
 	desktop_session*session,uint32_t display,uint32_t handle,pid_t owner_tgid
 );
-extern int desktop_session_validate_window_lease(
-	desktop_session*session,uint32_t display,uint32_t handle,pid_t owner_tgid,
-	char*lease_name,size_t lease_capacity
-);
 extern size_t desktop_session_release_disconnected_windows(desktop_session*session);
 extern void desktop_session_owner_watches_destroy(desktop_session*session);
 extern int desktop_session_reap(desktop_session*session);
@@ -339,7 +335,16 @@ extern int desktop_session_delegated_exit(
 );
 /* A lost delegated event stream stops all delegated services fail-closed. */
 extern int desktop_session_delegated_lost(desktop_session*session);
+/*
+ * One look at everything supervised. What it leaves for later comes back with
+ * an event, a child's end, a message or a signal, or at a time it knows: see
+ * desktop_session_wake_at. Nothing may count on being looked at in between.
+ */
 extern int desktop_session_step(desktop_session*session);
+/* Asks for another step at that time of the session's clock, if none is due sooner. */
+extern void desktop_session_wake_at(desktop_session*session,uint64_t when);
+/* How long to wait for an event before the next step: -1 for as long as it takes. */
+extern int desktop_session_timeout(desktop_session*session,int*milliseconds);
 extern void desktop_session_request_stop(desktop_session*session,int signal_number);
 extern void desktop_session_continue_menu(desktop_session *session);
 extern void desktop_session_check_bootmenu(desktop_session_options*options,const char*path);

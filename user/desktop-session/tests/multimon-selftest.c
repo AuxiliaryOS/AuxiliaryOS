@@ -248,7 +248,10 @@ unsigned desktop_session_multimon_selftest(void){
 			"a different IPCBUS client cannot commit or abort another owner's operation");
 		check(desktop_multimon_prepare_move_connection(
 			&model,90,b,0,NULL,model.revision,500,11,cap,100,&private_move
-		)==0&&desktop_multimon_expire_moves(&model,100+DESKTOP_MULTIMON_MOVE_TTL_MS+1U)==1&&
+		)==0&&desktop_multimon_next_expiry(&model)==100+DESKTOP_MULTIMON_MOVE_TTL_MS&&
+			desktop_multimon_expire_moves(&model,99+DESKTOP_MULTIMON_MOVE_TTL_MS)==0&&
+			desktop_multimon_expire_moves(&model,100+DESKTOP_MULTIMON_MOVE_TTL_MS)==1&&
+			desktop_multimon_next_expiry(&model)==UINT64_MAX&&
 			desktop_multimon_commit_move_connection(&model,&private_move,11,cap)<0&&
 			errno==ECANCELED,
 			"an expired operation reference cannot be committed");

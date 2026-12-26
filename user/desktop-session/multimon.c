@@ -1057,6 +1057,15 @@ size_t desktop_multimon_release_dead_owners(desktop_multimon*model){
 	return released;
 }
 
+uint64_t desktop_multimon_next_expiry(const desktop_multimon*model){
+	uint64_t next=UINT64_MAX;
+	for(size_t index=0;model&&index<DESKTOP_MULTIMON_MAX_WINDOWS;index++){
+		const desktop_multimon_move*move=&model->moves[index];
+		if(move->active&&move->expires_at&&move->expires_at<next)next=move->expires_at;
+	}
+	return next;
+}
+
 size_t desktop_multimon_expire_moves(desktop_multimon*model,uint64_t now_ms){
 	size_t expired=0;
 	if(!model)return 0;

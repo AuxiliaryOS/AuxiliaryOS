@@ -302,5 +302,7 @@ extern size_t desktop_multimon_release_dead_owners(desktop_multimon*model);
 extern size_t desktop_multimon_expire_moves(
 	desktop_multimon*model,uint64_t now_ms
 );
+/* When the first of the moves under way expires, UINT64_MAX for none. */
+extern uint64_t desktop_multimon_next_expiry(const desktop_multimon*model);
 
 #endif
