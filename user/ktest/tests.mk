@@ -181,6 +181,8 @@ widget-core-src := widget-activity/options widget-activity/service widget-activi
 $(O)/user/ktests/portal-selftest.o: $(addprefix $(O)/user/ktests/obj/user/,$(addsuffix .c.o,$(widget-core-src) widget-activity/tests/file-compat))
 $(O)/user/ktests/portal-selftest.o: $(O)/user/ktests/obj/user/desktop-shell/icons.S.o
 $(O)/user/ktests/portal-selftest.o: $(O)/user/ktests/obj/user/portal/tests/fuse-store.c.o
+$(O)/user/ktests/portal-selftest.o: $(O)/user/ktests/obj/user/portal/tests/async.c.o
+$(O)/user/ktests/portal-selftest.o: $(O)/user/ktests/obj/user/portal/jobs.c.o
 widget-test-src := widget-activity/tests/selftest $(widget-core-src) gui/tests/window-fake
 $(O)/user/ktests/widget-activity-selftest.o: $(addprefix $(O)/user/ktests/obj/user/,$(addsuffix .c.o,$(widget-test-src)))
 	@mkdir -p $(@D)

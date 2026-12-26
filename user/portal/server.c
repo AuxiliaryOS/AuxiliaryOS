@@ -271,66 +271,92 @@ static char*portal_copy_field(const char*text,size_t length){
 	return copy;
 }
 
+/* The call is answered when its job ends, or given up when the caller does. */
+static int32_t job_defer(portal_job*job,ipcbus_call*call,const ipcbus_message*msg,portal_job_done_fn done){
+	ipcbus_call*kept=ipcbus_defer(call);
+	if(!kept){
+		int saved=errno;
+		portal_job_abandon(job);
+		return -saved;
+	}
+	job->call=kept;
+	job->call_id=ipcbus_call_id(kept);
+	job->uid=msg->uid;
+	job->done=done;
+	return 0;
+}
+
+static void open_done(portal_job*job,portal_result*result){
+	ipcbus_call*call=job->call;
+	ipcbus_writer writer;
+	int error=result->error;
+	job->call=NULL;
+	if(error){(void)ipcbus_reply(call,-error,NULL);return;}
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"fd");ipcbus_write_fd(&writer,result->fds[0]);
+	ipcbus_write_map_end(&writer);
+	if(writer.error)(void)ipcbus_reply(call,-writer.error,NULL);
+	else (void)ipcbus_reply_writer(call,0,&writer);
+	ipcbus_writer_fini(&writer);
+}
+
 static int32_t open_path(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaque){
+	portal*s=opaque;
 	portal_user_credential*credential=NULL;
+	portal_job*job;
 	const char*path;
 	char*path_copy=NULL;
-	struct stat status;
-	ipcbus_writer writer;
 	size_t length;
-	int fd,r,saved;
-	(void)bus;(void)opaque;
+	int r,saved;
+	(void)bus;
 	if(msg->flags&IPCBUS_MSGF_NOREPLY)return -EINVAL;
 	if(ipcbus_view_type(msg->value)!=IPCBUS_TYPE_MAP)return -EINVAL;
 	path=ipcbus_view_string(ipcbus_view_get(msg->value,"path"),&length);
 	if(!path||memchr(path,0,length)||!portal_path_allowed(path,length))return -EACCES;
+	if(!(job=portal_job_slot(s,msg->uid)))return -errno;
 	if(!(path_copy=portal_copy_field(path,length)))return -ENOMEM;
 	if(!(credential=malloc(sizeof(*credential)))){free(path_copy);return -ENOMEM;}
 	if(portal_credential_resolve_groups(msg->uid,msg->gid,msg->groups,
 		msg->ngroups,credential)<0){
 		saved=errno;free(path_copy);free(credential);return -saved;
 	}
-	fd=portal_credential_open(credential,path_copy,O_RDONLY|O_NONBLOCK,0);
-	saved=errno;free(path_copy);free(credential);errno=saved;
-	if(fd<0)return -errno;
-	if(fstat(fd,&status)<0){saved=errno;close(fd);return -saved;}
-	if(!S_ISREG(status.st_mode)){close(fd);return -EINVAL;}
-	ipcbus_writer_init(&writer,NULL,0);
-	ipcbus_write_map_begin(&writer);
-	ipcbus_write_key(&writer,"fd");ipcbus_write_fd(&writer,fd);
-	ipcbus_write_map_end(&writer);
-	r=writer.error?-1:ipcbus_reply_writer(call,0,&writer);
-	saved=writer.error?:errno;
-	ipcbus_writer_fini(&writer);
-	close(fd);
-	errno=saved;
-	return r<0?-errno:0;
+	r=portal_credential_open_start(job,credential,path_copy);
+	saved=errno;free(path_copy);free(credential);
+	if(r<0)return -saved;
+	return job_defer(job,call,msg,open_done);
 }
 
-static int32_t save_reply(ipcbus_call*call,int error,bool committed,bool durable){
+/*
+ * A save which was given up after the rename was about to happen may have been
+ * carried out: "unknown" tells that apart from one which failed.
+ */
+static void save_done(portal_job*job,portal_result*result){
+	ipcbus_call*call=job->call;
 	ipcbus_writer writer;
-	int saved;
+	job->call=NULL;
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
-	ipcbus_write_key(&writer,"error");ipcbus_write_int(&writer,error);
-	ipcbus_write_key(&writer,"committed");ipcbus_write_bool(&writer,committed);
-	ipcbus_write_key(&writer,"durable");ipcbus_write_bool(&writer,durable);
+	ipcbus_write_key(&writer,"error");ipcbus_write_int(&writer,result->error);
+	ipcbus_write_key(&writer,"committed");ipcbus_write_bool(&writer,result->stage==PORTAL_STAGE_COMMITTED);
+	ipcbus_write_key(&writer,"durable");ipcbus_write_bool(&writer,!result->error);
+	ipcbus_write_key(&writer,"unknown");
+	ipcbus_write_bool(&writer,result->error&&result->stage==PORTAL_STAGE_RENAMING);
 	ipcbus_write_map_end(&writer);
-	int result=writer.error?-1:ipcbus_reply_writer(call,0,&writer);
-	saved=writer.error?:errno;
+	if(writer.error)(void)ipcbus_reply(call,-writer.error,NULL);
+	else (void)ipcbus_reply_writer(call,0,&writer);
 	ipcbus_writer_fini(&writer);
-	errno=saved;
-	return result<0?-errno:0;
 }
 
 static int32_t save_path(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaque){
+	portal*s=opaque;
 	portal_user_credential*credential=NULL;
+	portal_job*job;
 	const char*path,*data;
 	char*path_copy=NULL;
 	size_t length,data_length;
-	bool committed=false;
-	int error,saved;
-	(void)bus;(void)opaque;
+	int r,saved;
+	(void)bus;
 	if(msg->flags&IPCBUS_MSGF_NOREPLY)return -EINVAL;
 	if(ipcbus_view_type(msg->value)!=IPCBUS_TYPE_MAP)return -EINVAL;
 	path=ipcbus_view_string(ipcbus_view_get(msg->value,"path"),&length);
@@ -338,29 +364,29 @@ static int32_t save_path(int bus,ipcbus_call*call,const ipcbus_message*msg,void*
 	data=ipcbus_view_string(ipcbus_view_get(msg->value,"data"),&data_length);
 	if(!data||memchr(data,0,data_length)||data_length>GUI_FILE_CHOOSER_SAVE_MAX)
 		return -EFBIG;
+	if(!(job=portal_job_slot(s,msg->uid)))return -errno;
 	if(!(path_copy=portal_copy_field(path,length)))return -ENOMEM;
 	if(!(credential=malloc(sizeof(*credential)))){free(path_copy);return -ENOMEM;}
 	if(portal_credential_resolve_groups(msg->uid,msg->gid,msg->groups,
 		msg->ngroups,credential)<0){
 		saved=errno;free(path_copy);free(credential);return -saved;
 	}
-	if(portal_credential_save_path(credential,path_copy,data,data_length,&committed)<0)
-		error=errno;
-	else error=0;
-	saved=errno;free(path_copy);
-	free(credential);
-	errno=saved;
-	return save_reply(call,error,committed,!error);
+	r=portal_credential_save_start(job,credential,path_copy,-1,NULL,data,data_length);
+	saved=errno;free(path_copy);free(credential);
+	if(r<0)return -saved;
+	job->keep_on_cancel=true;
+	return job_defer(job,call,msg,save_done);
 }
 
 static int32_t save_at(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaque){
+	portal*s=opaque;
 	portal_user_credential*credential=NULL;
+	portal_job*job;
 	const char*name,*data;
 	char*name_copy=NULL;
 	size_t length,data_length;
-	bool committed=false;
-	int dirfd,error,saved;
-	(void)bus;(void)opaque;
+	int dirfd,r,saved;
+	(void)bus;
 	if(msg->flags&IPCBUS_MSGF_NOREPLY)return -EINVAL;
 	if(ipcbus_view_type(msg->value)!=IPCBUS_TYPE_MAP)return -EINVAL;
 	dirfd=ipcbus_view_fd(ipcbus_view_get(msg->value,"dirfd"));
@@ -372,19 +398,37 @@ static int32_t save_at(int bus,ipcbus_call*call,const ipcbus_message*msg,void*op
 	data=ipcbus_view_string(ipcbus_view_get(msg->value,"data"),&data_length);
 	if(!data||memchr(data,0,data_length)||data_length>GUI_FILE_CHOOSER_SAVE_MAX)
 		return -EFBIG;
+	if(!(job=portal_job_slot(s,msg->uid)))return -errno;
 	if(!(name_copy=portal_copy_field(name,length)))return -ENOMEM;
 	if(!(credential=malloc(sizeof(*credential)))){free(name_copy);return -ENOMEM;}
 	if(portal_credential_resolve_groups(msg->uid,msg->gid,msg->groups,
 		msg->ngroups,credential)<0){
 		saved=errno;free(name_copy);free(credential);return -saved;
 	}
-	if(portal_credential_save_at(credential,dirfd,name_copy,data,data_length,&committed)<0)
-		error=errno;
-	else error=0;
-	saved=errno;free(name_copy);
-	free(credential);
-	errno=saved;
-	return save_reply(call,error,committed,!error);
+	r=portal_credential_save_start(job,credential,NULL,dirfd,name_copy,data,data_length);
+	saved=errno;free(name_copy);free(credential);
+	if(r<0)return -saved;
+	job->keep_on_cancel=true;
+	return job_defer(job,call,msg,save_done);
+}
+
+static void path_canceled(int bus,int handle,const ipcbus_message*msg,void*opaque){
+	portal*s=opaque;
+	(void)bus;(void)handle;
+	for(size_t i=0;i<PORTAL_JOBS_MAX;i++){
+		portal_job*job=&s->jobs[i];
+		if(!job->pid||!job->call||job->call_id!=msg->call_id)continue;
+		(void)ipcbus_reply_error(job->call,-ECANCELED,"org.auxiliaryos.Error.Canceled","canceled");
+		job->call=NULL;
+		job->done=NULL;
+		if(!job->keep_on_cancel)portal_job_abandon(job);
+		break;
+	}
+}
+
+static int path_method(portal*s,const char*name,ipcbus_method_cb callback){
+	const int method=ipcbus_create_method_ex_mode(s->bus,s->path,name,IPCBUS_REG_CANCEL,0555,callback,s);
+	return method<0?-1:ipcbus_method_on_cancel(method,path_canceled);
 }
 
 static void canceled(int bus,int handle,const ipcbus_message*msg,void*opaque){
@@ -554,9 +598,9 @@ int portal_open(portal*s,const char*path){
 		ipcbus_method_on_cancel(method,canceled)<0||
 		(method=ipcbus_create_method_ex_mode(s->bus,s->path,"FileChooser",IPCBUS_REG_CANCEL,0555,file_chooser,s))<0||
 		ipcbus_method_on_cancel(method,canceled)<0||
-		ipcbus_create_method_mode(s->bus,s->path,"OpenPath",0555,open_path,s)<0||
-		ipcbus_create_method_mode(s->bus,s->path,"SavePath",0555,save_path,s)<0||
-		ipcbus_create_method_mode(s->bus,s->path,"SaveAt",0555,save_at,s)<0||
+		path_method(s,"OpenPath",open_path)<0||
+		path_method(s,"SavePath",save_path)<0||
+		path_method(s,"SaveAt",save_at)<0||
 		ipcbus_create_method_mode(s->bus,s->path,"Cancel",0555,cancel,s)<0||
 		ipcbus_create_method_mode(s->bus,s->path,"List",0555,list,s)<0)goto fail;
 	grant=ipcbus_create_method_mode(s->bus,s->path,"GrantUri",0555,portal_uri_grant_method,s);
@@ -593,6 +637,7 @@ fail:
 void portal_close(portal*s){
 	while(s->count)portal_finish(s,0,0,false,"shutdown");
 	portal_ui_close(s);
+	portal_jobs_close(s);
 	portal_uri_close(s);
 	if(s->package_events>=0)(void)ipcbus_close(s->package_events);
 	if(s->task_events>=0)(void)ipcbus_close(s->task_events);
@@ -618,7 +663,8 @@ static bool portal_can_answer(portal*s){
 int portal_step(portal*s,int timeout){
 	uint64_t now=portal_now();
 	portal_uri_expire(s,now);
-	struct pollfd fds[2]={{.fd=s->bus,.events=POLLIN}};
+	/* The bus, the dialog's window and two for each job. */
+	struct pollfd fds[2+2*PORTAL_JOBS_MAX]={{.fd=s->bus,.events=POLLIN}};
 	nfds_t count=1;
 	if(s->adb_dirty){
 		s->adb_dirty=false;
@@ -646,9 +692,14 @@ int portal_step(portal*s,int timeout){
 		int remain=s->items[i].deadline>now?(int)(s->items[i].deadline-now):0;
 		if(timeout<0||remain<timeout)timeout=remain;
 	}
+	for(size_t i=0;i<PORTAL_JOBS_MAX;i++){
+		count+=portal_job_poll(&s->jobs[i],fds+count);
+		timeout=portal_job_remaining(&s->jobs[i],now,timeout);
+	}
 	int r=poll(fds,count,timeout);
 	if(r<0&&errno!=EINTR)return -1;
 	if(ipcbus_poll(s->bus,0)<0&&errno!=EINTR)return -1;
+	portal_jobs_step(s);
 	if(s->window){
 		if(aux_lv_window_poll(s->window,0)<0||!aux_lv_window_alive(s->window)){
 			portal_finish(s,0,0,false,"no-display");return 0;

@@ -6,7 +6,7 @@ target-user-portal-core += $(O)/user/portal/protocol.c.o $(O)/user/portal/server
 target-user-portal-core += $(O)/user/portal/permission-catalog.c.o
 target-user-portal-core += $(O)/user/portal/window.c.o $(O)/user/portal/adb.c.o
 target-user-portal-core += $(O)/user/portal/credentials.c.o $(O)/user/portal/chooser.c.o
-target-user-portal-core += $(O)/user/portal/uri.c.o
+target-user-portal-core += $(O)/user/portal/uri.c.o $(O)/user/portal/jobs.c.o
 target-user-portal-core += $(O)/user/portal/notify.c.o
 target-user-portal-core += $(O)/user/notification/protocol.c.o $(O)/user/notification/client.c.o
 target-user-portal-core += $(O)/user/file-manager/path.c.o
@@ -20,6 +20,7 @@ target-user-portald += $(O)/user/portal/main.c.o $(target-user-portal-core)
 $(O)/user/portald.elf: $(target-user-portald)
 target-user-portal-selftest += $(O)/user/portal/tests/selftest.c.o $(target-user-portal-core)
 target-user-portal-selftest += $(O)/user/portal/tests/auth.c.o
+target-user-portal-selftest += $(O)/user/portal/tests/async.c.o
 target-user-portal-selftest += $(O)/user/portal/tests/fuse-store.c.o $(O)/user/libfuse3.so
 target-user-portal-selftest += $(O)/user/gui/tests/window-fake.c.o
 target-user-portal-selftest += $(target-user-notification-ui)

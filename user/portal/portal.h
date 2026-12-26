@@ -8,6 +8,7 @@
 #include<gui/shell-prefs.h>
 #include<gui/task-context.h>
 #include<pkgd/package-events.h>
+#include<poll.h>
 
 #define PORTAL_PATH "/system/portal"
 /* The session whose display the dialogs are on, as WM_BUS_PATH is. */
@@ -66,6 +67,59 @@ typedef struct portal_item{
 	char task[PORTAL_URI_TASK_MAX];
 }portal_item;
 
+/* Requests whose files a child is at work on, in all and for one user. */
+#define PORTAL_JOBS_MAX 16
+#define PORTAL_JOBS_PER_UID 4
+/* How far a save has come, told by its child in a page shared with it. */
+#define PORTAL_STAGE_RENAMING 1U
+#define PORTAL_STAGE_COMMITTED 2U
+
+typedef struct portal_result{
+	int error;
+	uint32_t stage;
+	/* Closed after the callback, which sets to -1 what it keeps. */
+	int fds[GUI_FILE_CHOOSER_FILES_MAX];
+	size_t count;
+}portal_result;
+
+struct portal_job;
+typedef void(*portal_job_done_fn)(struct portal_job*job,portal_result*result);
+
+typedef struct portal_job{
+	/* 0 while the slot is free. */
+	pid_t pid;
+	/* sock is -1 once the answer was taken or is not wanted. */
+	int pidfd,sock;
+	uint64_t deadline;
+	uint32_t*stage;
+	size_t expected;
+	/* The caller's, which the limit is counted for. */
+	uid_t uid;
+	ipcbus_call*call;
+	uint64_t call_id;
+	/* A save goes on when its caller leaves, as it may be half done. */
+	bool keep_on_cancel;
+	portal_job_done_fn done;
+	void*opaque;
+}portal_job;
+
+/*
+ * What the child does, wholly as the user. It returns how many of fds it filled,
+ * which is what the job expects, or -1 with errno set.
+ */
+typedef int(*portal_credential_action)(
+	const portal_user_credential*credential,void*opaque,int*fds,uint32_t*stage
+);
+
+typedef struct portal_job_spec{
+	portal_credential_action action;
+	void*opaque;
+	/* The descriptors of the portal's which the action uses; all others are closed. */
+	const int*keep;
+	size_t keep_count,fds;
+	bool staged;
+}portal_job_spec;
+
 typedef struct portal_uri_document{
 	bool used;
 	uint64_t id,owner_bus,expires;
@@ -118,6 +172,7 @@ typedef struct portal{
 	portal_uri_stream package_stream,task_stream;
 	portal_uri_document documents[PORTAL_URI_MAX];
 	portal_uri_grant grants[PORTAL_URI_MAX];
+	portal_job jobs[PORTAL_JOBS_MAX];
 }portal;
 
 extern uint64_t portal_now(void);
@@ -154,6 +209,34 @@ extern int portal_credential_save_path(const portal_user_credential*credential,
 	const char*path,const void*data,size_t size,bool*committed);
 extern int portal_credential_save_at(const portal_user_credential*credential,
 	int dirfd,const char*name,const void*data,size_t size,bool*committed);
+/*
+ * The child starts at once and its end is waited for by the caller. The job is
+ * cleared first, so what belongs to it is set after.
+ */
+extern int portal_job_start(portal_job*job,const portal_user_credential*credential,
+	const portal_job_spec*spec);
+/* Takes what has come, gives up what is late and reaps what has ended. */
+extern void portal_job_step(portal_job*job,uint64_t now);
+/* Kills it and wants no answer; it is still reaped and counted until then. */
+extern void portal_job_abandon(portal_job*job);
+extern nfds_t portal_job_poll(const portal_job*job,struct pollfd*fds);
+extern int portal_job_remaining(const portal_job*job,uint64_t now,int timeout);
+/* Blocks until the job is over, which the service does not do. */
+extern void portal_job_wait(portal_job*job);
+/* A free slot, or NULL with EAGAIN when uid or all have as many as may run. */
+extern portal_job*portal_job_slot(portal*service,uid_t uid);
+extern void portal_jobs_step(portal*service);
+extern void portal_jobs_close(portal*service);
+extern void portal_job_test_timeout(int timeout_ms);
+extern size_t portal_jobs_test_count(const portal*service);
+extern void portal_jobs_test_expire(portal*service);
+/* The child opens a regular file for reading; its descriptor is the answer. */
+extern int portal_credential_open_start(portal_job*job,
+	const portal_user_credential*credential,const char*path);
+/* By path, or by name in dirfd when path is NULL; the data is copied by the child. */
+extern int portal_credential_save_start(portal_job*job,
+	const portal_user_credential*credential,const char*path,int dirfd,
+	const char*name,const void*data,size_t size);
 /* Test-only: fail the directory fsync after a successful rename. */
 extern void portal_credential_save_test_fsync_dir(bool failed);
 typedef struct portal_credential_test_caps{

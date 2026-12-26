@@ -154,9 +154,12 @@ int gui_file_chooser_cancel(gui_file_chooser_call*call){
 	return 0;
 }
 
+/* Longer than the portal takes to give a request up, so that its answer arrives. */
+#define GUI_FILE_CHOOSER_PATH_TIMEOUT_MS 35000
+
 int gui_file_chooser_open_path(int bus,const char*path){
 	ipcbus_writer writer;
-	ipcbus_result result={0};
+	ipcbus_result result={.timeout_ms=GUI_FILE_CHOOSER_PATH_TIMEOUT_MS};
 	int fd=-1,saved;
 	if(bus<0||!path||path[0]!='/'){errno=EINVAL;return -1;}
 	ipcbus_writer_init(&writer,NULL,0);
@@ -179,8 +182,8 @@ done:
 static int gui_file_chooser_save_call(int bus,const char*path,int dirfd,
 	const char*name,const char*text,size_t length){
 	ipcbus_writer writer;
-	ipcbus_result result={0};
-	bool committed=false,durable=false;
+	ipcbus_result result={.timeout_ms=GUI_FILE_CHOOSER_PATH_TIMEOUT_MS};
+	bool committed=false,durable=false,unknown=false;
 	int r=-1,saved;
 	int64_t error=0;
 	if(bus<0||!text||length>GUI_FILE_CHOOSER_SAVE_MAX||memchr(text,0,length)){
@@ -205,7 +208,9 @@ static int gui_file_chooser_save_call(int bus,const char*path,int dirfd,
 		!ipcbus_view_bool(ipcbus_view_get(result.value,"durable"),&durable)){
 		errno=EPROTO;goto done;
 	}
-	if(!error&&committed&&durable)r=0;
+	(void)ipcbus_view_bool(ipcbus_view_get(result.value,"unknown"),&unknown);
+	if(unknown)errno=EINPROGRESS;
+	else if(!error&&committed&&durable)r=0;
 	else if(error&&committed&&!durable)errno=ENOTRECOVERABLE;
 	else if(error)errno=error;
 	else errno=EPROTO;

@@ -1,0 +1,313 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/*
+ * One user's request which never ends must not keep the others waiting. Nothing
+ * here measures time: what is checked is who was answered while a file system
+ * still holds another one's request.
+ */
+#include<tests/wait.h>
+#include"../portal.h"
+#include"async.h"
+#include"fuse-store.h"
+#include<errno.h>
+#include<fcntl.h>
+#include<poll.h>
+#include<signal.h>
+#include<stdio.h>
+#include<string.h>
+#include<sys/mount.h>
+#include<sys/pidfd.h>
+#include<sys/socket.h>
+#include<sys/stat.h>
+#include<sys/wait.h>
+#include<unistd.h>
+
+#define STUCK "/tmp/portal-stuck"
+#define OTHER "/tmp/portal-other"
+/* Ends a file system which a portal that cannot go on never lets the test end. */
+#define STUCK_GUARD_MS 90000
+
+typedef struct stuck_fs{pid_t server,guard;int hung;}stuck_fs;
+typedef struct peer_answer{int result,error;}peer_answer;
+typedef struct peer{pid_t pid;int fd;bool done;peer_answer answer;}peer;
+
+static portal*service;
+static void(*check)(bool,const char*);
+
+static pid_t fs_guard(pid_t server){
+	struct pollfd ended={.events=POLLIN};
+	const pid_t guard=fork();
+	if(guard)return guard;
+	if((ended.fd=pidfd_open(server,0))>=0&&!poll(&ended,1,STUCK_GUARD_MS))
+		(void)pidfd_send_signal(ended.fd,SIGKILL,NULL,0);
+	_exit(0);
+}
+
+static bool fs_start(stuck_fs*fs,uid_t uid,gid_t gid){
+	int ready[2],hung[2];
+	char answer=0;
+	*fs=(stuck_fs){.server=-1,.guard=-1,.hung=-1};
+	mkdir(STUCK,0755);
+	if(pipe(ready))return false;
+	if(pipe(hung)){close(ready[0]);close(ready[1]);return false;}
+	if(!(fs->server=fork())){
+		close(ready[0]);close(hung[0]);
+		if(setresgid(gid,0,0)||setresuid(uid,0,0))_exit(2);
+		_exit(portal_test_fuse_serve(STUCK,ready[1],hung[1]));
+	}
+	close(ready[1]);close(hung[1]);
+	if(fs->server>0)fs->guard=fs_guard(fs->server);
+	fs->hung=hung[0];
+	const bool mounted=fs->server>0&&read(ready[0],&answer,1)==1;
+	close(ready[0]);
+	return mounted;
+}
+
+/* Whether it has started to hold a request; the portal is run meanwhile. */
+static bool fs_holds(const stuck_fs*fs){
+	struct pollfd poller={.fd=fs->hung,.events=POLLIN};
+	test_wait_while(poll(&poller,1,0)==0){
+		if(portal_step(service,20)<0)break;
+	}
+	return (poller.revents&POLLIN)!=0;
+}
+
+/* What is left of the file system, unmounted or not: whatever it holds fails. */
+static void fs_stop(stuck_fs*fs){
+	if(fs->server>0){
+		(void)kill(fs->server,SIGKILL);
+		while(waitpid(fs->server,NULL,0)<0&&errno==EINTR){}
+	}
+	if(fs->guard>0)while(waitpid(fs->guard,NULL,0)<0&&errno==EINTR){}
+	if(fs->hung>=0)close(fs->hung);
+	(void)umount2(STUCK,MNT_DETACH);
+	(void)rmdir(STUCK);
+	*fs=(stuck_fs){.server=-1,.guard=-1,.hung=-1};
+}
+
+static peer peer_start(uid_t uid,gid_t gid,bool save,const char*path){
+	peer p={.pid=-1,.fd=-1};
+	int pipes[2];
+	if(pipe(pipes))return p;
+	if(!(p.pid=fork())){
+		peer_answer answer={.result=-1};
+		int client;
+		close(pipes[0]);
+		if(uid&&(setgroups(0,NULL)<0||setgid(gid)<0||setuid(uid)<0))answer.error=errno;
+		else if((client=ipcbus_create())<0)answer.error=errno;
+		else{
+			ipcbus_set_timeout(client,TEST_WAIT_MS);
+			answer.result=save?gui_file_chooser_save_path(client,path,"data",4):
+				gui_file_chooser_open_path(client,path);
+			answer.error=answer.result<0?errno:0;
+		}
+		(void)write(pipes[1],&answer,sizeof(answer));
+		_exit(0);
+	}
+	close(pipes[1]);
+	p.fd=pipes[0];
+	return p;
+}
+
+static bool peer_done(peer*p){
+	struct pollfd poller={.fd=p->fd,.events=POLLIN};
+	if(p->done)return true;
+	if(poll(&poller,1,0)<=0)return false;
+	if(read(p->fd,&p->answer,sizeof(p->answer))!=(ssize_t)sizeof(p->answer))
+		p->answer=(peer_answer){.result=-1,.error=EPROTO};
+	return p->done=true;
+}
+
+static void peer_wait(peer*p){
+	test_wait_while(!peer_done(p)){
+		if(portal_step(service,20)<0)break;
+	}
+}
+
+static void peer_end(peer*p){
+	if(p->pid>0){
+		(void)kill(p->pid,SIGKILL);
+		while(waitpid(p->pid,NULL,0)<0&&errno==EINTR){}
+	}
+	if(p->fd>=0)close(p->fd);
+	*p=(peer){.pid=-1,.fd=-1};
+}
+
+static void other_served(peer*stuck,size_t count,bool saves,const char*what){
+	peer open_peer=peer_start(0,0,false,OTHER),save_peer;
+	bool waiting=true;
+	peer_wait(&open_peer);
+	for(size_t i=0;i<count;i++)waiting&=!peer_done(&stuck[i])||stuck[i].answer.error==EAGAIN;
+	check(open_peer.done&&open_peer.answer.result>=0&&waiting,what);
+	peer_end(&open_peer);
+	if(!saves)return;
+	save_peer=peer_start(0,0,true,OTHER "-saved");
+	peer_wait(&save_peer);
+	for(size_t i=0;i<count;i++)waiting&=!peer_done(&stuck[i])||stuck[i].answer.error==EAGAIN;
+	check(save_peer.done&&!save_peer.answer.result&&waiting,"and saves too");
+	peer_end(&save_peer);
+	(void)unlink(OTHER "-saved");
+}
+
+static void stuck_open(uid_t uid,gid_t gid){
+	stuck_fs fs;
+	peer stuck;
+	if(!fs_start(&fs,uid,gid)){check(false,"mount a file system which holds requests");fs_stop(&fs);return;}
+	stuck=peer_start(uid,gid,false,STUCK "/hang-open");
+	check(fs_holds(&fs),"the user's open is held by the user's file system");
+	other_served(&stuck,1,true,"another user opens while it is held");
+	fs_stop(&fs);
+	peer_wait(&stuck);
+	check(stuck.answer.result<0,"the held open fails when its file system goes");
+	peer_end(&stuck);
+}
+
+static void stuck_quota(uid_t uid,gid_t gid){
+	stuck_fs fs;
+	peer stuck[PORTAL_TEST_STUCK];
+	size_t refused=0,answered=0;
+	if(!fs_start(&fs,uid,gid)){check(false,"mount a file system which holds requests");fs_stop(&fs);return;}
+	for(size_t i=0;i<PORTAL_TEST_STUCK;i++)stuck[i]=peer_start(uid,gid,false,STUCK "/hang-open");
+	test_wait_while(!answered){
+		if(portal_step(service,20)<0)break;
+		for(size_t i=0;i<PORTAL_TEST_STUCK;i++)answered+=peer_done(&stuck[i]);
+	}
+	for(size_t i=0;i<PORTAL_TEST_STUCK;i++)refused+=peer_done(&stuck[i])&&stuck[i].answer.error==EAGAIN;
+	check(refused==1,"one request more than a user may have at once is refused");
+	other_served(stuck,PORTAL_TEST_STUCK,true,"and another user is still served");
+	fs_stop(&fs);
+	for(size_t i=0;i<PORTAL_TEST_STUCK;i++){
+		peer_wait(&stuck[i]);
+		peer_end(&stuck[i]);
+	}
+}
+
+static int open_fds(void){
+	int count=0,saved=errno;
+	for(int fd=0;fd<1024;fd++)count+=fcntl(fd,F_GETFD)>=0;
+	errno=saved;
+	return count;
+}
+
+static void jobs_end(void){
+	test_wait_while(portal_jobs_test_count(service)){
+		if(portal_step(service,20)<0)break;
+	}
+}
+
+/* Given up at once, without waiting for the time it is given. */
+static void stuck_expiry(uid_t uid,gid_t gid,bool save){
+	stuck_fs fs;
+	peer stuck;
+	if(!fs_start(&fs,uid,gid)){check(false,"mount a file system which holds requests");fs_stop(&fs);return;}
+	stuck=peer_start(uid,gid,save,save?STUCK "/hang-rename":STUCK "/hang-open");
+	check(fs_holds(&fs),"the request is held");
+	portal_jobs_test_expire(service);
+	peer_wait(&stuck);
+	if(save)check(stuck.answer.result<0&&stuck.answer.error==EINPROGRESS,
+		"a save given up during its rename reports an unknown result");
+	else check(stuck.answer.result<0&&stuck.answer.error==ETIMEDOUT,"a held open times out");
+	check(portal_jobs_test_count(service)==1,"a child which cannot be killed stays counted");
+	peer_end(&stuck);
+	fs_stop(&fs);
+	jobs_end();
+}
+
+static void stuck_left(uid_t uid,gid_t gid,bool save){
+	stuck_fs fs;
+	peer stuck;
+	if(!fs_start(&fs,uid,gid)){check(false,"mount a file system which holds requests");fs_stop(&fs);return;}
+	stuck=peer_start(uid,gid,save,save?STUCK "/hang-rename":STUCK "/hang-open");
+	check(fs_holds(&fs),"the request of a caller about to leave is held");
+	peer_end(&stuck);
+	/* The kernel holds every rename while one is at a file system, so no save here. */
+	other_served(NULL,0,!save,"others are served after a caller left");
+	check(portal_jobs_test_count(service)==1,"the child of a caller which left is not forgotten");
+	fs_stop(&fs);
+	jobs_end();
+}
+
+/* The child's end of the socket, the one thing it has besides what it opens. */
+static int reply_socket(void){
+	for(int fd=3;fd<1024;fd++){
+		int type=0;
+		socklen_t length=sizeof(type);
+		if(!getsockopt(fd,SOL_SOCKET,SO_TYPE,&type,&length)&&type==SOCK_SEQPACKET)return fd;
+	}
+	return -1;
+}
+
+typedef enum bad_reply{BAD_LONG,BAD_TWO,BAD_NONE,BAD_UNASKED}bad_reply;
+
+/* An answer which the portal does not expect, in the place of the right one. */
+static int bad_action(const portal_user_credential*credential,void*opaque,int*fds,uint32_t*stage){
+	const bad_reply kind=*(const bad_reply*)opaque;
+	char data[64]={0};
+	struct iovec vector={.iov_base=data,.iov_len=kind==BAD_LONG?sizeof(data):sizeof(int)};
+	union{struct cmsghdr align;char bytes[CMSG_SPACE(sizeof(int)*2)];}control={0};
+	struct msghdr message={.msg_iov=&vector,.msg_iovlen=1};
+	const int passed[2]={1,2};
+	const size_t count=kind==BAD_TWO?2:kind==BAD_NONE?0:1;
+	(void)credential,(void)fds,(void)stage;
+	if(count){
+		message.msg_control=control.bytes;
+		message.msg_controllen=CMSG_SPACE(sizeof(int)*count);
+		struct cmsghdr*header=CMSG_FIRSTHDR(&message);
+		header->cmsg_level=SOL_SOCKET;
+		header->cmsg_type=SCM_RIGHTS;
+		header->cmsg_len=CMSG_LEN(sizeof(int)*count);
+		memcpy(CMSG_DATA(header),passed,sizeof(int)*count);
+	}
+	(void)sendmsg(reply_socket(),&message,0);
+	_exit(0);
+}
+
+typedef struct job_answer{bool done;int error;size_t count;}job_answer;
+
+static void job_answered(portal_job*job,portal_result*result){
+	job_answer*answer=job->opaque;
+	*answer=(job_answer){.done=true,.error=result->error,.count=result->count};
+}
+
+static void bad_replies(uid_t uid,gid_t gid){
+	static const struct{bad_reply kind;size_t expected;const char*what;}cases[]={
+		{BAD_LONG,1,"an answer which does not fit is refused"},
+		{BAD_TWO,1,"more descriptors than asked for are refused"},
+		{BAD_NONE,1,"a missing descriptor is refused"},
+		{BAD_UNASKED,0,"a descriptor nobody asked for is refused"},
+	};
+	static portal_user_credential credential;
+	credential=(portal_user_credential){.uid=uid,.gid=gid};
+	for(size_t i=0;i<sizeof(cases)/sizeof(*cases);i++){
+		bad_reply kind=cases[i].kind;
+		job_answer answer={0};
+		portal_job job;
+		const int before=open_fds();
+		const portal_job_spec spec={.action=bad_action,.opaque=&kind,.fds=cases[i].expected};
+		if(portal_job_start(&job,&credential,&spec)<0){check(false,"start a child");continue;}
+		job.done=job_answered;
+		job.opaque=&answer;
+		portal_job_wait(&job);
+		check(answer.done&&answer.error==EPROTO&&!answer.count&&open_fds()==before,cases[i].what);
+	}
+}
+
+void portal_test_async(portal*s,uid_t uid,gid_t gid,void(*report)(bool,const char*)){
+	int fd,before;
+	service=s;check=report;
+	fd=open(OTHER,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0600);
+	check(fd>=0,"create another user's file");
+	if(fd>=0)close(fd);
+	before=open_fds();
+	stuck_open(uid,gid);
+	jobs_end();
+	stuck_quota(uid,gid);
+	jobs_end();
+	stuck_expiry(uid,gid,false);
+	stuck_expiry(uid,gid,true);
+	stuck_left(uid,gid,false);
+	stuck_left(uid,gid,true);
+	bad_replies(uid,gid);
+	check(open_fds()==before,"no descriptor is left of any request");
+	check(waitpid(-1,NULL,WNOHANG)<0&&errno==ECHILD,"and no child, running or dead");
+	(void)unlink(OTHER);
+}

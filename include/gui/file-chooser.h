@@ -86,7 +86,13 @@ extern gui_file_chooser_call*gui_file_chooser_request(
  * with ECANCELED before this returns. The request is invalid afterwards.
  */
 extern int gui_file_chooser_cancel(gui_file_chooser_call*call);
-/* Opens a regular file through portal with the caller's kernel-stamped ids. */
+/*
+ * Opens a regular file through portal with the caller's kernel-stamped ids.
+ * These calls and the saves fail with EAGAIN while the caller's user has too
+ * many under way. A save fails with EINPROGRESS when it was given up and may or
+ * may not have happened, and with ENOTRECOVERABLE when the file was replaced but
+ * may not be on disk.
+ */
 extern int gui_file_chooser_open_path(int bus,const char*path);
 extern int gui_file_chooser_save_path(int bus,const char*path,const char*text,
 	size_t length);

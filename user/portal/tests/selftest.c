@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include<tests/wait.h>
 #include"../portal.h"
+#include"async.h"
 #include"fuse-store.h"
 #include"../../gui/tests/window-fake.h"
 #include"../../notification/notification-private.h"
@@ -1672,7 +1673,7 @@ static void credential_user_fuse(void){
 	if(!(server=fork())){
 		close(pipes[0]);
 		if(setresgid(denied_credential.gid,0,0)||setresuid(denied_credential.uid,0,0))_exit(2);
-		_exit(portal_test_fuse_serve(target,pipes[1]));
+		_exit(portal_test_fuse_serve(target,pipes[1],-1));
 	}
 	close(pipes[1]);
 	const bool mounted=server>0&&read(pipes[0],&answer,1)==1;
@@ -2855,6 +2856,13 @@ static void system_notices(void){
 	window_fake_fini(&notice_window);
 }
 
+static void async_requests(void){
+	uid_t uid=0;
+	gid_t gid=0;
+	check(portal_test_account(&uid,&gid),"resolve a non-root test account");
+	portal_test_async(&service,uid,gid,check);
+}
+
 int main(void){
 	permission_catalog();
 	window_fake_init(&display,1024,768);
@@ -2862,7 +2870,9 @@ int main(void){
 	service.ops=&window_fake_ops;service.ops_opaque=&display;
 	if(portal_open(&service,PORTAL_PATH)<0){perror("portal open");return 1;}
 	permission_property();
-	operator_access();protocol();requester_exit();injected_input();ui();credential_child_state();credential_child_stall();credential_user_fuse();file_chooser();storage();secret_storage();notification();
+	operator_access();protocol();requester_exit();injected_input();ui();
+	credential_child_state();credential_child_stall();credential_user_fuse();async_requests();
+	file_chooser();storage();secret_storage();notification();
 	system_notices();
 	portal_close(&service);window_fake_fini(&display);
 	printf("portal selftest: %u checks, %u failures\n",checks,failures);
