@@ -32,6 +32,9 @@ target-user-esysmgr += $(O)/user/multicall.c.o
 target-flags-user-esysmgr += \
 	-I$(TOPDIR)/libs/libyaml/upstream/include \
 	-I$(TOPDIR)/libs/cjson/upstream
+ifeq ($(TEST_FIXTURES),1)
+target-flags-user-esysmgr += -DESYSMGR_TEST_FIXTURES
+endif
 
 $(O)/user/esysmgr.elf: $(target-user-esysmgr)
 target-user += $(O)/user/esysmgr.stripped.elf

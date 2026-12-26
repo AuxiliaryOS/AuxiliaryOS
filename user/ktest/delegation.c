@@ -517,8 +517,8 @@ static int root_session(void){
 #define MOVE_REFUSED "/tmp/delegation-move-refused"
 #define MOVE_LOST "/tmp/delegation-move-lost"
 #define APPS "/sys/fs/cgroup/system/desktop-session/%s/apps/%llu"
-/* One more than the manager moves, which is 64 rounds of 64. */
-#define CROWD 4097U
+/* One more than a manager built for tests moves, which is 4 rounds of 64. */
+#define CROWD 257U
 
 /* Which app of display pid belongs to, or 0. */
 static unsigned long long app_of(pid_t pid,const char*display){
@@ -707,7 +707,7 @@ static void move_crowd(void){
 	expect(!pause_on("61",leader,started,false)&&stopped(leader,false)&&stopped(helper,false),
 		"and its manager resumes it as before");
 	stop(handle);
-	expect(group_gone("61",app)||group_gone("61",app),"it ends as any other");
+	expect(group_gone("61",app),"it ends as any other");
 }
 
 static int move_root_session(void){

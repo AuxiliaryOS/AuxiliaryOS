@@ -20,7 +20,14 @@
 // a group's path and the name of a file in it, a unit's name being 255 at most
 #define CGROUP_PATH_MAX 512
 #define CGROUP_PRUNE_DEPTH_MAX 64U
+#define CGROUP_MOVE_ROUND 64U
+// a test has to go past it, on a machine that has not as many tasks
+#ifdef ESYSMGR_TEST_FIXTURES
+#define CGROUP_MOVE_ROUNDS 4U
+#else
 #define CGROUP_MOVE_ROUNDS 64U
+#endif
+#define CGROUP_MOVE_SLOW_MS 1000U
 
 /*
  * cgroup.events twice over: a read takes what it says as seen by the
@@ -270,14 +277,15 @@ static int move_one(cgroup_watch*from,cgroup_watch*to,pid_t pid){
  * One process at a time, each with all its threads. What one forks is in the group
  * that it is in itself by then, so a round leaves fewer, unless they fork faster.
  */
-static int move_all(cgroup_watch*from,cgroup_watch*to,unsigned rounds){
-	pid_t pids[64];
+static int move_all(cgroup_watch*from,cgroup_watch*to,unsigned rounds,size_t*moves){
+	pid_t pids[CGROUP_MOVE_ROUND];
 	for(unsigned round=0;round<rounds;round++){
-		size_t count=cgroup_pids(from,pids,sizeof(pids)/sizeof(*pids));
+		size_t count=cgroup_pids(from,pids,CGROUP_MOVE_ROUND);
 		// what is still in it then is in a group below
 		if(!count)return cgroup_populated(from)?EBUSY:0;
 		for(size_t i=0;i<count;i++){
 			int error=move_one(from,to,pids[i]);
+			++*moves;
 			if(error&&error!=ESRCH)return error;
 		}
 	}
@@ -292,19 +300,27 @@ static void keep_first(void*ctx,pid_t pid){
 /*
  * All of from into to, which is empty: 0, or an errno with all of it in from again.
  * What cannot be taken back either is killed, and *killed set. ESRCH says that all
- * of it has ended, which from tells of as ever.
+ * of it has ended, which from tells of as ever. Nothing else is served meanwhile, for
+ * 4096 processes there and twice that back at the most, so one that takes long is told.
  */
 int cgroup_move(cgroup_watch*from,cgroup_watch*to,bool*killed){
 	char path[64],*name;
 	pid_t first=0;
+	uint64_t started=now_ms(),took;
+	size_t moves=0;
 	int error,back;
 	*killed=false;
 	if(!from||!to)return EINVAL;
 	if(!cgroup_populated(from))return ESRCH;
 	(void)cgroup_each_pid_below(from,keep_first,&first);
-	if(!(error=move_all(from,to,CGROUP_MOVE_ROUNDS)))return cgroup_populated(to)?0:ESRCH;
+	error=move_all(from,to,CGROUP_MOVE_ROUNDS,&moves);
 	// as many as went have to come back, and the last round only sees that they have
-	if(!(back=move_all(to,from,2*CGROUP_MOVE_ROUNDS)))return error;
+	back=error?move_all(to,from,2*CGROUP_MOVE_ROUNDS,&moves):0;
+	if((took=now_ms()-started)>CGROUP_MOVE_SLOW_MS)
+		mgr_log(LOG_WARN,"%s: moving %zu processes to %s%s took %llu ms",
+			from->path,moves,to->path,error?" and back":"",(unsigned long long)took);
+	if(!error)return cgroup_populated(to)?0:ESRCH;
+	if(!back)return error;
 	snprintf(path,sizeof(path),"/proc/%d/comm",(int)first);
 	if((name=read_text(path,NULL)))name[strcspn(name,"\n")]=0;
 	mgr_log(LOG_ERR,"%s (%s, pid %d): cannot move to %s: %s, nor back: %s; it is killed",
