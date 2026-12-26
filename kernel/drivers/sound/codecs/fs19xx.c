@@ -100,6 +100,7 @@ static void fs19xx_end(aml_bytes*scope,acpi_dt_context*context,size_t claimed){
 
 static const driver_acpi_ops fs19xx_acpi={
 	.dt_order=ACPI_DT_FS19XX,
+	.speaker_amplifier=true,
 	.dt_end=fs19xx_end,
 };
 

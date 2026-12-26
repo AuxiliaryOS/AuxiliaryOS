@@ -125,6 +125,7 @@ static void aw882xx_end(aml_bytes*scope,acpi_dt_context*context,size_t claimed){
 
 static const driver_acpi_ops aw882xx_acpi={
 	.dt_order=ACPI_DT_AW882XX,
+	.speaker_amplifier=true,
 	.dt_end=aw882xx_end,
 };
 

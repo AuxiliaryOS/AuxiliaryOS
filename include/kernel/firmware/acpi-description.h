@@ -209,6 +209,8 @@ typedef struct driver_acpi_ops{
 	int(*describe)(struct device*device,const acpi_description_context*context,acpi_description_builder*builder);
 	/* DT descriptions run without a device or probe, in stable namespace order. */
 	driver_acpi_phase dt_order;
+	/* It drives speakers: its nodes are part of what tells machines apart. */
+	bool speaker_amplifier;
 	int(*dt_console)(const void*fdt,struct acpi_dt_console*console);
 	void(*dt_prepare)(struct aml_bytes*scope,struct acpi_dt_context*context);
 	bool(*dt_bus_name)(struct aml_bytes*scope,const void*fdt,int node);

@@ -10,6 +10,7 @@ import re
 import shutil
 import struct
 import subprocess
+import zlib
 
 
 TOP = Path(__file__).resolve().parents[1]
@@ -295,6 +296,59 @@ def backlight(source, output):
               resources={"BKLA": (r'I2cSerialBusV2 \(0x0076,(?s:.*?)"\\\\_SB_\.I2C0"',
                                   r'_STR, Unicode \("/soc/geniqup@8c0000/i2c@888000/backlight@76"\)')},
               warnings=("backlight@76 has no published I2C bus",))
+    return cases.run()
+
+
+def subsystem_code(dtb, amplifiers):
+    """The _SUB of a tree, worked out from its properties apart from the kernel's own code."""
+    crc = 0
+    parts = [("/", name) for name in ("qcom,msm-id", "qcom,board-id", "compatible", "model")]
+    parts.append(("/soc/sound", "qcom,model"))
+    for node in amplifiers:
+        parts += [(node, "compatible"), (node, "reg")]
+    for node, name in parts:
+        value = subprocess.check_output(["fdtget", "-t", "bx", str(dtb), node, name], text=True)
+        crc = zlib.crc32(bytes(int(byte, 16) for byte in value.split()), crc)
+    return f"QCOM{crc & 0xffff or 0xffff:04X}"
+
+
+def subsystem(source, output):
+    cases = Cases(source, output, AMPLIFIER)
+    first, second = (f"{AMPLIFIER_BUS}/amplifier@{address}" for address in ("34", "37"))
+
+    def named(dtb, board="8"):
+        fdtput(dtb, "-t", "u", "/", "qcom,msm-id", "618", "131072")
+        fdtput(dtb, "-t", "u", "/", "qcom,board-id", board, "0")
+        fdtput(dtb, "-t", "s", "/", "model", "Fixture machine")
+        fdtput(dtb, "-c", "/soc/sound")
+        fdtput(dtb, "-t", "s", "/soc/sound", "compatible", "qcom,sun-asoc-snd")
+        fdtput(dtb, "-t", "s", "/soc/sound", "qcom,model", "fixture-snd-card")
+
+    def other_board(dtb):
+        named(dtb, "11")
+
+    def one_amplifier(dtb):
+        named(dtb)
+        fdtput(dtb, "-t", "s", second, "status", "disabled")
+
+    codes = []
+    for name, edit, amplifiers in (("subsystem-named", named, (first, second)),
+                                   ("subsystem-other-board", other_board, (first, second)),
+                                   ("subsystem-one-amplifier", one_amplifier, (first,))):
+        scratch = output / f"{name}.dtb"
+        shutil.copyfile(cases.base, scratch)
+        edit(scratch)
+        codes.append(subsystem_code(scratch, amplifiers))
+        cases.add(name, edit, {"PSUB": codes[-1]}, absent=("does not name the machine",))
+    assert len(set(codes)) == len(codes), f"the fixtures share a subsystem id: {codes}"
+    cases.add("subsystem-unnamed", None, {"PSUB": "QCOM0000"}, warnings=("does not name the machine",))
+
+    def unknown_amplifiers(dtb):
+        named(dtb)
+        for node in (first, second):
+            fdtput(dtb, "-t", "s", node, "compatible", "vendor,unknown-amplifier")
+    cases.add("subsystem-unknown-amplifiers", unknown_amplifiers, {"PSUB": "QCOM0000"},
+              warnings=("no driver knows an amplifier of the sound card",))
     return cases.run()
 
 
@@ -1246,7 +1300,7 @@ def main():
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     failures = checks = 0
-    for group in (dispatch, touchscreen, backlight, amplifier, handheld, haptics, camss, wcn, usb, ucsi):
+    for group in (dispatch, subsystem, touchscreen, backlight, amplifier, handheld, haptics, camss, wcn, usb, ucsi):
         failed, run = group(source, output)
         failures += failed
         checks += run

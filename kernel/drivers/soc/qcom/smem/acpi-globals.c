@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include<kernel/firmware/acpi-dt.h>
+#include<stdio.h>
 
 #define DSDT_UNSET_32 0xffffffffULL
 #define DSDT_UNSET_64 0x0000000fffffffffULL
@@ -98,16 +99,118 @@ static const struct{
 	{"PEPI",0,NULL},
 };
 
+/*
+ * Every device's _SUB. Windows has nothing else to tell machines of one SoC
+ * apart by, and their driver extensions carry tuning that must not reach
+ * another machine: the code comes from what the tree says of the machine, its
+ * sound card and its speaker amplifiers. Panels are left out, as one model
+ * comes with several. Packages list these codes: a changed formula breaks them.
+ */
+#define SUBSYSTEM_UNKNOWN "QCOM0000"
+#define SUBSYSTEM_AMPLIFIERS_MAX 16
+
+/* CRC-32 as in zlib, bit by bit: this file also builds on a host. */
+static uint32_t subsystem_crc(uint32_t crc,const uint8_t*data,int length){
+	crc=~crc;
+	for(int i=0;i<length;i++){
+		crc^=data[i];
+		for(int bit=0;bit<8;bit++)crc=(crc>>1)^((crc&1)?0xedb88320U:0);
+	}
+	return ~crc;
+}
+
+static uint32_t subsystem_add(uint32_t crc,const void*fdt,int node,const char*property){
+	int length;
+	const uint8_t*value=fdt_getprop(fdt,node,property,&length);
+	if(!value||length<=0)return crc;
+	crc=subsystem_crc(crc,value,length);
+	acpi_dt_info("%s of %s, %d bytes: %08x",property,node?fdt_get_name(fdt,node,NULL):"/",length,crc);
+	return crc;
+}
+
+static uint32_t subsystem_add_cards(uint32_t crc,const void*fdt,size_t*count){
+	for(int node=fdt_next_node(fdt,-1,NULL);node>=0;node=fdt_next_node(fdt,node,NULL)){
+		if(!acpi_dt_compatible_contains(fdt,node,"asoc-snd")&&!acpi_dt_compatible_contains(fdt,node,"sndcard"))continue;
+		if(!acpi_dt_is_enabled(fdt,node))continue;
+		crc=subsystem_add(crc,fdt,node,fdt_getprop(fdt,node,"qcom,model",NULL)?"qcom,model":"model");
+		(*count)++;
+	}
+	return crc;
+}
+
+static uint32_t subsystem_address(const void*fdt,int node){
+	int length;
+	const uint32_t*reg=fdt_getprop(fdt,node,"reg",&length);
+	return reg&&length>=(int)sizeof(*reg)?fdt32_to_cpu(*reg):0;
+}
+
+/* By address, and as in the tree where two buses use the same one. */
+static uint32_t subsystem_add_amplifiers(uint32_t crc,acpi_dt_context*context,size_t*found){
+	int nodes[SUBSYSTEM_AMPLIFIERS_MAX];
+	size_t count=0;
+	for(size_t i=0;i<context->owner_count;i++){
+		const driver_acpi_ops*ops=context->owners[i].ops;
+		if(!ops||!ops->speaker_amplifier)continue;
+		for(int node=acpi_dt_next_matching(context,ops,-1);node>=0;node=acpi_dt_next_matching(context,ops,node)){
+			uint32_t address=subsystem_address(context->fdt,node);
+			size_t at=0;
+			while(at<count&&nodes[at]!=node)at++;
+			if(at<count)continue;
+			if(count==ARRAY_SIZE(nodes)){
+				acpi_dt_warn("%s is past the %u amplifiers the subsystem id counts",
+					fdt_get_name(context->fdt,node,NULL),(unsigned)ARRAY_SIZE(nodes));
+				continue;
+			}
+			for(at=count++;at;at--){
+				uint32_t before=subsystem_address(context->fdt,nodes[at-1]);
+				if(before<address||(before==address&&nodes[at-1]<node))break;
+				nodes[at]=nodes[at-1];
+			}
+			nodes[at]=node;
+		}
+	}
+	for(size_t i=0;i<count;i++){
+		crc=subsystem_add(crc,context->fdt,nodes[i],"compatible");
+		crc=subsystem_add(crc,context->fdt,nodes[i],"reg");
+	}
+	*found=count;
+	return crc;
+}
+
+static void subsystem_id(acpi_dt_context*context,char*text,size_t size){
+	static const char*const machine[]={"qcom,msm-id","qcom,board-id","compatible","model"};
+	const void*fdt=context->fdt;
+	size_t cards=0,amplifiers=0;
+	uint32_t crc=0;
+	snprintf(text,size,SUBSYSTEM_UNKNOWN);
+	if(!fdt_getprop(fdt,0,"compatible",NULL)||!fdt_getprop(fdt,0,"model",NULL)){
+		acpi_dt_warn("the tree does not name the machine; its subsystem id stays %s",text);
+		return;
+	}
+	for(size_t i=0;i<ARRAY_SIZE(machine);i++)crc=subsystem_add(crc,fdt,0,machine[i]);
+	crc=subsystem_add_cards(crc,fdt,&cards);
+	crc=subsystem_add_amplifiers(crc,context,&amplifiers);
+	/* A kernel without the amplifiers' driver must not come up with a code of its own. */
+	if(cards&&!amplifiers){
+		acpi_dt_warn("no driver knows an amplifier of the sound card; the subsystem id stays %s",text);
+		return;
+	}
+	snprintf(text,size,"QCOM%04X",(unsigned)((crc&0xffff)?:0xffff));
+	acpi_dt_info("subsystem id %s",text);
+}
+
 static const struct{
 	const char*name;
 	const char*value;
 }global_strings[]={
-	{"PSUB","QCOM0000"},
 	{"SIDS","000000000000000"},
 	{"SFES","000000000000000"},
 };
 
 void qcom_acpi_globals(aml_bytes*scope,acpi_dt_context*context){
+	char subsystem[sizeof(SUBSYSTEM_UNKNOWN)];
+	subsystem_id(context,subsystem,sizeof(subsystem));
+	aml_gen_name_string8(scope,"PSUB",subsystem);
 	for(size_t i=0;i<ARRAY_SIZE(global_strings);i++)aml_gen_name_string8(scope,global_strings[i].name,global_strings[i].value);
 	for(size_t i=0;i<ARRAY_SIZE(globals);i++){
 		if(globals[i].resolve)aml_gen_name_qword(scope,globals[i].name,globals[i].resolve(context,globals[i].value));
