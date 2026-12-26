@@ -65,7 +65,8 @@ struct vm_struct{
 	bool unmapped;
 	mem_type type;
 	memory_map_flags flags;
-	// exact duplicate physical-zero aliases share the reservation
+	// exact duplicate physical-zero aliases share the reservation;
+	// once inserted, updated under vmalloc_lock and vmalloc_list_lock
 	size_t refs;
 	/*
 	 * Under vmalloc_list_lock. Frees under way, queued or releasing, never
@@ -112,7 +113,7 @@ size_t vmalloc_populated(void){
 	return vmalloc_pages*PAGE_SIZE;
 }
 
-// find the reservation covering addr, vmalloc_lock must be held
+// find the reservation covering addr, vmalloc_lock or vmalloc_list_lock held
 static vm_struct*find_area(uintn_t addr){
 	list*l;
 	if((l=list_first(vmalloc_areas)))do{
@@ -374,11 +375,14 @@ void*vmap_phys_zero(size_t len,mem_type type,memory_map_flags flags){
 				r=EADDRINUSE;
 				goto fail_locked;
 			}
+			uintn_t list_flags=spinlock_lock_irqsave(&vmalloc_list_lock);
 			if(unlikely(found->refs==SIZE_MAX)){
+				spinlock_unlock_irqrestore(&vmalloc_list_lock,list_flags);
 				r=EOVERFLOW;
 				goto fail_locked;
 			}
 			found->refs++;
+			spinlock_unlock_irqrestore(&vmalloc_list_lock,list_flags);
 			addr=found->addr;
 			spinlock_unlock(&vmalloc_lock);
 			free(a);
