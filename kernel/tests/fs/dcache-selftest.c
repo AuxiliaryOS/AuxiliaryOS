@@ -118,8 +118,7 @@ out:
 }
 
 /* runs a change which meets a held namespace lock, and ends its wait with that lock or a fatal signal */
-static int meet_lock(int(*change)(void*),file*fo,int sig,bool*waited){
-	filesystem*sb=fo->fs;
+static int meet_lock(int(*change)(void*),file*fo,filesystem*sb,int sig,bool*waited){
 	int code=-1;
 	*waited=false;
 	if(dcache_mutation_begin(sb))return -1;
@@ -144,16 +143,41 @@ static void namespace_lock_wait(file*root){
 	file*fo=NULL,*now=NULL;
 	bool waited;
 	if(!check(!file_create(root,&fo,"locked",FILE_RW,0600),"create a file to change under a held lock"))return;
-	check(meet_lock(remove_held,fo,SIGKILL,&waited)==EINTR&&waited&&
+	check(meet_lock(remove_held,fo,fo->fs,SIGKILL,&waited)==EINTR&&waited&&
 		!file_lookup(root,&now,"locked",FILE_READ)&&file_same_inode(now,fo),
 		"a killed task stops waiting for the namespace lock and removes nothing");
 	file_unref(now);now=NULL;
-	check(meet_lock(rename_held,fo,SIGKILL,&waited)==EINTR&&waited&&
+	check(meet_lock(rename_held,fo,fo->fs,SIGKILL,&waited)==EINTR&&waited&&
 		file_lookup(root,&now,"held",FILE_READ)==ENOENT,
 		"nor does it rename anything");
 	file_unref(now);
-	check(!meet_lock(remove_held,fo,SIGUSR1,&waited)&&waited,"any other signal leaves it waiting");
+	check(!meet_lock(remove_held,fo,fo->fs,SIGUSR1,&waited)&&waited,"any other signal leaves it waiting");
 	file_unref(fo);
+}
+
+/*
+ * The walk which finds a rename's paths still there crosses the root's file
+ * system: killed there, the rename must not reach the driver of the one below.
+ */
+static void rename_walk_wait(void){
+	file*base=NULL,*fo=NULL,*now=NULL;
+	bool waited;
+	if(!check(!file_open(NULL,&base,"/usr/lib",FILE_READ)&&
+		!filesystem_mount(base,"tmpfs","dcache-rename-walk",NULL,NULL),"mount one below the root")){
+		file_unref(base);
+		return;
+	}
+	if(check(!file_create(base,&fo,"walked",FILE_RW,0600),"create a file on it")){
+		check(meet_lock(rename_held,fo,filesystem_get_root()->fs,SIGKILL,&waited)==EINTR&&waited,
+			"a rename killed while its path is looked at again fails");
+		check(file_lookup(base,&now,"held",FILE_READ)==ENOENT,"and renames nothing");
+		file_unref(now);now=NULL;
+		check(!file_lookup(base,&now,"walked",FILE_READ)&&file_same_inode(now,fo),"the name is where it was");
+		file_unref(now);
+	}
+	file_unref(fo);
+	check(!filesystem_umount(base),"and the mount goes");
+	file_unref(base);
 }
 
 typedef struct target_race{
@@ -282,6 +306,7 @@ static int dcache_selftest(void){
 		"unlink invalidates the destination");
 	removal_wait(root);
 	namespace_lock_wait(root);
+	rename_walk_wait();
 	file*dir=NULL;
 	check(!file_mkdir(root,&dir,"folder",0700),"create directory");
 	check(!file_remove(dir),"remove empty directory");

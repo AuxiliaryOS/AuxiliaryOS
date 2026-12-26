@@ -355,6 +355,19 @@ static int mount_move_guard(file*fo,file*folder,const char*name,char*paths,mount
 	}
 }
 
+/*
+ * Whether at is still where path says. Only what says it is not there any more
+ * makes the path stale; a wait given up, or any other failure, ends the move.
+ */
+static int mount_move_path_valid(file*at,const char*path,bool*valid){
+	const int r=filesystem_mount_path_still_valid(at,path,true);
+	*valid=!r;
+	switch(r){
+		case ENOENT:case ENOTDIR:case ELOOP:case ESTALE:case EBUSY:return 0;
+		default:return r;
+	}
+}
+
 static int mount_move_check(
 	file*fo,file*folder,const char*from,const char*folder_path,
 	const char*to,const char*name,bool exchange,mount_move_plan**plan,bool*removing
@@ -372,13 +385,13 @@ static int mount_move_check(
 		file_unref(dest),dest=NULL;
 		if(*removing)return EAGAIN;
 	}else if(r!=ENOENT)return r;
-	source_valid=filesystem_mount_path_still_valid(fo,from,true)==0;
+	if((r=mount_move_path_valid(fo,from,&source_valid)))return r;
 	if(exchange&&!source_valid)RET(EBUSY);
 	if(!source_valid){
 		if(fo->type==FILE_FOLDER)RET(EBUSY);
 		if(filesystem_mount_move_path_has_mounts(fo,from))RET(EBUSY);
 	}
-	folder_valid=filesystem_mount_path_still_valid(folder,folder_path,true)==0;
+	if((r=mount_move_path_valid(folder,folder_path,&folder_valid)))return r;
 	if(exchange&&!folder_valid)RET(EBUSY);
 	if(!folder_valid){
 		if(fo->type==FILE_FOLDER)RET(EBUSY);
