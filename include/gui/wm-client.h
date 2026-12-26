@@ -55,6 +55,16 @@ extern int gui_wm_client_placeholder(
 );
 /* Shows a new window with its frame, so it never appears without one; -1 and errno without a manager. */
 extern int gui_wm_client_show(const char*path,uint32_t window_id);
+/*
+ * For a window that came from another output: shows it under the one in use,
+ * without the focus, and maximized or at the left or right if placement says so.
+ * done hears when it is shown, which on a locked output is once that is
+ * unlocked: the handle of the call, or -1 and errno.
+ */
+extern int gui_wm_client_show_moved(
+	const char*path,uint32_t window_id,uint64_t birth,const char*placement,
+	ipcbus_done_cb done,void*userdata
+);
 /* Shows a window over the whole output with no frame, above the panels. */
 extern int gui_wm_client_show_fullscreen(const char*path,uint32_t window_id);
 /* Makes id a transient child of parent_id; zero parent clears the relation. */

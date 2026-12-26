@@ -71,7 +71,8 @@ static void rehome_answered(int bus,int call,const ipcbus_message*message,void*u
 		/* Canceled is a question that was asked again; all else that has a name is a no. */
 		if(dot&&!strcmp(dot,".Canceled"))rehome_unanswered(rehome,ECANCELED);
 		else rehome->refused=true;
-	}else if(message->status<0)rehome_unanswered(rehome,-message->status);
+	}else if(message->error)rehome_unanswered(rehome,message->error);
+	else if(message->status<0)rehome_unanswered(rehome,-message->status);
 	else if(!rehome_read(rehome,message->value))rehome_unanswered(rehome,EPROTO);
 	else rehome->placed=true,rehome->unanswered=0;
 }
@@ -117,10 +118,18 @@ static void rehome_ask(aux_lv_rehome*rehome){
 	ipcbus_writer_fini(&writer);
 }
 
+static void rehome_show_end(aux_lv_rehome*rehome){
+	if(rehome->showing)(void)ipcbus_close(rehome->call);
+	if(rehome->show_failed)rehome->retry_at_ms=0,rehome->delay_ms=0;
+	rehome->showing=rehome->shown=rehome->show_failed=rehome->unmanaged=false;
+}
+
 int aux_lv_rehome_step(aux_lv_rehome*rehome,aux_lv_window*window,uint32_t configured){
 	gui_window_caps caps;
 	uint32_t old;
 	if(!rehome||!window||!aux_lv_window_lost(window)){errno=EINVAL;return -1;}
+	/* This output went before it was shown there. */
+	rehome_show_end(rehome);
 	/* One that got lost again before the session was told of it is still the one it knows. */
 	if(!rehome->birth&&!(rehome->birth=aux_lv_window_birth(window)))rehome->refused=true;
 	if(!rehome->refused&&!rehome->asking&&!rehome->placed&&
@@ -144,40 +153,85 @@ int aux_lv_rehome_step(aux_lv_rehome*rehome,aux_lv_window*window,uint32_t config
 		return 0;
 	}
 	rehome->rescaled=shell_prefs_ui_dpi()!=old;
+	rehome->delay_ms=0;
 	return 1;
 }
 
-int aux_lv_rehome_wait_ms(const aux_lv_rehome*rehome){
+int aux_lv_rehome_wait_ms(const aux_lv_rehome*rehome,const aux_lv_window*window){
 	uint64_t now;
 	if(!rehome||rehome->asking)return -1;
-	if(rehome->placed||rehome->refused||!rehome->retry_at_ms)return 0;
+	if(!aux_lv_window_lost(window)){
+		if(rehome->shown||rehome->unmanaged)return 0;
+		if(!rehome->show_failed)return -1;
+	}else if(rehome->placed||rehome->refused||!rehome->retry_at_ms)return 0;
 	now=rehome_now_ms();
 	return rehome->retry_at_ms>now?(int)(rehome->retry_at_ms-now):0;
 }
 
-static void rehome_arrange(const aux_lv_rehome*rehome,aux_lv_window*window,uint64_t birth){
-	char path[GUI_WINDOW_PATH_MAX];
-	uint32_t id=aux_lv_window_id(window);
-	if(aux_lv_window_manager_path(window,path,sizeof(path))<0)return;
-	/* It can be used where it is as well, so a manager that does not is no failure. */
-	if(!strcmp(rehome->placement,"maximized"))(void)gui_wm_client_toggle_maximize(path,id,birth);
-	else if(!strcmp(rehome->placement,"left"))(void)gui_wm_client_snap_left(path,id,birth);
-	else if(!strcmp(rehome->placement,"right"))(void)gui_wm_client_snap_right(path,id,birth);
+static void rehome_show_failed(aux_lv_rehome*rehome,int error){
+	if(error==ENOENT){
+		rehome->unmanaged=true;
+		return;
+	}
+	/* A manager that starts again is no news. */
+	if(error!=ECONNRESET&&error!=ECANCELED)
+		fprintf(stderr,"gui: a moved window is not shown yet: %s\n",strerror(error));
+	rehome->show_failed=true;
+	rehome_later(rehome);
 }
 
-void aux_lv_rehome_shown(aux_lv_rehome*rehome,aux_lv_window*window){
+static void rehome_show_answered(int bus,int call,const ipcbus_message*message,void*userdata){
+	aux_lv_rehome*rehome=userdata;
+	int error=message->error?message->error:message->status<0?-message->status:0;
+	(void)bus,(void)call;
+	rehome->showing=false;
+	gui_window_interrupt();
+	if(error)rehome_show_failed(rehome,error);
+	else rehome->shown=true,rehome->delay_ms=0;
+}
+
+static void rehome_show_ask(aux_lv_rehome*rehome,aux_lv_window*window){
+	gui_window_client*client=aux_lv_window_client(window);
+	char path[GUI_WINDOW_PATH_MAX];
+	rehome->show_failed=false,rehome->retry_at_ms=0;
+	if(!client->info.birth&&gui_window_client_get_info(client,NULL)<0){
+		rehome_show_failed(rehome,errno);
+		return;
+	}
+	if(aux_lv_window_manager_path(window,path,sizeof(path))<0||(rehome->call=gui_wm_client_show_moved(
+		path,aux_lv_window_id(window),client->info.birth,rehome->placement,rehome_show_answered,rehome
+	))<0)rehome_show_failed(rehome,errno);
+	else rehome->showing=true;
+}
+
+void aux_lv_rehome_show(aux_lv_rehome*rehome,aux_lv_window*window){
 	gui_window_info info;
-	if(!rehome||!window||!rehome->birth||!aux_lv_window_alive(window))return;
-	/* It is lost again if this fails, which its next poll finds. */
-	if(gui_window_client_get_info(aux_lv_window_client(window),&info)<0||!info.birth)return;
-	rehome_tell("Rehomed",rehome->birth,info.birth);
-	rehome_arrange(rehome,window,info.birth);
-	rehome->birth=0,rehome->delay_ms=0;
-	aux_lv_window_reopen_transients(window);
+	if(!rehome||!window||!aux_lv_window_alive(window))return;
+	/* At once: should this output go as well, the session knows the window by its new birth. */
+	if(rehome->birth&&gui_window_client_get_info(aux_lv_window_client(window),&info)==0&&info.birth){
+		rehome_tell("Rehomed",rehome->birth,info.birth);
+		rehome->birth=0;
+	}
+	rehome_show_ask(rehome,window);
+}
+
+void aux_lv_rehome_run(aux_lv_rehome*rehome,aux_lv_window*window){
+	if(!rehome||!window||!aux_lv_window_alive(window))return;
+	if(rehome->unmanaged){
+		/* It shows itself, as it does when it starts. The kernel refuses that once there is a manager. */
+		rehome->unmanaged=false;
+		if(gui_window_client_set_visible(aux_lv_window_client(window),true,1)==0)rehome->shown=true;
+		else rehome_show_failed(rehome,errno==ENOENT?ENODEV:errno);
+	}
+	if(rehome->shown){
+		rehome->shown=false;
+		aux_lv_window_reopen_transients(window);
+	}else if(rehome->show_failed&&rehome_now_ms()>=rehome->retry_at_ms)rehome_show_ask(rehome,window);
 }
 
 void aux_lv_rehome_end(aux_lv_rehome*rehome){
 	if(!rehome)return;
+	rehome_show_end(rehome);
 	if(rehome->asking)(void)ipcbus_close(rehome->call);
 	if(rehome->birth)rehome_tell("Forget",rehome->birth,0);
 	*rehome=(aux_lv_rehome){0};

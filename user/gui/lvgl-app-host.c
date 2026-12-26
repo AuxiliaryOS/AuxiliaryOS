@@ -413,9 +413,11 @@ uint32_t aux_lv_app_output_dpi(unsigned output,uint32_t configured,gui_window_ca
 static int aux_lv_app_wait_ms(
 	const struct aux_lv_app_host*host,const aux_lv_window*window,const aux_lv_rehome*rehome
 ){
-	int wait_ms;
-	if(!aux_lv_window_lost(window))return aux_lv_window_client((aux_lv_window*)window)->activity?-1:50;
-	wait_ms=aux_lv_rehome_wait_ms(rehome);
+	int wait_ms=aux_lv_rehome_wait_ms(rehome,window);
+	if(!aux_lv_window_lost(window)){
+		int turn_ms=aux_lv_window_client((aux_lv_window*)window)->activity?-1:50;
+		return wait_ms>=0&&(turn_ms<0||wait_ms<turn_ms)?wait_ms:turn_ms;
+	}
 	/* LVGL's timers stand still meanwhile, and with them the one that turns the loop. */
 	if(host->tick_hidden&&host->tick&&!host->tick_on_event&&
 		(wait_ms<0||(unsigned)wait_ms>AUX_LV_APP_TURN_MS))wait_ms=AUX_LV_APP_TURN_MS;
@@ -643,14 +645,10 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 				if(rehome.rescaled)pack=aux_lv_app_rebuild(host,window,screen,pack);
 				rendered_generation=observer.presented_generation=0;
 				observer.redraw=observer.redraw_full=true;
-				if(aux_lv_app_show(host,window)<0){
-					if(aux_lv_app_lost(window))continue;
-					result=-1;
-					break;
-				}
-				aux_lv_rehome_shown(&rehome,window);
+				aux_lv_rehome_show(&rehome,window);
 				continue;
 			}
+			aux_lv_rehome_run(&rehome,window);
 			/* Closing the window from its frame ends the app as quitting does. */
 			if(!aux_lv_window_alive(window)){result=0;break;}
 			if(observer.back_commit){

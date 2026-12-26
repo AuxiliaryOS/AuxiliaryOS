@@ -70,6 +70,8 @@ enum wm_frame_request{
 #define WM_ICON_DEFAULT_SIZE shell_prefs_px(16U)
 #define WM_ICON_MAX_SIZE 128U
 #define WM_SHOW_QUEUE_MAX 32U
+/* Of those that wait for as long as a lock lasts, so that there is room for others. */
+#define WM_SHOW_QUIET_MAX 16U
 #define WM_KIOSK_HIDDEN_MAX 128U
 #define WM_HANDHELD_PAUSE_MAX 16U
 #define WM_HANDHELD_PAUSE_INTENT_PAUSE_PENDING 1U
@@ -183,14 +185,6 @@ struct wm_kiosk_restore_window{
 	bool valid;
 };
 
-typedef struct wm_show_request{
-	ipcbus_call*call;
-	uint32_t id;
-	uint64_t birth,bus;
-	uid_t uid;
-	pid_t tgid;
-}wm_show_request;
-
 typedef struct wm_scene wm_scene;
 typedef struct wm_window_list wm_window_list;
 #define WM_TRUST_SHELL_DOUBTS 8U
@@ -216,6 +210,19 @@ typedef enum wm_frame_snap{
 	WM_FRAME_SNAP_BOTTOM_LEFT,
 	WM_FRAME_SNAP_BOTTOM_RIGHT,
 }wm_frame_snap;
+
+typedef struct wm_show_request{
+	ipcbus_call*call;
+	uint32_t id;
+	uint64_t birth,bus;
+	uid_t uid;
+	pid_t tgid;
+	/* It takes no focus, and waits while the output is locked, a request is up or a kiosk runs. */
+	bool quiet;
+	/* What a quiet one is made on a desktop: maximized, or at a side. */
+	bool maximized;
+	wm_frame_snap snap;
+}wm_show_request;
 
 struct wm_frame_geometry{
 	int64_t x;
@@ -804,6 +811,7 @@ extern int wm_test_show_window(wm_state*state,uint32_t id);
 extern void wm_test_focus_observe(wm_state*state,uint32_t id,bool user);
 extern void wm_test_cgroup_changed(wm_state*state);
 extern bool wm_test_focus_admits(wm_state*state,uint32_t id);
+extern int wm_test_show_quiet(wm_state*state,uint32_t id,bool maximized);
 extern void wm_focus_remember(wm_state*state,wm_window_ref window);
 /* The focus the kernel reports as the manager starts was rightfully had. */
 extern void wm_focus_restore(wm_state*state);

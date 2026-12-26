@@ -2664,6 +2664,17 @@ static void test_idle_poll_policy(void){
 	state.show_count=1;
 	check(wm_state_poll_timeout(&state,-1)==0&&wm_state_poll_timeout(&state,250)==0,
 		"queued shows progress without waiting for another input event");
+	state.shows[0].quiet=state.locked=true;
+	check(wm_state_poll_timeout(&state,-1)==-1,"a show that waits for the unlock wakes nobody");
+	state.show_count=2;
+	check(wm_state_poll_timeout(&state,-1)==0,"and holds up none behind it");
+	state.show_count=1,state.locked=false;
+	check(wm_state_poll_timeout(&state,-1)==0,"unlocked, it is its turn");
+	state.modal_id=9;
+	check(wm_state_poll_timeout(&state,-1)==-1,"a request that is up holds it back as well");
+	state.modal_id=0,state.kiosk.active=true;
+	check(wm_state_poll_timeout(&state,-1)==-1,"and so does a kiosk");
+	state.kiosk.active=state.shows[0].quiet=false;
 	state.show_count=0;
 	state.cursor_restack_pending=true;
 	check(wm_state_poll_timeout(&state,-1)==16,
@@ -2857,6 +2868,25 @@ static void test_show_focus_admission(void){
 		wm_mock_action_since(&mock,actions,WM_TEST_ACTIVATE,11,1),
 		"the first window of a launch takes the focus");
 	check(wm_frame_set_visible(&state,&frame,false)==0,"hide the launched application");
+	{
+		/* As the same launch is made again, but for a window that only went to another output. */
+		const wm_window_ref launched=state.launch_focus.window;
+		mock.client.flags=WINDOW_STATE_VISIBLE;
+		state.launch_focus.floor=4U;
+		actions=mock.count;
+		check(wm_test_show_quiet(&state,11,false)==0&&frame.visible&&!frame.activate_on_show&&
+			!wm_mock_action_since(&mock,actions,WM_TEST_ACTIVATE,11,1)&&state.launch_focus.floor==4U,
+			"one that asks for no focus gets none, and uses up no launch");
+		check(wm_frame_set_visible(&state,&frame,false)==0,"hide it again");
+		mock.client.flags=WINDOW_STATE_VISIBLE;
+		actions=mock.count;
+		check(wm_test_show_quiet(&state,11,true)==0&&frame.visible&&frame.maximized&&
+			!wm_mock_action_since(&mock,actions,WM_TEST_ACTIVATE,11,1),
+			"it is maximized as it was, and has no focus from that either");
+		check(wm_frame_toggle_maximize(&state,&frame)==0&&!frame.maximized&&
+			wm_frame_set_visible(&state,&frame,false)==0,"put it back and hide it");
+		state.launch_focus.window=launched,state.launch_focus.floor=5U;
+	}
 	mock.client.flags=WINDOW_STATE_VISIBLE;
 	actions=mock.count;
 	check(wm_test_show_window(&state,11)==0&&

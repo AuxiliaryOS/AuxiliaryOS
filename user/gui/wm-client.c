@@ -332,6 +332,25 @@ int gui_wm_client_show(const char*path,uint32_t window_id){
 	return wm_call_window(path,"Show",window_id,NULL);
 }
 
+int gui_wm_client_show_moved(
+	const char*path,uint32_t window_id,uint64_t birth,const char*placement,
+	ipcbus_done_cb done,void*userdata
+){
+	ipcbus_writer writer;
+	int bus,call=-1,saved;
+	if(!path||!placement||!done){errno=EINVAL;return -1;}
+	if((bus=gui_bus())<0||wm_known_begin(&writer,window_id,birth)<0)return -1;
+	ipcbus_write_key(&writer,"focus");ipcbus_write_bool(&writer,false);
+	ipcbus_write_key(&writer,"placement");ipcbus_write_string(&writer,placement);
+	ipcbus_write_map_end(&writer);
+	if(writer.error)errno=writer.error;
+	else call=ipcbus_call_method_async_writer(bus,path,"Show",&writer,-1,done,userdata);
+	saved=errno;
+	ipcbus_writer_fini(&writer);
+	errno=saved;
+	return call;
+}
+
 int gui_wm_client_show_fullscreen(const char*path,uint32_t window_id){
 	return wm_call_window(path,"ShowFullscreen",window_id,NULL);
 }

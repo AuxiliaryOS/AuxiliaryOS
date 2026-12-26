@@ -1585,8 +1585,7 @@ static int terminal_ui_moved(terminal_ui*ui,const shell_prefs*prefs){
 	ui->app.dirty=ui->accessibility_dirty=true;
 	lv_obj_update_layout(ui->screen);
 	terminal_ui_regrid(ui);
-	if(terminal_ui_show(ui)<0)return terminal_ui_over(ui,-1);
-	aux_lv_rehome_shown(&ui->rehome,ui->window);
+	aux_lv_rehome_show(&ui->rehome,ui->window);
 	return 1;
 }
 
@@ -1595,7 +1594,7 @@ static int terminal_ui_step_lost(terminal_ui*ui,int timeout_ms){
 	terminal_app*app=&ui->app;
 	struct pollfd fds[3];
 	shell_prefs prefs;
-	int wait_ms=aux_lv_rehome_wait_ms(&ui->rehome),ready,step;
+	int wait_ms=aux_lv_rehome_wait_ms(&ui->rehome,ui->window),ready,step;
 	if(!app->running)return 0;
 	fds[0]=(struct pollfd){.fd=app->pty_fd,
 		.events=app->input_offset<app->input_length?POLLIN|POLLOUT:POLLIN};
@@ -1635,6 +1634,9 @@ int terminal_ui_step(terminal_ui*ui,int timeout_ms){
 	if(ui->error){errno=ui->error;return -1;}
 	if(aux_lv_window_lost(ui->window))return terminal_ui_step_lost(ui,timeout_ms);
 	if(!app->running||!aux_lv_window_alive(ui->window))return 0;
+	aux_lv_rehome_run(&ui->rehome,ui->window);
+	const int moving_ms=aux_lv_rehome_wait_ms(&ui->rehome,ui->window);
+	if(moving_ms>=0&&(timeout_ms<0||moving_ms<timeout_ms))timeout_ms=moving_ms;
 	if(app->input_offset<app->input_length)pty_events|=POLLOUT;
 	fds[0]=(struct pollfd){.fd=app->pty_fd,.events=pty_events};
 	/*

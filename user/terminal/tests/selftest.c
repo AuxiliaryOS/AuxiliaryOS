@@ -1771,6 +1771,7 @@ static void test_other_output(void){
 	}
 	named_check(step==1&&aux_lv_window_alive(ui.window)&&session.asks==1&&session.told==1&&
 		session.asked==1001&&session.now==1002,"the session is asked once, and told of the new window");
+	for(unsigned i=0;i<TEST_SETTLE_STEPS&&step>0;i++)step=test_step();
 	named_check(!strcmp(mock.window.path,"/kernel/window/1")&&mock.window.info.x==30&&mock.window.info.y==40&&
 		mock.window.info.width==800&&(mock.window.info.flags&WINDOW_STATE_VISIBLE)&&ui.app.output==1&&
 		!strcmp(mock.window.title,"Renamed"),"it is shown where that said, with the title it has by now");

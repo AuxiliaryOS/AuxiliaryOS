@@ -6493,7 +6493,8 @@ static int32_t wm_frame_call(ipcbus_call*call,const ipcbus_message*message,wm_st
  * made first if the manager has not seen the window yet, and the two then
  * show together instead of the client showing alone until the manager hears.
  */
-static int wm_show_window(wm_state*state,uint32_t id){
+static int wm_show_window(wm_state*state,const wm_show_request*request){
+	const uint32_t id=request->id;
 	wm_frame*frame;
 	gui_window_manager_window window;
 	bool admitted;
@@ -6508,10 +6509,16 @@ static int wm_show_window(wm_state*state,uint32_t id){
 	if(gui_window_client_manager_window(
 		&state->manager,WINDOW_QUERY_BY_ID,0,id,0,&window
 	)<0)return -1;
-	admitted=wm_focus_admits(state,&window);
+	admitted=!request->quiet&&wm_focus_admits(state,&window);
 	if((frame=wm_find_frame(state,id))){
 		/* Raise the pair first, so the window appears over the others rather than rising after it shows. */
 		if(admitted&&wm_restack_frame(state,frame)<0)return -1;
+		/* It is shown in its place; one that cannot be there is shown where it is. */
+		if(request->quiet&&!state->mobile_layout&&!frame->minimized){
+			if(request->maximized&&!frame->maximized)(void)wm_frame_toggle_maximize(state,frame);
+			else if(request->snap!=WM_FRAME_SNAP_NONE&&frame->snap!=request->snap)
+				(void)wm_frame_toggle_snap(state,frame,request->snap);
+		}
 		if(wm_frame_restore(state,frame)<0)return -1;
 	}else{
 		if(admitted)wm_transition_start_open(state,&window);
@@ -6545,7 +6552,46 @@ static int wm_show_window(wm_state*state,uint32_t id){
 }
 
 int wm_test_show_window(wm_state*state,uint32_t id){
-	return wm_show_window(state,id);
+	return wm_show_window(state,&(wm_show_request){.id=id});
+}
+
+int wm_test_show_quiet(wm_state*state,uint32_t id,bool maximized){
+	return wm_show_window(state,&(wm_show_request){.id=id,.quiet=true,.maximized=maximized});
+}
+
+static bool wm_show_blocked(const wm_state*state){
+	return state->locked||state->modal_id||state->kiosk.active;
+}
+
+/* The first show that can be answered now, or show_count without one. */
+static size_t wm_show_ready(const wm_state*state){
+	size_t index=0;
+	while(index<state->show_count&&state->shows[index].quiet&&wm_show_blocked(state))index++;
+	return index;
+}
+
+/* What a show asks for besides the window. */
+static int wm_show_read(const ipcbus_message*message,wm_show_request*request){
+	ipcbus_view field=ipcbus_view_get(message->value,"focus");
+	const char*placement;
+	bool focus=true;
+	request->quiet=request->maximized=false;
+	request->snap=WM_FRAME_SNAP_NONE;
+	if(field.at&&!ipcbus_view_bool(field,&focus)){errno=EINVAL;return -1;}
+	request->quiet=!focus;
+	if(!(field=ipcbus_view_get(message->value,"placement")).at)return 0;
+	/* One that takes the focus may arrange itself. */
+	if(focus||!(placement=ipcbus_view_string(field,NULL))){errno=EINVAL;return -1;}
+	request->maximized=!strcmp(placement,"maximized");
+	if(!strcmp(placement,"left"))request->snap=WM_FRAME_SNAP_LEFT;
+	else if(!strcmp(placement,"right"))request->snap=WM_FRAME_SNAP_RIGHT;
+	return 0;
+}
+
+static size_t wm_show_quiet_count(const wm_state*state){
+	size_t count=0;
+	for(size_t index=0;index<state->show_count;index++)count+=state->shows[index].quiet;
+	return count;
 }
 
 static int32_t wm_on_show(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
@@ -6553,13 +6599,23 @@ static int32_t wm_on_show(int bus,ipcbus_call*call,const ipcbus_message*message,
 	wm_show_request request;
 	gui_window_manager_window window;
 	(void)bus;
-	if(wm_bus_window(message,&request.id)<0)return wm_bus_error(call,errno);
+	if(wm_bus_window(message,&request.id)<0||wm_show_read(message,&request)<0)
+		return wm_bus_error(call,errno);
 	if(wm_authorize_window_control(state,message,request.id)<0)
 		return wm_bus_error(call,errno);
 	if(wm_system_request_locked(state,request.id))return wm_bus_error(call,EBUSY);
-	if(!wm_kiosk_allows_window(state,request.id))return wm_bus_error(call,EPERM);
-	if(state->kiosk.active)return wm_bus_error(call,EPERM);
-	if(wm_user_target(state,message,request.id,false,&window)<0)return wm_bus_error(call,errno);
+	if(request.quiet&&wm_show_blocked(state)){
+		/* All else is looked at when it is over; nothing is shown before. */
+		int64_t birth;
+		if(wm_owned_window(state,message,request.id,&window)<0)return wm_bus_error(call,errno);
+		if(!ipcbus_view_int(ipcbus_view_get(message->value,"birth"),&birth)||(uint64_t)birth!=window.birth)
+			return wm_bus_error(call,ESTALE);
+	}else{
+		if(!wm_kiosk_allows_window(state,request.id))return wm_bus_error(call,EPERM);
+		if(state->kiosk.active)return wm_bus_error(call,EPERM);
+		if(wm_user_target(state,message,request.id,false,&window)<0)return wm_bus_error(call,errno);
+	}
+	if(request.quiet&&wm_show_quiet_count(state)>=WM_SHOW_QUIET_MAX)return wm_bus_error(call,EBUSY);
 	request.birth=window.birth;
 	request.bus=message->bus;
 	request.uid=message->uid;
@@ -6591,16 +6647,17 @@ static void wm_show_next(wm_state*state){
 	wm_show_request request;
 	gui_window_manager_window window;
 	ipcbus_message owner={0};
+	size_t ready=wm_show_ready(state);
 	int error;
-	if(!state->show_count)return;
-	request=state->shows[0];
-	wm_show_remove(state,0);
+	if(ready==state->show_count)return;
+	request=state->shows[ready];
+	wm_show_remove(state,ready);
 	owner.bus=request.bus;
 	owner.uid=request.uid;
 	owner.tgid=request.tgid;
 	if(wm_user_target(state,&owner,request.id,false,&window)<0)error=errno;
 	else if(window.birth!=request.birth)error=ESTALE;
-	else error=wm_show_window(state,request.id)<0?errno:0;
+	else error=wm_show_window(state,&request)<0?errno:0;
 	wm_pin_target(state,NULL);
 	if(error)(void)wm_bus_error(request.call,error);
 	else (void)ipcbus_reply(request.call,0,NULL);
@@ -8469,8 +8526,13 @@ static int32_t wm_bus_dispatch(int bus,ipcbus_call*call,const ipcbus_message*mes
 			bool optional=(activate||method->callback==wm_on_minimize)&&
 				ipcbus_view_get(message->value,"birth").at;
 			if(activate&&ipcbus_view_get(message->value,"rev").at)optional=true;
+			/* With all of the birth, the focus and the placement, or none of them. */
+			bool moved=method->callback==wm_on_show&&count==4&&
+				ipcbus_view_get(message->value,"birth").at&&
+				ipcbus_view_get(message->value,"focus").at&&
+				ipcbus_view_get(message->value,"placement").at;
 			if(ipcbus_view_type(message->value)!=IPCBUS_TYPE_MAP||
-				(count!=method->fields&&!(optional&&count==2)))
+				(count!=method->fields&&!moved&&!(optional&&count==2)))
 				return wm_bus_error(call,EINVAL);
 		}else if(!ipcbus_view_is_null(message->value))return wm_bus_error(call,EINVAL);
 	}
@@ -9270,7 +9332,7 @@ void wm_state_close(wm_state*state){
 int wm_state_poll_timeout(const wm_state*state,int timeout_ms){
 	int limit=timeout_ms;
 	if(!state)return timeout_ms;
-	if(state->show_count)return 0;
+	if(wm_show_ready(state)<state->show_count)return 0;
 	if((state->activity_pending||state->frames_stale)&&(limit<0||limit>16))limit=16;
 	if(state->cursor_restack_pending||state->launcher_restack_pending)
 		if(limit<0||limit>16)limit=16;
