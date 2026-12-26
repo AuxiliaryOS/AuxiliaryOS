@@ -235,6 +235,11 @@ int main(void){
 		),
 		"wallpaper heights outside the LVGL ABI are rejected"
 	);
+	{
+		const lv_image_dsc_t*image=shell_wallpaper_image(SHELL_PREFS_WALLPAPER_AURORA,SHELL_PREFS_THEME_DARK,1904,300);
+		check(image&&image->header.stride==7680&&image->data_size==7680U*300U,
+			"its rows lie as the 2D engine reads them, which needs no copy then");
+	}
 	check(wallpaper_exact(1,1)&&wallpaper_exact(2,300)&&wallpaper_exact(200,3)&&
 		wallpaper_exact(257,256)&&wallpaper_exact(1080,2400)&&wallpaper_exact(2560,1600),
 		"the wallpaper is drawn as it is defined, whatever way it is worked out");
@@ -298,15 +303,15 @@ int main(void){
 		/* The limit is on both pictures together, and is met exactly. */
 		const shell_prefs_wallpaper aurora=SHELL_PREFS_WALLPAPER_AURORA;
 		const shell_prefs_theme dark=SHELL_PREFS_THEME_DARK;
-		const size_t one=2048U*2000U*4U;
-		check(shell_wallpaper_keeps(2048,2000,one)&&!shell_wallpaper_keeps(2048,2000,one-1U),
+		const size_t one=2048U*1920U*4U;
+		check(shell_wallpaper_keeps(2048,1920,one)&&!shell_wallpaper_keeps(2048,1920,one-1U),
 			"a first picture is measured alone");
-		check(!shell_wallpaper_turn(aurora,dark,2048,2000)&&shell_wallpaper_image(aurora,dark,2048,2000)&&
-			!shell_wallpaper_keeps(2000,2048,2U*one-1U)&&shell_wallpaper_keeps(2000,2048,2U*one),
+		check(!shell_wallpaper_turn(aurora,dark,2048,1920)&&shell_wallpaper_image(aurora,dark,2048,1920)&&
+			!shell_wallpaper_keeps(1920,2048,2U*one-1U)&&shell_wallpaper_keeps(1920,2048,2U*one),
 			"the second counts with the one it sets aside");
-		check(!shell_wallpaper_turn(aurora,dark,2000,2048)&&shell_wallpaper_image(aurora,dark,2000,2048)&&
-			shell_wallpaper_resource_bytes()==2U*one&&!shell_wallpaper_keeps(2000,2048,2U*one-1U)&&
-			shell_wallpaper_keeps(2000,2048,2U*one)&&shell_wallpaper_keeps(2048,2000,2U*one),
+		check(!shell_wallpaper_turn(aurora,dark,1920,2048)&&shell_wallpaper_image(aurora,dark,1920,2048)&&
+			shell_wallpaper_resource_bytes()==2U*one&&!shell_wallpaper_keeps(1920,2048,2U*one-1U)&&
+			shell_wallpaper_keeps(1920,2048,2U*one)&&shell_wallpaper_keeps(2048,1920,2U*one),
 			"and what is kept is what was counted");
 		shell_wallpaper_release();
 		check(!shell_wallpaper_limit("MemTotal: 8000000 kB\nMemFree: 10 kB\nMemAvailable: 999999 kB\n")&&

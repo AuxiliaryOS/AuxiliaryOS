@@ -24,6 +24,15 @@ extern uint32_t aux_lv_gfx2d_commit_bo(void*display);
 extern void aux_lv_gfx2d_swap_bo(void*display,bool ok);
 extern bool aux_lv_gfx2d_active(void*display);
 extern void aux_lv_gfx2d_release_image(void*display,const void*data);
+/* What an image of AUX_LV_GFX2D_SHARED_STRIDE lies in, so that the engine reads it there. */
+#define AUX_LV_GFX2D_SHARED_STRIDE(width) (((size_t)(width)*4U+127U)&~(size_t)127U)
+/*
+ * The size bytes at data are fd, sealed against shrinking. An immutable
+ * XRGB8888 image there, all of its pixels opaque and its rows that far apart,
+ * is not copied for the 2D engine. The caller keeps fd open until it says so
+ * with -1, and releases the image wherever it was drawn before it draws over it.
+ */
+extern void aux_lv_gfx2d_share_pixels(const void*data,int fd,size_t size);
 extern void aux_lv_gfx2d_set_enabled(void*display,bool enabled);
 extern void aux_lv_gfx2d_prewarm_tint(void*display,const void*data,uint32_t recolor,uint8_t opa);
 extern int aux_lv_gfx2d_capture_rect(

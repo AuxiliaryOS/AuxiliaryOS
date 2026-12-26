@@ -22,7 +22,7 @@ typedef struct gfx_fake{
 	unsigned imports,submits,waits,creates,masks,borders,operations,shared,converts;
 	unsigned interruptions;
 	unsigned checks;
-	unsigned images;
+	unsigned images,pictures;
 	uint32_t image_values[GFX_FAKE_BUFFERS];
 	uint8_t mask_values[16];
 	bool validated,limited,reject_check,revoke_release,real_revoke;
@@ -132,8 +132,27 @@ static int gfx_hook(window_fake*fake,const char*method,ipcbus_view args,gui_wind
 		}
 		if(!ipcbus_view_get(args,"shm").at||
 			!window_fake_arg_int(args,"width",&width)||!window_fake_arg_int(args,"height",&height)||
-			!window_fake_arg_int(args,"stride",&stride)||!window_fake_arg_int(args,"format",&format)||
-			width!=(int64_t)fake->info.width||height!=(int64_t)fake->info.height||
+			!window_fake_arg_int(args,"stride",&stride)||!window_fake_arg_int(args,"format",&format)){
+			errno=EINVAL;return -1;
+		}
+		if(width!=(int64_t)fake->info.width){
+			/* A picture of the program's own, to be read where it lies. */
+			ipcbus_shm_ref ref;
+			void*data=NULL;
+			if(format!=FORMAT_BGRA8888||state->creates>=94||
+				!window_fake_arg_shm(args,"shm",&ref,&data)||ref.writable||ref.size<(uint64_t)(stride*height)){
+				errno=EINVAL;return -1;
+			}
+			unsigned id=++state->creates+1U;
+			state->pictures++;
+			state->buffers[id].data=data,state->buffers[id].size=ref.size,state->buffers[id].fd=-1;
+			state->buffers[id].stride=stride,state->buffers[id].format=format;
+			ipcbus_writer*writer=gui_window_answer_begin(answer);
+			ipcbus_write_key(writer,"bo");ipcbus_write_int(writer,id);
+			ipcbus_write_key(writer,"stride");ipcbus_write_int(writer,stride);
+			return gui_window_answer_finish(answer);
+		}
+		if(height!=(int64_t)fake->info.height||
 			stride!=(int64_t)fake->info.stride||format!=FORMAT_BGRA8888){errno=EINVAL;return -1;}
 		state->bo=1,state->imports++;
 		ipcbus_writer*writer=gui_window_answer_begin(answer);
@@ -865,6 +884,74 @@ out:
 	}
 }
 
+/* An image in a file is read there and never written, and its place in the cache still serves others. */
+static void test_shared_pixels(void){
+	window_fake*fake=calloc(1,sizeof(*fake));
+	static gfx_fake gfx;
+	aux_lv_window*window;
+	struct aux_lv_window_create options={.width=16,.height=16,.ops=&window_fake_ops,.ops_opaque=fake};
+	lv_area_t full={0,0,15,15},area={0,0,1,1};
+	uint32_t*data=MAP_FAILED,other[8]={0xff010203,0xff010203,0xff010203,0xff010203};
+	int fd=memfd_create("shared-pixels",MFD_CLOEXEC|MFD_ALLOW_SEALING);
+	memset(&gfx,0,sizeof(gfx));
+	if(fd>=0&&!ftruncate(fd,4096))data=mmap(NULL,4096,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0);
+	if(!fake||data==MAP_FAILED){
+		check(false,"allocates shared image test state");
+		if(fd>=0)close(fd);
+		free(fake);
+		return;
+	}
+	window_fake_init(fake,16,16);
+	fake->caps.supported_formats|=WINDOW_FORMAT_BIT(WINDOW_FORMAT_BGRA8888);
+	fake->hook=gfx_hook,fake->hook_opaque=&gfx;
+	if(!(window=aux_lv_window_create(&options))){check(false,"creates a shared image window");goto out;}
+	lv_display_t*display=aux_lv_window_display(window);
+	lv_refr_set_disp_refreshing(display);
+	lv_layer_t*root=display->layer_head;
+	root->draw_buf=display->buf_act,root->buf_area=full,root->_clip_area=full,root->phy_clip_area=full;
+	lv_image_dsc_t image={.header={.magic=LV_IMAGE_HEADER_MAGIC,.cf=LV_COLOR_FORMAT_XRGB8888,
+		.flags=AUX_LV_IMAGE_FLAG_IMMUTABLE,.w=2,.h=2,.stride=AUX_LV_GFX2D_SHARED_STRIDE(2)},
+		.data_size=2*AUX_LV_GFX2D_SHARED_STRIDE(2),.data=(const uint8_t*)data};
+	lv_draw_image_dsc_t draw;
+	lv_draw_image_dsc_init(&draw);
+	draw.src=&image;
+	data[0]=data[1]=0xff112233,data[32]=data[33]=0xff445566;
+	aux_lv_gfx2d_share_pixels(data,fd,4096);
+	for(unsigned i=0;i<2U;i++){lv_draw_image(root,&draw,&area);finish(root);}
+	check(gfx.pictures==1&&gfx.creates==1&&!memcmp(fake->pixels,data,8)&&
+		!memcmp(fake->pixels+fake->info.stride,data+32,8),"an image in a file is drawn from there, without a copy");
+	image.header.flags=0;
+	lv_draw_image(root,&draw,&area);finish(root);
+	check(gfx.pictures==1&&gfx.creates==2,"one that may change is copied all the same");
+	image.header.flags=AUX_LV_IMAGE_FLAG_IMMUTABLE;
+	aux_lv_gfx2d_release_image(display,data);
+	gfx.fail_bo_import=true;
+	lv_draw_image(root,&draw,&area);finish(root);
+	check(!gfx.fail_bo_import&&gfx.pictures==1&&gfx.creates==3&&!memcmp(fake->pixels,data,8),
+		"so is one the engine does not take");
+	if(gfx.bo_import_error_fd>=0)close(gfx.bo_import_error_fd);
+	aux_lv_gfx2d_release_image(display,data);
+	lv_draw_image(root,&draw,&area);finish(root);
+	aux_lv_gfx2d_share_pixels(data,-1,0);
+	/* The same size at the same place, but no longer shared: what is in the file stays. */
+	image.header.flags=0;
+	lv_draw_image(root,&draw,&area);finish(root);
+	image.data=(const uint8_t*)other,image.header.stride=8,image.data_size=16;
+	lv_draw_image(root,&draw,&area);finish(root);
+	check(gfx.pictures==2&&data[0]==0xff112233&&data[32]==0xff445566&&!memcmp(fake->pixels,other,8),
+		"and nothing is written to the file");
+	lv_refr_set_disp_refreshing(NULL);
+	aux_lv_window_destroy(window);
+out:
+	aux_lv_gfx2d_share_pixels(data,-1,0);
+	window_fake_fini(fake);free(fake);
+	for(unsigned i=0;i<GFX_FAKE_BUFFERS;i++)if(gfx.buffers[i].data){
+		munmap(gfx.buffers[i].data,gfx.buffers[i].size);
+		if(gfx.buffers[i].fd>=0)close(gfx.buffers[i].fd);
+	}
+	munmap(data,4096),close(fd);
+}
+
 static unsigned glyph_width=4,glyph_height=4,glyph_calls,glyph_advance;
 static uint8_t glyph_value=17;
 static bool glyph_changes;
@@ -1009,6 +1096,7 @@ int main(int argc,char**argv){
 	test_suspended_displays();
 	test_tiled_rgb();
 	test_image_cache();
+	test_shared_pixels();
 	test_glyph_cache();
 	test_automatic();
 	aux_lv_deinit();

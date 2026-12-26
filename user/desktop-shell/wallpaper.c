@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include "wallpaper.h"
+#include "../gui/lvgl-gfx2d.h"
 #include <gui/live-wallpaper-client.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -8,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <unistd.h>
 
 typedef struct wallpaper_rgb{
@@ -16,8 +18,10 @@ typedef struct wallpaper_rgb{
 	uint8_t b;
 }wallpaper_rgb;
 
+/* The pixels are a file in memory, which the 2D engine reads as it is, or -1 where there is none. */
 static uint8_t *wallpaper_pixels;
 static size_t wallpaper_capacity;
+static int wallpaper_fd=-1;
 static lv_image_dsc_t wallpaper_dsc;
 static uint32_t wallpaper_w;
 static int wallpaper_cached_kind=-1;
@@ -28,25 +32,53 @@ static uint64_t wallpaper_cached_frame;
 static struct{
 	uint8_t*pixels;
 	size_t capacity;
+	int fd;
 	lv_image_dsc_t dsc;
 	uint32_t w,cached_w,cached_h;
 	int kind;
-}wallpaper_aside={.kind=-1};
+}wallpaper_aside={.fd=-1,.kind=-1};
 static unsigned wallpaper_render_failures;
 static live_wallpaper_client wallpaper_renderer={.bus=-1};
 static bool wallpaper_renderer_open;
 void shell_wallpaper_release(void);
 
+static void wallpaper_unmap(uint8_t*pixels,size_t capacity,int fd){
+	aux_lv_gfx2d_share_pixels(pixels,-1,0);
+	if(pixels)(void)munmap(pixels,capacity);
+	if(fd>=0)(void)close(fd);
+}
+
+/* Room for bytes; what was there before is lost if there was not. */
+static int wallpaper_reserve(size_t bytes){
+	void*next;
+	int fd;
+	if(bytes<=wallpaper_capacity)return 0;
+	fd=memfd_create("wallpaper",MFD_CLOEXEC|MFD_ALLOW_SEALING);
+	if(fd>=0&&(ftruncate(fd,(off_t)bytes)<0||fcntl(fd,F_ADD_SEALS,F_SEAL_SHRINK|F_SEAL_GROW)<0)){
+		(void)close(fd);
+		fd=-1;
+	}
+	next=mmap(NULL,bytes,PROT_READ|PROT_WRITE,fd>=0?MAP_SHARED:MAP_PRIVATE|MAP_ANONYMOUS,fd,0);
+	if(next==MAP_FAILED){
+		if(fd>=0)(void)close(fd);
+		return -1;
+	}
+	wallpaper_unmap(wallpaper_pixels,wallpaper_capacity,wallpaper_fd);
+	wallpaper_pixels=next,wallpaper_capacity=bytes,wallpaper_fd=fd;
+	if(fd>=0)aux_lv_gfx2d_share_pixels(next,fd,bytes);
+	return 0;
+}
+
 static void shell_wallpaper_drop_pixels(void){
-	free(wallpaper_pixels);
-	wallpaper_pixels=NULL,wallpaper_capacity=0,wallpaper_w=0;
+	wallpaper_unmap(wallpaper_pixels,wallpaper_capacity,wallpaper_fd);
+	wallpaper_pixels=NULL,wallpaper_capacity=0,wallpaper_w=0,wallpaper_fd=-1;
 	wallpaper_dsc=(lv_image_dsc_t){0};
 	wallpaper_cached_kind=-1,wallpaper_cached_w=0,wallpaper_cached_h=0;
 	wallpaper_cached_frame=0;
 	wallpaper_render_failures=0;
-	free(wallpaper_aside.pixels);
+	wallpaper_unmap(wallpaper_aside.pixels,wallpaper_aside.capacity,wallpaper_aside.fd);
 	memset(&wallpaper_aside,0,sizeof(wallpaper_aside));
-	wallpaper_aside.kind=-1;
+	wallpaper_aside.kind=wallpaper_aside.fd=-1;
 }
 
 int shell_wallpaper_apply_service_state(
@@ -382,15 +414,10 @@ static int wallpaper_render(
 	/* Live pixels are produced by live-wallpaperd, never on the shell thread. */
 	if(kind==SHELL_PREFS_WALLPAPER_LIVE)return -1;
 	if(width>UINT16_MAX||height>UINT16_MAX)return -1;
-	stride=(size_t)width*4U;
+	stride=AUX_LV_GFX2D_SHARED_STRIDE(width);
 	if(stride>UINT16_MAX||stride>UINT32_MAX/height||stride>SIZE_MAX/height)return -1;
 	bytes=stride*height;
-	if(bytes>wallpaper_capacity){
-		uint8_t *next=realloc(wallpaper_pixels,bytes);
-		if(!next)return -1;
-		wallpaper_pixels=next;
-		wallpaper_capacity=bytes;
-	}
+	if(wallpaper_reserve(bytes)<0)return -1;
 	wallpaper_w=width;
 	wallpaper_palette(kind,&top,&bottom,&glow_a,&glow_b);
 	radius=(width>height?width:height)/2U;
@@ -443,12 +470,13 @@ const void*shell_wallpaper_turn(
 	shell_prefs_wallpaper wallpaper,shell_prefs_theme theme,uint32_t width,uint32_t height
 ){
 	__typeof__(wallpaper_aside) now={
-		.pixels=wallpaper_pixels,.capacity=wallpaper_capacity,.dsc=wallpaper_dsc,
+		.pixels=wallpaper_pixels,.capacity=wallpaper_capacity,.fd=wallpaper_fd,.dsc=wallpaper_dsc,
 		.w=wallpaper_w,.cached_w=wallpaper_cached_w,.cached_h=wallpaper_cached_h,.kind=wallpaper_cached_kind,
 	};
 	/* The same size again is no turn: the picture stays, or is drawn over. */
 	if(wallpaper_cached_w!=width||wallpaper_cached_h!=height){
 		wallpaper_pixels=wallpaper_aside.pixels,wallpaper_capacity=wallpaper_aside.capacity;
+		wallpaper_fd=wallpaper_aside.fd;
 		wallpaper_dsc=wallpaper_aside.dsc,wallpaper_w=wallpaper_aside.w;
 		wallpaper_cached_w=wallpaper_aside.cached_w,wallpaper_cached_h=wallpaper_aside.cached_h;
 		wallpaper_cached_kind=wallpaper_aside.kind,wallpaper_cached_frame=0;
@@ -459,7 +487,7 @@ const void*shell_wallpaper_turn(
 }
 
 bool shell_wallpaper_keeps(uint32_t width,uint32_t height,size_t limit){
-	uint64_t bytes=(uint64_t)width*height*4U;
+	uint64_t bytes=(uint64_t)AUX_LV_GFX2D_SHARED_STRIDE(width)*height;
 	/* As shell_wallpaper_turn() does: the same size again leaves the other where it is. */
 	uint64_t other=wallpaper_cached_w==width&&wallpaper_cached_h==height?wallpaper_aside.capacity:wallpaper_capacity;
 	return bytes<=limit&&other<=limit-bytes;
@@ -512,11 +540,7 @@ const lv_image_dsc_t *shell_wallpaper_image_at(
 		if(width>UINT16_MAX||height>UINT16_MAX||
 			(size_t)width>SIZE_MAX/(size_t)height/4U)return NULL;
 		bytes=(size_t)width*height*4U;
-		if(bytes>wallpaper_capacity){
-			uint8_t*next=realloc(wallpaper_pixels,bytes);
-			if(!next)return NULL;
-			wallpaper_pixels=next,wallpaper_capacity=bytes;
-		}
+		if(wallpaper_reserve(bytes)<0)return NULL;
 		if(live_wallpaper_client_render(&wallpaper_renderer,width,height,
 			now_ms/SHELL_WALLPAPER_LIVE_FRAME_MS,wallpaper_pixels,
 			wallpaper_capacity,&bytes)<0){
@@ -528,8 +552,8 @@ const lv_image_dsc_t *shell_wallpaper_image_at(
 			if(wallpaper_dsc.data&&wallpaper_w==width&&
 				wallpaper_dsc.header.h==height)
 				return &wallpaper_dsc;
-			free(wallpaper_pixels);
-			wallpaper_pixels=NULL,wallpaper_capacity=0,wallpaper_w=0;
+			wallpaper_unmap(wallpaper_pixels,wallpaper_capacity,wallpaper_fd);
+			wallpaper_pixels=NULL,wallpaper_capacity=0,wallpaper_w=0,wallpaper_fd=-1;
 			wallpaper_dsc=(lv_image_dsc_t){0};
 			return NULL;
 		}

@@ -52,8 +52,17 @@ typedef struct aux_gfx_image{
 	size_t shadow_size;
 	uint64_t used;
 	unsigned format,stride;
+	/* bo is the image's own memory, and nothing is ever written there. */
+	bool shared;
 	bool valid;
 }aux_gfx_image;
+
+typedef struct aux_gfx_shared{
+	const void*data;
+	int fd;
+	size_t size;
+}aux_gfx_shared;
+static aux_gfx_shared shared_pixels[4];
 
 typedef struct aux_gfx_glyph{
 	struct aux_gfx_glyph*next;
@@ -853,6 +862,35 @@ static int fill(aux_gfx_unit*u,const lv_draw_fill_dsc_t*d,const lv_area_t*area){
 	return record(u,&c);
 }
 
+void aux_lv_gfx2d_share_pixels(const void*data,int fd,size_t size){
+	aux_gfx_shared*slot=NULL;
+	if(!data)return;
+	for(unsigned i=0;i<ARRAYLEN(shared_pixels);i++){
+		if(shared_pixels[i].data==data){slot=&shared_pixels[i];break;}
+		if(!slot&&!shared_pixels[i].data)slot=&shared_pixels[i];
+	}
+	/* Without room it is copied, as any other. */
+	if(slot)*slot=fd<0?(aux_gfx_shared){0}:(aux_gfx_shared){.data=data,.fd=fd,.size=size};
+}
+
+/* Has cache read img where it lies: 1, 0 if it is to be copied, or -1 and errno. */
+static int image_share(aux_gfx_unit*u,aux_gfx_image*cache,const lv_image_dsc_t*img,bool immutable){
+	aux_gfx_target*t=u->active;
+	const aux_gfx_shared*own=NULL;
+	if(immutable&&img->header.cf==LV_COLOR_FORMAT_XRGB8888&&
+		img->header.stride==AUX_LV_GFX2D_SHARED_STRIDE(img->header.w))
+		for(unsigned i=0;i<ARRAYLEN(shared_pixels);i++)
+			if(shared_pixels[i].data==img->data&&
+				shared_pixels[i].size/img->header.stride>=img->header.h)own=&shared_pixels[i];
+	/* A buffer of its own is of no use to one that is shared, and a shared one is not to be written. */
+	if(cache->bo.id&&(own||cache->shared)&&
+		(source_sync(u,&cache->bo,0,0,cache->bo.width,cache->bo.height)<0||
+		gui_gfx2d_bo_release(t->client,&cache->bo)<0))return -1;
+	cache->shared=own&&!gui_gfx2d_bo_import(t->client,&(ipcbus_shm_ref){.fd=own->fd,.size=own->size},
+		img->header.w,img->header.h,img->header.stride,FORMAT_BGRA8888,&cache->bo);
+	return cache->shared;
+}
+
 static gui_gfx_bo*image_bo(aux_gfx_unit*u,const lv_image_dsc_t*img,aux_gfx_image**entry_out){
 	aux_gfx_target*t=u->active;
 	if(entry_out)*entry_out=NULL;
@@ -919,6 +957,9 @@ static gui_gfx_bo*image_bo(aux_gfx_unit*u,const lv_image_dsc_t*img,aux_gfx_image
 		cache->shadow=NULL;
 		cache->shadow_size=0;
 	}
+	int shared=image_share(u,cache,img,immutable);
+	if(shared<0)return NULL;
+	if(shared)goto drawn;
 	if(bo_get(t,&cache->bo,img->header.w,img->header.h,FORMAT_BGRA8888)<0)return NULL;
 	if(img->header.cf==LV_COLOR_FORMAT_RGB565){
 		/* LVGL puts red in the high five bits: FORMAT_BGR565 here. */
@@ -946,6 +987,7 @@ static gui_gfx_bo*image_bo(aux_gfx_unit*u,const lv_image_dsc_t*img,aux_gfx_image
 			.from={0,0,img->header.w,img->header.h},.to={0,0,img->header.w,img->header.h}};
 		if(record(u,&c)<0)return NULL;
 	}
+drawn:
 	cache->key = img->data, cache->format = img->header.cf,
 	cache->stride = img->header.stride;
 	cache->used = ++t->image_clock, cache->valid = true;
