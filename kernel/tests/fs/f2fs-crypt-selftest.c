@@ -562,7 +562,9 @@ static int ct_plant_dirty_tail(optical_super*super,file*enc,uint64_t new_size,
 	if(!buf)return ENOMEM;
 	memset(buf,head_byte,(size_t)new_size);
 	memset(buf+new_size,tail_byte,F2FS_BLOCK_SIZE-(size_t)new_size);
-	int r=f2fs_file_write(enc,buf,F2FS_BLOCK_SIZE,&done,&pos);
+	/* A block left past block 0 would end up beyond the size set below, which no file system does. */
+	int r=f2fs_file_truncate(enc,0);
+	if(!r)r=f2fs_file_write(enc,buf,F2FS_BLOCK_SIZE,&done,&pos);
 	f2fs_free(buf,F2FS_BLOCK_SIZE);
 	if(r||done!=F2FS_BLOCK_SIZE)return r?:EIO;
 	/* Shrink only i_size in a raw tx so [new_size..4095] retains encrypted tail_byte. */
