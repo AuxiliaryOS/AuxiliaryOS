@@ -3,6 +3,7 @@
 #include"../session.h"
 #include<errno.h>
 #include<ipcbus.h>
+#include<poll.h>
 #include<signal.h>
 #include<stdio.h>
 #include<stdlib.h>
@@ -1685,6 +1686,92 @@ static void test_waits(void){
 	stop_session();
 }
 
+typedef struct told_window{
+	int64_t birth;
+	pid_t owner;
+}told_window;
+
+static int tell_windows(
+	desktop_session_windows*windows,uint32_t display,const told_window*told,size_t count
+){
+	ipcbus_writer writer;
+	const void*data;
+	size_t length;
+	int result=-1;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"windows");
+	ipcbus_write_array_begin(&writer);
+	for(size_t index=0;index<count;index++){
+		ipcbus_write_map_begin(&writer);
+		ipcbus_write_key(&writer,"id");ipcbus_write_int(&writer,(int64_t)index+1);
+		ipcbus_write_key(&writer,"birth");ipcbus_write_int(&writer,told[index].birth);
+		ipcbus_write_key(&writer,"tgid");ipcbus_write_int(&writer,told[index].owner);
+		ipcbus_write_key(&writer,"desktop");ipcbus_write_int(&writer,1);
+		ipcbus_write_key(&writer,"rect");
+		ipcbus_write_map_begin(&writer);
+		ipcbus_write_key(&writer,"x");ipcbus_write_int(&writer,-5);
+		ipcbus_write_key(&writer,"y");ipcbus_write_int(&writer,40);
+		ipcbus_write_key(&writer,"width");ipcbus_write_int(&writer,300);
+		ipcbus_write_key(&writer,"height");ipcbus_write_int(&writer,200);
+		ipcbus_write_map_end(&writer);
+		ipcbus_write_key(&writer,"placement");ipcbus_write_string(&writer,"left");
+		ipcbus_write_key(&writer,"minimized");ipcbus_write_bool(&writer,false);
+		ipcbus_write_map_end(&writer);
+	}
+	ipcbus_write_array_end(&writer);
+	ipcbus_write_map_end(&writer);
+	if(!ipcbus_writer_finish(&writer,&data,&length))
+		result=desktop_session_windows_told(windows,display,ipcbus_view_root(data,length,NULL));
+	ipcbus_writer_fini(&writer);
+	return result;
+}
+
+/* A window that is closed is forgotten, one that went with its output is not while its program runs. */
+static void test_windows_remembered(void){
+	static desktop_session_windows windows;
+	told_window told[2]={{.birth=10},{.birth=11,.owner=getpid()}};
+	desktop_session_window*window;
+	struct pollfd ended={.fd=-1,.events=POLLIN};
+	pid_t child=fork();
+	if(!child)for(;;)pause();
+	check(child>0,"start a program with a window");
+	told[0].owner=child;
+	check(tell_windows(&windows,1,told,2)==0&&windows.count==2,"a manager tells of two windows");
+	window=desktop_session_windows_find(&windows,10);
+	check(window&&window->display==1&&window->owner==child&&
+		window->rect.x==-5&&window->rect.width==300&&!strcmp(window->placement,"left")&&!window->away,
+		"what a manager tells of is remembered");
+	check(tell_windows(&windows,1,&(told_window){.birth=0,.owner=child},1)<0&&errno==EPROTO&&
+		windows.count==2&&!windows.items[0].missing,"what makes no sense changes nothing");
+	check(tell_windows(&windows,1,&told[1],1)==1&&windows.count==2,"a missing window is not closed yet");
+	desktop_session_windows_settle(&windows,1,true);
+	check(windows.count==1&&!desktop_session_windows_find(&windows,10),
+		"it is while its output is there");
+	check(tell_windows(&windows,1,told,2)==0&&tell_windows(&windows,1,NULL,0)==1,
+		"windows go one after the other before their output does");
+	desktop_session_windows_settle(&windows,1,false);
+	window=desktop_session_windows_find(&windows,10);
+	check(windows.count==2&&window&&window->away&&window->pidfd>=0&&window->rect.height==200,
+		"those are kept as they were");
+	if(window)ended.fd=window->pidfd;
+	check(tell_windows(&windows,1,NULL,0)==0&&windows.count==2,
+		"another output of the display does not close them");
+	check(tell_windows(&windows,2,&(told_window){.birth=12,.owner=child},1)==0&&windows.count==3,
+		"a window on another display is told apart");
+	check(!poll(&ended,1,0),"nothing is due while the program runs");
+	if(child>0){
+		kill(child,SIGKILL);
+		while(waitpid(child,NULL,0)<0&&errno==EINTR);
+	}
+	check(poll(&ended,1,5000)==1,"its end is told");
+	desktop_session_windows_lost(&windows,2);
+	check(!desktop_session_windows_find(&windows,12)&&windows.count==2,
+		"a window of a program that has ended is not kept");
+	desktop_session_windows_clear(&windows);
+	check(!windows.count,"nothing is left");
+}
+
 static void test_window_validation_fail_closed(void){
 	check(start_session(false,true,true)==0,"validation fixture starts a desktop session");
 	session.window_validation_backend=false;
@@ -1734,6 +1821,7 @@ int main(void){
 	test_restart_limit();
 	test_signals_and_once();
 	test_waits();
+	test_windows_remembered();
 	test_window_validation_fail_closed();
 	test_delegated_channel_loss();
 	desktop_session_destroy(&session);

@@ -816,6 +816,10 @@ static void session_menu_return(desktop_session*session,desktop_session_service*
 }
 
 static int session_output_presence(desktop_session*session,uint64_t now){
+	for(size_t index=0;index<session->options->display_count;index++){
+		const desktop_session_display*display=&session->options->displays[index];
+		if(!display->present||display->relayout)desktop_session_windows_lost(&session->windows,display->id);
+	}
 	for(size_t index=0;index<session->service_count;index++){
 		desktop_session_service*service=&session->services[index];
 		if(service->id==DESKTOP_SESSION_SERVICE_IMAGES)continue;
@@ -918,6 +922,7 @@ static bool session_options_valid(const desktop_session_options*options){
 void desktop_session_destroy(desktop_session*session){
 	if(!session)return;
 	desktop_session_owner_watches_destroy(session);
+	desktop_session_windows_clear(&session->windows);
 	free(session->services);
 	memset(session,0,sizeof(*session));
 }

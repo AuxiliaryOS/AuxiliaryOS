@@ -249,7 +249,8 @@ $(O)/user/ktests/desktop-session-selftest.o: \
 	$(O)/user/ktests/obj/user/desktop-session/outputs.c.o \
 	$(O)/user/ktests/obj/user/desktop-session/launch.c.o \
 	$(O)/user/ktests/obj/user/desktop-session/supervisor.c.o \
-	$(O)/user/ktests/obj/user/desktop-session/multimon.c.o
+	$(O)/user/ktests/obj/user/desktop-session/multimon.c.o \
+	$(O)/user/ktests/obj/user/desktop-session/windows.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)

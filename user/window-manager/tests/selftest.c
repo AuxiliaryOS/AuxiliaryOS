@@ -8600,7 +8600,27 @@ static void test_keys_of_new_window(void){
 	check_named(wm_scene_publish(&state)==0&&(int64_t)state.scene_rev>seen&&
 		wm_test_take_keys(&state,&shell,shell_id,seen)==0&&wm_test_focused_id==shell_id,
 		"one that went since is no reason to wait");
+	{
+		ipcbus_result told={0};
+		ipcbus_view windows,first;
+		int64_t birth=0,desktop=0;
+		int reader=ipcbus_create();
+		/* Neither a lock screen nor another desktop hides a window from the session. */
+		state.locked=true;
+		wm_test_windows[0].owner_tgid=getpid(),wm_test_windows[0].desktop_id=2;
+		state.windows_dirty=true;
+		check_named(reader>=0&&wm_windows_publish(&state)==0&&state.windows_told&&!state.windows_dirty&&
+			ipcbus_read_property(reader,state.bus_path,"Windows",&told)==0,"the windows there are told of");
+		windows=ipcbus_view_get(told.value,"windows"),first=ipcbus_view_at(windows,0);
+		check_named(ipcbus_view_count(windows)==1&&
+			ipcbus_view_int(ipcbus_view_get(first,"birth"),&birth)&&birth==1&&
+			ipcbus_view_int(ipcbus_view_get(first,"desktop"),&desktop)&&desktop==2,
+			"the application's, and not the shell's own");
+		ipcbus_result_release(reader,&told);
+		if(reader>=0)ipcbus_destroy(reader);
+	}
 	close(state.trust.shell_fd);close(state.trust.supervisor_fd);
+	free(state.window_list);
 	free(state.scene);
 	wm_test_window_fixture=false;
 	ipcbus_destroy(state.bus);

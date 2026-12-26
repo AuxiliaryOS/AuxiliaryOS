@@ -8427,6 +8427,18 @@ static int wm_bus_session_only(int object){
 	return ipcbus_chmod(object,0440);
 }
 
+int wm_bus_session_property(wm_state*state,const char*name,ipcbus_writer*writer){
+	int object,saved;
+	if(ipcbus_set_mode(state->bus,0400)<0||(object=ipcbus_create_property_writer(
+		state->bus,state->bus_path,name,IPCBUS_PROP_READONLY,writer,NULL,NULL
+	))<0)return -1;
+	if(!wm_bus_session_only(object))return object;
+	saved=errno;
+	(void)ipcbus_close(object);
+	errno=saved;
+	return -1;
+}
+
 /* A group filled or emptied, as an application's does when it starts or ends. */
 static void wm_cgroup_changed(
 	int bus,int subscription,const ipcbus_message*message,void*userdata
@@ -8676,6 +8688,7 @@ static void wm_bus_notify(wm_state*state){
 	if((state->changes&(WM_CHANGE_WINDOWS|WM_CHANGE_IME|WM_CHANGE_PREFS))||
 		top!=state->workarea_shown_top||bottom!=state->workarea_shown_bottom)
 		state->scene_dirty=true;
+	if(state->changes&WM_CHANGE_WINDOWS)state->windows_dirty=true;
 	if(state->workarea_property>=0&&(top!=state->workarea_shown_top||bottom!=state->workarea_shown_bottom)){
 		wm_bus_workarea(&writer,top,bottom);
 		if(ipcbus_property_set_writer(state->workarea_property,&writer)==0)
@@ -8693,6 +8706,7 @@ static void wm_bus_notify(wm_state*state){
 		ipcbus_writer_fini(&writer);
 	}
 	(void)wm_scene_publish(state);
+	(void)wm_windows_publish(state);
 	if(!state->changes||state->changed_channel<0)return;
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
@@ -9180,6 +9194,7 @@ void wm_state_close(wm_state*state){
 	if(state->bus>=0)(void)ipcbus_destroy(state->bus);
 	free(state->bus_methods);
 	free(state->scene);
+	free(state->window_list);
 	state->bus=state->changed_channel=state->workarea_property=state->activity_property=
 		state->ime_property=-1;
 	state->safe_area_property=state->fold_property=-1;

@@ -8,6 +8,7 @@
 #include<stdint.h>
 #include<ipcbus.h>
 #include"multimon.h"
+#include"windows.h"
 #include<sys/types.h>
 #include<gui/wm-protocol.h>
 
@@ -284,6 +285,7 @@ struct desktop_session{
 	bool menu_continued;
 	bool window_validation_backend;
 	desktop_multimon multimon;
+	desktop_session_windows windows;
 	desktop_session_owner_watch owner_watches[DESKTOP_MULTIMON_MAX_WINDOWS];
 	size_t owner_watch_count;
 };
@@ -306,6 +308,8 @@ extern int desktop_session_output_key(
  * manager left, says nothing of this one. True without a path that fits to ask.
  */
 extern bool desktop_session_wm_ready_on_bus(int bus,const char*wm_path,pid_t pid);
+/* Whether the output display was last found on is still there: 1, 0, or -1 and errno. */
+extern int desktop_session_output_attached(const desktop_session_display*display);
 /* Every output the kernel lists at /kernel/window, unless the options name some; ops NULL for the bus. */
 extern int desktop_session_discover_displays(
 	desktop_session_options*options,

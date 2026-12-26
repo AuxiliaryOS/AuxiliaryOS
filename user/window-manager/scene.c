@@ -27,6 +27,21 @@ struct wm_scene{
 	wm_scene_task tasks[WM_SCENE_TASK_MAX];
 };
 
+typedef struct wm_listed_window{
+	uint64_t birth;
+	uint32_t id,desktop;
+	int32_t tgid;
+	int32_t x,y;
+	uint32_t width,height;
+	wm_frame_snap snap;
+	bool maximized,minimized;
+}wm_listed_window;
+
+struct wm_window_list{
+	size_t count;
+	wm_listed_window windows[WM_SCENE_TASK_MAX];
+};
+
 static void scene_int(ipcbus_writer*w,const char*key,int64_t n){
 	ipcbus_write_key(w,key);
 	ipcbus_write_int(w,n);
@@ -175,6 +190,110 @@ static const char*scene_placement(const wm_scene_task*task){
 	return "normal";
 }
 
+/* The oldest first, so that a new order on the screen is no change. */
+static void window_list_insert(wm_window_list*list,const wm_listed_window*window){
+	size_t i=0;
+	if(list->count==WM_SCENE_TASK_MAX)return;
+	while(i<list->count&&list->windows[i].birth<window->birth)i++;
+	memmove(&list->windows[i+1],&list->windows[i],(list->count-i)*sizeof(*window));
+	list->windows[i]=*window;
+	list->count++;
+}
+
+static int window_list_collect(wm_state*state,wm_window_list*list){
+	gui_window_manager_status status;
+	if(gui_window_client_manager_status(&state->manager,&status)<0)return -1;
+	for(uint32_t i=0;i<status.window_count;i++){
+		gui_window_manager_window window;
+		wm_listed_window listed;
+		if(gui_window_client_manager_window(&state->manager,0,i,0,status.generation,&window)<0)return -1;
+		if(!wm_scene_task_window(state,&window)||window.owner_tgid<=0)continue;
+		memset(&listed,0,sizeof(listed));
+		listed.birth=window.birth;
+		listed.id=window.id;
+		listed.desktop=window.desktop_id;
+		listed.tgid=window.owner_tgid;
+		listed.x=(int32_t)window.x;
+		listed.y=(int32_t)window.y;
+		listed.width=window.width;
+		listed.height=window.height;
+		for(size_t j=0;j<state->frame_count;j++){
+			const wm_frame*frame=state->frames[j];
+			if(!frame||!frame->alive||frame->client_id!=window.id||frame->client_birth!=window.birth)continue;
+			listed.maximized=frame->maximized;
+			listed.minimized=frame->minimized;
+			listed.snap=frame->snap;
+			break;
+		}
+		window_list_insert(list,&listed);
+	}
+	return 0;
+}
+
+static const char*listed_placement(const wm_listed_window*window){
+	switch(window->snap){
+		case WM_FRAME_SNAP_LEFT:return "left";
+		case WM_FRAME_SNAP_RIGHT:return "right";
+		case WM_FRAME_SNAP_TOP_LEFT:return "top-left";
+		case WM_FRAME_SNAP_TOP_RIGHT:return "top-right";
+		case WM_FRAME_SNAP_BOTTOM_LEFT:return "bottom-left";
+		case WM_FRAME_SNAP_BOTTOM_RIGHT:return "bottom-right";
+		case WM_FRAME_SNAP_NONE:break;
+	}
+	return window->maximized?"maximized":"normal";
+}
+
+static void window_list_write(ipcbus_writer*w,const wm_window_list*list){
+	ipcbus_writer_init(w,NULL,0);
+	ipcbus_write_map_begin(w);
+	ipcbus_write_key(w,"windows");
+	ipcbus_write_array_begin(w);
+	for(size_t i=0;i<list->count;i++){
+		const wm_listed_window*window=&list->windows[i];
+		ipcbus_write_map_begin(w);
+		scene_int(w,"id",window->id);
+		scene_int(w,"birth",(int64_t)window->birth);
+		scene_int(w,"tgid",window->tgid);
+		scene_int(w,"desktop",window->desktop);
+		ipcbus_write_key(w,"rect");
+		scene_rect(w,window->x,window->y,window->width,window->height);
+		scene_string(w,"placement",listed_placement(window));
+		scene_bool(w,"minimized",window->minimized);
+		ipcbus_write_map_end(w);
+	}
+	ipcbus_write_array_end(w);
+	ipcbus_write_map_end(w);
+}
+
+/*
+ * The session keeps where each window was when an output goes. Unlike the Scene
+ * this hides none, and is not there before the windows have been looked at: a
+ * manager started again does not say that all are closed.
+ */
+int wm_windows_publish(wm_state*state){
+	wm_window_list*list;
+	ipcbus_writer writer;
+	int r;
+	if(!state->windows_dirty||!state->scene)return 0;
+	if(!state->window_list&&!(state->window_list=calloc(2,sizeof(*state->window_list))))return -1;
+	list=state->window_list+1;
+	memset(list,0,sizeof(*list));
+	if(window_list_collect(state,list)<0)return -1;
+	if(state->windows_told&&!memcmp(state->window_list,list,sizeof(*list))){
+		state->windows_dirty=false;
+		return 0;
+	}
+	window_list_write(&writer,list);
+	if(state->windows_told)r=ipcbus_property_set_writer(state->windows_property,&writer);
+	else r=state->windows_property=wm_bus_session_property(state,"Windows",&writer);
+	ipcbus_writer_fini(&writer);
+	if(r<0)return -1;
+	state->windows_told=true;
+	memcpy(state->window_list,list,sizeof(*list));
+	state->windows_dirty=false;
+	return 0;
+}
+
 static void scene_write(ipcbus_writer*w,const wm_scene*scene,uint64_t epoch,uint64_t rev){
 	const wm_scene_task*active=NULL;
 	ipcbus_writer_init(w,NULL,0);
@@ -235,7 +354,7 @@ int wm_scene_open(wm_state*state){
 		state->bus,state->bus_path,"Scene",IPCBUS_PROP_READONLY,&writer,NULL,NULL
 	);
 	ipcbus_writer_fini(&writer);
-	state->scene_dirty=true;
+	state->scene_dirty=state->windows_dirty=true;
 	return state->scene_property<0?-1:0;
 }
 

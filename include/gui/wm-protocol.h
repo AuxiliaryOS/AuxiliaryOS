@@ -12,6 +12,10 @@
  * The window manager of display N, on IPCBUS at WM_BUS_PREFIX "N":
  *
  *   Scene                      read-only output, task and focus snapshot for the bound shell
+ *   Windows                    property for the session: {windows:[{id, birth, tgid,
+ *                              desktop, rect, placement, minimized}]}, those of
+ *                              applications, on every desktop and while locked;
+ *                              there once the manager has looked at them
  *   ready/State                property: true once the manager holds its output and
  *                              has its policy in place; gone with the manager. What
  *                              must not show a window before then waits for it, and

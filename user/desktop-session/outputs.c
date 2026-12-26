@@ -174,6 +174,16 @@ static int session_bus_output_snapshot(
 	return (int)found;
 }
 
+int desktop_session_output_attached(const desktop_session_display*display){
+	static desktop_session_output snapshots[DESKTOP_SESSION_OUTPUT_MAX];
+	int count=session_bus_output_snapshot(NULL,snapshots,DESKTOP_SESSION_OUTPUT_MAX);
+	if(count<0)return -1;
+	for(int index=0;index<count;index++)
+		if(snapshots[index].transport_index==display->transport_index)
+			return snapshots[index].attachment==display->attachment;
+	return 0;
+}
+
 static int session_bus_outputs(void*opaque,unsigned*outputs,size_t capacity){
 	static desktop_session_output snapshots[DESKTOP_SESSION_OUTPUT_MAX];
 	int count;

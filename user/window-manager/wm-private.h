@@ -192,6 +192,7 @@ typedef struct wm_show_request{
 }wm_show_request;
 
 typedef struct wm_scene wm_scene;
+typedef struct wm_window_list wm_window_list;
 #define WM_TRUST_SHELL_DOUBTS 8U
 
 typedef struct wm_trust{
@@ -648,6 +649,10 @@ struct wm_state{
 	/* scene_shown_rev: the last one to tell of another window that is up. */
 	uint64_t scene_epoch,scene_rev,scene_shown_rev;
 	bool scene_dirty;
+	/* What Windows says once windows_told, and room for the next. */
+	wm_window_list*window_list;
+	int windows_property;
+	bool windows_dirty,windows_told;
 	/* The opening step in progress, which names the failure when it ends. */
 	const char*open_step;
 	/* When opening has to be done by, WM_OPEN_BUDGET_MS from its start; 0 for no limit. */
@@ -1066,6 +1071,9 @@ extern bool wm_list_window(wm_state*state,const gui_window_manager_window*window
 extern bool wm_scene_task_window(const wm_state*state,const gui_window_manager_window*window);
 extern int wm_scene_open(wm_state*state);
 extern int wm_scene_publish(wm_state*state);
+extern int wm_windows_publish(wm_state*state);
+/* A property only the session's own services may read: its handle, or -1 and errno. */
+extern int wm_bus_session_property(wm_state*state,const char*name,ipcbus_writer*writer);
 /* 0 if the Scene at rev tells of every window that is up, -1 and ESTALE if one has come up since. */
 extern int wm_scene_known(wm_state*state,uint64_t rev);
 extern void wm_trust_init(wm_state*state);

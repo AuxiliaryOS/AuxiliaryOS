@@ -226,6 +226,9 @@ typedef struct desktop_session_manager_watch{
 	uint32_t display;
 	int ready;
 	int scene;
+	int windows;
+	/* Windows are missing in what it said last: closed, unless its output is gone. */
+	bool settle;
 	/* A registered window was missing in what it said last: it has to be asked for it. */
 	bool check;
 	/* Messages were lost; the subscriptions are made anew and tell what is true now. */
@@ -281,6 +284,20 @@ static void desktop_session_manager_scene(
 			!desktop_session_scene_lists(message->value,&model->windows[index]))manager->check=true;
 }
 
+static void desktop_session_manager_windows(
+	int bus,int watch,const ipcbus_message*message,void*userdata
+){
+	desktop_session_manager_watch*manager=userdata;
+	int missing;
+	(void)bus,(void)watch;
+	if(message->type==IPCBUS_MSG_LOST)manager->renew=true;
+	if(message->type!=IPCBUS_MSG_CHANGED)return;
+	if((missing=desktop_session_windows_told(
+		&manager->session->windows,manager->display,message->value))>0)manager->settle=true;
+	else if(missing<0)aux_log(AUX_LOG_WARN,"desktop-session","%s: windows: %s",
+		manager->path,strerror(errno));
+}
+
 /* That it came is all there is to it: the step it wakes asks whose word it is. */
 static void desktop_session_manager_ready(
 	int bus,int watch,const ipcbus_message*message,void*userdata
@@ -293,7 +310,8 @@ static void desktop_session_manager_ready(
 static void desktop_session_manager_unwatch(desktop_session_manager_watch*manager){
 	if(manager->ready>=0)(void)ipcbus_close(manager->ready);
 	if(manager->scene>=0)(void)ipcbus_close(manager->scene);
-	manager->ready=manager->scene=-1;
+	if(manager->windows>=0)(void)ipcbus_close(manager->windows);
+	manager->ready=manager->scene=manager->windows=-1;
 	manager->renew=manager->check=false;
 }
 
@@ -312,7 +330,9 @@ static void desktop_session_watch_managers(desktop_session*session){
 		desktop_session_manager_watch*manager=&desktop_session_managers[index];
 		bool registered=desktop_multimon_waits_for(&session->multimon,display->id);
 		if(index>=desktop_session_manager_count){
-			*manager=(desktop_session_manager_watch){.session=session,.ready=-1,.scene=-1};
+			*manager=(desktop_session_manager_watch){
+				.session=session,.ready=-1,.scene=-1,.windows=-1,
+			};
 			desktop_session_manager_count=index+1U;
 		}
 		if(!display->present||gui_wm_client_path(
@@ -329,8 +349,14 @@ static void desktop_session_watch_managers(desktop_session*session){
 			(void)ipcbus_close(manager->scene);
 			manager->scene=-1,manager->check=false;
 		}
-		if((manager->ready>=0&&(manager->scene>=0||!registered))||
+		if((manager->ready>=0&&manager->windows>=0&&(manager->scene>=0||!registered))||
 			desktop_session_manager_backs_off(manager,now))continue;
+		if(manager->windows<0&&(manager->windows=ipcbus_watch_property(
+			desktop_session_main_bus,manager->path,"Windows",desktop_session_manager_windows,manager
+		))<0){
+			desktop_session_manager_failed(manager,now,"watch windows");
+			continue;
+		}
 		if(registered&&manager->scene<0){
 			if((manager->scene=ipcbus_watch_property(desktop_session_main_bus,manager->path,
 				"Scene",desktop_session_manager_scene,manager))<0){
@@ -352,6 +378,29 @@ static void desktop_session_watch_managers(desktop_session*session){
 	}
 }
 
+/*
+ * A display that is unplugged first loses its windows, one after the other,
+ * and its manager may tell of that before anybody tells of the output.
+ */
+static void desktop_session_settle_windows(desktop_session*session,uint64_t now){
+	for(size_t index=0;index<desktop_session_manager_count;index++){
+		desktop_session_manager_watch*manager=&desktop_session_managers[index];
+		const desktop_session_display*display=NULL;
+		int attached;
+		if(!manager->settle||desktop_session_manager_backs_off(manager,now))continue;
+		for(size_t entry=0;entry<session->options->display_count&&!display;entry++)
+			if(session->options->displays[entry].id==manager->display)
+				display=&session->options->displays[entry];
+		attached=display&&display->present?desktop_session_output_attached(display):0;
+		if(attached<0){
+			desktop_session_manager_failed(manager,now,"look for its output");
+			continue;
+		}
+		manager->settle=false;
+		desktop_session_windows_settle(&session->windows,manager->display,attached);
+	}
+}
+
 static int desktop_session_window_gone(void*opaque,const desktop_multimon_window*window){
 	if(!window->birth)return 1;
 	if(!gui_wm_client_check_window(opaque,window->handle,window->birth))return 0;
@@ -368,6 +417,7 @@ size_t desktop_session_release_disconnected_windows(desktop_session*session){
 	size_t released=0,count;
 	uint64_t now;
 	if(!session||desktop_session_posix_now(NULL,&now)<0)return 0;
+	desktop_session_settle_windows(session,now);
 	for(size_t index=0;index<desktop_session_manager_count;index++){
 		desktop_session_manager_watch*manager=&desktop_session_managers[index];
 		if(!manager->check||desktop_session_manager_backs_off(manager,now))continue;
@@ -1354,16 +1404,19 @@ static bool desktop_session_bus_lost;
  * as long as it takes with -1. What came on the bus is answered.
  */
 static int desktop_session_wait(int milliseconds){
-	struct pollfd fds[1U+DESKTOP_MULTIMON_MAX_WINDOWS];
+	struct pollfd fds[1U+DESKTOP_MULTIMON_MAX_WINDOWS+DESKTOP_SESSION_WINDOWS_MAX];
 	struct timespec time;
 	desktop_session*session=desktop_session_active;
 	const int bus=desktop_session_bus_lost?-1:desktop_session_main_bus;
 	const nfds_t owners=session?(nfds_t)session->owner_watch_count:0;
+	const nfds_t windows=session?(nfds_t)session->windows.count:0;
 	int limit;
 	/* One without a bus is passed over. */
 	fds[0]=(struct pollfd){.fd=bus,.events=POLLIN};
 	for(nfds_t index=0;index<owners;index++)
 		fds[1U+index]=(struct pollfd){.fd=session->owner_watches[index].pidfd,.events=POLLIN};
+	for(nfds_t index=0;index<windows;index++)
+		fds[1U+owners+index]=(struct pollfd){.fd=session->windows.items[index].pidfd,.events=POLLIN};
 	/* A call of ours that runs out of time is failed by ipcbus_poll. */
 	if(bus>=0&&(limit=ipcbus_timeout(bus))>=0&&(milliseconds<0||limit<milliseconds))
 		milliseconds=limit;
@@ -1371,11 +1424,13 @@ static int desktop_session_wait(int milliseconds){
 		.tv_sec=(time_t)(milliseconds/1000),
 		.tv_nsec=(int64_t)(milliseconds%1000)*1000000,
 	};
-	if(ppoll(fds,1U+owners,milliseconds<0?NULL:&time,&desktop_session_unblocked)<0)
+	if(ppoll(fds,1U+owners+windows,milliseconds<0?NULL:&time,&desktop_session_unblocked)<0)
 		return errno==EINTR?0:-1;
 	/* Each takes the last one's place, which was seen to already. */
 	for(nfds_t index=owners;index;index--)
 		if(fds[index].revents)desktop_session_owner_gone(session,index-1U);
+	for(nfds_t index=windows;index;index--)
+		if(fds[owners+index].revents)desktop_session_windows_remove(&session->windows,index-1U);
 	if(bus<0)return 0;
 	if(fds[0].revents&&!(fds[0].revents&POLLIN))errno=ECONNRESET;
 	else if(ipcbus_poll(bus,0)>=0||errno==EINTR)return 0;
