@@ -6347,11 +6347,17 @@ int32_t wm_on_placeholder(int bus,ipcbus_call*call,const ipcbus_message*message,
 				state->kiosk_hidden[index].visible=visible;
 		if(visible)return 0;
 	}
+	/* The window asked about, taken before the call: an id is given out again. */
+	wm_window_ref asked={0};
+	gui_window_manager_window pending;
+	if(state->kiosk_hidden_count&&
+		gui_window_client_manager_window(&state->manager,WINDOW_QUERY_BY_ID,0,id,0,&pending)==0)
+		asked=(wm_window_ref){id,pending.birth};
 	if(gui_window_client_manager_set_visible(&state->manager,id,visible,0)<0)
 		return wm_bus_error(call,errno);
 	/* What was asked for last is what a restore still to be done brings back. */
 	for(size_t index=0;index<state->kiosk_hidden_count;index++)
-		if(state->kiosk_hidden[index].target.id==id)state->kiosk_hidden[index].visible=visible;
+		if(wm_ref_equal(state->kiosk_hidden[index].target,asked))state->kiosk_hidden[index].visible=visible;
 	return 0;
 }
 
@@ -6570,14 +6576,16 @@ static void wm_fullscreen_drop(wm_state*state,wm_window_ref target){
 
 /*
  * Hides everything the kiosk does not allow before it counts as entered: one window
- * which cannot be remembered or hidden fails the whole of it.
+ * which cannot be remembered or hidden fails the whole of it. What it adds starts
+ * at *first, taken once the windows which are gone have been dropped.
  */
-static int wm_kiosk_hide_all(wm_state*state){
+static int wm_kiosk_hide_all(wm_state*state,size_t*first){
 	gui_window_manager_status status;
 	gui_window_manager_window*windows;
 	int failed=0;
 	if(wm_read_scene(state,&status,&windows)<0)return -1;
 	wm_kiosk_prune(state,windows,status.window_count);
+	*first=state->kiosk_hidden_count;
 	for(uint32_t index=0;index<status.window_count&&!failed;index++){
 		const gui_window_manager_window*window=&windows[index];
 		const wm_window_ref target={window->id,window->birth};
@@ -6653,10 +6661,10 @@ int wm_kiosk_arm(wm_state*state,bool shows_shell){
 	const bool shown=state->kiosk_shows_shell;
 	if(wm_kiosk_hidden_reserve(state)<0||wm_kiosk_policy_arm(&state->kiosk)<0)return -1;
 	state->kiosk_shows_shell=shows_shell;
-	const size_t first=state->kiosk_hidden_count;
+	size_t first=state->kiosk_hidden_count;
 	/* A kiosk already on stays on whatever fails: leaving it would show what it hides. */
 	if(wm_kiosk_cover_sync(state)<0||wm_kiosk_stack(state)<0||
-		(wm_kiosk_hide_all(state)<0&&!previous.active)){
+		(wm_kiosk_hide_all(state,&first)<0&&!previous.active)){
 		int saved=errno;
 		state->kiosk=previous;
 		state->kiosk_shows_shell=shown;
@@ -6724,9 +6732,9 @@ int32_t wm_on_enter_kiosk(
 			state->kiosk_restore.fullscreen=state->kiosk_hidden[index].fullscreen;
 		}
 	const wm_kiosk_policy previous=state->kiosk;
-	const size_t first=state->kiosk_hidden_count;
+	size_t first=state->kiosk_hidden_count;
 	if(wm_kiosk_policy_enter(&state->kiosk,id,window.birth)<0)return wm_bus_error(call,errno);
-	if(wm_kiosk_hide_all(state)<0||wm_show_fullscreen_window(state,id,false)<0){
+	if(wm_kiosk_hide_all(state,&first)<0||wm_show_fullscreen_window(state,id,false)<0){
 		int saved=errno;
 		state->kiosk=previous;
 		if(previous.active){

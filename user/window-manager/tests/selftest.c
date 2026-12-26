@@ -8436,6 +8436,15 @@ static void test_kiosk_armed(void){
 	state.kiosk_hidden_capacity=0;
 	check_named(wm_test_shell_call(&state,&shell,wm_on_enter_kiosk,client)==-ENOSPC&&!state.kiosk.active&&
 		wm_test_window_shown(client)&&wm_test_window_shown(shell_id),"nor is a window entered then");
+	/* One gone and one still to be shown: the failed entry leaves only the latter, once. */
+	state.kiosk_hidden[0]=(struct wm_kiosk_hidden_window){.target={999,1},.visible=true};
+	state.kiosk_hidden[1]=(struct wm_kiosk_hidden_window){.target={client,1},.visible=true};
+	state.kiosk_hidden_count=2,state.kiosk_hidden_capacity=1;
+	wm_test_windows[0].flags&=~WINDOW_STATE_VISIBLE;
+	check_named(wm_kiosk_arm(&state,false)<0&&!state.kiosk.active&&state.kiosk_hidden_count==1&&
+		state.kiosk_hidden[0].target.id==client,"a failed entry brings back no entry already dropped");
+	wm_test_windows[0].flags|=WINDOW_STATE_VISIBLE;
+	state.kiosk_hidden_count=0;
 	state.kiosk_hidden_capacity=WM_KIOSK_HIDDEN_MAX;
 	close(state.trust.shell_fd);close(state.trust.supervisor_fd);
 	wm_test_window_fixture=false;
