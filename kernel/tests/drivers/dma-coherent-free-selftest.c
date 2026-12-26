@@ -32,6 +32,8 @@
 
 #define COHERENT_TEST_PAGES 16U
 #define COHERENT_CACHE_SEEDS 128U
+/* Older free single pages the fixture may have to hold before a seed is next. */
+#define COHERENT_CACHE_DRAIN 65536U
 
 struct coherent_test;
 struct coherent_page {
@@ -714,7 +716,10 @@ static int coherent_cache_aliases(struct coherent_test *test)
 {
 	void *seeds[COHERENT_CACHE_SEEDS] = { 0 };
 	uint64_t physical[COHERENT_CACHE_SEEDS];
-	unsigned int reused = 0;
+	unsigned int reused = 0, freed = 0, drained;
+	void *held = NULL;
+	size_t before;
+	bool next = false;
 	int r = EIO;
 
 	require(test, !dma_is_coherent(test->consumer_dev),
@@ -725,10 +730,39 @@ static int coherent_cache_aliases(struct coherent_test *test)
 		physical[i] = mm_virt_to_phys((uintptr_t)seeds[i]);
 		memset(seeds[i], 0x11, PAGE_SIZE);
 	}
+	/*
+	 * A freed page joins the tail of its free list, or a larger block once
+	 * its buddy is free. Free only those which stay single pages, then hold
+	 * the older free pages until a seed is the next to be handed out.
+	 */
+	before = mm_page_free_count();
 	for (unsigned int i = 0; i < ARRAY_SIZE(seeds); i++) {
+		if (has_bit(phys_to_page(physical[i] ^ PAGE_SIZE)->flags, PAGE_FLAG_FREE))
+			continue;
 		mm_mem_free(seeds[i]);
 		seeds[i] = NULL;
+		require(test, !page_ref_read(phys_to_page(physical[i])),
+			"a freed seed page is back with the page allocator");
+		physical[freed++] = physical[i];
 	}
+	log_debug("DMA cache seeds: %u freed, free pages %zu -> %zu", freed, before, mm_page_free_count());
+	require(test, freed >= COHERENT_CACHE_SEEDS / 4U, "enough seed pages can be freed on their own");
+	for (drained = 0; !next && drained < COHERENT_CACHE_DRAIN; drained++) {
+		void *page = mm_mem_alloc_align(PAGE_SIZE, PAGE_SIZE);
+
+		require(test, page, "hold the older free pages");
+		for (unsigned int j = 0; j < freed; j++)
+			if (mm_virt_to_phys((uintptr_t)page) == physical[j])
+				next = true;
+		if (next) {
+			mm_mem_free(page);
+		} else {
+			*(void **)page = held;
+			held = page;
+		}
+	}
+	log_debug("DMA cache seeds: %u older free pages held before one", drained - 1U);
+	require(test, next, "a seed page is next to be allocated");
 	for (unsigned int i = 0; i < 8; i++) {
 		test->size = i & 2U ? (i & 1U ? 2U * PAGE_SIZE : PAGE_SIZE + 257U) : PAGE_SIZE;
 		size_t mapped_size = round_up(test->size, PAGE_SIZE);
@@ -766,7 +800,7 @@ static int coherent_cache_aliases(struct coherent_test *test)
 			backing = (void *)mm_phys_to_virt(phys);
 			require(test, phys != UINT64_MAX && backing,
 				"every coherent backing page has a cached linear alias");
-			for (unsigned int j = 0; j < ARRAY_SIZE(physical); j++)
+			for (unsigned int j = 0; j < freed; j++)
 				if (phys == physical[j]) {
 					reused++;
 					break;
@@ -796,6 +830,12 @@ static int coherent_cache_aliases(struct coherent_test *test)
 	log_debug("DMA cache aliases: 8 transitions, %u seeded matches", reused);
 	r = 0;
 out:
+	while (held) {
+		void *page = held;
+
+		held = *(void **)page;
+		mm_mem_free(page);
+	}
 	for (unsigned int i = 0; i < ARRAY_SIZE(seeds); i++)
 		mm_mem_free(seeds[i]);
 	return r;
