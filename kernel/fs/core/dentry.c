@@ -9,6 +9,7 @@
 
 #include"fs.h"
 #include<ctype.h>
+#include<limits.h>
 
 #define DENTRY_HASH 1024U
 
@@ -272,6 +273,8 @@ int dentry_prepend(
 ){
 	int r=0;
 	if(at_root)*at_root=false;
+	// more names than the longest path can have, however large out is
+	unsigned depth=PATH_MAX/2;
 	spinlock_lock(&tree_lock);
 	/*
 	 * Folders are renamed under this lock, and each holds the one above it.
@@ -287,7 +290,7 @@ int dentry_prepend(
 			break;
 		}
 		const size_t length=strlen(d->name);
-		if(*at<length+1+low){r=ENAMETOOLONG;break;}
+		if(!depth--||*at<length+1+low){r=ENAMETOOLONG;break;}
 		*at-=length;
 		memcpy(out+*at,d->name,length);
 		out[--*at]='/';
