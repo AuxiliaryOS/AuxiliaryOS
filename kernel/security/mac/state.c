@@ -223,6 +223,13 @@ int mac_check(uint32_t source,uint32_t target,const char *class_name,const char 
 	return check(source,target,NULL,class_name,permission,false,true);
 }
 
+/* A refusal which no access vector decided, recorded as a denial. */
+void mac_audit_refusal(uint32_t source,uint32_t target,const char *class_name,const char *permission)
+{
+	__atomic_add_fetch(&denial_count,1,__ATOMIC_RELAXED);
+	security_audit_avc(source,sid_text(source),sid_text(target),class_name,permission,true,false,true);
+}
+
 int mac_check_noaudit(uint32_t source,uint32_t target,const char *class_name,const char *permission)
 {
 	return check(source,target,NULL,class_name,permission,false,false);
@@ -384,6 +391,24 @@ int mac_set_mode(unsigned value)
 	else __atomic_store_n(&mode,value,__ATOMIC_RELEASE);
 	mutex_unlock(&update_lock);
 	return error;
+}
+
+bool mac_label_moves(unsigned kind,const char *from,const char *to,char *a,char *b,size_t size)
+{
+	rcu_read_lock();
+	struct mac_installed *installed=rcu_dereference(active);
+	bool moves=installed&&mac_policy_label_moves(installed->policy,kind,from,to,a,b,size);
+	rcu_read_unlock();
+	return moves;
+}
+
+bool mac_label_below(unsigned kind,const char *prefix)
+{
+	rcu_read_lock();
+	struct mac_installed *installed=rcu_dereference(active);
+	bool below=installed&&mac_policy_label_below(installed->policy,kind,prefix);
+	rcu_read_unlock();
+	return below;
 }
 
 uint32_t mac_match_label(unsigned kind,const char *key,uint32_t fallback)

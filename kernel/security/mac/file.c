@@ -81,6 +81,17 @@ static int pin_string(char **at,const char *value)
 	return 0;
 }
 
+/* Whether the label of file, which is not an alias, comes from its path. */
+static bool path_labelled(struct file *file)
+{
+	struct filesystem *fs=file->fs;
+	if(!fs||!fs->drv)return false;
+	struct mac_superblock *sb=security_blob_get(fs->security,SECURITY_BLOB_SUPERBLOCK,&mac_operations);
+	if(sb&&sb->context)return false;
+	if(file->type==FILE_CHAR||file->type==FILE_BLOCK)return true;
+	return mac_match_label(4,fs->drv->name,MAC_NONE)==MAC_NONE||!fs->drv->fs_getxattr;
+}
+
 /*
  * A label which comes from the path is that of the name the file was opened
  * by, so a rename leaves it alone. One which comes from the inode is read each
@@ -92,12 +103,8 @@ static int file_pin(struct file *file)
 	if(!blob)return 0;
 	struct file *source=file;
 	while(source->alias_of)source=source->alias_of;
-	struct filesystem *fs=source->fs;
-	if(!fs||!fs->drv)return 0;
-	struct mac_superblock *sb=security_blob_get(fs->security,SECURITY_BLOB_SUPERBLOCK,&mac_operations);
-	if(sb&&sb->context)return 0;
+	if(!path_labelled(source))return 0;
 	bool device=source->type==FILE_CHAR||source->type==FILE_BLOCK;
-	if(!device&&mac_match_label(4,fs->drv->name,MAC_NONE)!=MAC_NONE&&fs->drv->fs_getxattr)return 0;
 	char path[FILE_PATH_MAX];
 	int error=label_key(source,path);
 	if(!error)error=pin_string(&blob->key,path);
@@ -279,24 +286,104 @@ int mac_inode_init_security(struct file *file,struct file *parent)
 	return error;
 }
 
+/* The key and the node path which name in folder would be labelled by. */
+static int new_name(struct file *folder,const char *name,char *key,char *node)
+{
+	while(folder->alias_of)folder=folder->alias_of;
+	int error=label_key(folder,key);
+	if(error)return error;
+	if(!file_get_path(folder,node,FILE_PATH_MAX))return ENAMETOOLONG;
+	char *paths[]={key,node};
+	for(unsigned i=0;i<2;i++){
+		size_t length=strlen(paths[i]);
+		const char *slash=paths[i][length-1]=='/'?"":"/";
+		if(snprintf(paths[i]+length,FILE_PATH_MAX-length,"%s%s",slash,name)>=(int)(FILE_PATH_MAX-length))
+			return ENAMETOOLONG;
+	}
+	return 0;
+}
+
+static uint32_t path_sid(const struct file *file,const char *key,const char *node)
+{
+	if(file->type==FILE_CHAR||file->type==FILE_BLOCK)
+		return mac_match_label(2,node,MAC_SID_DEVICE);
+	return mac_match_label(3,key,MAC_SID_FILE);
+}
+
+/*
+ * Whether something below a folder would be labelled otherwise once the folder
+ * is at its new path. Only the rules are looked at, not what is in the folder.
+ */
+static bool below_moves(bool labelled,const char *key,const char *node,
+	const char *next,char *next_node,char *a,char *b)
+{
+	if(labelled&&mac_label_moves(3,key,next,a,b,FILE_PATH_MAX))return true;
+	const char *paths[]={node,next_node};
+	for(unsigned i=0;i<2;i++){
+		if(snprintf(a,FILE_PATH_MAX,"%s/",paths[i])>=FILE_PATH_MAX||mac_label_below(2,a))return true;
+	}
+	return false;
+}
+
+/*
+ * A name is checked by what it says now, whatever the handle was opened by, and
+ * one which moves to another label needs the permission on both.
+ */
+static int name_check(struct file *file,struct file *folder,const char *name,const char *permission)
+{
+	struct file *source=file;
+	while(source->alias_of)source=source->alias_of;
+	bool labelled=path_labelled(source);
+	bool tree=folder&&source->type==FILE_FOLDER&&(mac_get_mode()==2||mac_policy_locked());
+	if(!labelled&&!tree)return 0;
+	char *keys=malloc(6*FILE_PATH_MAX);
+	if(!keys)return ENOMEM;
+	char *key=keys,*node=keys+FILE_PATH_MAX,*next=keys+2*FILE_PATH_MAX,*next_node=keys+3*FILE_PATH_MAX;
+	const uint32_t subject=mac_task_sid(task_current());
+	int error=label_key(source,key);
+	if(error)goto done;
+	// without it the device rules cannot be looked at, which is no leave to pass
+	if(!file_get_path(source,node,FILE_PATH_MAX)&&
+		(tree||source->type==FILE_CHAR||source->type==FILE_BLOCK)){
+		error=ENAMETOOLONG;
+		goto done;
+	}
+	uint32_t old=path_sid(source,key,node);
+	if(labelled&&(error=mac_check(subject,old,mac_file_class(source),permission)))goto done;
+	if(!folder||(error=new_name(folder,name,next,next_node)))goto done;
+	if(tree&&below_moves(labelled,key,node,next,next_node,keys+4*FILE_PATH_MAX,keys+5*FILE_PATH_MAX)){
+		uint32_t target=MAC_SID_UNLABELED;
+		(void)mac_file_sid(source,&target);
+		mac_audit_refusal(subject,target,mac_file_class(source),permission);
+		error=EACCES;
+		goto done;
+	}
+	uint32_t sid=path_sid(source,next,next_node);
+	if(labelled&&sid!=old)error=mac_check(subject,sid,mac_file_class(source),permission);
+done:
+	free(keys);
+	return error;
+}
+
 int mac_inode_link(struct file *file,struct file *parent,const char *name)
 {
-	(void)name;
 	int error=file_check(parent,"add_name");
-	return error?error:file_check(file,"link");
+	if(!error)error=file_check(file,"link");
+	return error?error:name_check(file,parent,name,"link");
 }
 int mac_inode_unlink(struct file *parent,struct file *file)
 {
 	int error=file_check(parent,"remove_name");
-	return error?error:file_check(file,"unlink");
+	if(!error)error=file_check(file,"unlink");
+	return error?error:name_check(file,NULL,NULL,"unlink");
 }
 int mac_inode_rmdir(struct file *parent,struct file *file) { return mac_inode_unlink(parent,file); }
 int mac_inode_rename(struct file *file,struct file *parent,const char *name)
 {
-	(void)name;
 	int error=file_check(file->parent,"remove_name");
 	if(!error)error=file_check(parent,"add_name");
-	return error?error:file_check(file,"rename");
+	if(!error)error=file_check(file,"rename");
+	return error?error:name_check(file,parent,name,"rename");
 }
 
 int mac_inode_setxattr(struct file *file,const char *name,const void *value,size_t size,unsigned flags)

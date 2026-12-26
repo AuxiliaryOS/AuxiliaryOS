@@ -367,3 +367,66 @@ const char *mac_policy_label(const struct mac_policy *p,unsigned kind,const char
 	}
 	return result;
 }
+
+static bool join(char *out,size_t size,const char *base,const char *suffix,const char *tail)
+{
+	size_t a=strlen(base),b=strlen(suffix),c=strlen(tail);
+	if(a>=size||b>=size-a||c>=size-a-b)return false;
+	memcpy(out,base,a);
+	memcpy(out+a,suffix,b);
+	memcpy(out+a+b,tail,c+1);
+	return true;
+}
+
+static bool label_differs(const struct mac_policy *p,unsigned kind,const char *from,const char *to,
+	const char *suffix,const char *tail,char *a,char *b,size_t size)
+{
+	if(!join(a,size,from,suffix,tail)||!join(b,size,to,suffix,tail))return true;
+	const char *old=mac_policy_label(p,kind,a),*next=mac_policy_label(p,kind,b);
+	return old&&next?strcmp(old,next)!=0:old!=next;
+}
+
+/*
+ * Whether anything below a folder could have another label under to than under
+ * from, for the kinds matched by prefix. Which rules match a name only changes
+ * at a rule, so each rule below either path gives the names to try, itself and
+ * a child no rule names; \001 is in no rule.
+ */
+bool mac_policy_label_moves(const struct mac_policy *p,unsigned kind,const char *from,const char *to,
+	char *a,char *b,size_t size)
+{
+	if(label_differs(p,kind,from,to,"","/\001",a,b,size))return true;
+	const char *bases[]={from,to};
+	for(unsigned i=0;i<p->section[17].count;i++){
+		const unsigned char *r=mac_record(p,17,i,16);
+		if(mac_u32(r)!=kind)continue;
+		const char *pattern=mac_string(p,mac_u32(r+4));
+		for(unsigned side=0;side<2;side++){
+			size_t length=strlen(bases[side]);
+			if(strncmp(pattern,bases[side],length)||pattern[length]!='/')continue;
+			const char *suffix=pattern+length;
+			const char *child=suffix[strlen(suffix)-1]=='/'?"\001":"/\001";
+			if(label_differs(p,kind,from,to,suffix,"",a,b,size)||
+				label_differs(p,kind,from,to,suffix,child,a,b,size))return true;
+		}
+	}
+	return false;
+}
+
+/* Whether a glob of kind can match a name which starts with prefix. */
+bool mac_policy_label_below(const struct mac_policy *p,unsigned kind,const char *prefix)
+{
+	for(unsigned i=0;i<p->section[17].count;i++){
+		const unsigned char *r=mac_record(p,17,i,16);
+		if(mac_u32(r)!=kind)continue;
+		const char *pattern=mac_string(p,mac_u32(r+4)),*key=prefix,*star=NULL,*retry=NULL;
+		while(*key){
+			if(*pattern=='*'){star=pattern++;retry=key;continue;}
+			if(*pattern==*key){pattern++;key++;continue;}
+			if(!star||*retry=='/'||!*retry)break;
+			pattern=star+1;key=++retry;
+		}
+		if(!*key)return true;
+	}
+	return false;
+}

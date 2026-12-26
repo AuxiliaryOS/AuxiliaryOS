@@ -461,6 +461,104 @@ static bool rename_policy_test(struct mac_cred *cred, file *source)
 	return valid;
 }
 
+/*
+ * The hooks on their own, names in a filesystem labelled by path: "/bin" has
+ * another label than "/", and a rule names something below "/test-label-tree".
+ */
+static bool path_name_test(struct mac_cred *cred)
+{
+	static fs_driver driver={.name="kifs"};
+	uint32_t domain=0;
+	if(!expect(!mac_context_to_sid("system_u:system_r:test_path_source_t:s0",&domain),
+		"resolve path label domain"))return false;
+	struct filesystem *filesystem=calloc(1,sizeof(*filesystem));
+	file *files=calloc(3,sizeof(*files));
+	if(!filesystem||!files){free(filesystem);free(files);return false;}
+	filesystem->drv=&driver;
+	file *root=&files[0],*plain=&files[1],*folder=&files[2];
+	root->fs=plain->fs=folder->fs=filesystem;
+	root->type=folder->type=FILE_FOLDER;
+	plain->type=FILE_NORMAL;
+	plain->parent=folder->parent=root;
+	strlcpy(plain->name,"plain",sizeof(plain->name));
+	strlcpy(folder->name,"folder",sizeof(folder->name));
+	bool valid=!security_blob_alloc(SECURITY_BLOB_FILE,&plain->security)&&!mac_file_open(plain,0);
+	const uint32_t saved=cred->sid;
+	cred->sid=domain;
+	valid&=expect(!mac_inode_rename(plain,root,"other")&&!mac_inode_link(plain,root,"other"),
+		"a name keeping its label needs one permission");
+	valid&=expect(mac_inode_rename(plain,root,"bin")==EACCES,
+		"rename needs the permission on the label it moves to");
+	valid&=expect(mac_inode_link(plain,root,"bin")==EACCES,
+		"link needs the permission on the label of the new name");
+	// opened as "plain", the name says otherwise by now
+	strlcpy(plain->name,"bin",sizeof(plain->name));
+	valid&=expect(mac_inode_rename(plain,root,"other")==EACCES&&mac_inode_unlink(root,plain)==EACCES,
+		"an operation on a name is checked by its label now");
+	valid&=expect(!mac_inode_rename(folder,root,"other"),"a folder without rules below moves");
+	cred->sid=saved;
+	valid&=expect(mac_inode_rename(folder,root,"test-label-tree")==EACCES,
+		"a folder does not move where a rule would change what is below");
+	strlcpy(folder->name,"test-label-tree",sizeof(folder->name));
+	valid&=expect(mac_inode_rename(folder,root,"other")==EACCES,
+		"a folder does not move away from such a rule");
+	mac_file_free(plain);
+	security_blob_free(plain->security);
+	free(files);
+	free(filesystem);
+	// device labels are matched with the whole path
+	file *top=NULL,*source=NULL;
+	int error=file_open(NULL,&top,"/",FILE_READ|FILE_DIR);
+	if(!error)error=file_open(NULL,&source,"/tmp/mac-tree",FILE_CREATE|FILE_DIR|FILE_READ);
+	const uint64_t refusals=mac_denial_count();
+	valid&=expect(!error&&mac_inode_rename(source,top,"dev")==EACCES,
+		"a folder does not move to where device rules apply");
+	valid&=expect(mac_denial_count()==refusals+1,"that refusal is recorded");
+	if(source)(void)file_remove(source);
+	file_unref(source);
+	file_unref(top);
+	return valid;
+}
+
+/*
+ * A mount point deeper than a path may be: the keys within the filesystem stay
+ * short while the whole path, which device rules are matched with, cannot be had.
+ */
+static bool long_path_test(void)
+{
+	static fs_driver driver={.name="kifs"};
+	enum { depth=FILE_PATH_MAX/FILE_NAME_MAX+2, count=depth+4 };
+	struct filesystem *outer=calloc(1,sizeof(*outer)),*filesystem=calloc(1,sizeof(*filesystem));
+	file *files=calloc(count,sizeof(*files));
+	bool valid=outer&&filesystem&&files;
+	if(valid){
+		outer->drv=filesystem->drv=&driver;
+		for(unsigned i=0;i<depth;i++){
+			files[i].fs=outer;
+			files[i].type=FILE_FOLDER;
+			files[i].parent=i?&files[i-1]:NULL;
+			if(i)memset(files[i].name,'a',sizeof(files[i].name)-1);
+		}
+		file *mounted=&files[depth],*device=&files[depth+1],*folder=&files[depth+2],*top=&files[depth+3];
+		mounted->fs=device->fs=folder->fs=top->fs=filesystem;
+		mounted->type=folder->type=top->type=FILE_FOLDER;
+		mounted->parent=&files[depth-1];
+		device->type=FILE_CHAR;
+		device->parent=folder->parent=mounted;
+		strlcpy(mounted->name,"m",sizeof(mounted->name));
+		strlcpy(device->name,"device",sizeof(device->name));
+		strlcpy(folder->name,"folder",sizeof(folder->name));
+		valid&=expect(mac_inode_unlink(mounted,device)==ENAMETOOLONG,
+			"a device whose path cannot be had is not judged by another label");
+		valid&=expect(mac_inode_rename(folder,top,"short")==ENAMETOOLONG,
+			"a folder whose path cannot be had does not pass the device rules");
+	}
+	free(files);
+	free(filesystem);
+	free(outer);
+	return valid;
+}
+
 static int idle_thread(void *arg)
 {
 	(void)arg;
@@ -593,6 +691,8 @@ static int mac_enforcement_test(void)
 	valid&=snapshot_capability_test(cred,denied);
 	valid&=symlink_read_test(cred);
 	valid&=rename_policy_test(cred,opened);
+	valid&=path_name_test(cred);
+	valid&=long_path_test();
 	valid&=expect(!mac_vfs_test(true),"enforcing VFS changes are refused before they happen");
 	// the machine powers off next, which has to write these out first: five, and that there were more
 	struct task *task=task_current();

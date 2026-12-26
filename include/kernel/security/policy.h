@@ -38,5 +38,10 @@ extern uint32_t mac_policy_transition(const struct mac_policy *policy,unsigned k
 	uint32_t source,uint32_t target,uint32_t class_id,const char *name);
 extern const char *mac_policy_label(const struct mac_policy *policy,unsigned kind,
 	const char *key);
+/* Scratch of size bytes each in a and b. */
+extern bool mac_policy_label_moves(const struct mac_policy *policy,unsigned kind,
+	const char *from,const char *to,char *a,char *b,size_t size);
+extern bool mac_policy_label_below(const struct mac_policy *policy,unsigned kind,
+	const char *prefix);
 extern int mac_policy_boolean(struct mac_policy *policy,const char *name,bool value);
 #endif

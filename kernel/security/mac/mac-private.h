@@ -40,6 +40,9 @@ extern int mac_avc_test(uint32_t source,uint32_t target);
 extern int mac_avc_flood_test(uint32_t source,uint32_t target);
 extern int mac_change_boolean(const char *name,bool value);
 extern uint32_t mac_match_label(unsigned kind,const char *key,uint32_t fallback);
+extern bool mac_label_moves(unsigned kind,const char *from,const char *to,char *a,char *b,size_t size);
+extern bool mac_label_below(unsigned kind,const char *prefix);
+extern void mac_audit_refusal(uint32_t source,uint32_t target,const char *class_name,const char *permission);
 extern int mac_transition(unsigned kind,uint32_t source,uint32_t target,
 	const char *class_name,const char *name,uint32_t *result);
 extern int mac_file_sid(struct file *file,uint32_t *sid);
