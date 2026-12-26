@@ -8420,6 +8420,23 @@ static void test_kiosk_armed(void){
 	check_named(wm_kiosk_arm(&state,false)==0&&state.kiosk.active&&!wm_test_window_shown(shell_id)&&
 		!wm_test_window_shown(client),"an output with no kiosk shell is covered whole");
 	check_named(wm_test_shell_call(&state,&shell,wm_on_exit_kiosk,0)==0,"and can be left");
+	/* One which cannot be shown when the kiosk ends is remembered and shown later. */
+	check(wm_kiosk_arm(&state,false)==0,"arm once more");
+	mock.transient_action=WM_TEST_SET_VISIBLE,mock.transient_id=client;
+	mock.transient_failures=1000,mock.transient_error=EIO;
+	check_named(wm_test_shell_call(&state,&shell,wm_on_exit_kiosk,0)==0&&!wm_test_window_shown(client)&&
+		state.kiosk_hidden_count==1,"a window which cannot be shown again is not forgotten");
+	mock.transient_failures=0;
+	check_named(wm_sync_all(&state)==0&&wm_test_window_shown(client)&&!state.kiosk_hidden_count,
+		"and the next event shows it");
+	/* No room for all of what is up: there is no kiosk at all, and nothing stays hidden. */
+	state.kiosk_hidden_capacity=1;
+	check_named(wm_kiosk_arm(&state,false)<0&&errno==ENOSPC&&!state.kiosk.active&&!state.kiosk_cover&&
+		wm_test_window_shown(client)&&wm_test_window_shown(shell_id),"a kiosk which cannot remember all does not begin");
+	state.kiosk_hidden_capacity=0;
+	check_named(wm_test_shell_call(&state,&shell,wm_on_enter_kiosk,client)==-ENOSPC&&!state.kiosk.active&&
+		wm_test_window_shown(client)&&wm_test_window_shown(shell_id),"nor is a window entered then");
+	state.kiosk_hidden_capacity=WM_KIOSK_HIDDEN_MAX;
 	close(state.trust.shell_fd);close(state.trust.supervisor_fd);
 	wm_test_window_fixture=false;
 	ipcbus_destroy(state.bus);

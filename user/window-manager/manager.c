@@ -72,6 +72,7 @@ static int wm_manager_move_ref_deferred(
 static int wm_manager_resize_ref(wm_state*state,wm_window_ref target,uint32_t width,uint32_t height);
 static int wm_manager_set_border_ref(wm_state*state,wm_window_ref target,uint32_t width,uint32_t argb);
 static int wm_manager_set_visible_ref(wm_state*state,wm_window_ref target,bool visible);
+static void wm_kiosk_restore_pending(wm_state*state);
 static int wm_manager_set_desktop_ref(wm_state*state,wm_window_ref target,uint32_t desktop_id);
 static void wm_destroy_frame(wm_state*state,wm_frame*frame);
 static int wm_apply_mobile_inset(
@@ -1512,16 +1513,30 @@ static bool wm_kiosk_allows_window(wm_state*state,uint32_t id){
 	)==0&&wm_kiosk_policy_allows(&state->kiosk,window.id,window.birth);
 }
 
-static void wm_kiosk_record_hidden(
+/* False when there is something to bring back after the kiosk and no room to remember it. */
+static bool wm_kiosk_record_hidden(
 	wm_state*state,wm_window_ref target,bool visible,bool fullscreen
 ){
-	if(!state||!target.id||!target.birth||!state->kiosk_hidden)return;
-	if(state->kiosk_hidden_count>=state->kiosk_hidden_capacity)return;
+	if(!state||!target.id||!target.birth||!state->kiosk_hidden)return false;
 	for(size_t index=0;index<state->kiosk_hidden_count;index++)
-		if(wm_ref_equal(state->kiosk_hidden[index].target,target))return;
+		if(wm_ref_equal(state->kiosk_hidden[index].target,target))return true;
+	/* A window neither shown nor fullscreen is left as it is, and takes no room. */
+	if(!visible&&!fullscreen)return true;
+	if(state->kiosk_hidden_count>=state->kiosk_hidden_capacity){
+		aux_log(AUX_LOG_WARN,"window-manager","no room to remember the window %u a kiosk hides",target.id);
+		return false;
+	}
 	state->kiosk_hidden[state->kiosk_hidden_count++]=(struct wm_kiosk_hidden_window){
 		.target=target,.visible=visible,.fullscreen=fullscreen,
 	};
+	return true;
+}
+
+static void wm_kiosk_prune(wm_state*state,const gui_window_manager_window*windows,uint32_t count){
+	for(size_t index=0;index<state->kiosk_hidden_count;){
+		if(wm_window_list_has_ref(windows,count,state->kiosk_hidden[index].target))index++;
+		else state->kiosk_hidden[index]=state->kiosk_hidden[--state->kiosk_hidden_count];
+	}
 }
 
 static bool wm_is_desktop_shell_surface(
@@ -4908,6 +4923,8 @@ int wm_sync_all(wm_state*state){
 	previous_ime_window_id=state->ime_window_id;
 	/* A restriction may have come or gone elsewhere than in a call of this manager's. */
 	wm_touchpad_sync(state);
+	/* What a kiosk hid and could not be shown again is tried at each event. */
+	wm_kiosk_restore_pending(state);
 	target_present=false;
 	if(wm_read_scene(state,&before,&windows)<0)return -1;
 	count=before.window_count;
@@ -5049,6 +5066,7 @@ int wm_sync_all(wm_state*state){
 			if(present)index++;
 			else state->fullscreen_refs[index]=state->fullscreen_refs[--state->fullscreen_count];
 		}
+		wm_kiosk_prune(state,windows,count);
 		for(size_t index=0;index<state->cutout_extend_count;){
 			bool present=false;
 			for(uint32_t window_index=0;window_index<count&&!present;window_index++)
@@ -5292,6 +5310,7 @@ static int wm_handle_manager_event(wm_state*state,const struct window_event*even
 			state->manager_generation=event->manager.generation;
 		return 0;
 	}
+	wm_kiosk_restore_pending(state);
 	if((event->flags&WINDOW_EVENT_OVERFLOW)||
 		!event->manager.generation||
 		event->manager.generation!=state->manager_generation+1||
@@ -6320,16 +6339,19 @@ int32_t wm_on_placeholder(int bus,ipcbus_call*call,const ipcbus_message*message,
 				return wm_bus_error(call,ENOMEM);
 			state->kiosk_hidden_capacity=WM_KIOSK_HIDDEN_MAX;
 		}
-		wm_kiosk_record_hidden(state,target,visible,wm_is_fullscreen(state,target));
-		bool kept=false;
+		/* Hiding needs no room: one not remembered stays hidden, as asked. */
+		if(!wm_kiosk_record_hidden(state,target,visible,wm_is_fullscreen(state,target))&&visible)
+			return wm_bus_error(call,ENOSPC);
 		for(size_t index=0;index<state->kiosk_hidden_count;index++)
 			if(wm_ref_equal(state->kiosk_hidden[index].target,target))
-				state->kiosk_hidden[index].visible=visible,kept=true;
-		if(!kept)return wm_bus_error(call,ENOSPC);
+				state->kiosk_hidden[index].visible=visible;
 		if(visible)return 0;
 	}
 	if(gui_window_client_manager_set_visible(&state->manager,id,visible,0)<0)
 		return wm_bus_error(call,errno);
+	/* What was asked for last is what a restore still to be done brings back. */
+	for(size_t index=0;index<state->kiosk_hidden_count;index++)
+		if(state->kiosk_hidden[index].target.id==id)state->kiosk_hidden[index].visible=visible;
 	return 0;
 }
 
@@ -6538,17 +6560,84 @@ int wm_kiosk_enforce(wm_state*state){
 	return 0;
 }
 
-static void wm_kiosk_hide_other_fullscreens(wm_state*state,uint32_t keep){
-	for(size_t index=0;index<state->fullscreen_count;){
-		wm_window_ref target=state->fullscreen_refs[index];
-		gui_window_manager_window window;
-		if(target.id==keep){index++;continue;}
-		if(wm_manager_query_ref(state,target,&window)==0){
-			wm_kiosk_record_hidden(state,target,(window.flags&WINDOW_STATE_VISIBLE)!=0,true);
-			(void)wm_manager_set_visible_ref(state,target,false);
+static void wm_fullscreen_drop(wm_state*state,wm_window_ref target){
+	for(size_t index=0;index<state->fullscreen_count;index++)
+		if(wm_ref_equal(state->fullscreen_refs[index],target)){
+			state->fullscreen_refs[index]=state->fullscreen_refs[--state->fullscreen_count];
+			break;
 		}
-		state->fullscreen_refs[index]=state->fullscreen_refs[--state->fullscreen_count];
+}
+
+/*
+ * Hides everything the kiosk does not allow before it counts as entered: one window
+ * which cannot be remembered or hidden fails the whole of it.
+ */
+static int wm_kiosk_hide_all(wm_state*state){
+	gui_window_manager_status status;
+	gui_window_manager_window*windows;
+	int failed=0;
+	if(wm_read_scene(state,&status,&windows)<0)return -1;
+	wm_kiosk_prune(state,windows,status.window_count);
+	for(uint32_t index=0;index<status.window_count&&!failed;index++){
+		const gui_window_manager_window*window=&windows[index];
+		const wm_window_ref target={window->id,window->birth};
+		const bool visible=(window->flags&WINDOW_STATE_VISIBLE)!=0;
+		if(wm_kiosk_window_allowed(state,window))continue;
+		if(!wm_kiosk_record_hidden(state,target,visible,wm_is_fullscreen(state,target)))failed=ENOSPC;
+		else{
+			if(visible&&wm_manager_set_visible_ref(state,target,false)<0&&!wm_target_gone(errno))failed=errno;
+			wm_fullscreen_drop(state,target);
+		}
 	}
+	free(windows);
+	if(!failed)return 0;
+	errno=failed;
+	return -1;
+}
+
+/* Shows again what a kiosk hid, from the entry at first on; what cannot be shown is kept. */
+static void wm_kiosk_restore_from(wm_state*state,size_t first){
+	size_t kept=first;
+	for(size_t index=first;index<state->kiosk_hidden_count;index++){
+		const struct wm_kiosk_hidden_window hidden=state->kiosk_hidden[index];
+		gui_window_manager_window window;
+		if(wm_manager_query_ref(state,hidden.target,&window)<0){
+			if(!wm_target_gone(errno))state->kiosk_hidden[kept++]=hidden;
+			continue;
+		}
+		if(hidden.visible!=((window.flags&WINDOW_STATE_VISIBLE)!=0)&&
+			wm_manager_set_visible_ref(state,hidden.target,hidden.visible)<0){
+			if(!wm_target_gone(errno))state->kiosk_hidden[kept++]=hidden;
+			continue;
+		}
+		if(hidden.fullscreen&&!wm_is_fullscreen(state,hidden.target)&&
+			state->fullscreen_count<WM_FULLSCREEN_MAX)
+			state->fullscreen_refs[state->fullscreen_count++]=hidden.target;
+	}
+	state->kiosk_hidden_count=kept;
+}
+
+static void wm_kiosk_restore_pending(wm_state*state){
+	if(!state->kiosk.active&&state->kiosk_hidden_count)wm_kiosk_restore_from(state,0);
+}
+
+/* The window the kiosk was for gets back its place, and whether it was seen. */
+static void wm_kiosk_restore_target(wm_state*state){
+	const wm_window_ref target=state->kiosk_restore.target;
+	gui_window_manager_window window;
+	if(!state->kiosk_restore.valid)return;
+	state->kiosk_restore.valid=false;
+	if(wm_manager_query_ref(state,target,&window)<0)return;
+	if(state->kiosk_restore.fullscreen&&!wm_is_fullscreen(state,target)&&
+		state->fullscreen_count<WM_FULLSCREEN_MAX)
+		state->fullscreen_refs[state->fullscreen_count++]=target;
+	if(window.width!=state->kiosk_restore.width||window.height!=state->kiosk_restore.height)
+		(void)wm_manager_resize_ref(state,target,state->kiosk_restore.width,state->kiosk_restore.height);
+	if(window.x!=state->kiosk_restore.x||window.y!=state->kiosk_restore.y)
+		(void)wm_manager_move_ref(state,target,state->kiosk_restore.x,state->kiosk_restore.y);
+	if(wm_manager_set_visible_ref(state,target,state->kiosk_restore.visible)<0&&
+		state->kiosk_restore.visible&&!wm_target_gone(errno))
+		(void)wm_kiosk_record_hidden(state,target,true,false);
 }
 
 static int wm_kiosk_hidden_reserve(wm_state*state){
@@ -6564,17 +6653,22 @@ int wm_kiosk_arm(wm_state*state,bool shows_shell){
 	const bool shown=state->kiosk_shows_shell;
 	if(wm_kiosk_hidden_reserve(state)<0||wm_kiosk_policy_arm(&state->kiosk)<0)return -1;
 	state->kiosk_shows_shell=shows_shell;
-	if(wm_kiosk_cover_sync(state)<0||wm_kiosk_stack(state)<0){
+	const size_t first=state->kiosk_hidden_count;
+	/* A kiosk already on stays on whatever fails: leaving it would show what it hides. */
+	if(wm_kiosk_cover_sync(state)<0||wm_kiosk_stack(state)<0||
+		(wm_kiosk_hide_all(state)<0&&!previous.active)){
 		int saved=errno;
-		if(!previous.active)wm_kiosk_cover_close(state);
 		state->kiosk=previous;
 		state->kiosk_shows_shell=shown;
+		if(!previous.active){
+			wm_kiosk_restore_from(state,first);
+			wm_kiosk_cover_close(state);
+		}
 		errno=saved;
 		return -1;
 	}
 	state->kiosk_restore.valid=false;
 	wm_touchpad_suspend(state);
-	wm_kiosk_hide_other_fullscreens(state,0);
 	(void)wm_gesture_apply_regions(state);
 	state->changes|=WM_CHANGE_KIOSK|WM_CHANGE_WINDOWS;
 	return wm_sync_all(state)<0&&errno!=EAGAIN?-1:0;
@@ -6623,19 +6717,34 @@ int32_t wm_on_enter_kiosk(
 		state->kiosk_restore.valid=false;
 		return wm_bus_error(call,ENOMEM);
 	}
-	/* What was hidden while armed is kept, and says how this window was before. */
-	if(!armed)state->kiosk_hidden_count=0;
-	else for(size_t index=0;index<state->kiosk_hidden_count;index++)
+	/* What was hidden while armed, or is still to be restored, says how this window was before. */
+	for(size_t index=0;index<state->kiosk_hidden_count;index++)
 		if(wm_ref_equal(state->kiosk_hidden[index].target,state->kiosk_restore.target)){
 			state->kiosk_restore.visible=state->kiosk_hidden[index].visible;
 			state->kiosk_restore.fullscreen=state->kiosk_hidden[index].fullscreen;
 		}
-	wm_kiosk_hide_other_fullscreens(state,id);
-	if(wm_show_fullscreen_window(state,id,false)<0){
-		state->kiosk_restore.valid=false;
-		return wm_bus_error(call,errno);
-	}
+	const wm_kiosk_policy previous=state->kiosk;
+	const size_t first=state->kiosk_hidden_count;
 	if(wm_kiosk_policy_enter(&state->kiosk,id,window.birth)<0)return wm_bus_error(call,errno);
+	if(wm_kiosk_hide_all(state)<0||wm_show_fullscreen_window(state,id,false)<0){
+		int saved=errno;
+		state->kiosk=previous;
+		if(previous.active){
+			/* Still armed: the window is hidden again, under the cover. */
+			state->kiosk_restore.valid=false;
+			(void)wm_manager_set_visible_ref(state,(wm_window_ref){id,window.birth},false);
+			wm_fullscreen_drop(state,(wm_window_ref){id,window.birth});
+			(void)wm_kiosk_stack(state);
+		}else{
+			wm_fullscreen_drop(state,state->kiosk_restore.target);
+			wm_kiosk_restore_from(state,first);
+			wm_kiosk_restore_target(state);
+		}
+		(void)wm_gesture_apply_regions(state);
+		state->changes|=WM_CHANGE_WINDOWS;
+		(void)wm_sync_all(state);
+		return wm_bus_error(call,saved);
+	}
 	wm_touchpad_suspend(state);
 	(void)wm_gesture_apply_regions(state);
 	if(wm_sync_all(state)<0&&errno!=EAGAIN)return wm_bus_error(call,errno);
@@ -6647,46 +6756,19 @@ int32_t wm_on_exit_kiosk(
 	int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata
 ){
 	wm_state*state=userdata;
-	gui_window_manager_window window;
 	int saved;
 	(void)bus;
 	if(!wm_system_caller(state,message))return wm_bus_error(call,EACCES);
 	if(!state->kiosk.active)return 0;
 	wm_window_ref target=state->kiosk_restore.target;
-	for(size_t index=0;index<state->fullscreen_count;index++)
-		if(wm_ref_equal(state->fullscreen_refs[index],target)){
-			state->fullscreen_refs[index]=state->fullscreen_refs[--state->fullscreen_count];
-			break;
-		}
+	wm_fullscreen_drop(state,target);
 	if(wm_kiosk_policy_exit(&state->kiosk)<0)return wm_bus_error(call,errno);
 	state->kiosk_shows_shell=false;
-	for(size_t index=0;index<state->kiosk_hidden_count;index++){
-		struct wm_kiosk_hidden_window*hidden=&state->kiosk_hidden[index];
-		if(wm_manager_set_visible_ref(state,hidden->target,hidden->visible)==0&&
-			hidden->fullscreen&&!wm_is_fullscreen(state,hidden->target)&&
-			state->fullscreen_count<WM_FULLSCREEN_MAX)
-			state->fullscreen_refs[state->fullscreen_count++]=hidden->target;
-	}
-	state->kiosk_hidden_count=0;
-	free(state->kiosk_hidden);
-	state->kiosk_hidden=NULL;
-	state->kiosk_hidden_capacity=0;
-	if(state->kiosk_restore.valid&&wm_manager_query_ref(state,target,&window)==0){
-		if(state->kiosk_restore.fullscreen&&!wm_is_fullscreen(state,target)&&
-			state->fullscreen_count<WM_FULLSCREEN_MAX)
-			state->fullscreen_refs[state->fullscreen_count++]=target;
-		if(window.width!=state->kiosk_restore.width||
-			window.height!=state->kiosk_restore.height)
-			(void)wm_manager_resize_ref(
-				state,target,state->kiosk_restore.width,state->kiosk_restore.height
-			);
-		if(window.x!=state->kiosk_restore.x||window.y!=state->kiosk_restore.y)
-			(void)wm_manager_move_ref(
-				state,target,state->kiosk_restore.x,state->kiosk_restore.y
-			);
-		(void)wm_manager_set_visible_ref(state,target,state->kiosk_restore.visible);
-	}
-	state->kiosk_restore.valid=false;
+	wm_kiosk_restore_from(state,0);
+	wm_kiosk_restore_target(state);
+	if(state->kiosk_hidden_count)aux_log(
+		AUX_LOG_WARN,"window-manager","%zu windows a kiosk hid are not shown yet",state->kiosk_hidden_count
+	);
 	wm_kiosk_cover_close(state);
 	(void)wm_gesture_apply_regions(state);
 	state->changes|=WM_CHANGE_KIOSK|WM_CHANGE_WINDOWS;
