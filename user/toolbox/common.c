@@ -126,6 +126,7 @@ int toolbox_task_list(toolbox_task_info*tasks,size_t capacity){
 			int64_t state=0,flags=0;
 			memzero(t,sizeof(*t));
 			(void)ipcbus_view_int(ipcbus_view_get(row,"pid"),&t->pid);
+			(void)ipcbus_view_int(ipcbus_view_get(row,"tgid"),&t->tgid);
 			(void)ipcbus_view_int(ipcbus_view_get(row,"ppid"),&t->ppid);
 			(void)ipcbus_view_int(ipcbus_view_get(row,"pgid"),&t->pgid);
 			(void)ipcbus_view_int(ipcbus_view_get(row,"sid"),&t->sid);

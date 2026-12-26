@@ -29,10 +29,13 @@ static const named_signal signal_names[]={
 	{"IO",SIGIO},{"PWR",SIGPWR},{"SYS",SIGSYS},{"RTMIN",34},{"RTMAX",64},
 };
 
+/* The processes: the threads of one are not processes of their own. */
 static int read_tasks(task_info**result){
-	int count=toolbox_task_snapshot(result);
+	int count=toolbox_task_snapshot(result),kept=0;
 	if(count<0)error_msg("cannot read process table");
-	return count;
+	for(int i=0;i<count;i++)
+		if((*result)[i].pid==(*result)[i].tgid)(*result)[kept++]=(*result)[i];
+	return count<0?count:kept;
 }
 
 static void sort_tasks(task_info*tasks,size_t count){

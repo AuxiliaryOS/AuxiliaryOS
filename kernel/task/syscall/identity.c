@@ -126,7 +126,7 @@ static intn_t sys_uname(uintn_t name,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4
 #define IPCBUS_TASK_LIMIT 4096
 
 typedef struct ipcbus_task_info{
-	int64_t pid,ppid,pgid,sid;
+	int64_t pid,tgid,ppid,pgid,sid;
 	task_state state;
 	int32_t flags;
 	char name[32];
@@ -177,6 +177,7 @@ static int task_list(ipcbus_kcall*call,void*priv){
 		container_val(t,item,task,all);
 		if(t->is_idle)continue;
 		info[count].pid=t->pid;
+		info[count].tgid=t->tgid;
 		info[count].ppid=t->ppid;
 		info[count].pgid=t->pgid;
 		info[count].sid=t->sid;
@@ -194,6 +195,7 @@ static int task_list(ipcbus_kcall*call,void*priv){
 	for(int i=0;i<count;i++){
 		ipcbus_write_map_begin(&w);
 		ipcbus_write_key(&w,"pid");ipcbus_write_int(&w,info[i].pid);
+		ipcbus_write_key(&w,"tgid");ipcbus_write_int(&w,info[i].tgid);
 		ipcbus_write_key(&w,"ppid");ipcbus_write_int(&w,info[i].ppid);
 		ipcbus_write_key(&w,"pgid");ipcbus_write_int(&w,info[i].pgid);
 		ipcbus_write_key(&w,"sid");ipcbus_write_int(&w,info[i].sid);

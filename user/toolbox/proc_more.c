@@ -177,7 +177,8 @@ static bool pgrep_task_match(const proc_task*task,const pgrep_options*options,re
 	char*cmdline=NULL;
 	const char*value=task->name;
 	bool matched;
-	if((pid_t)task->pid==getpid()||!filter_contains(&options->pids,(pid_t)task->pid)||
+	if(task->pid!=task->tgid||
+	   (pid_t)task->pid==getpid()||!filter_contains(&options->pids,(pid_t)task->pid)||
 	   !filter_contains(&options->parents,(pid_t)task->ppid)||
 	   !filter_contains(&options->pgroups,(pid_t)task->pgid)||
 	   !filter_contains(&options->sessions,(pid_t)task->sid))return false;

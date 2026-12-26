@@ -36,7 +36,7 @@ typedef struct applet{
 }applet;
 
 typedef struct toolbox_task_info{
-	int64_t pid,ppid,pgid,sid;
+	int64_t pid,tgid,ppid,pgid,sid;
 	int32_t state,flags;
 	char name[32];
 }toolbox_task_info;
