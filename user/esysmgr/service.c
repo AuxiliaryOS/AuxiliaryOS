@@ -1959,15 +1959,15 @@ static int delegated_move(delegated_process*process,cgroup_watch*cg,const char*t
 		cgroup_discard(cg);
 		return error;
 	}
-	/* The manager that stopped it could not continue it any more. */
-	if(process->paused&&!cgroup_signal(process->cg,SIGCONT))process->paused=false;
-	delegated_unbind(process);
 	error=cgroup_move(process->cg,cg,&killed);
 	if(error)cgroup_discard(cg);
 	else{
 		cgroup_close(process->cg);
 		process->cg=cg;
 		strlcpy(process->display,to,sizeof(process->display));
+		/* Only now: the manager that stopped it still has it when it did not move. */
+		if(process->paused&&!cgroup_signal(process->cg,SIGCONT))process->paused=false;
+		if(!process->paused)delegated_unbind(process);
 	}
 	/* pkgd reads the groups itself when it next looks at the application. */
 	if(process->packaged&&(settled=delegated_pkgd_move("SettleMove",from,path)))

@@ -517,6 +517,8 @@ static int root_session(void){
 #define MOVE_REFUSED "/tmp/delegation-move-refused"
 #define MOVE_LOST "/tmp/delegation-move-lost"
 #define APPS "/sys/fs/cgroup/system/desktop-session/%s/apps/%llu"
+/* One more than the manager moves, which is 64 rounds of 64. */
+#define CROWD 4097U
 
 /* Which app of display pid belongs to, or 0. */
 static unsigned long long app_of(pid_t pid,const char*display){
@@ -677,6 +679,37 @@ static pid_t waiting_child(void){
 	return child;
 }
 
+/* How many processes the app's group on display has. */
+static unsigned members(const char*display,unsigned long long app){
+	char path[128],line[24];
+	unsigned count=0;
+	snprintf(path,sizeof(path),APPS "/cgroup.procs",display,app);
+	FILE*file=fopen(path,"re");
+	while(file&&fgets(line,sizeof(line),file))count++;
+	if(file)fclose(file);
+	return count;
+}
+
+/* An app of more processes than a move goes through stays whole, and as paused as it was. */
+static void move_crowd(void){
+	int64_t pid=0,handle=0;
+	char state;
+	expect(!spawn_package("61","fixture.crowd",&pid,&handle),"an app of many processes starts");
+	pid_t leader=(pid_t)pid,helper=helper_of(leader);
+	unsigned long long app=app_of(leader,"61"),started=start_time(leader,&state);
+	for(unsigned i=0;i<6000&&members("61",app)<CROWD;i++)usleep(10000);
+	expect(app&&members("61",app)==CROWD,"it has all of them");
+	expect(!pause_on("61",leader,started,true)&&stopped(leader,true)&&stopped(helper,true),"it is paused");
+	expect(move_app("handle",handle,"61","62")==EAGAIN,"it is too many to move");
+	expect(members("61",app)==CROWD&&group_gone("62",app),"none of it ends or is left on the other display");
+	expect(start_time(leader,&state)==started&&state=='T'&&start_time(helper,&state)&&state=='T',
+		"what was paused stays so when it does not move");
+	expect(!pause_on("61",leader,started,false)&&stopped(leader,false)&&stopped(helper,false),
+		"and its manager resumes it as before");
+	stop(handle);
+	expect(group_gone("61",app)||group_gone("61",app),"it ends as any other");
+}
+
 static int move_root_session(void){
 	int64_t pid=0,handle=0,shell=0,shell_handle=0;
 	char state;
@@ -696,6 +729,7 @@ static int move_root_session(void){
 		!pause_on("62",leader,started,false)&&stopped(leader,false),"but that of its new display may");
 	stop(handle);
 	expect(group_gone("62",app),"it ends there");
+	move_crowd();
 	pid_t placed=waiting_child(),plain=waiting_child();
 	int64_t scope=placed>0?scope_for("61",placed):0,other=plain>0?scope_for(NULL,plain):0;
 	expect(scope>0&&app_of(placed,"61")==(unsigned long long)scope&&other>0,"scopes are made");
@@ -726,11 +760,19 @@ static int32_t move_notice(int method_bus,ipcbus_call*request,const ipcbus_messa
 }
 
 /* An app's process, moved into the group open at group; its pid, or -1. */
-static pid_t app_process(int group,bool forking){
+static pid_t app_process(int group,bool forking,unsigned children){
 	char text[24];
 	pid_t child;
 	if(!(child=fork())){
 		if(setresgid(APP_UID,APP_UID,APP_UID)<0||setresuid(APP_UID,APP_UID,APP_UID)<0)_exit(1);
+		/* What it starts is in the group only once it is itself. */
+		while(children&&!app_of(getpid(),"61"))usleep(1000);
+		while(children){
+			pid_t made=fork();
+			if(!made)for(;;)pause();
+			if(made>0)children--;
+			else usleep(1000);
+		}
 		while(forking){
 			if(!fork())_exit(0);
 			usleep(500);
@@ -761,8 +803,9 @@ static int32_t launch(int method_bus,ipcbus_call*request,const ipcbus_message*me
 	if(taken)close(group);
 	else{
 		/* A leader and a helper, both in the app's group. */
-		child=app_process(group,false);
-		pid_t helper=app_process(group,id&&!strcmp(id,"fixture.forking"));
+		child=app_process(group,false,0);
+		pid_t helper=app_process(group,id&&!strcmp(id,"fixture.forking"),
+			id&&!strcmp(id,"fixture.crowd")?CROWD-2:0);
 		close(group);
 		if(child<0||helper<0)return -EIO;
 		snprintf(path,sizeof(path),HELPER,(int)child);

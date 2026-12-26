@@ -13,6 +13,7 @@
 #include<string.h>
 #include<unistd.h>
 #include<sys/epoll.h>
+#include<sys/pidfd.h>
 #include<sys/stat.h>
 #include"esysmgr.h"
 
@@ -221,18 +222,62 @@ static bool holds(const cgroup_watch*cg,pid_t pid){
 	return !process_cgroup(pid,where,sizeof(where))&&!strcmp(where,cg->path+sizeof(root)-1);
 }
 
+// the process that made pid, or 0
+static pid_t parent_of(pid_t pid){
+	char path[64],*text,*at;
+	long parent=0;
+	snprintf(path,sizeof(path),"/proc/%d/stat",(int)pid);
+	if(!(text=read_text(path,NULL)))return 0;
+	// its name, which may have any character, its state, and its parent
+	if((at=strrchr(text,')'))&&strlen(at)>4)parent=strtol(at+4,NULL,10);
+	free(text);
+	return parent>0?(pid_t)parent:0;
+}
+
+/*
+ * What took the number of a process that ended while it was moved into cg. It was made
+ * since, so the group it was taken out of is the one that its parent is in.
+ */
+static void put_back(cgroup_watch*cg,pid_t pid){
+	char where[512],path[CGROUP_PATH_MAX+64],text[16];
+	pid_t parent=parent_of(pid);
+	int error;
+	if(!holds(cg,pid)||(parent>1&&holds(cg,parent)))return;
+	if(parent<=1)error=ESRCH;
+	else if(!(error=process_cgroup(parent,where,sizeof(where)))){
+		snprintf(path,sizeof(path),"/sys/fs/cgroup%s/cgroup.procs",where);
+		snprintf(text,sizeof(text),"%d",(int)pid);
+		error=write_text(path,text);
+	}
+	if(error&&holds(cg,pid))
+		mgr_log(LOG_ERR,"%s: pid %d does not belong there and cannot be put back: %s",cg->path,(int)pid,strerror(error));
+}
+
+/* cgroup.procs takes a number: only the pidfd tells whether it was still pid's then. */
+static int move_one(cgroup_watch*from,cgroup_watch*to,pid_t pid){
+	int fd=pidfd_open(pid,0),error;
+	bool ended;
+	if(fd<0)return errno;
+	error=holds(from,pid)?cgroup_join(to,pid):ESRCH;
+	// one that waits to be reaped has its number still
+	ended=pidfd_send_signal(fd,0,NULL,0)<0&&errno==ESRCH;
+	close(fd);
+	if(!error&&ended)put_back(to,pid);
+	return error;
+}
+
 /*
  * One process at a time, each with all its threads. What one forks is in the group
  * that it is in itself by then, so a round leaves fewer, unless they fork faster.
  */
-static int move_all(cgroup_watch*from,cgroup_watch*to){
+static int move_all(cgroup_watch*from,cgroup_watch*to,unsigned rounds){
 	pid_t pids[64];
-	for(unsigned round=0;round<CGROUP_MOVE_ROUNDS;round++){
+	for(unsigned round=0;round<rounds;round++){
 		size_t count=cgroup_pids(from,pids,sizeof(pids)/sizeof(*pids));
 		// what is still in it then is in a group below
 		if(!count)return cgroup_populated(from)?EBUSY:0;
 		for(size_t i=0;i<count;i++){
-			int error=holds(from,pids[i])?cgroup_join(to,pids[i]):ESRCH;
+			int error=move_one(from,to,pids[i]);
 			if(error&&error!=ESRCH)return error;
 		}
 	}
@@ -257,8 +302,9 @@ int cgroup_move(cgroup_watch*from,cgroup_watch*to,bool*killed){
 	if(!from||!to)return EINVAL;
 	if(!cgroup_populated(from))return ESRCH;
 	(void)cgroup_each_pid_below(from,keep_first,&first);
-	if(!(error=move_all(from,to)))return cgroup_populated(to)?0:ESRCH;
-	if(!(back=move_all(to,from)))return error;
+	if(!(error=move_all(from,to,CGROUP_MOVE_ROUNDS)))return cgroup_populated(to)?0:ESRCH;
+	// as many as went have to come back, and the last round only sees that they have
+	if(!(back=move_all(to,from,2*CGROUP_MOVE_ROUNDS)))return error;
 	snprintf(path,sizeof(path),"/proc/%d/comm",(int)first);
 	if((name=read_text(path,NULL)))name[strcspn(name,"\n")]=0;
 	mgr_log(LOG_ERR,"%s (%s, pid %d): cannot move to %s: %s, nor back: %s; it is killed",

@@ -38,6 +38,7 @@ static void broadcast_tests(void);
 static void damaged_store_tests(void);
 static void index_readback_tests(void);
 static void session_application_store_tests(void);
+static bool service_reopens(void);
 #define BASE_MANIFEST \
 	"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"name\":\"1\",\"code\":1}," \
 	"\"minimumFramework\":1,\"desktopEntry\":\"/hello-world.desktop\"," \
@@ -2956,6 +2957,15 @@ static void move_tests(void){
 			(void)kill(other,SIGKILL);
 			(void)waitpid(other,NULL,0);
 		}
+	}
+	if((pid=move_launch())>0){
+		/* The service itself starts again, with both records and nobody to settle them. */
+		check(!pkgd_test_move(MOVE_FROM,MOVE_TO,true)&&move_into(MOVE_TO,pid)&&
+			move_recorded(MOVE_FROM)&&move_recorded(MOVE_TO),"the end of a move is lost");
+		check(service_reopens()&&!move_recorded(MOVE_FROM)&&move_recorded(MOVE_TO),
+			"the restarted service keeps one record, of where the application is");
+		check(!package_status("Stop","hello-world")&&!move_recorded(MOVE_TO),"and stops it there");
+		check(!pkgd_test_running("hello-world"),"nothing of the application is left after that");
 	}
 	check(move_groups(false),"the groups are empty after the moves");
 }
