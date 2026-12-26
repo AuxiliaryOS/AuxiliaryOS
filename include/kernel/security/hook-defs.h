@@ -74,7 +74,7 @@ SECURITY_HOOK(int, inode_mkdir, (struct file *parent, const char *name, unsigned
 SECURITY_HOOK(int, inode_rmdir, (struct file *parent, struct file *file), (parent, file))
 SECURITY_HOOK(int, inode_mknod, (struct file *parent, const char *name, unsigned mode, uint64_t device), (parent, name, mode, device))
 SECURITY_HOOK(int, inode_symlink, (struct file *parent, const char *name, const char *target), (parent, name, target))
-SECURITY_HOOK(int, inode_rename, (struct file *file, struct file *parent, const char *name), (file, parent, name))
+SECURITY_HOOK(int, inode_rename, (struct file *file, struct file *from, const char *from_name, struct file *parent, const char *name), (file, from, from_name, parent, name))
 SECURITY_HOOK(int, inode_setattr, (struct file *file, unsigned fields), (file, fields))
 SECURITY_HOOK(int, inode_getattr, (struct file *file), (file))
 SECURITY_HOOK(int, inode_setxattr, (struct file *file, const char *name, const void *value, size_t size, unsigned flags), (file, name, value, size, flags))

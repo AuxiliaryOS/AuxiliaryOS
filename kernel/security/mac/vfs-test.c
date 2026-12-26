@@ -95,6 +95,61 @@ out:
 	return valid;
 }
 
+static int move_by_another(file *from,file *folder,const char *name)
+{
+	file *again=NULL;
+	int error=file_open(from,&again,name,FILE_PATH);
+	if(!error)error=file_rename_at(again,from,name,folder,name,0);
+	file_unref(again);
+	return error;
+}
+
+/* The domain takes names from the folder of a file as it is now, not as the file was opened. */
+static bool moved_source_test(struct verdict *verdict)
+{
+	static const char *const names[]={"mac-in","mac-out","mac-other","mac-back","mac-new"};
+	struct mac_cred *cred=verdict->cred;
+	file *top=NULL,*kept=NULL,*in=NULL,*out=NULL,*other=NULL;
+	uint32_t label=0;
+	bool valid=false;
+	if(mac_context_to_sid("system_u:object_r:test_protected_t:s0",&label)||
+		file_open(NULL,&top,"/tmp",FILE_READ|FILE_DIR))goto done;
+	// no name may be taken from this one
+	cred->fscreate=label;
+	int error=file_mkdir(top,&kept,"mac-kept",0755);
+	cred->fscreate=MAC_SID_FILE;
+	if(!error)error=file_create(top,&in,"mac-in",FILE_RW,0600);
+	if(!error)error=file_create(top,&other,"mac-other",FILE_RW,0600);
+	if(!error)error=file_create(kept,&out,"mac-out",FILE_RW,0600);
+	cred->fscreate=0;
+	if(!error)error=move_by_another(top,kept,"mac-in");
+	if(!error)error=move_by_another(kept,top,"mac-out");
+	if(error)goto done;
+	enter(verdict);
+	error=file_rename_at(in,kept,"mac-in",top,"mac-back",0);
+	valid=leave(verdict,error,1,"rename from a folder another handle moved the file to");
+	enter(verdict);
+	error=file_rename_at(out,top,"mac-out",top,"mac-other",FILE_RENAME_EXCHANGE);
+	if(!error)error=file_rename_at(other,top,"mac-out",top,"mac-new",0);
+	cred->sid=verdict->saved;
+	const bool allowed=!error&&mac_denial_count()==verdict->denials;
+	log_info("MAC test: %s rename of a file another handle moved out %s (error %d)",
+		verdict->enforcing?"enforcing":"permissive",allowed?"PASS":"FAIL",error);
+	valid&=allowed;
+done:
+	file_unref(other);
+	file_unref(out);
+	file_unref(in);
+	for(unsigned i=0;i<sizeof(names)/sizeof(*names);i++){
+		if(kept)(void)file_remove_name_kernel(kept,names[i]);
+		if(top)(void)file_remove_name_kernel(top,names[i]);
+	}
+	file_unref(kept);
+	if(top)(void)file_remove_name_kernel(top,"mac-kept");
+	file_unref(top);
+	return valid;
+}
+
 struct replacement {
 	struct verdict *verdict;
 	file *parent,*fresh;
@@ -514,6 +569,7 @@ int mac_vfs_test(bool enforcing)
 	if(mac_context_to_sid("system_u:system_r:test_vfs_source_t:s0",&verdict.subject))return EINVAL;
 	bool valid=link_test(&verdict);
 	valid&=exchange_test(&verdict);
+	valid&=moved_source_test(&verdict);
 	valid&=replace_test(&verdict);
 	valid&=mount_test(&verdict);
 	valid&=renamed_mount_point_test(&verdict);

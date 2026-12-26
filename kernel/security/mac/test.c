@@ -452,13 +452,19 @@ static bool rename_policy_test(struct mac_cred *cred, file *source)
 	if(error)return false;
 	uint32_t saved=cred->sid;
 	cred->sid=denied;
-	valid&=expect(security_inode_rename(source,parent,"mac-replaced")==EACCES,
+	valid&=expect(security_inode_rename(source,parent,source->name,parent,"mac-replaced")==EACCES,
 		"MAC denies a protected rename source");
 	valid&=expect(security_inode_unlink(parent,source)==EACCES,
 		"MAC denies replacing a protected rename target");
 	cred->sid=saved;
 	file_unref(parent);
 	return valid;
+}
+
+/* From the name it was opened by, which it still has. */
+static int check_rename(file *source,file *parent,const char *name)
+{
+	return mac_inode_rename(source,source->parent,source->name,parent,name);
 }
 
 /*
@@ -485,22 +491,22 @@ static bool path_name_test(struct mac_cred *cred)
 	bool valid=!security_blob_alloc(SECURITY_BLOB_FILE,&plain->security)&&!mac_file_open(plain,0);
 	const uint32_t saved=cred->sid;
 	cred->sid=domain;
-	valid&=expect(!mac_inode_rename(plain,root,"other")&&!mac_inode_link(plain,root,"other"),
+	valid&=expect(!check_rename(plain,root,"other")&&!mac_inode_link(plain,root,"other"),
 		"a name keeping its label needs one permission");
-	valid&=expect(mac_inode_rename(plain,root,"bin")==EACCES,
+	valid&=expect(check_rename(plain,root,"bin")==EACCES,
 		"rename needs the permission on the label it moves to");
 	valid&=expect(mac_inode_link(plain,root,"bin")==EACCES,
 		"link needs the permission on the label of the new name");
 	// opened as "plain", the name says otherwise by now
 	strlcpy(plain->name,"bin",sizeof(plain->name));
-	valid&=expect(mac_inode_rename(plain,root,"other")==EACCES&&mac_inode_unlink(root,plain)==EACCES,
+	valid&=expect(check_rename(plain,root,"other")==EACCES&&mac_inode_unlink(root,plain)==EACCES,
 		"an operation on a name is checked by its label now");
-	valid&=expect(!mac_inode_rename(folder,root,"other"),"a folder without rules below moves");
+	valid&=expect(!check_rename(folder,root,"other"),"a folder without rules below moves");
 	cred->sid=saved;
-	valid&=expect(mac_inode_rename(folder,root,"test-label-tree")==EACCES,
+	valid&=expect(check_rename(folder,root,"test-label-tree")==EACCES,
 		"a folder does not move where a rule would change what is below");
 	strlcpy(folder->name,"test-label-tree",sizeof(folder->name));
-	valid&=expect(mac_inode_rename(folder,root,"other")==EACCES,
+	valid&=expect(check_rename(folder,root,"other")==EACCES,
 		"a folder does not move away from such a rule");
 	mac_file_free(plain);
 	security_blob_free(plain->security);
@@ -511,7 +517,7 @@ static bool path_name_test(struct mac_cred *cred)
 	int error=file_open(NULL,&top,"/",FILE_READ|FILE_DIR);
 	if(!error)error=file_open(NULL,&source,"/tmp/mac-tree",FILE_CREATE|FILE_DIR|FILE_READ);
 	const uint64_t refusals=mac_denial_count();
-	valid&=expect(!error&&mac_inode_rename(source,top,"dev")==EACCES,
+	valid&=expect(!error&&check_rename(source,top,"dev")==EACCES,
 		"a folder does not move to where device rules apply");
 	valid&=expect(mac_denial_count()==refusals+1,"that refusal is recorded");
 	if(source)(void)file_remove(source);
@@ -557,9 +563,9 @@ static bool long_path_test(bool enforcing)
 			"and nothing is permitted on it");
 		valid&=expect(mac_inode_unlink(mounted,device)==refused&&
 			mac_inode_link(device,top,"short")==refused&&
-			mac_inode_rename(device,top,"short")==refused,
+			check_rename(device,top,"short")==refused,
 			"a device whose path cannot be had is not judged by another label");
-		valid&=expect(mac_inode_rename(folder,top,"short")==refused,
+		valid&=expect(check_rename(folder,top,"short")==refused,
 			"a folder whose path cannot be had does not pass the device rules");
 		file *created=&files[depth+4];
 		created->fs=filesystem;
@@ -572,7 +578,7 @@ static bool long_path_test(bool enforcing)
 		file *deep=&files[depth-1];
 		valid&=expect(mac_inode_unlink(&files[depth-2],deep)==refused&&
 			mac_inode_link(deep,top,"short")==refused&&
-			mac_inode_rename(deep,top,"short")==refused,
+			check_rename(deep,top,"short")==refused,
 			"a name with no key is neither unlinked, linked nor renamed");
 		// as the kernel, whose files are labelled by their path where rules name it
 		if(enforcing)valid&=expect(mac_inode_init_security(created,mounted)==ENAMETOOLONG,

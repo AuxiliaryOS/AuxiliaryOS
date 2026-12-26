@@ -432,9 +432,11 @@ int mac_inode_unlink(struct file *parent,struct file *file)
 	return error?error:name_check(file,NULL,NULL,"unlink");
 }
 int mac_inode_rmdir(struct file *parent,struct file *file) { return mac_inode_unlink(parent,file); }
-int mac_inode_rename(struct file *file,struct file *parent,const char *name)
+/* From is where the file is now, its parent only where it was opened. */
+int mac_inode_rename(struct file *file,struct file *from,const char *from_name,struct file *parent,const char *name)
 {
-	int error=file_check(file->parent,"remove_name");
+	(void)from_name;
+	int error=file_check(from,"remove_name");
 	if(!error)error=file_check(parent,"add_name");
 	if(!error)error=file_check(file,"rename");
 	return error?error:name_check(file,parent,name,"rename");

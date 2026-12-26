@@ -515,9 +515,9 @@ static int rename_names_permitted(
 	file*folder,const char*name,file*target,bool exchange
 ){
 	int r;
-	if((r=security_inode_rename(fo,folder,name)))return r;
+	if((r=security_inode_rename(fo,from,from_name,folder,name)))return r;
 	// an exchange also takes the target to the name of the source
-	if(exchange&&((r=security_inode_rename(target,from,from_name))||
+	if(exchange&&((r=security_inode_rename(target,folder,name,from,from_name))||
 		(r=security_inode_unlink(from,fo))))return r;
 	return target?security_inode_unlink(folder,target):0;
 }
