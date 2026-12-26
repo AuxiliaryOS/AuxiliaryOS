@@ -583,6 +583,8 @@ void test_display_rotated_present(void){
 		if(!r)r=rotated_test_draw(t,&full);
 		for(unsigned i=0;i<ARRAY_SIZE(kept);i++)same&=kept[i]&&kept[i]==display->fenced_bo[i];
 		check(!r&&same,"the buffers stay when the output turns back");
+		/* The first may see a frame sent before: that one more comes says composing with no layer ended. */
+		check(!rotated_test_draw(t,&full)&&!rotated_test_draw(t,&full),"an output with no layer draws again and again");
 	}
 out:
 	if(t->f.delay)t->f.delay=false,complete(&t->f.finish);

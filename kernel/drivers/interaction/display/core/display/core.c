@@ -2848,10 +2848,12 @@ static int display_screen_flush(screen*scr,const area*dirty){
 			return r;
 		}
 		if(hardware&&driver->ops&&driver->ops->present&&driver->ops->present_check){
+			const bool none=!snapshots;
 			r=display_fenced_flush(display,views,count,&snapshots,count,
 				&composed,begin);
 			if(r!=ENOTSUP){
-				if(snapshots)
+				/* Taken over, they end the composition with their fence; with no layer there are none to take. */
+				if(snapshots||none)
 					display_snapshot_release(display,snapshots,count,!r,&composed);
 				free(views);
 				free(snapshots);
