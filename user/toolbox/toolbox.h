@@ -58,6 +58,8 @@ void perror_msg(const char*path);
 int error_output_last_error(void);
 int full_write(int fd,const void*buf,size_t len);
 int full_write_with_progress(int fd,const void*buf,size_t len,size_t*written);
+/* What a copy moves at a time: a file system may commit each write by itself. */
+#define COPY_BYTES (128U*1024U)
 int copy_fd(int in,int out);
 char*read_all(const char*path,size_t*len);
 char*read_link_alloc(const char*path);

@@ -58,16 +58,17 @@ int full_write(int fd,const void*buf,size_t len){
 }
 
 int copy_fd(int in,int out){
-	char buf[2048];
+	char small[2048],*large=malloc(COPY_BYTES),*buf=large?large:small;
+	size_t size=large?COPY_BYTES:sizeof(small);
+	int status=-1,saved;
 	for(;;){
-		ssize_t n=read(in,buf,sizeof(buf));
-		if(n==0)return 0;
-		if(n<0){
-			if(errno==EINTR)continue;
-			return -1;
-		}
-		if(full_write(out,buf,(size_t)n)<0)return -1;
+		ssize_t n=read(in,buf,size);
+		if(n<0&&errno==EINTR)continue;
+		if(n<=0){status=n?-1:0;break;}
+		if(full_write(out,buf,(size_t)n)<0)break;
 	}
+	saved=errno;free(large);errno=saved;
+	return status;
 }
 
 /* One task-table bus per process: tail asks again every interval. */

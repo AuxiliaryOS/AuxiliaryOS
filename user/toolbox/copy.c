@@ -241,26 +241,38 @@ static int destination_below_directory(const char*src,const char*dst){
 	return -1;
 }
 
+#define SPARSE_BLOCK 4096
+
+static bool all_zero(const unsigned char*data,ssize_t length){
+	return !*data&&!memcmp(data,data+1,(size_t)length-1);
+}
+
+/* Whole blocks of zeros become holes, and what lies between them is written at once. */
 static int copy_sparse_fd(int in,int out,off_t size){
-	unsigned char buffer[2048];
+	unsigned char small[2048],*large=malloc(COPY_BYTES),*buffer=large?large:small;
+	size_t capacity=large?COPY_BYTES:sizeof(small);
 	off_t written=0;
+	int status=-1,saved;
 	for(;;){
-		ssize_t length=read(in,buffer,sizeof(buffer));
+		ssize_t length=read(in,buffer,capacity);
 		if(length<0&&errno==EINTR)continue;
-		if(length<0)return -1;
+		if(length<0)goto out;
 		if(!length)break;
 		for(ssize_t at=0;at<length;){
-			ssize_t end=at;
-			bool zero=buffer[at]==0;
-			while(end<length&&(buffer[end]==0)==zero)end++;
+			ssize_t end=at+MIN(length-at,(ssize_t)SPARSE_BLOCK);
+			bool zero=all_zero(buffer+at,end-at);
+			while(end<length&&all_zero(buffer+end,MIN(length-end,(ssize_t)SPARSE_BLOCK))==zero)
+				end+=MIN(length-end,(ssize_t)SPARSE_BLOCK);
 			if(zero){
-				if(lseek(out,end-at,SEEK_CUR)<0)return -1;
-			}else if(full_write(out,buffer+at,(size_t)(end-at))<0)return -1;
+				if(lseek(out,end-at,SEEK_CUR)<0)goto out;
+			}else if(full_write(out,buffer+at,(size_t)(end-at))<0)goto out;
 			written+=end-at;at=end;
 		}
 	}
-	if(size<0)size=written;
-	return ftruncate(out,size);
+	status=ftruncate(out,size<0?written:size);
+	out:
+	saved=errno;free(large);errno=saved;
+	return status;
 }
 
 /*
