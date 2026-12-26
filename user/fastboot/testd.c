@@ -15,6 +15,7 @@ typedef struct test_daemon {
 	fastboot_bridge_client client;
 	int error;
 	int64_t last_activity;
+	int64_t last_progress;
 	bool test_authorization;
 	bool session_reset_checked;
 	bool pending_disconnect_fast;
@@ -78,6 +79,10 @@ static void write_ready(const char *status_path)
 static void daemon_progress(void *private)
 {
 	test_daemon *daemon = private;
+	int64_t now = monotonic_ms();
+	if (daemon->last_progress && now - daemon->last_progress < 200)
+		return;
+	daemon->last_progress = now;
 	(void)fastboot_bridge_progress(&daemon->client);
 }
 
@@ -139,6 +144,7 @@ static int daemon_event(void *private, const fastboot_bridge_event *event)
 		!strcmp(event->kind, "download-data") ||
 		!strcmp(event->kind, "download-end");
 	int reply_error;
+	daemon->last_progress = 0;
 	if (download_event)
 		daemon->last_activity = monotonic_ms();
 	if (event->kind && !strcmp(event->kind, "session-reset")) {

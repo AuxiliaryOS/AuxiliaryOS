@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 #include <ipcbus.h>
 #include "install.h"
@@ -50,13 +51,34 @@ typedef struct bridge_loop {
 	install_state state;
 	fastboot_bridge_client client;
 	int error;
+	int64_t last_progress;
 } bridge_loop;
+
+static int64_t monotonic_ms(void)
+{
+	struct timespec now;
+	if (clock_gettime(CLOCK_MONOTONIC, &now) < 0)
+		return 0;
+	return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+static void bridge_progress_cb(void *private)
+{
+	bridge_loop *loop = private;
+	int64_t now = monotonic_ms();
+	if (loop->last_progress && now - loop->last_progress < 200)
+		return;
+	loop->last_progress = now;
+	(void)fastboot_bridge_progress(&loop->client);
+}
 
 static int bridge_event(void *private, const fastboot_bridge_event *event)
 {
 	bridge_loop *loop = private;
 	const char *value = "";
 	int error, reply_error;
+
+	loop->last_progress = 0;
 
 	if (event->kind && !strcmp(event->kind, "session-reset")) {
 		install_reset_session(&loop->state);
@@ -137,6 +159,8 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	loop.state.verify_manifest = production_verify_manifest;
+	loop.state.progress = bridge_progress_cb;
+	loop.state.progress_private = &loop;
 	if ((error = run_bridge(&loop)))
 		fprintf(stderr, "fastboot-installd: %s\n", strerror(error));
 	install_cleanup(&loop.state);

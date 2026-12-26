@@ -1086,7 +1086,7 @@ def run_kernel_stage_timeout(args, work):
               "fastboot_tcp_staged_timeout_ms=10000")
     process = subprocess.Popen(
         qemu_command(args, disk, log, port, extra_append=append,
-                     bridge_timeout=5000),
+                     bridge_timeout=30000),
         stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT,
     )
     try:
@@ -1312,7 +1312,7 @@ def run_usb_wire_daemon(args, work):
     append = ("loglevel=6 rdinit=/bin/fastboot-selftest "
               "fastboot_selftest_mode=wire-daemon "
               "fastboot_test_authorization=1 install_mode=fastboot "
-              "fastboot_active_slot=a fastboot_bridge_timeout_ms=5000")
+              "fastboot_active_slot=a fastboot_bridge_timeout_ms=30000")
     command = [
         args.qemu, "-machine", machine, "-accel", accel, "-cpu", cpu,
         "-m", "512", "-smp", "1", "-display", "none", "-no-reboot",

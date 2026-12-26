@@ -450,6 +450,9 @@ static int decode_emit(void *private, uint64_t offset, const uint8_t *data,
 				return error;
 			offset += part;
 			length -= part;
+			if (context->state && context->state->progress)
+				context->state->progress(
+					context->state->progress_private);
 		}
 		return 0;
 	}
@@ -459,7 +462,10 @@ static int decode_emit(void *private, uint64_t offset, const uint8_t *data,
 		if (error)
 			return -error;
 	}
-	return write_all_at(context->temp_fd, data, length, offset);
+	int error = write_all_at(context->temp_fd, data, length, offset);
+	if (!error && context->state && context->state->progress)
+		context->state->progress(context->state->progress_private);
+	return error;
 }
 
 void install_drop_download(install_state *state)
@@ -749,6 +755,8 @@ static int flash(void *private, const char *name, uint64_t token)
 		error = errno;
 		goto close_temp;
 	}
+	if (state->progress)
+		state->progress(state->progress_private);
 	if (state->test_flash_delay_ms) {
 		unsigned delay = state->test_flash_delay_ms;
 		state->test_flash_delay_ms = 0;

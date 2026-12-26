@@ -379,6 +379,8 @@ static install_writer_status prepare_source(const install_writer_options*options
 		if(install_stream_measure_fd(INSTALL_STREAM_ENCODED_SOURCE,
 			source->fd,0,source->length,&source->measurement)<0)
 			return INSTALL_WRITER_SOURCE;
+		if(options->progress)options->progress(options->progress_opaque,
+			0,source->length);
 	}else{
 		if((fd=mkstemp(temporary))<0)return status_from_errno(errno);
 		unlink(temporary);
@@ -405,6 +407,8 @@ static install_writer_status prepare_source(const install_writer_options*options
 				goto out;
 			}
 			done+=(uint64_t)got;
+			if(options->progress)options->progress(options->progress_opaque,
+				0,options->have_source_length?options->source_length:0);
 		}
 		if(install_stream_hasher_finish(hasher,&source->measurement)<0){
 			hasher=NULL;
@@ -442,7 +446,7 @@ out:
 
 static install_writer_status backup_range(int target,uint64_t offset,
 	uint64_t length,uint8_t digest[INSTALL_STREAM_SHA256_SIZE],
-	int*backup_out){
+	const install_writer_options*options,int*backup_out){
 	char temporary[]=WRITER_TEMP;
 	install_stream_hasher*hasher=NULL;
 	uint8_t*buffer=NULL;
@@ -464,6 +468,8 @@ static install_writer_status backup_range(int target,uint64_t offset,
 			write_full_at(fd,buffer,chunk,done)<0||
 			install_stream_hasher_update(hasher,buffer,chunk)<0)goto out;
 		done+=chunk;
+		if(options&&options->progress)
+			options->progress(options->progress_opaque,0,length);
 	}
 	{
 		install_stream_measurement measurement;
@@ -475,6 +481,8 @@ static install_writer_status backup_range(int target,uint64_t offset,
 		memcpy(digest,measurement.sha256,sizeof(measurement.sha256));
 	}
 	if(fsync(fd)<0)goto out;
+	if(options&&options->progress)
+		options->progress(options->progress_opaque,0,length);
 	*backup_out=fd;
 	return INSTALL_WRITER_OK;
 out:
@@ -664,11 +672,13 @@ static install_writer_status process(const install_writer_options*options,
 	}
 #endif
 	if((status=backup_range(target,envelope_start,envelope_length,
-		backup_digest,&backup))!=INSTALL_WRITER_OK)goto out;
+		backup_digest,options,&backup))!=INSTALL_WRITER_OK)goto out;
 	touched=true;
 	status=write_range(target,target_offset,source.fd,0,source.length,
 		block,options,source.length);
 	if(status==INSTALL_WRITER_OK&&fsync(target)<0)status=INSTALL_WRITER_TARGET;
+	if(status==INSTALL_WRITER_OK&&options->progress)
+		options->progress(options->progress_opaque,source.length,source.length);
 	if(status==INSTALL_WRITER_OK&&options->verify_readback){
 		if(install_stream_measure_fd(INSTALL_STREAM_TARGET_RANGE,target,
 			target_offset,source.length,&target_measurement)<0||
