@@ -1062,8 +1062,8 @@ static void hung_mount_test(bool bind){
 		unmounter.worker=NULL;
 		check(bounded_task_start(&unmounter,umount_worker,&busy)&&bounded_task_ends(&unmounter,5000)&&
 			busy.result==EBUSY,"an unmount does not wait for the mount");
-		/* One which does wait is left for the end of the mount. */
-		if(unmounter.worker&&!bounded_task_join(&unmounter))return;
+		/* Joined each round; one which does wait is left for the end of the mount. */
+		if(!bounded_task_join(&unmounter))return;
 	}
 	__atomic_store_n(&hook.release,true,__ATOMIC_RELEASE);
 	bool ended=bounded_task_join(&mounter);

@@ -906,7 +906,12 @@ static bool mount_point_within(const mount_entry*above,const char*path,const cha
 		mount_path_contains(name+shown,path+mount_base_length(above));
 }
 
-/* Whether path in ns is on what a rename by another task may replace. */
+/*
+ * Whether path in ns is on what a rename by another task may replace. A walk
+ * through that file system waits for the rename's namespace lock, so what asks
+ * this while one runs walked before it, by a path its pin did not share: a bind
+ * of the same folders. MS_MOVE arriving there is checked by the function below.
+ */
 static bool mount_replaced_locked(mnt_namespace*ns,const char*path){
 	if(!mount_renames)return false;
 	const mount_entry*above=mount_covering_parent_locked(ns,path);
@@ -2326,7 +2331,7 @@ static void bind_rollback(mnt_namespace*ns,const char*target){
  * sees that runs before the lock: it may wait for a file system.
  */
 static int mount_path_enter(
-	file*source,char*source_path,file*target,char*target_path,mount_remove_guard*guard
+	file*source,char*source_path,file*target,char*target_path,bool past_mounts,mount_remove_guard*guard
 ){
 	char*now=malloc(FILE_PATH_MAX);
 	int r;
@@ -2338,7 +2343,7 @@ static int mount_path_enter(
 			r=ENAMETOOLONG;
 			break;
 		}
-		if((r=filesystem_mount_path_pin(target_path,source?source_path:NULL,false,false,guard)))break;
+		if((r=filesystem_mount_path_pin(target_path,source?source_path:NULL,false,past_mounts,guard)))break;
 		// renamed before the pin was there
 		if(!file_get_path(target,now,FILE_PATH_MAX)||strcmp(now,target_path)||
 			(source&&(!file_get_path(source,now,FILE_PATH_MAX)||strcmp(now,source_path))))moved=true;
@@ -2393,7 +2398,8 @@ static void mount_path_leave(mount_remove_guard*guard){
 	filesystem_mount_path_remove_end(guard);
 }
 
-static int bind_mount(file*source,file*target,bool recursive){
+/* past_mounts: as pivot_root, which never waits for a mount under way. */
+static int bind_mount(file*source,file*target,bool recursive,bool past_mounts){
 	int r;
 	char source_path[FILE_PATH_MAX],target_path[FILE_PATH_MAX];
 	file*alias;
@@ -2404,7 +2410,7 @@ static int bind_mount(file*source,file*target,bool recursive){
 	mount_remove_guard guard;
 	list*l;
 	if(unlikely(!source||!target))RET(EINVAL);
-	if((r=mount_path_enter(source,source_path,target,target_path,&guard))!=0)return r;
+	if((r=mount_path_enter(source,source_path,target,target_path,past_mounts,&guard))!=0)return r;
 	if(unlikely(!(ns=mnt_ns_current()))){r=ENOENT;goto done;}
 	if(unlikely(!strcmp(target_path,"/"))){
 		r=EBUSY;
@@ -2509,7 +2515,7 @@ int filesystem_bind(file*source,file*target,bool recursive){
 	int r;
 	if(unlikely(!source||!target))RET(EINVAL);
 	if((r=security_sb_mount(target,NULL,MS_BIND|(recursive?MS_REC:0),NULL)))return r;
-	return bind_mount(source,target,recursive);
+	return bind_mount(source,target,recursive,false);
 }
 
 typedef struct mount_tree_move_update{
@@ -2536,7 +2542,7 @@ int filesystem_move(file*source,file*target){
 	int r;
 	if(unlikely(!source||!target))RET(EINVAL);
 	if((r=security_sb_mount(target,NULL,MS_MOVE,NULL)))return r;
-	if((r=mount_path_enter(source,source_path,target,target_path,&guard))!=0)return r;
+	if((r=mount_path_enter(source,source_path,target,target_path,false,&guard))!=0)return r;
 	if(unlikely(!(ns=mnt_ns_current()))){r=ENOENT;goto done;}
 	if((source->type==FILE_FOLDER)!=(target->type==FILE_FOLDER)){
 		r=EINVAL;
@@ -2733,6 +2739,14 @@ int filesystem_pivot_root(file*new_root,file*put_old){
 		goto done;
 	}
 	spinlock_lock(&mount_lock);
+	/* Nothing is pivoted over, or away from under, a mount still being made. */
+	for(list*l=list_first(ns->mounts);l;l=list_next(l)){
+		const mount_entry*item=container_of(l,mount_entry,list);
+		if(!item->mounting||!mount_path_contains(new_path,item->path))continue;
+		spinlock_unlock(&mount_lock);
+		r=EBUSY;
+		goto done;
+	}
 	entry=mount_lookup_locked(ns,new_path);
 	if(!entry||entry->mounting||entry->unmounting||strcmp(entry->path,new_path)||
 		!mount_lookup_locked(ns,old_path)||mount_lookup_locked(ns,put_path)){
@@ -2746,7 +2760,7 @@ int filesystem_pivot_root(file*new_root,file*put_old){
 		goto done;
 	}
 	/* Reattach the old root as a real mount edge below the new root. */
-	if((r=bind_mount(old_root,put_old,false))!=0)goto done;
+	if((r=bind_mount(old_root,put_old,false,true))!=0)goto done;
 	cwd=fs_context_get_cwd(ctx);
 	if(!cwd||!file_get_path_from_root(new_root,cwd,cwd_path,FILE_PATH_MAX)){
 		if(cwd)file_unref(cwd);
@@ -3143,7 +3157,7 @@ int filesystem_mount_ex(
 	if((r=security_sb_mount(at,driver,flags,options)))return r;
 	if(unlikely(!at))RET(EINVAL);
 	if(unlikely(!(path=malloc(FILE_PATH_MAX))))RET(ENOMEM);
-	if((r=mount_path_enter(NULL,NULL,at,path,&guard))!=0)goto out;
+	if((r=mount_path_enter(NULL,NULL,at,path,false,&guard))!=0)goto out;
 	if(unlikely(!(ns=mnt_ns_current())))r=ENOENT;
 	else{
 		r=filesystem_mount_ex_ns(ns,at,driver,name,userdata,flags,options,out,&guard);
@@ -3222,7 +3236,9 @@ static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root,bool 
 	}
 	if((r=mnt_ns_snapshot(&namespaces,&namespace_count))!=0)goto done;
 	spinlock_lock(&mount_lock);
-	if(unlikely(!(e=mount_lookup_locked(ns,path)))||e->mounting||e->unmounting){
+	/* Asked again under the lock: a recursive bind may have begun to copy it since the pin. */
+	if(unlikely(!(e=mount_lookup_locked(ns,path)))||e->mounting||e->unmounting||
+		(pinned&&mount_bind_source_locked(&guard))){
 		spinlock_unlock(&mount_lock);
 		r=e?EBUSY:EINVAL;
 		goto done;
@@ -3341,7 +3357,7 @@ static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root,bool 
 	shutdown=fs&&fs->drv&&fs->drv->fs_shutdown&&
 		!mount_fs_has_other_entry_locked(namespaces,namespace_count,fs,e);
 	/* Opens may have raced with writeback; child insertion is rechecked too. */
-	if(unlikely(mount_has_descendant_locked(ns,e)||
+	if(unlikely(mount_has_descendant_locked(ns,e)||(pinned&&mount_bind_source_locked(&guard))||
 		((!e->alias||shutdown)&&(filesystem_writeback_busy(fs)||
 			mount_has_external_refs_locked(e,at,true,false,namespaces,namespace_count)))||
 		(e->alias&&shutdown&&mount_alias_open_locked(e,at)))){
@@ -3520,7 +3536,7 @@ int filesystem_umount2(file*at,unsigned flags){
 	}
 	spinlock_lock(&mount_lock);
 	if(unlikely(!(e=mount_lookup_locked(ns,base))||e->mounting||e->unmounting||
-		!mount_entry_matches_file_locked(e,at))){
+		!mount_entry_matches_file_locked(e,at)||mount_bind_source_locked(&guard))){
 		spinlock_unlock(&mount_lock);
 		r=e?EBUSY:EINVAL;
 		goto done;
@@ -3582,6 +3598,14 @@ int filesystem_umount2(file*at,unsigned flags){
 	live=NULL,live_count=0;
 	live_ok=mnt_ns_snapshot(&live,&live_count)==0;
 	spinlock_lock(&mount_lock);
+	/* A recursive bind which began to copy the tree while it was written out. */
+	if(mount_bind_source_locked(&guard)){
+		for(size_t index=0;index<removed_count;index++)removed[index]->unmounting=false;
+		spinlock_unlock(&mount_lock);
+		for(size_t block=0;block<sync_used;block++)filesystem_writeback_block(sync_fs[block],false);
+		r=EBUSY;
+		goto done;
+	}
 	for(size_t index=0;index<removed_count;index++){
 		mount_entry*item=removed[index];
 		list_obj_strip(&ns->mounts,&item->list);
