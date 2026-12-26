@@ -3036,7 +3036,7 @@ static int wm_sync_client_into_frame(
 	shown=!bare&&(client->flags&WINDOW_STATE_VISIBLE);
 	if(((frame_info.flags&WINDOW_STATE_VISIBLE)!=0)!=shown)
 		if(wm_manager_set_visible(state,frame->frame_id,shown)<0)return -1;
-	frame->bare=bare;
+	wm_frame_title_done(frame,bare);
 	if(client->width!=target.width||client->height!=target.height)
 		if(wm_manager_resize(
 			state,frame->client_id,target.width,target.height
@@ -9060,6 +9060,11 @@ int wm_state_poll_timeout(const wm_state*state,int timeout_ms){
 			(limit<0||limit>16))limit=16;
 		if(frame&&frame->alive&&!state->locked&&!state->modal_id&&frame->visible&&frame->activate_on_show&&
 			(limit<0||limit>16))limit=16;
+		if(frame&&frame->alive&&frame->title_retry_ms){
+			uint64_t now=wm_now_ms();
+			int title_due=frame->title_retry_ms>now?(int)(frame->title_retry_ms-now):0;
+			if(limit<0||title_due<limit)limit=title_due;
+		}
 	}
 	if(state->output_check_pending||(state->gesture_extra&&state->gesture_extra->back_waiting)){
 		uint64_t now=wm_now_ms();
@@ -9253,7 +9258,9 @@ int wm_state_step(wm_state*state,int timeout_ms){
 		/* Callbacks may replace frames; acquire the live pointer afterwards. */
 		if(state->bus>=0&&ipcbus_poll(state->bus,0)<0&&errno!=EINTR)return -1;
 		wm_frame*frame=state->frames[index];
-		if(!frame||!frame->alive||!frame->window)continue;
+		if(!frame||!frame->alive)continue;
+		wm_frame_retry_title(state,frame,wm_now_ms());
+		if(!frame->window)continue;
 		if(frame->input_ready)(void)aux_lv_window_dispatch_input(frame->window);
 		if(frame->chrome_pending)(void)wm_flush_frame_chrome(frame);
 	}

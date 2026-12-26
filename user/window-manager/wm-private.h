@@ -90,6 +90,8 @@ enum wm_frame_request{
 #define WM_RESIZE_PREVIEW_TITLE "Resize Preview"
 #define WM_TABLET_SPLIT_DIVIDER shell_prefs_px(12U)
 #define WM_TABLET_SPLIT_RATIO_DEFAULT 5000U
+/* The tries after the first to show or hide a title, over a little more than a second. */
+#define WM_TITLE_RETRIES 4U
 #define WM_HINGE_STABILITY_MS 100U
 /* How long a window takes to go, and the lock screen. */
 #define WM_CLOSE_DURATION_MS 175U
@@ -311,6 +313,9 @@ struct wm_frame{
 	bool floating;
 	/* The title is hidden, as wm_tablet_window_bare() says. */
 	bool bare;
+	/* How often that failed in a row, and when it is tried again, or 0. */
+	uint32_t title_tries;
+	uint64_t title_retry_ms;
 	/* The changed output has no place for it: the next sync takes it away and sizes the window. */
 	bool leaving;
 	bool chrome_pending;
@@ -910,6 +915,10 @@ extern int wm_manager_move_deferred(
 extern int wm_frame_set_visible(wm_state*state,wm_frame*frame,bool visible);
 /* Hides the title of a window that goes without one now, or shows it again. */
 extern int wm_frame_sync_title(wm_state*state,wm_frame*frame);
+/* Notes that it is so, and ends the tries. */
+extern void wm_frame_title_done(wm_frame*frame,bool bare);
+/* Tries again what failed, once it is due. */
+extern void wm_frame_retry_title(wm_state*state,wm_frame*frame,uint64_t now);
 extern int wm_frame_minimize(wm_state*state,wm_frame*frame);
 extern int wm_frame_restore(wm_state*state,wm_frame*frame);
 extern int wm_frame_restore_placement(wm_state*state,wm_frame*frame);

@@ -5983,15 +5983,38 @@ static void test_tablet_open_hidden(void){
 		wm_mock_action_since(&mock,0,WM_TEST_SET_VISIBLE,21,0)&&
 		wm_mock_action_since(&mock,0,WM_TEST_SET_VISIBLE,22,0),
 		"neither side has a title, and both start at the top");
-	frames[0]->bare=false;
-	state.frames_stale=false;
-	mock.transient_action=WM_TEST_SET_VISIBLE;
-	mock.transient_id=21;
-	mock.transient_failures=1;
-	check(wm_tablet_split_apply(&state)==0&&!mock.transient_failures&&!frames[0]->bare&&state.frames_stale,
-		"a title that does not go is left to the next sync");
-	check(wm_tablet_split_apply(&state)==0&&frames[0]->bare,"and goes when it is tried again");
-	mock.transient_action=WM_TEST_ACTIVATE;
+	{
+		uint64_t wait=16,now=0;
+		state.frames_stale=false;
+		const int idle=wm_state_poll_timeout(&state,-1);
+		frames[0]->bare=false;
+		mock.transient_action=WM_TEST_SET_VISIBLE;
+		mock.transient_id=21;
+		mock.transient_failures=100;
+		for(unsigned turn=0;turn<=WM_TITLE_RETRIES;turn++,wait*=4U){
+			const uint64_t began=wm_now_ms();
+			if(turn)wm_frame_retry_title(&state,frames[0],now);
+			else check(wm_tablet_split_apply(&state)==0,"a split stands with a title that does not go");
+			if(turn==WM_TITLE_RETRIES)break;
+			now=frames[0]->title_retry_ms;
+			const int poll=wm_state_poll_timeout(&state,-1);
+			check(mock.transient_failures==99U-turn&&!frames[0]->bare&&!state.frames_stale&&
+				now>=began+wait&&now<=wm_now_ms()+wait&&poll>=0&&(uint64_t)poll<=wait,
+				"it is tried again, later each time");
+			wm_frame_retry_title(&state,frames[0],now-1U);
+			check(mock.transient_failures==99U-turn,"and not before that");
+		}
+		check(mock.transient_failures==99U-WM_TITLE_RETRIES&&!frames[0]->title_retry_ms&&
+			wm_state_poll_timeout(&state,-1)==idle,"in the end nothing wakes the manager for it");
+		wm_frame_retry_title(&state,frames[0],UINT64_MAX);
+		check(mock.transient_failures==99U-WM_TITLE_RETRIES,"and it is left alone");
+		check(wm_tablet_split_apply(&state)==0&&mock.transient_failures==98U-WM_TITLE_RETRIES&&
+			!frames[0]->title_retry_ms,"until the windows are placed anew, once each time");
+		mock.transient_failures=0;
+		check(wm_tablet_split_apply(&state)==0&&frames[0]->bare&&!frames[0]->title_tries,
+			"which also begins the count again when it goes");
+		mock.transient_action=WM_TEST_ACTIVATE;
+	}
 	state.manager.caps.features|=WINDOW_FEATURE_DESKTOPS;
 	wm_test_windows[1].desktop_id=2;
 	check(wm_tablet_split_open(&state,12,11,11,0)<0&&errno==EBUSY&&state.tablet_split.active&&
@@ -6018,6 +6041,7 @@ static void test_tablet_open_hidden(void){
 			wm_test_windows[index].flags=0;
 		}
 		wm_test_focused_id=focused;
+		mock.count=0;
 		mock.transient_failures=1;
 		check(wm_tablet_split_open(&state,14,11,14,0)<0&&errno==ENOENT&&!mock.transient_failures&&
 			!frames[2]->visible&&!wm_test_windows[3].flags&&wm_test_focused_id==focused,
@@ -6034,6 +6058,21 @@ static void test_tablet_open_hidden(void){
 	for(size_t index=0;index<2U;index++){
 		frames[index]->visible=true;
 		wm_test_windows[index].flags=WINDOW_STATE_VISIBLE;
+	}
+	/* One side closes before the split is put back: the other fills the screen, with the focus. */
+	for(uint32_t gone=0;gone<2U;gone++){
+		mock.count=0;
+		wm_test_windows[1].id=99;
+		wm_test_focused_id=gone?11U:12U;
+		state.frames_stale=false;
+		mock.transient_failures=1;
+		check(wm_tablet_split_open(&state,14,11,14,0)<0&&errno==ENOENT&&!mock.transient_failures&&
+			!state.tablet_split.active&&state.frames_stale&&frames[0]->visible&&wm_test_windows[0].flags&&
+			frames[0]->snap==WM_FRAME_SNAP_NONE&&!wm_tablet_window_framed(&state,11)&&
+			!frames[2]->visible&&!wm_test_windows[3].flags&&wm_test_focused_id==11,
+			"what is left of a split whose other side closed stands alone");
+		wm_test_windows[1].id=12;
+		check(wm_tablet_split_open(&state,11,12,12,0)==0&&state.tablet_split.active,"and can be split again");
 	}
 	wm_test_focused_id=12;
 	state.frame_count=2;

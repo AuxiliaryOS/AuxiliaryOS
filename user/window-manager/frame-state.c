@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"wm-private.h"
+#include<aux-log.h>
 #include<errno.h>
 #include<stdlib.h>
+#include<string.h>
 
 static uint32_t wm_state_workarea_top(const wm_state*state){
 	if(state&&state->form_factor==GUI_FORM_FACTOR_TABLET&&
@@ -783,16 +785,35 @@ int wm_state_reflow_output(wm_state*state){
 
 int wm_frame_sync_title(wm_state*state,wm_frame*frame){
 	bool bare;
+	int saved;
 	if(!state||!frame){errno=EINVAL;return -1;}
 	bare=wm_tablet_window_bare(state,frame->client_id);
-	if(frame->bare==bare)return 0;
-	if(frame->visible&&wm_manager_set_visible(state,frame->frame_id,!bare)<0){
-		/* The next sync tries it again. */
-		state->frames_stale=true;
-		return -1;
+	if(frame->bare==bare||!frame->visible||wm_manager_set_visible(state,frame->frame_id,!bare)==0){
+		wm_frame_title_done(frame,bare);
+		return 0;
 	}
+	saved=errno;
+	frame->title_retry_ms=0;
+	/* A few times more on its own, each four times as late, and then only as something happens to the windows. */
+	if(frame->title_tries<WM_TITLE_RETRIES)
+		frame->title_retry_ms=wm_now_ms()+(UINT64_C(16)<<(2U*frame->title_tries++));
+	else if(frame->title_tries==WM_TITLE_RETRIES){
+		frame->title_tries++;
+		aux_log(AUX_LOG_WARN,"window-manager","%s the title of window %u: %s",
+			bare?"hide":"show",frame->client_id,strerror(saved));
+	}
+	errno=saved;
+	return -1;
+}
+
+void wm_frame_title_done(wm_frame*frame,bool bare){
 	frame->bare=bare;
-	return 0;
+	frame->title_tries=0;
+	frame->title_retry_ms=0;
+}
+
+void wm_frame_retry_title(wm_state*state,wm_frame*frame,uint64_t now){
+	if(frame->title_retry_ms&&now>=frame->title_retry_ms)(void)wm_frame_sync_title(state,frame);
 }
 
 int wm_frame_set_visible(wm_state*state,wm_frame*frame,bool visible){

@@ -509,11 +509,12 @@ int wm_tablet_float_begin(wm_state*state,uint32_t client_id){
 }
 
 /* What had the focus before windows were shown for a placement that failed gets it back. */
-static void wm_tablet_refocus(wm_state*state,uint32_t id){
-	int saved=errno;
+static int wm_tablet_refocus(wm_state*state,uint32_t id){
+	int saved=errno,r=0;
 	if(id&&id!=WINDOW_UAPI_ID_AUTO)
-		(void)gui_window_client_manager_focus(&state->manager,id,false,++state->cookie);
+		r=gui_window_client_manager_focus(&state->manager,id,false,++state->cookie);
 	errno=saved;
+	return r;
 }
 
 uint32_t wm_tablet_layouts(wm_state*state){
@@ -537,6 +538,16 @@ uint32_t wm_tablet_window_layouts(
 	if(!(window->capabilities&WINDOW_WINDOW_CAPABILITY_SPLIT))layouts&=~WM_SCENE_LAYOUT_SPLIT;
 	if(!(window->capabilities&WINDOW_WINDOW_CAPABILITY_FLOAT))layouts&=~WM_SCENE_LAYOUT_FLOAT;
 	return layouts;
+}
+
+/* The same for a split that was to go: a side that is left has the focus where what had it is gone. */
+static void wm_tablet_refocus_side(wm_state*state,uint32_t id,const wm_tablet_split*before){
+	const uint32_t ids[]={before->left_id,before->right_id};
+	if(wm_tablet_refocus(state,id)==0||!before->active)return;
+	for(size_t index=0;index<sizeof(ids)/sizeof(ids[0]);index++){
+		const wm_frame*frame=wm_tablet_find(state,ids[index]);
+		if(frame&&frame->visible&&wm_tablet_refocus(state,ids[index])==0)return;
+	}
 }
 
 /* The split that another was to replace, back as it was, on the screen or put away. */
@@ -594,7 +605,7 @@ int wm_tablet_split_open(
 	wm_reveal_undo(state,&left);
 	wm_reveal_undo(state,&right);
 	wm_tablet_split_again(state,&before,status.focused_id);
-	wm_tablet_refocus(state,status.focused_id);
+	wm_tablet_refocus_side(state,status.focused_id,&before);
 	return -1;
 }
 
@@ -609,7 +620,7 @@ int wm_tablet_float_open(wm_state*state,uint32_t client_id){
 	if(wm_reveal_window(state,client_id,WM_SCENE_LAYOUT_FLOAT,&before)==0&&
 		wm_tablet_float_begin(state,client_id)==0)return 0;
 	wm_reveal_undo(state,&before);
-	wm_tablet_refocus(state,status.focused_id);
+	(void)wm_tablet_refocus(state,status.focused_id);
 	return -1;
 }
 
@@ -698,7 +709,7 @@ static int wm_tablet_split_push(wm_state*state,uint32_t client_id){
 		wm_manager_activate(state,other,false)<0)return -1;
 	if(wm_frame_minimize(state,frame)==0)return 0;
 	wm_tablet_split_again(state,&before,status.focused_id);
-	wm_tablet_refocus(state,status.focused_id);
+	wm_tablet_refocus_side(state,status.focused_id,&before);
 	return -1;
 }
 
