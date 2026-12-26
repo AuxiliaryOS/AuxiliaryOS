@@ -146,6 +146,10 @@ static void executable_reuse(void){
 		free(pages);
 		valid=valid&&target&&buddy;
 		page*reused=NULL;
+		/* An uncached page is retired through the free lists, never straight into a per-CPU cache. */
+		if(valid&&has_bit(target->flags,PAGE_FLAG_PCP))valid=false,failure="keep an uncached page out of the caches";
+		/* A cache would hand each page just freed straight back to the search. */
+		mm_page_cache_disable();
 		if(valid)remaining=mm_page_free_count();
 		while(valid&&remaining&&!reused){
 			page*p=alloc_pages_flags(0,0);
@@ -155,6 +159,7 @@ static void executable_reuse(void){
 			if(p==target)reused=p;
 			else free_page(p);
 		}
+		mm_page_cache_enable();
 		if(valid&&!reused){valid=false;failure="recycle target before exhausting free pages";}
 		if(valid&&(reused->flags&PAGE_FLAG_UNCACHED)){
 			valid=false;
