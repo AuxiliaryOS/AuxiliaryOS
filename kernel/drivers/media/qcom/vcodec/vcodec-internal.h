@@ -527,6 +527,7 @@ struct vcodec_core{
 	const vcodec_map_ops*map;	/* NULL: the device's IOMMU */
 	mutex map_lock;
 	struct vcodec_retained*retained;	/* slot mappings still to be removed (map_lock) */
+	unsigned retained_count;		/* entries kept in retained (map_lock) */
 	mutex inst_lock;
 	unsigned mapped_slots;
 	uint32_t next_session;
@@ -619,6 +620,8 @@ extern int vcodec_buffers_map_slot(vcodec_inst*inst,struct media_job*job,uint16_
 extern void vcodec_buffers_unmap_slot(vcodec_inst*inst,vcodec_slot_map*m);
 /* Once the VPU is halted: retry the slot mappings which would not go away. */
 extern void vcodec_buffers_drain_retained(vcodec_core*core);
+/* Drain retained mappings when the core is halted (uses state_lock, safe from close/work). */
+extern void vcodec_core_drain_halted(vcodec_core*core);
 /* inst.c (design §1, §7.2; work packages D and E) */
 /* Whether the encoder sets up this profile (the SoC tables publish no other). */
 extern bool vcodec_enc_profile_supported(const char*codec,const char*profile);

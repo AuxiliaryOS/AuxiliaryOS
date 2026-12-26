@@ -287,12 +287,15 @@ static void irq_quiesce(vcodec_core*core){
 
 /* A started core down in order: interrupt, transport, firmware, power. Under core->lock. */
 static void teardown(vcodec_core*core){
+	uintn_t flags;
 	irq_quiesce(core);
 	do_hfi_close(core);
 	do_firmware_unload(core);
 	do_power_off(core);
 	do_hfi_free(core);
+	flags=spinlock_lock_irqsave(&core->state_lock);
 	core->live=false;
+	spinlock_unlock_irqrestore(&core->state_lock,flags);
 }
 
 static void recover_work(work_struct*work);
@@ -325,6 +328,7 @@ static void give_up(vcodec_core*core,int error){
 	sfr_text(core,sfr,sizeof(sfr));
 	teardown(core);
 	vcodec_inst_vpu_halted(core);
+	vcodec_buffers_drain_retained(core);
 	flags=spinlock_lock_irqsave(&core->state_lock);
 	core->state=VCODEC_CORE_FAILED;
 	core->error=error;
@@ -738,6 +742,17 @@ void vcodec_core_release(vcodec_core*core,bool*held){
 	if(!core||!held||!*held)return;
 	*held=false;
 	if(!__atomic_sub_fetch(&core->users,1,__ATOMIC_ACQ_REL))arm_collapse(core);
+}
+
+void vcodec_core_drain_halted(vcodec_core*core){
+	uintn_t flags;
+	bool halted;
+	if(!core)return;
+	flags=spinlock_lock_irqsave(&core->state_lock);
+	halted=!core->live&&(core->state==VCODEC_CORE_OFF||core->state==VCODEC_CORE_FAILED||
+		core->state==VCODEC_CORE_RECOVERING);
+	spinlock_unlock_irqrestore(&core->state_lock,flags);
+	if(halted)vcodec_buffers_drain_retained(core);
 }
 
 void vcodec_core_stop(vcodec_core*core){

@@ -631,6 +631,7 @@ static void dec_work(work_struct*work){
 	if(change&&s)r=media_session_source_change(s,ev.width,ev.height,min);
 	if(r&&s)media_session_fail(s,r);
 	complete_done(d);
+	if(halted)vcodec_core_drain_halted(d->inst.core);
 	media_session_put(s);
 }
 
@@ -1867,6 +1868,7 @@ static void dec_close(struct media_session*s){
 		mutex_unlock(&core->inst_lock);
 		/* A halt ran or was running since: it may have found it in neither list, nothing waits for another. */
 		end_closed(d);
+		vcodec_core_drain_halted(core);
 		vcodec_core_release(core,&held);
 		return;
 	}
@@ -1874,6 +1876,7 @@ static void dec_close(struct media_session*s){
 	cancel_work_sync(&d->work);
 	complete_done(d);
 	dec_free(d);
+	vcodec_core_drain_halted(core);
 	vcodec_core_release(core,&held);
 }
 
@@ -1972,6 +1975,12 @@ void vcodec_media_down(vcodec_core*core){
 	if(!core)return;
 	if(core->media)media_device_unregister(core->media);
 	core->media=NULL;
+	mutex_lock_uninterruptible(&core->lock);
+	if(!core->live){
+		vcodec_inst_vpu_halted(core);
+		vcodec_buffers_drain_retained(core);
+	}
+	mutex_unlock(&core->lock);
 	free(core->caps);
 	free(core->info);
 	core->caps=NULL;

@@ -84,6 +84,9 @@ static const vcodec_map_ops*ops_of(vcodec_core*core,void**context){
 	return &hw_ops;
 }
 
+/* Cap retained mappings per core so repeated IOMMU failures cannot pin unbounded pages. */
+#define VCODEC_RETAINED_MAX 64U
+
 /* A slot mapping which would not go away: its pages stay until it has. */
 typedef struct vcodec_retained{
 	struct vcodec_retained*next;
@@ -92,10 +95,11 @@ typedef struct vcodec_retained{
 	shmem_kmapping*pages;
 }vcodec_retained;
 
-static void keep(vcodec_core*core,vcodec_retained*m){
+static void keep(vcodec_core*core,vcodec_retained*m,bool added){
 	mutex_lock_uninterruptible(&core->map_lock);
 	m->next=core->retained;
 	core->retained=m;
+	if(added)core->retained_count++;
 	mutex_unlock(&core->map_lock);
 }
 
@@ -104,6 +108,11 @@ static bool remove_range(vcodec_core*core,uint64_t*iova,size_t*span){
 	void*context;
 	const vcodec_map_ops*ops=ops_of(core,&context);
 	size_t done=ops->unmap(context,*iova,*span);
+	if(done>*span||*iova>UINT64_MAX-done){
+		dev_error(core->dev,"invalid unmap return %zu for %zu bytes at %#"FMT_H64": keeping mapping",
+			done,*span,*iova);
+		return false;
+	}
 	*iova+=done;
 	*span-=done;
 	return !*span;
@@ -113,7 +122,7 @@ static bool remove_range(vcodec_core*core,uint64_t*iova,size_t*span){
 static void retain(vcodec_core*core,vcodec_retained*m,media_job*job,void*kva,uint64_t iova,size_t span){
 	dev_warn(core->dev,"slot mapping %#"FMT_H64" of %zu bytes retained: the VPU may still reach it",iova,span);
 	*m=(vcodec_retained){.iova=iova,.span=span,.pages=media_job_slot_take(job,kva)};
-	keep(core,m);
+	keep(core,m,true);
 }
 
 /* The IOMMU may refuse other removals until a failed one has been finished. */
@@ -126,9 +135,12 @@ static void retry_retained(vcodec_core*core){
 	while((m=list)){
 		list=m->next;
 		if(!remove_range(core,&m->iova,&m->span)){
-			keep(core,m);
+			keep(core,m,false);
 			continue;
 		}
+		mutex_lock_uninterruptible(&core->map_lock);
+		if(core->retained_count)core->retained_count--;
+		mutex_unlock(&core->map_lock);
 		shmem_kunmap(m->pages);
 		free(m);
 	}
@@ -186,8 +198,16 @@ int vcodec_buffers_map_slot(vcodec_inst*inst,media_job*job,uint16_t slot,bool de
 		if(device_writes)cache_wb_inv_data(kva,span);
 		else cache_wb_data(kva,span);
 		retry_retained(core);
-		ops=ops_of(core,&context);
-		r=ops->map(context,sg,count,span,device_writes?IOMMU_WRITE:IOMMU_READ,&out->iova,&left);
+		mutex_lock_uninterruptible(&core->map_lock);
+		bool full=core->retained_count>=VCODEC_RETAINED_MAX;
+		mutex_unlock(&core->map_lock);
+		if(full){
+			dev_warn(core->dev,"refusing slot map: %u retained mappings at limit",VCODEC_RETAINED_MAX);
+			r=ENOSPC;
+		}else{
+			ops=ops_of(core,&context);
+			r=ops->map(context,sg,count,span,device_writes?IOMMU_WRITE:IOMMU_READ,&out->iova,&left);
+		}
 	}
 	free(sg);
 	if(r){
