@@ -535,6 +535,50 @@ static int qcom_fastrpc_selftest(void)
 					FASTRPC_DOMAIN_MDSP,
 					&iommu_node) == ENOENT,
 	      "do not guess a vendor context bank for a missing domain");
+	const fastrpc_direct_config assigned = {
+	    .vmcount = 1, .has_region = true};
+	const fastrpc_direct_config unassigned = {.has_region = true};
+
+	check(fastrpc_sensors_allowed(FASTRPC_DOMAIN_SDSP, NULL, &assigned) &&
+		  !fastrpc_sensors_allowed(FASTRPC_DOMAIN_SDSP, NULL,
+					   &unassigned) &&
+		  !fastrpc_sensors_allowed(FASTRPC_DOMAIN_ADSP, NULL,
+					   &assigned),
+	      "no SMMU for sensors but on their own DSP, with memory of its own");
+	check(!fastrpc_sensors_allowed(FASTRPC_DOMAIN_SDSP, &fixture->glink,
+				       &assigned),
+	      "no sensors with a stream that is not of a context bank");
+	iommu_node = (of_node){
+	    .fdt = &fixture->tree,
+	    .node = of_path_offset(
+		fixture->tree, "/remoteproc/glink-edge/fastrpc/compute-cb@0")};
+	check(!fastrpc_sensors_allowed(FASTRPC_DOMAIN_ADSP, &iommu_node, NULL),
+	      "no sensors with a context bank of an unknown session");
+	if (fdt_setprop_u32(fixture->tree, iommu_node.node, "reg", 3)) {
+		r = EINVAL;
+		goto out;
+	}
+	check(!fastrpc_sensors_allowed(FASTRPC_DOMAIN_ADSP, &iommu_node, NULL),
+	      "no sensors with a session the addresses do not carry");
+	if (fdt_setprop_u32(fixture->tree, iommu_node.node, "reg", 0)) {
+		r = EINVAL;
+		goto out;
+	}
+	check(fastrpc_sensors_allowed(FASTRPC_DOMAIN_ADSP, &iommu_node, NULL),
+	      "sensors with the context bank of the session used");
+	if (fdt_setprop_string(fixture->tree, iommu_node.node, "label",
+			       "cdsprpc-smd")) {
+		r = EINVAL;
+		goto out;
+	}
+	check(!fastrpc_sensors_allowed(FASTRPC_DOMAIN_ADSP, &iommu_node, NULL),
+	      "no sensors with the context bank of another DSP");
+	/* The offsets of the nodes behind it are used again. */
+	if (fdt_delprop(fixture->tree, iommu_node.node, "label") ||
+	    fdt_delprop(fixture->tree, iommu_node.node, "reg")) {
+		r = EINVAL;
+		goto out;
+	}
 	unsigned int matched = 0;
 
 	for (size_t i = 0; i < ARRAY_SIZE(advertised); i++)

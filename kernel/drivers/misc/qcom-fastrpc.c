@@ -178,6 +178,8 @@ struct fastrpc_channel {
 	bool devfs_registered;
 	bool iommu_attached;
 	bool iommu_owned;
+	of_node iommu_node;
+	bool sensors;
 	bool removing;
 	bool orphan;
 	bool release_claimed;
@@ -1216,6 +1218,35 @@ parent:
 	return ENOENT;
 }
 
+/*
+ * The sensor domain of a DSP reads what it is given with the rights of its
+ * context bank, so that has to be the one the device tree names. The session
+ * is not in the addresses sent, which makes them those of session 0.
+ *
+ * Only a sensor DSP does without an SMMU, with memory assigned to it alone.
+ */
+bool fastrpc_sensors_allowed(fastrpc_domain domain, const of_node *context,
+			     const fastrpc_direct_config *direct)
+{
+	fastrpc_domain labelled;
+	const fdt32_t *session;
+	int length;
+	fdt tree;
+
+	if (!context)
+		return domain == FASTRPC_DOMAIN_SDSP && direct &&
+		       direct->has_region && direct->vmcount;
+	tree = of_node_get_fdt((of_node *)context);
+	if (!tree || !fastrpc_is_compute_cb(tree, context->node))
+		return false;
+	labelled = fastrpc_compute_cb_domain(tree, context->node);
+	if (labelled != FASTRPC_DOMAIN_INVALID && labelled != domain)
+		return false;
+	session = fdt_getprop(tree, context->node, "reg", &length);
+	return session && length == sizeof(*session) &&
+	       !fdt32_to_cpu(*session);
+}
+
 static size_t fastrpc_align(size_t value, size_t alignment)
 {
 	return (value + alignment - 1U) & ~(alignment - 1U);
@@ -2026,6 +2057,7 @@ static int fastrpc_attach_iommu(fastrpc_channel *channel)
 	if (iommu_device_is_attached(channel->dev)) {
 		channel->iommu_attached = true;
 		channel->iommu_owned = true;
+		channel->iommu_node = iommu_node;
 	}
 	return 0;
 }
@@ -2787,6 +2819,8 @@ static int fastrpc_init_attach(fastrpc_user *user, unsigned int process_domain)
 	int32_t status;
 	int r;
 
+	if (process_domain == FASTRPC_SENSORS_PD && !user->channel->sensors)
+		return ENODEV;
 	user->process_domain = process_domain;
 	args[0] = (struct fastrpc_invoke_args){
 	    .ptr = (uintptr_t)&client_id,
@@ -3192,6 +3226,12 @@ static int fastrpc_rpmsg_probe(rpmsg_device *rpdev)
 		r = fastrpc_pool_assign(channel);
 		if (r)
 			goto detach;
+		channel->sensors = !iommu_device_is_attached(channel->dev) &&
+				   fastrpc_sensors_allowed(domain.domain, NULL,
+							   &direct);
+	} else {
+		channel->sensors = fastrpc_sensors_allowed(
+		    domain.domain, &channel->iommu_node, NULL);
 	}
 	r = fastrpc_register_node(channel->node_name, channel->devt,
 				  channel->domain.secure, channel);
