@@ -5,10 +5,12 @@
 import importlib.util
 import json
 from pathlib import Path
+import sys
 import threading
 import unittest
 
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 path = Path(__file__).with_name("test-confd-desktop.py")
 spec = importlib.util.spec_from_file_location("confd_desktop", path)
 desktop = importlib.util.module_from_spec(spec)

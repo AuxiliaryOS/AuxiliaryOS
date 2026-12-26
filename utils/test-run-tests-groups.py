@@ -489,10 +489,12 @@ class Runner(unittest.TestCase):
                      'test-confd-desktop.py',
                      'test-confd-desktop-harness.py',
                      'test-account-tables.py',
-                     'atomic-warning-check.py', 'fat-test-image.py',
+                     'atomic-warning-check.py', 'check-data-tables.py',
+                     'fat-test-image.py',
                      'klog-logfs-test.py', 'test-userdata-rw-fixture.py',
                      'rofs-fixture.py', 'rofs-faketime.c'):
             (self.runner.parent / name).symlink_to(RUNNER.with_name(name))
+        (self.runner.parent / 'check-data-tables.allow').write_text('')
         ownership = self.runner.parent / 'check-esysmgr-network-ownership.sh'
         ownership.write_text('#!/bin/sh\nexit 0\n')
         ownership.chmod(0o755)
@@ -879,7 +881,7 @@ if os.environ.get('FAKE_OMIT_LOG'):
         import json
         result = self.run_runner('dvfs')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('13 checks, 0 failures', result.stdout)
+        self.assertIn('15 checks, 0 failures', result.stdout)
         boots = [json.loads(line) for line in self.boots.read_text().splitlines()]
         self.assertEqual(sorted(int(args[args.index('-smp') + 1]) for args in boots), [1, 4])
         for args in boots:
@@ -1088,7 +1090,7 @@ if os.environ.get('FAKE_OMIT_LOG'):
     def test_real_runner_requires_suite_markers(self):
         result = self.run_runner('dvfs', missing=True)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn('13 checks, 2 failures', result.stdout)
+        self.assertIn('15 checks, 2 failures', result.stdout)
 
     def test_real_runner_rejects_zero_assertions(self):
         result = self.run_runner('kconf', zero_passed=True)
@@ -1314,7 +1316,7 @@ if os.environ.get('FAKE_OMIT_LOG'):
     def test_real_runner_waits_for_early_panic_reset_event(self):
         result = self.run_runner('early-panic')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('8 checks, 0 failures', result.stdout)
+        self.assertIn('10 checks, 0 failures', result.stdout)
         self.env['FAKE_EARLY_PANIC_RC'] = '1'
         result = self.run_runner('early-panic')
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
@@ -1325,14 +1327,14 @@ if os.environ.get('FAKE_OMIT_LOG'):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('ok   runner-groups:', result.stdout)
         self.assertIn('esysmgr leaves network ownership to netd', result.stdout)
-        self.assertIn('8 checks, 0 failures', result.stdout)
+        self.assertIn('10 checks, 0 failures', result.stdout)
         self.assertFalse(self.boots.exists())
         self.env['FAKE_RUNNER_GROUPS_FAILURE'] = '1'
         result = self.run_runner('runner-groups')
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn('FAIL runner-groups', result.stdout)
         self.assertIn('runner fixture host checks', result.stdout)
-        self.assertIn('8 checks, 1 failures', result.stdout)
+        self.assertIn('10 checks, 1 failures', result.stdout)
 
     def test_real_runner_records_each_host_only_group(self):
         # These helpers stand in for the host tools so each selection reaches
@@ -1371,7 +1373,7 @@ if os.environ.get('FAKE_OMIT_LOG'):
             self.runner.with_name(name).symlink_to(RUNNER.with_name(name))
         result = self.run_runner('efi-grub')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('8 checks, 0 failures', result.stdout)
+        self.assertIn('10 checks, 0 failures', result.stdout)
         self.assertFalse(self.boots.exists())
 
     def test_real_runner_records_early_userspace_host_group(self):
@@ -1401,7 +1403,7 @@ if os.environ.get('FAKE_OMIT_LOG'):
         import json
         result = self.run_runner('nettools')
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn('24 checks, 5 failures', result.stdout)
+        self.assertIn('26 checks, 5 failures', result.stdout)
         self.assertIn('ok   nettools-smp2', result.stdout)
         self.assertIn('ok   nettools:', result.stdout)
         self.assertIn('ok   nettools-masquerade:', result.stdout)
@@ -1721,7 +1723,7 @@ while True:
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('ok   bare-smp1: the built in programs are mounted without an archive',
                       result.stdout)
-        self.assertIn('PASS: 14 checks, 0 failures', result.stdout)
+        self.assertIn('PASS: 16 checks, 0 failures', result.stdout)
         boots = [json.loads(line) for line in self.boots.read_text().splitlines()]
         self.assertEqual(sorted(int(args[args.index('-smp') + 1]) for args in boots),
                          [1, 4])

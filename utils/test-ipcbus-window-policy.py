@@ -23,7 +23,8 @@ code=r'''
 #include <stddef.h>
 #include <errno.h>
 #include <stdio.h>
-typedef struct {uint32_t uid,tgid;uint64_t bus;int value;} ipcbus_message;
+typedef struct {const void*at;} ipcbus_view;
+typedef struct {uint32_t uid,tgid;uint64_t bus;ipcbus_view value;} ipcbus_message;
 typedef int ipcbus_call;
 typedef int ipcbus_writer;
 typedef struct {uint32_t id;uint64_t birth;} wm_window_ref;
@@ -115,12 +116,24 @@ static void ipcbus_write_map_end(ipcbus_writer*w){(void)w;}
 static void wm_bus_bool(ipcbus_writer*w,const char*k,bool b){(void)w;(void)k;(void)b;}
 static int32_t wm_bus_reply(ipcbus_call*c,ipcbus_writer*w){(void)c;(void)w;return 0;}
 static ipcbus_call*ipcbus_defer(ipcbus_call*c){(void)c;edits++;return (void*)1;}
+static ipcbus_view ipcbus_view_get(ipcbus_view v,const char*k){(void)v;(void)k;return (ipcbus_view){0};}
+static bool ipcbus_view_int(ipcbus_view v,int64_t*out){(void)v;(void)out;return false;}
+static int wm_scene_known(wm_state*s,uint64_t rev){(void)s;(void)rev;return 0;}
+static int wm_manager_query_ref(wm_state*s,wm_window_ref ref,gui_window_manager_window*w){
+ return gui_window_client_manager_window(&s->manager,WINDOW_QUERY_BY_ID,0,ref.id,0,w);
+}
+static void wm_focus_observe(wm_state*s,uint32_t id,bool user){(void)s;(void)id;(void)user;}
+static int wm_manager_close(wm_state*s,uint32_t id,bool ask){(void)s;(void)id;(void)ask;edits++;return 0;}
 static int wm_show_fullscreen_window(wm_state*s,uint32_t id,bool system_surface){(void)s;(void)id;(void)system_surface;edits++;return 0;}
 '''
 if 'wm_bus_owned(' in source:
     code+=function('wm_bus_owned')
 if 'static int wm_authorize_window_control(' in source:
     code+=function('wm_authorize_window_control')
+if 'static int wm_bring_window(' in source:
+    code+=function('wm_bring_window')
+if 'static int32_t wm_close_window(' in source:
+    code+=function('wm_close_window')
 for name in ['wm_frame_call','wm_on_ime_show','wm_on_ime_hide','wm_on_activate','wm_on_close',
              'wm_on_show','wm_on_show_fullscreen','wm_on_minimize','wm_on_toggle_maximize',
              'wm_on_snap_left','wm_on_snap_right','wm_on_restore_or_minimize']:
