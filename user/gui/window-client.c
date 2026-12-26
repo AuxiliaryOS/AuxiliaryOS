@@ -432,6 +432,17 @@ int gui_window_client_call_writer(
 	target->writer=NULL;
 	target->written=target->held=false;
 	target->result=(ipcbus_result){.timeout_ms=client->call_timeout_ms};
+	if(client->call_until_ms){
+		uint64_t now=gui_window_now_ms();
+		uint64_t left=now<client->call_until_ms?MIN(client->call_until_ms-now,(uint64_t)INT_MAX):0;
+		if(!left){
+			ipcbus_writer_fini(args);
+			errno=ETIMEDOUT;
+			return -1;
+		}
+		if(target->result.timeout_ms<=0||left<(uint64_t)target->result.timeout_ms)
+			target->result.timeout_ms=(int)left;
+	}
 	ipcbus_write_map_end(args);
 	if(args->error){
 		errno=args->error;

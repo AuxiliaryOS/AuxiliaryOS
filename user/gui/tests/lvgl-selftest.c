@@ -4758,6 +4758,59 @@ static __attribute__((noinline)) void test_busy_buffer(void){
 	aux_lv_window_destroy(window);
 }
 
+extern unsigned aux_lv_buffer_limit_ms;
+static unsigned info_silences;
+static int info_longest_ms;
+
+static int info_silent(window_fake*fake,const char*method,ipcbus_view args,gui_window_answer*answer){
+	int timeout_ms=answer->result.timeout_ms;
+	(void)fake,(void)args;
+	if(strcmp(method,"Info")||!info_silences)return WINDOW_FAKE_UNHANDLED;
+	info_silences--;
+	/* Without a time of its own it would be the bus's. */
+	if(timeout_ms<=0)timeout_ms=INT_MAX;
+	if(timeout_ms>info_longest_ms)info_longest_ms=timeout_ms;
+	errno=ETIMEDOUT;
+	return -1;
+}
+
+/* An output that never tells of the buffer is given up in the end, and none of its calls takes longer than that. */
+static __attribute__((noinline)) void test_buffer_deadline(void){
+	const unsigned limit_ms=aux_lv_buffer_limit_ms;
+	mock_reset();
+	aux_lv_window*window=movable_window(&mock,NULL);
+	if(!window)return;
+	gui_window_client*client=aux_lv_window_client(window);
+	info_silences=1,info_longest_ms=0;
+	mock.hook=info_silent;
+	check(aux_lv_window_resize(window,300,200,1)<0&&aux_lv_window_alive(window)&&
+		info_longest_ms>0&&info_longest_ms<=(int)limit_ms,"a resize without an answer ends in its time");
+	info_silences=2,info_longest_ms=0;
+	for(unsigned turn=0;turn<20U&&!client->mapping;turn++)
+		if(aux_lv_window_poll(window,0)<0)break;
+	check(client->mapping&&aux_lv_window_alive(window)&&info_longest_ms>0&&info_longest_ms<=1000&&
+		!client->call_until_ms&&!client->call_timeout_ms,"so does each try after it, and other calls are as before");
+	mock.hook=NULL;
+	aux_lv_window_destroy(window);
+
+	aux_lv_buffer_limit_ms=50;
+	for(unsigned secure=0;secure<2U;secure++){
+		int r=0;
+		mock_reset();
+		if(!(window=movable_window(&mock,NULL)))break;
+		client=aux_lv_window_client(window);
+		check(aux_lv_window_set_secure_input(window,secure)==0,"it is a lock screen or not");
+		mock.fail_method="Info",mock.fail_errno=EBUSY,mock.fail_count=UINT_MAX;
+		client->mapping_stale=true;
+		for(unsigned turn=0;turn<2000U&&!r;turn++)r=aux_lv_window_poll(window,1);
+		check(r<0&&!aux_lv_window_alive(window)&&!client->mapping&&gui_window_client_is_open(client)==(secure!=0),
+			secure?"a lock screen stays for its owner to replace":"the window is let go of with its output");
+		mock.fail_method=NULL,mock.fail_count=0;
+		aux_lv_window_destroy(window);
+	}
+	aux_lv_buffer_limit_ms=limit_ms;
+}
+
 static volatile sig_atomic_t probe_resize;
 static volatile sig_atomic_t probe_show;
 
@@ -5094,6 +5147,7 @@ int main(int argc,char**argv){
 	test_reopened_dialog_waits();
 	test_reopened_dialog_eink();
 	test_busy_buffer();
+	test_buffer_deadline();
 	test_manager_path();
 	test_present_timeouts();
 	test_active_poll_waits();

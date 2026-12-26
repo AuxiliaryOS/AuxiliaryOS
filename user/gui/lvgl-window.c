@@ -36,8 +36,10 @@
 #define AUX_LV_REVEAL_EINK_LIMIT_MS 5000U
 #define AUX_LV_REVEAL_MS 16
 #define AUX_LV_REVEAL_CALL_MS 250U
-/* How long an output may be too busy to tell of a window's buffer; each call waits for a while itself. */
-#define AUX_LV_BUFFER_LIMIT_MS 10000U
+/* How long an output may be too busy to tell of a window's buffer, and each time it is asked. */
+extern unsigned aux_lv_buffer_limit_ms;
+unsigned aux_lv_buffer_limit_ms=10000U;
+#define AUX_LV_BUFFER_CALL_MS 1000
 /* Defer accessibility tree republish while rapid input is still streaming. */
 #define AUX_LV_ACCESSIBILITY_INPUT_QUIET_MS 80U
 #define AUX_LV_ACCESSIBILITY_HOLD_MS 500U
@@ -318,6 +320,7 @@ static bool aux_lv_window_focused_scrollable(aux_lv_window*window);
 static void aux_lv_window_rotary(aux_lv_window*window,int32_t value);
 static int aux_lv_direct_buffer(aux_lv_window*window);
 static bool aux_lv_window_lose(aux_lv_window*window);
+static void aux_lv_window_release_output(aux_lv_window*window);
 static bool aux_lv_window_reveal_transients(aux_lv_window*parent);
 
 static uint64_t aux_lv_now_ns(void){
@@ -1022,21 +1025,30 @@ static void aux_lv_window_await_buffer(aux_lv_window*window){
 	lv_display_set_draw_buffers(window->display,NULL,NULL);
 	window->pending_damage_valid=false;
 	(void)gui_window_client_unmap(&window->client);
-	if(!window->buffer_awaited)window->buffer_until=aux_lv_now_ms()+AUX_LV_BUFFER_LIMIT_MS;
 	window->client.mapping_stale=window->buffer_awaited=true;
 	errno=saved;
 }
 
+/* All that asks for a window's buffer ends by the same time, from when it was first asked for. */
+static void aux_lv_window_buffer_calls(aux_lv_window*window,bool begin,int timeout_ms){
+	if(begin&&!window->buffer_awaited)window->buffer_until=aux_lv_now_ms()+aux_lv_buffer_limit_ms;
+	window->client.call_until_ms=begin?window->buffer_until:0;
+	window->client.call_timeout_ms=begin?timeout_ms:0;
+}
+
 /*
  * Takes the buffer the window has now. An output that is busy may not say for
- * a while which: that is no error, the poll of the window asks again.
+ * a while which: that is no error, the poll of the window asks again. One that
+ * never says is let go of, as not all owners of a window hear of its end.
  */
 static int aux_lv_reconfigure(aux_lv_window*window){
 	int saved;
+	aux_lv_window_buffer_calls(window,true,AUX_LV_BUFFER_CALL_MS);
 	for(unsigned attempt=0;attempt<AUX_LV_CONFIGURE_RETRIES;attempt++){
 		gui_window_info planned;
 		size_t need,stride,pixel_count;
 		if(window->client.activity&&!window_activity_draws(window->client.activity)){
+			aux_lv_window_buffer_calls(window,false,0);
 			window->buffer_awaited=false;
 			return 0;
 		}
@@ -1045,7 +1057,13 @@ static int aux_lv_reconfigure(aux_lv_window*window){
 		if(window->client.activity){
 			if(gui_window_client_remap(&window->client)<0){
 				aux_lv_window_set_refresh(window,window->refresh_requested);
+				/*
+				 * It was stopped or resized meanwhile, and no time is waited for: the
+				 * kernel tells of both with an event after what was read here, and
+				 * after events were lost the client is told of its state again.
+				 */
 				if(errno==EAGAIN||errno==ENODEV){
+					aux_lv_window_buffer_calls(window,false,0);
 					window->buffer_awaited=false;
 					return 0;
 				}
@@ -1082,6 +1100,7 @@ static int aux_lv_reconfigure(aux_lv_window*window){
 			window->display,(int32_t)window->width,(int32_t)window->height
 		);
 		if(!window->alive||aux_lv_buffers(window)<0)goto fail;
+		aux_lv_window_buffer_calls(window,false,0);
 		window->buffer_awaited=false;
 		if(window->client.activity){
 			aux_lv_gfx2d_display_attach(window->display,&window->client);
@@ -1096,9 +1115,14 @@ static int aux_lv_reconfigure(aux_lv_window*window){
 	errno=EAGAIN;
 fail:
 	saved=errno;
+	aux_lv_window_buffer_calls(window,false,0);
 	if(aux_lv_window_lose(window))return 0;
 	aux_lv_window_await_buffer(window);
-	if(window->alive&&(saved==EBUSY||saved==EAGAIN)&&aux_lv_now_ms()<window->buffer_until)return 0;
+	if(saved==EBUSY||saved==EAGAIN||saved==ETIMEDOUT){
+		if(window->alive&&aux_lv_now_ms()<window->buffer_until)return 0;
+		/* With a lock screen what is behind it would go on show: its owner decides. */
+		if(window->alive&&!window->secure_input)aux_lv_window_release_output(window);
+	}
 	window->alive=window->buffer_awaited=false;
 	errno=saved;
 	return -1;
@@ -2667,17 +2691,22 @@ bool aux_lv_window_screen_on(const aux_lv_window*window){
 
 int aux_lv_window_resize(aux_lv_window*window,uint32_t width,uint32_t height,uint64_t cookie){
 	const void*pixels;
+	int resized;
 	if(!window||!window->alive){errno=EINVAL;return -1;}
 	if(window->width==width&&window->height==height&&!window->client.mapping_stale)return 0;
 	pixels=gui_window_client_pixels(&window->client);
-	if(gui_window_client_resize(&window->client,width,height,cookie)<0){
+	aux_lv_window_buffer_calls(window,true,0);
+	resized=gui_window_client_resize(&window->client,width,height,cookie);
+	aux_lv_window_buffer_calls(window,false,0);
+	if(resized<0){
 		/* It may have let go of what LVGL draws into before it failed. */
 		if(!window->client.activity&&gui_window_client_pixels(&window->client)!=pixels)
 			aux_lv_window_await_buffer(window);
 		return -1;
 	}
 	if(window->client.activity)return 0;
-	/* The window has a new buffer: what LVGL draws into follows it before anything draws. */
+	/* The window has a new buffer: what LVGL draws into follows it before anything draws, in what time is left. */
+	window->buffer_awaited=true;
 	if(aux_lv_reconfigure(window)<0)return -1;
 	if(window->buffer_awaited){errno=EBUSY;return -1;}
 	return 0;

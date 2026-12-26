@@ -402,8 +402,9 @@ struct gui_window_client{
 	bool eink_damage_full;
 	/* The cookies of the last frames an E-ink output put on its panel, and failed to. */
 	uint64_t eink_committed_cookie,eink_failed_cookie;
-	/* How long a call may take; 0 is the bus's default. */
+	/* How long a call may take, 0 is the bus's default; and when, on the monotonic clock, none may go on or begin. */
 	int call_timeout_ms;
+	uint64_t call_until_ms;
 };
 
 extern void gui_window_client_init(gui_window_client*client);
