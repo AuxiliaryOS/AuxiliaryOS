@@ -171,11 +171,26 @@ static void camera_add_dependency(const char**dependencies,size_t*count,const ch
 	dependencies[(*count)++]=path;
 }
 
+/* Why a client cannot be addressed, and the node at fault, or NULL. */
+static const char*camera_address(const void*fdt,int chip,uint64_t*address,uint64_t*speed,int*fault){
+	int bus=acpi_dt_parent(fdt,chip);
+	*fault=chip;
+	if(acpi_dt_get_integer(fdt,chip,"reg",address)||*address<8||*address>0x77)
+		return "invalid camera I2C address";
+	*fault=bus;
+	if(acpi_dt_get_integer(fdt,bus,"clock-frequency",speed)){
+		if(fdt_getprop(fdt,bus,"clock-frequency",NULL)||fdt_getprop(fdt,bus,"qcom,clk-freq-out",NULL))
+			*speed=0;
+		else *speed=100000;
+	}
+	return *speed&&*speed<=UINT32_MAX?NULL:"invalid camera bus speed";
+}
+
 static bool camera_add_connection(acpi_dt_context*context,int chip,aml_bytes*resources,
                                   const char**dependencies,size_t*count){
 	const void*fdt=context->fdt;
 	uint64_t address,speed;
-	int bus=acpi_dt_parent(fdt,chip);
+	int bus=acpi_dt_parent(fdt,chip),fault;
 	if(!camera_serial_bus(fdt,bus)){
 		camera_skip_regulator(fdt,bus,"unsupported camera bus");
 		return false;
@@ -185,17 +200,9 @@ static bool camera_add_connection(acpi_dt_context*context,int chip,aml_bytes*res
 		camera_skip_regulator(fdt,bus,"unpublished camera bus");
 		return false;
 	}
-	if(acpi_dt_get_integer(fdt,chip,"reg",&address)||address<8||address>0x77){
-		camera_skip_regulator(fdt,chip,"invalid camera I2C address");
-		return false;
-	}
-	if(acpi_dt_get_integer(fdt,bus,"clock-frequency",&speed)){
-		if(fdt_getprop(fdt,bus,"clock-frequency",NULL)||fdt_getprop(fdt,bus,"qcom,clk-freq-out",NULL))
-			speed=0;
-		else speed=100000;
-	}
-	if(!speed||speed>UINT32_MAX){
-		camera_skip_regulator(fdt,bus,"invalid camera bus speed");
+	const char*reason=camera_address(fdt,chip,&address,&speed,&fault);
+	if(reason){
+		camera_skip_regulator(fdt,fault,reason);
 		return false;
 	}
 	aml_gen_rd_i2c(resources,(uint16_t)address,(uint32_t)speed,path);
@@ -279,11 +286,46 @@ static bool camera_find_sensors(const void*fdt,int node,camss_resources*r){
 	return found;
 }
 
+/* A single oscillator beside the sensor, which nobody has to vote for. */
+static bool camera_external_clock(const void*fdt,int sensor){
+	uint64_t cells,hz;
+	int length;
+	const uint32_t*clock=fdt_getprop(fdt,sensor,"clocks",&length);
+	if(!clock||length!=(int)sizeof(*clock))return false;
+	int provider=acpi_dt_node_by_phandle(fdt,fdt32_to_cpu(clock[0]));
+	return provider>=0&&acpi_dt_is_enabled(fdt,provider)&&
+	       acpi_dt_is_compatible(fdt,provider,"fixed-clock")&&
+	       !acpi_dt_get_integer(fdt,provider,"#clock-cells",&cells)&&!cells&&
+	       !acpi_dt_get_integer(fdt,provider,"clock-frequency",&hz)&&hz&&hz<=UINT32_MAX;
+}
+
+/* Why a sensor on an ordinary bus cannot be published, or NULL. PEP asks before
+ * the buses are, so that it does not power one which gets no connection. */
+static const char*camera_serial_fault(const void*fdt,int sensor){
+	uint64_t address,speed;
+	int fault;
+	const char*reason=camera_address(fdt,sensor,&address,&speed,&fault);
+	if(reason)return reason;
+	/* Its supplies would hang on the component of its clock. */
+	if(camera_external_clock(fdt,sensor))return "clock without a component";
+	aml_bytes resources;
+	aml_bytes_init(&resources);
+	if(dsdt_add_dt_resources(&resources,fdt,acpi_dt_parent(fdt,sensor)))reason="unpublished camera bus";
+	aml_bytes_free(&resources);
+	return reason;
+}
+
 /* A sensor can also be a client of an ordinary bus. It has no part in the
  * choice of the regulator which the sensors on the CCI share. */
 static void camera_find_serial(const void*fdt,camss_resources*r){
 	for(int node=-1;(node=acpi_dt_next_compatible(fdt,node,"qcom,cam-i2c-sensor"))>=0;){
 		if(!acpi_dt_is_enabled(fdt,node)||!camera_serial_bus(fdt,acpi_dt_parent(fdt,node)))continue;
+		const char*reason=camera_serial_fault(fdt,node);
+		if(reason){
+			/* The descriptor finds the same after the power plan. */
+			if(!r->only_clocks)acpi_dt_warn("%s: %s, omitting the sensor",fdt_get_name(fdt,node,NULL),reason);
+			continue;
+		}
 		if(r->sensor_count<ARRAY_SIZE(r->sensors))r->sensors[r->sensor_count++]=node;
 		else acpi_dt_warn("%s: too many camera sensors",fdt_get_name(fdt,node,NULL));
 	}
@@ -410,14 +452,7 @@ static bool camera_clock_input(const void*fdt,int node,bool sensor,dsdt_camera_c
 	size_t left=(size_t)length/sizeof(*cells);
 	if(sensor){
 		/* A single external oscillator needs no CAM_BIST vote or output pin. */
-		if(left==1){
-			uint64_t args;
-			int provider=acpi_dt_node_by_phandle(fdt,fdt32_to_cpu(cells[0]));
-			return provider>=0&&acpi_dt_is_enabled(fdt,provider)&&
-			       acpi_dt_is_compatible(fdt,provider,"fixed-clock")&&
-			       !acpi_dt_get_integer(fdt,provider,"#clock-cells",&args)&&!args&&
-			       !acpi_dt_get_integer(fdt,provider,"clock-frequency",&hz)&&hz&&hz<=UINT32_MAX;
-		}
+		if(left==1)return camera_external_clock(fdt,node);
 		if(acpi_dt_get_integer(fdt,node,"clock-rates",&hz)&&
 		   acpi_dt_get_integer(fdt,node,"clock-frequency",&hz)&&
 		   acpi_dt_get_integer(fdt,node,"assigned-clock-rates",&hz))return false;
@@ -981,12 +1016,19 @@ invalid:
 
 /* Connect the powered sensors which are not behind a CCI. The connections
  * count from one in the order of the resources. */
-static void camera_add_serial(acpi_dt_context*context,aml_bytes*resources,const char**dependencies,
-                              size_t*count,unsigned used,uint8_t*connections){
+static void camera_add_serial(acpi_dt_context*context,const camss_resources*r,aml_bytes*resources,
+                              const char**dependencies,size_t*count,unsigned used,uint8_t*connections){
 	const dsdt_camera_plan*plan=context->camera_plan;
-	for(unsigned i=0;plan&&i<plan->sensors;i++){
-		int node=plan->nodes[i];
-		if(!plan->supplied[i]||!camera_serial_bus(context->fdt,acpi_dt_parent(context->fdt,node)))continue;
+	const void*fdt=context->fdt;
+	for(size_t n=0;n<r->sensor_count;n++){
+		int node=r->sensors[n];
+		unsigned i=0;
+		if(!camera_serial_bus(fdt,acpi_dt_parent(fdt,node)))continue;
+		while(plan&&i<plan->sensors&&(plan->nodes[i]!=node||!plan->supplied[i]))i++;
+		if(!plan||i==plan->sensors){
+			acpi_dt_warn("%s: not powered by the platform, omitting its connection",fdt_get_name(fdt,node,NULL));
+			continue;
+		}
 		connections[i]=camera_add_connection(context,node,resources,dependencies,count)?
 			(uint8_t)++used:CAMERA_UNREACHABLE;
 	}
@@ -1151,7 +1193,7 @@ static void camss_end(aml_bytes*scope,acpi_dt_context*context,size_t claimed){
 		camera_add_connection(context,r.regulator,&resources,dependencies,&count);
 #ifdef DSDT_CAMERA_POWER
 	uint8_t connections[8]={0};
-	camera_add_serial(context,&resources,dependencies,&count,regulator,connections);
+	camera_add_serial(context,&r,&resources,dependencies,&count,regulator,connections);
 #else
 	(void)regulator;
 #endif

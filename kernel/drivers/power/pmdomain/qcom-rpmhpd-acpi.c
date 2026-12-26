@@ -854,8 +854,10 @@ bool dsdt_supply_shared(const void*fdt,int supply,int consumer,const char*const*
 	return pep_supply_shared(fdt,supply,consumer,except,count);
 }
 
-/* Reject a missing PPP resource before publishing a matching CPLN entry.
- * One past the bank's run of ids the PEP finds by its name, as board votes. */
+/* Reject a missing PPP resource before publishing a matching CPLN entry. The
+ * PEP's ids of PMIC B's LDOs above 4 lie apart, where no range can reach them.
+ * It takes the number of an id outside every range from its name, and only needs
+ * the bank to have a range, which pep_add_ppp gives each bank it lists. */
 bool dsdt_camera_rail(const dsdt_rpmh_rail_id*rail,dsdt_camera_vote*vote){
 	if(!rail||!rail->index||strcmp(rail->kind,"ldo"))return false;
 	for(size_t i=0;i<ARRAY_SIZE(pep_ppp_banks);i++){

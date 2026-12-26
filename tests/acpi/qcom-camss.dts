@@ -87,6 +87,18 @@
 			drive-strength = <2>;
 			bias-pull-down;
 		};
+		front_active: front-active {
+			pins = "gpio93";
+			function = "cam_mclk";
+			drive-strength = <2>;
+			bias-disable;
+		};
+		front_sleep: front-sleep {
+			pins = "gpio93";
+			function = "cam_mclk";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
 		reset: sensor-reset {
 			pins = "gpio11";
 			function = "gpio";
@@ -140,7 +152,49 @@
 					regulator-name = "ldo_7";
 				};
 			};
+			camera@10 {
+				compatible = "qcom,cam-i2c-sensor";
+				reg = <0x10>;
+				pinctrl-names = "cam_default", "cam_suspend";
+				pinctrl-0 = <&front_active>;
+				pinctrl-1 = <&front_sleep>;
+				clocks = <&mclk 8>;
+				clock-rates = <19200000>;
+				regulator-names = "cam_vio", "cam_vana", "cam_vdig";
+				cam_vio-supply = <&front_vio>;
+				cam_vana-supply = <&front_vana>;
+				cam_vdig-supply = <&front_vdig>;
+				rgltr-min-voltage = <1800000 2800000 1100000>;
+				rgltr-max-voltage = <1800000 2800000 1100000>;
+				status = "disabled";
+			};
 		};
+	};
+	front-vio-supply {
+		qcom,resource-name = "ldob10";
+		front_vio: regulator {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+		};
+	};
+	front-vana-supply {
+		qcom,resource-name = "ldod1";
+		front_vana: regulator {
+			regulator-min-microvolt = <2800000>;
+			regulator-max-microvolt = <2800000>;
+		};
+	};
+	front-vdig-supply {
+		qcom,resource-name = "ldog2";
+		front_vdig: regulator {
+			regulator-min-microvolt = <1100000>;
+			regulator-max-microvolt = <1100000>;
+		};
+	};
+	oscillator: camera-clock {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <19200000>;
 	};
 	clock-controller@100000 {
 		compatible = "qcom,sm8750-gcc";

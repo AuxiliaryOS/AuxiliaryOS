@@ -707,7 +707,7 @@ def camss(source, output):
             else:
                 method = controller.split("Method (CSTS", 1)[1].split("Method (", 1)[0]
                 fields = ["GCAH", "GCXO", "GMAH", "GDCK", "TGDS", "GHFA", "CTAH", "BCC0", "BMC3"]
-                positions = [method.find(word) for word in ["0x43535407"] + fields]
+                positions = [method.find(word) for word in ["0x43535408"] + fields]
                 if -1 in positions or positions != sorted(positions):
                     yield "unsafe camera clock read order"
                 if "0x80000001" not in method or "0x80000000" not in method:
@@ -722,10 +722,12 @@ def camss(source, output):
                 yield "missing camera PEP entry"
                 return
             entry = block.split('Method (CPMX', 1)[1].split('Method (', 1)[0]
-            released = ["cam_cc_cci_0_clk", "cam_cc_core_ahb_clk", "cam_cc_cam_top_fast_ahb_clk",
-                        "cam_cc_cam_top_ahb_clk", "gcc_camera_hf_axi_clk", "cam_cc_titan_top_gdsc"]
+            # Every component holds the top domain itself, and lets go of it last.
+            held = ["cam_cc_core_ahb_clk", "cam_cc_cam_top_fast_ahb_clk",
+                    "cam_cc_cam_top_ahb_clk", "gcc_camera_hf_axi_clk", "cam_cc_titan_top_gdsc"]
             order = re.findall(r'"((?:gcc_|cam_)[^"]+)"', entry)
-            if order != ["cam_bist_mclk_cc_mclk3_clk"] * 2 + released + released[::-1]:
+            if order != [name for clock in ("cam_bist_mclk_cc_mclk3_clk", "cam_cc_cci_0_clk")
+                         for name in [clock] + held + held[::-1] + [clock]]:
                 yield "unexpected vote sequence " + str(order)
             if entry.count('"COMPONENT"') != 3 or entry.count('"FSTATE"') != 6 or '"DSTATE"' in entry:
                 yield "unexpected device or component states"
@@ -755,6 +757,8 @@ def camss(source, output):
                 yield "F0 and F1 must be in order"
             if re.findall(r'"(ENTER|EXIT)"', component) != ["ENTER", "EXIT"]:
                 yield "unbalanced F1 resources"
+            if not re.search(r'Package \(0x02\)\s+\{\s+"ABANDON_FSTATE",\s+One\s+\}', component):
+                yield "a removed driver leaves the component on"
 
     def vendor_clocks(dtb):
         fdtput(dtb, "-t", "s", "/", "compatible", "qcom,sun")
@@ -765,7 +769,7 @@ def camss(source, output):
         ph = phandle(dtb, "/clock-controller@ad50000")
         fdtput(dtb, "-t", "u", sensor, "clocks", str(ph), "7")
 
-    cci_only = present | {"CMSS.CPLN": [7, 1, 0, 0, 0, "cam_cc_cci_0_clk", 37500000]}
+    cci_only = present | {"CMSS.CPLN": [8, 1, 0, 0, 0, "cam_cc_cci_0_clk", 37500000]}
 
     def one_warning(text):
         def verify(dsl, log):
@@ -926,7 +930,7 @@ def camss(source, output):
     mainline.add("camss-bridge", bridge_only, absent, verify=skipped)
     camera = "/cci@ac7b000/i2c-bus@0/sensor@1a"
     ext = "/camera-clock"
-    internal = present | {"CMSS.CPLN": [7, 1, 1, 0, 0, "cam_cc_cci_0_clk", 37500000,
+    internal = present | {"CMSS.CPLN": [8, 1, 1, 0, 0, "cam_cc_cci_0_clk", 37500000,
                                          "cam_bist_mclk_cc_mclk1_clk", 24000000]}
 
     def external(dtb):
@@ -1016,7 +1020,7 @@ def camss(source, output):
     port = "/isp@ad27000/ports/port"
     rx = ["cam_cc_csiphy3_clk", 400000000, "cam_cc_csi3phytimer_clk", 400000000]
     def phy_plan(mclk, rate):
-        return present | {"CMSS.CPLN": [7, 1, 1, 1, 0, "cam_cc_cci_0_clk", 37500000,
+        return present | {"CMSS.CPLN": [8, 1, 1, 1, 0, "cam_cc_cci_0_clk", 37500000,
                                          f"cam_bist_mclk_cc_mclk{mclk}_clk", rate] + rx}
 
     def phy_enable(dtb):
@@ -1109,7 +1113,7 @@ def camss(source, output):
         order = ["PPP_RESOURCE_ID_LDO3_G", "PPP_RESOURCE_ID_LDO1_F", rx[0], rx[2]]
         if resources != order[::-1] + order or component.count('"PMICVREGVOTE"') != 4:
             yield f"incorrect receiver dependencies {resources}"
-        if any(field not in controller for field in ("BPH3", "BTH3", "0x43535407")):
+        if any(field not in controller for field in ("BPH3", "BTH3", "0x43535408")):
             yield "missing PHY branch status"
         for field, mask in (("BCC0", 2), ("BPH3", 1 << 15), ("BTH3", 1 << 21)):
             if not re.search(rf'{field} & 0x80000001\) == One\)\)\s+\{{\s+Local0 \|= 0x0*{mask:X}\b', controller):
@@ -1123,9 +1127,74 @@ def camss(source, output):
     mainline.add("camss-phy-aggregate", prop(port, "reg", "3", "u"),
                  phy_plan(1, 24000000), verify=phy_verify)
     for key, edit in (("timer", phy_wrong_timer), ("voltage", phy_wrong_supply),
-                      ("provider", phy_missing_vote), ("noncontiguous", phy_gap)):
+                      ("provider", phy_missing_vote)):
         cases.add("camss-phy-wrong-" + key, edit, present, verify=split_power,
                   warnings=("incomplete camera PHY power resources",))
+
+    # The PEP takes the number of such an LDO from its name, given that its bank has a range.
+    def named_rail(dsl, log):
+        pep = device_block(dsl, "PEP0") or ""
+        if "Method (CPMX" not in pep:
+            yield "missing camera PEP resources"
+            return
+        entry = pep.split("Method (CPMX", 1)[1].split("Method (", 1)[0]
+        if entry.count('"PPP_RESOURCE_ID_LDO5_B"') != 2:
+            yield "missing vote for an LDO outside its bank's range"
+        rest = pep.split("Method (PPPM", 1)[-1].split("Method (", 1)[0]
+        if '"PPP_RESOURCE_ID_LDO5_B"' not in rest:
+            yield "voted for an LDO which is not listed"
+        if '"PPP_RESOURCE_RANGE_INFO_LDO_B"' not in pep:
+            yield "voted for an LDO whose bank has no range"
+
+    cases.add("camss-phy-named-rail", phy_gap, phy_plan(3, 19200000), verify=named_rail)
+
+    front = bus + "/camera@10"
+    front_plan = present | {"CMSS.CPLN": [8, 1, 2, 0, 0, "cam_cc_cci_0_clk", 37500000,
+                                          "cam_bist_mclk_cc_mclk3_clk", 19200000,
+                                          "cam_bist_mclk_cc_mclk4_clk", 19200000]}
+
+    def serial_power(connected):
+        def verify(dsl, log):
+            pep = device_block(dsl, "PEP0") or ""
+            if "Method (CPMX" not in pep:
+                yield "missing camera PEP resources"
+                return
+            entry = pep.split("Method (CPMX", 1)[1].split("Method (", 1)[0]
+            rails = re.findall(r'"PPP_RESOURCE_ID_(LDO[^"]+)"', entry)
+            # Off in reverse, and the core first on the way up.
+            want = ["LDO10_B", "LDO1_D", "LDO2_G", "LDO2_G", "LDO1_D", "LDO10_B"] if connected else []
+            if rails != want:
+                yield f"wrong sensor supplies {rails}"
+            if ("mclk4" in entry) != connected:
+                yield "the clock component does not go with the sensor"
+        return verify
+
+    def serial(*edits):
+        def edit(dtb):
+            fdtput(dtb, "-t", "s", front, "status", "okay")
+            for change in edits:
+                change(dtb)
+        return edit
+
+    def oscillator(dtb):
+        fdtput(dtb, "-t", "u", front, "clocks", str(phandle(dtb, "/camera-clock")))
+
+    two_links = {"CMSS": (r'(?s)I2cSerialBusV2 \(0x002F,.*?I2cSerialBusV2 \(0x0010,.*?0x00061A80,.*?GpioIo',)}
+    cases.add("camss-serial", serial(), front_plan | {"CMSS.CSUP": [1, 1, 4, 7, 19200000, 2]},
+              resources=two_links, verify=serial_power(True))
+    split_plan = present | {"CMSS.CPLN": [8, 1, 1, 0, 0, "cam_cc_cci_0_clk", 37500000,
+                                          "cam_bist_mclk_cc_mclk3_clk", 19200000], "CMSS.CSUP": None}
+    for key, change, reason in (
+        ("oscillator", oscillator, "camera@10: clock without a component, omitting the sensor"),
+        ("address", prop(front, "reg", "128", "u"), "camera@10: invalid camera I2C address, omitting the sensor"),
+    ):
+        cases.add("camss-serial-" + key, serial(change), split_plan, resources=pmic,
+                  verify=serial_power(False), warnings=(reason,))
+    cases.add("camss-serial-no-bus", serial(lambda dtb: fdtput(dtb, "-d", bus, "reg")), split_plan, resources=no_pmic,
+              verify=serial_power(False), warnings=("camera@10: unpublished camera bus, omitting the sensor",))
+    cases.add("camss-serial-unpowered", serial(lambda dtb: fdtput(dtb, "-d", front, "cam_vana-supply")),
+              front_plan | {"CMSS.CSUP": None}, resources=pmic,
+              warnings=("incomplete supplies", "camera@10: not powered by the platform, omitting its connection"))
     mainline.add("camss-external", external, cci_only, verify=shared_power(1))
     mainline.add("camss-both-masters", second_master, internal, verify=shared_power(2))
     mainline.add("camss-disabled-external", disabled_external, cci_only, verify=shared_power(1),
