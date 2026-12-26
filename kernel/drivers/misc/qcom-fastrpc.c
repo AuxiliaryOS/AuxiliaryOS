@@ -51,6 +51,7 @@
 #define FASTRPC_REAP_GRACE_MS (2U * FASTRPC_TIMEOUT_MS)
 #define FASTRPC_MAX_DMA_BUFFS 64U
 #define FASTRPC_MAX_TIMED_OUT_CONTEXTS 32U
+#define FASTRPC_MAX_USER_CONTEXTS 32U
 typedef struct fastrpc_channel fastrpc_channel;
 typedef struct fastrpc_user fastrpc_user;
 typedef struct fastrpc_context fastrpc_context;
@@ -75,7 +76,6 @@ static void fastrpc_orphan_reap(void);
 static int fastrpc_unregister_devfs(fastrpc_channel *channel);
 static void fastrpc_rpmsg_remove(rpmsg_device *rpdev);
 static void fastrpc_context_unquarantine_locked(fastrpc_context *context);
-static void fastrpc_context_quarantine(fastrpc_context *context);
 static void fastrpc_dma_table_teardown(fd_table *table);
 static int fastrpc_device_open(file *fo, void *data);
 static int fastrpc_device_close(file *fo);
@@ -129,6 +129,10 @@ struct fastrpc_context {
 	delayed_work reaper;
 	int32_t remote_result;
 	bool completed;
+	/* A caller waits for it, and is the only one to free it. */
+	bool waiting;
+	/* The channel goes: there will be no answer. */
+	bool aborted;
 	bool timed_out;
 	bool dying;
 	bool payload_pool;
@@ -156,8 +160,12 @@ struct fastrpc_channel {
 	device *dev;
 	fastrpc_domain_desc domain;
 	char node_name[48];
+	/* Only for the sending: the DSP may take long, and others want it meanwhile. */
 	mutex tx_lock;
 	spinlock lock;
+	/* Calls under way. The removal waits for the last one, which says so. */
+	unsigned int calls;
+	completion idle;
 	struct fastrpc_pool pool;
 	struct fastrpc_context *contexts[FASTRPC_CTX_MAX];
 	fastrpc_context *quarantine;
@@ -1849,7 +1857,7 @@ static int fastrpc_context_add(fastrpc_context *context)
 {
 	fastrpc_channel *channel = context->channel;
 	uint64_t flags;
-	unsigned int slot;
+	unsigned int slot = ARRAY_SIZE(channel->contexts), own = 0;
 
 	flags = spinlock_lock_irqsave(&channel->lock);
 	if (channel->removing || !channel->rpdev) {
@@ -1861,10 +1869,15 @@ static int fastrpc_context_add(fastrpc_context *context)
 		spinlock_unlock_irqrestore(&channel->lock, flags);
 		return EBUSY;
 	}
-	for (slot = 1; slot < ARRAY_SIZE(channel->contexts); slot++)
-		if (!channel->contexts[slot])
-			break;
-	if (slot == ARRAY_SIZE(channel->contexts)) {
+	for (unsigned int i = 1; i < ARRAY_SIZE(channel->contexts); i++) {
+		if (!channel->contexts[i])
+			slot = MIN(slot, i);
+		else if (channel->contexts[i]->user == context->user)
+			own++;
+	}
+	/* One user is not to have all of them. */
+	if (slot == ARRAY_SIZE(channel->contexts) ||
+	    own >= FASTRPC_MAX_USER_CONTEXTS) {
 		spinlock_unlock_irqrestore(&channel->lock, flags);
 		return EBUSY;
 	}
@@ -1912,10 +1925,9 @@ static void fastrpc_context_unquarantine_locked(fastrpc_context *context)
 		channel->timed_out--;
 }
 
-static void fastrpc_context_quarantine(fastrpc_context *context)
+static void fastrpc_context_quarantine_locked(fastrpc_context *context)
 {
 	fastrpc_channel *channel = context->channel;
-	uint64_t flags = spinlock_lock_irqsave(&channel->lock);
 	unsigned int slot = fastrpc_context_slot(context->id);
 
 	if (!context->dying && !context->quarantined &&
@@ -1927,13 +1939,15 @@ static void fastrpc_context_quarantine(fastrpc_context *context)
 		context->next_quarantine = channel->quarantine;
 		channel->quarantine = context;
 	}
-	spinlock_unlock_irqrestore(&channel->lock, flags);
 }
 
 static void fastrpc_context_timeout(fastrpc_context *context)
 {
+	uint64_t flags = spinlock_lock_irqsave(&context->channel->lock);
+
 	context->timed_out = true;
-	fastrpc_context_quarantine(context);
+	fastrpc_context_quarantine_locked(context);
+	spinlock_unlock_irqrestore(&context->channel->lock, flags);
 }
 
 static bool fastrpc_context_reap_ready(const fastrpc_context *context)
@@ -2492,6 +2506,7 @@ static int fastrpc_prepare_context(fastrpc_user *user,
 	free(buffers);
 	buffers = NULL;
 	completion_init(&context->done, "qcom-fastrpc");
+	context->waiting = true;
 	r = fastrpc_context_add(context);
 	if (r)
 		goto fail;
@@ -2530,6 +2545,7 @@ static int fastrpc_send_context(fastrpc_context *context,
 				uint32_t scalars,
 				bool kernel)
 {
+	fastrpc_channel *channel = context->channel;
 	fastrpc_wire_request request;
 	task *current = task_current();
 	int r;
@@ -2542,17 +2558,82 @@ static int fastrpc_send_context(fastrpc_context *context,
 	request.sc = scalars;
 	request.address = context->payload_dma;
 	request.size = round_up(context->payload_size, PAGE_SIZE);
-	r = rpmsg_send(
-	    context->channel->rpdev->endpoint, &request, sizeof(request));
+	r = mutex_lock_uninterruptible(&channel->tx_lock);
 	if (r)
 		return r;
-	r = wait_for_completion_timeout(&context->done, FASTRPC_TIMEOUT_MS);
-	if (r) {
-		/* The DSP may still access the payload after the wait fails. */
-		fastrpc_context_timeout(context);
+	if (channel->removing || !channel->rpdev || !channel->rpdev->endpoint)
+		r = ENOTCONN;
+	else
+		r = rpmsg_send(channel->rpdev->endpoint, &request,
+			       sizeof(request));
+	mutex_unlock(&channel->tx_lock);
+	return r;
+}
+
+/* Whether the context is still the caller's after this: with ETIMEDOUT it is not. */
+static int fastrpc_await_context(fastrpc_context *context)
+{
+	fastrpc_channel *channel = context->channel;
+	uint64_t flags;
+	int r = wait_for_completion_timeout(&context->done, FASTRPC_TIMEOUT_MS);
+
+	flags = spinlock_lock_irqsave(&channel->lock);
+	context->waiting = false;
+	if (context->completed)
+		r = 0;
+	else if (context->aborted)
+		r = ENOTCONN;
+	else {
+		/*
+		 * The DSP may still access the payload. A late answer has the
+		 * reaper free it, which may be as soon as the lock is given back.
+		 */
+		r = ETIMEDOUT;
+		context->timed_out = true;
+		fastrpc_context_quarantine_locked(context);
 		schedule_delayed_work(&context->reaper, FASTRPC_REAP_GRACE_MS);
 	}
+	spinlock_unlock_irqrestore(&channel->lock, flags);
 	return r;
+}
+
+static int fastrpc_call_begin(fastrpc_channel *channel)
+{
+	uint64_t flags = spinlock_lock_irqsave(&channel->lock);
+	int r = channel->removing || !channel->rpdev ? ENOTCONN : 0;
+
+	if (!r)
+		channel->calls++;
+	spinlock_unlock_irqrestore(&channel->lock, flags);
+	return r;
+}
+
+static void fastrpc_call_end(fastrpc_channel *channel)
+{
+	uint64_t flags = spinlock_lock_irqsave(&channel->lock);
+
+	if (!--channel->calls && channel->removing)
+		complete(&channel->idle);
+	spinlock_unlock_irqrestore(&channel->lock, flags);
+}
+
+/* No new call begins any more. End the waits of those there are, and see the last one off. */
+static void fastrpc_calls_abort(fastrpc_channel *channel)
+{
+	uint64_t flags = spinlock_lock_irqsave(&channel->lock);
+	bool busy = channel->calls != 0;
+
+	for (size_t i = 1; i < ARRAY_SIZE(channel->contexts); i++) {
+		fastrpc_context *context = channel->contexts[i];
+
+		if (!context || !context->waiting || context->completed)
+			continue;
+		context->aborted = true;
+		complete(&context->done);
+	}
+	spinlock_unlock_irqrestore(&channel->lock, flags);
+	if (busy)
+		(void)wait_for_completion_uninterruptible(&channel->idle);
 }
 
 static int fastrpc_invoke(fastrpc_user *user,
@@ -2571,26 +2652,26 @@ static int fastrpc_invoke(fastrpc_user *user,
 
 	if (!fastrpc_invoke_allowed(kernel, user->attached, handle))
 		return EPERM;
-	r = mutex_lock_uninterruptible(&channel->tx_lock);
+	r = fastrpc_call_begin(channel);
 	if (r)
 		return r;
-	if (channel->removing || !channel->rpdev || !channel->rpdev->endpoint) {
-		mutex_unlock(&channel->tx_lock);
-		return ENOTCONN;
-	}
 	r = fastrpc_prepare_context(user, kernel, scalars, args, &context);
 	if (!r) {
 		mem_barrier();
 		r = fastrpc_send_context(context, handle, scalars, kernel);
+		if (!r) {
+			r = fastrpc_await_context(context);
+			if (r == ETIMEDOUT)
+				context = NULL;
+		}
 		mem_barrier();
-		if (!r && context->completed)
+		if (!r)
 			r = fastrpc_copy_outputs(context, kernel, mm);
 		if (!r)
 			status = fastrpc_remote_status(context->remote_result);
-		if (!context->timed_out)
-			fastrpc_context_free(context);
+		fastrpc_context_free(context);
 	}
-	mutex_unlock(&channel->tx_lock);
+	fastrpc_call_end(channel);
 	if (remote_status)
 		*remote_status = status;
 	return r;
@@ -3014,6 +3095,7 @@ static int fastrpc_rpmsg_probe(rpmsg_device *rpdev)
 	channel->next_context = 0;
 	channel->next_client = 0;
 	mutex_init(&channel->tx_lock, "qcom-fastrpc-tx");
+	completion_init(&channel->idle, "qcom-fastrpc-idle");
 	channel->lock = (spinlock)spinlock_initiator;
 	written = snprintf(channel->node_name,
 			   sizeof(channel->node_name),
@@ -3137,6 +3219,8 @@ static void fastrpc_rpmsg_remove(rpmsg_device *rpdev)
 	channel->rpdev = NULL;
 	spinlock_unlock_irqrestore(&channel->lock, flags);
 	mutex_unlock(&channel->tx_lock);
+	/* Before anything goes that they use. What is left then has nobody who waits. */
+	fastrpc_calls_abort(channel);
 	fastrpc_channel_orphan(channel);
 	for (;;) {
 		fastrpc_context *pending[FASTRPC_CTX_MAX];
@@ -3291,6 +3375,153 @@ int fastrpc_test_late_response_callback(void)
 	channel->rpdev = NULL;
 	channel->refs = 1;
 	fastrpc_channel_put(channel);
+	return r;
+}
+
+/* A DSP that answers when the test says so. */
+static struct {
+	fastrpc_user *user;
+	uint64_t sent[4];
+	unsigned int count;
+	completion got;
+} fastrpc_test_dsp;
+
+struct fastrpc_test_call {
+	completion done;
+	int result;
+	int32_t status;
+};
+
+static int fastrpc_test_dsp_send(rpmsg_endpoint *endpoint, const void *data,
+				 size_t length)
+{
+	const fastrpc_wire_request *request = data;
+
+	(void)endpoint;
+	if (length != sizeof(*request) ||
+	    fastrpc_test_dsp.count == ARRAY_SIZE(fastrpc_test_dsp.sent))
+		return EINVAL;
+	fastrpc_test_dsp.sent[fastrpc_test_dsp.count++] = request->ctx;
+	complete(&fastrpc_test_dsp.got);
+	return 0;
+}
+
+static int fastrpc_test_caller(void *arg)
+{
+	struct fastrpc_test_call *call = arg;
+	uint32_t value = 0x1234;
+	struct fastrpc_invoke_args args = {
+	    .ptr = (uintptr_t)&value,
+	    .length = sizeof(value),
+	    .fd = -1,
+	};
+
+	call->result = fastrpc_invoke(fastrpc_test_dsp.user, true, 16,
+				      FASTRPC_SCALARS(2, 1, 0), &args,
+				      &call->status);
+	complete(&call->done);
+	return 0;
+}
+
+static int fastrpc_test_remover(void *arg)
+{
+	fastrpc_rpmsg_remove(arg);
+	return 0;
+}
+
+/* One call that the DSP does not answer holds up neither another one nor the removal. */
+int fastrpc_test_parallel_calls(void)
+{
+	static const rpmsg_endpoint_ops ops = {.send = fastrpc_test_dsp_send};
+	static rpmsg_endpoint endpoint = {.ops = &ops};
+	static rpmsg_device rpdev = {.endpoint = &endpoint};
+	static struct fastrpc_test_call calls[2];
+	static device parent;
+	fastrpc_channel *channel = zalloc(sizeof(*channel));
+	fastrpc_user *user = zalloc(sizeof(*user));
+	fastrpc_wire_response response = {0};
+	task *t;
+	unsigned int started = 0;
+	int r = EIO;
+
+	if (!channel || !user) {
+		free(user);
+		free(channel);
+		return ENOMEM;
+	}
+	memzero(&fastrpc_test_dsp, sizeof(fastrpc_test_dsp));
+	completion_init(&fastrpc_test_dsp.got, "qcom-fastrpc-test-got");
+	strlcpy(parent.id, "qcom-fastrpc-test", sizeof(parent.id));
+	channel->lock = (spinlock)spinlock_initiator;
+	mutex_init(&channel->tx_lock, "qcom-fastrpc-parallel");
+	completion_init(&channel->idle, "qcom-fastrpc-parallel-idle");
+	mutex_init(&user->dma_lock, "qcom-fastrpc-parallel-dma");
+	channel->dev = &parent;
+	channel->rpdev = &rpdev;
+	channel->refs = 2;
+	user->channel = channel;
+	user->refs = 1;
+	fastrpc_test_dsp.user = user;
+	spinlock_lock(&fastrpc_lock);
+	channel->next = fastrpc_channels;
+	fastrpc_channels = channel;
+	spinlock_unlock(&fastrpc_lock);
+	for (; started < ARRAY_SIZE(calls); started++) {
+		calls[started] = (struct fastrpc_test_call){0};
+		completion_init(&calls[started].done, "qcom-fastrpc-test-call");
+		t = task_create_kernel("fastrpc-test-call", fastrpc_test_caller,
+				       &calls[started]);
+		if (!t)
+			break;
+		if (task_start(t)) {
+			task_free(t);
+			break;
+		}
+		/* The second one gets there while the first still waits. */
+		if (wait_for_completion_timeout(&fastrpc_test_dsp.got, 3000U)) {
+			started++;
+			break;
+		}
+	}
+	if (started == ARRAY_SIZE(calls) && fastrpc_test_dsp.count == 2U) {
+		response.ctx = fastrpc_test_dsp.sent[1];
+		response.result = 5;
+		r = 0;
+		if (fastrpc_response_callback(&rpdev, &response,
+					      sizeof(response), NULL, 0) ||
+		    wait_for_completion_timeout(&calls[1].done, 3000U) ||
+		    calls[1].result || !calls[1].status ||
+		    calls[0].result || channel->calls != 1U)
+			r = EIO;
+	}
+	/* The DSP goes: the first call ends at once, long before its time is up. */
+	uint64_t from = timer_read_milliseconds();
+
+	t = task_create_kernel_ex("fastrpc-test-remove", fastrpc_test_remover,
+				  &rpdev, TASK_PRIORITY_DEFAULT, false);
+	if (!t || task_start(t)) {
+		if (t)
+			task_free(t);
+		fastrpc_rpmsg_remove(&rpdev);
+	} else
+		(void)task_join(t, NULL);
+	for (unsigned int i = 0; i < started; i++)
+		if (wait_for_completion_timeout(&calls[i].done, 20000U))
+			return EBUSY; /* it still uses all of this */
+	if (timer_read_milliseconds() - from >= FASTRPC_TIMEOUT_MS / 2U ||
+	    (started && calls[0].result != ENOTCONN) || channel->calls)
+		r = EIO;
+	/* An answer after that finds nobody. */
+	response.ctx = fastrpc_test_dsp.sent[0];
+	if (fastrpc_response_callback(&rpdev, &response, sizeof(response), NULL,
+				      0) != ENODEV)
+		r = EIO;
+	for (size_t i = 0; i < ARRAY_SIZE(channel->contexts); i++)
+		if (channel->contexts[i])
+			r = EIO;
+	if (channel->quarantine || user->refs != 1)
+		r = EIO;
+	fastrpc_user_put(user);
 	return r;
 }
 

@@ -67,6 +67,7 @@ extern int fastrpc_test_remove_devfs_busy(void);
 extern int fastrpc_test_remove_reaps_all(void);
 extern int fastrpc_test_late_response_lookup(void);
 extern int fastrpc_test_late_response_callback(void);
+extern int fastrpc_test_parallel_calls(void);
 extern int fastrpc_test_dma_table_reclaim(void);
 extern int fastrpc_test_devfs_terminal_error(void);
 
@@ -352,6 +353,8 @@ static int qcom_fastrpc_selftest(void)
 	      "route a late response to the quarantined context after slot reuse");
 	check(!fastrpc_test_late_response_callback(),
 	      "route a late DSP response after a context slot is reused");
+	check(!fastrpc_test_parallel_calls(),
+	      "a call the DSP does not answer holds up no other and no removal");
 	r = fastrpc_select_domain(&fixture->fastrpc, &domain);
 	check(!r &&
 		  domain.domain == FASTRPC_DOMAIN_SDSP && !domain.secure &&
