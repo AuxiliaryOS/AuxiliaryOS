@@ -1193,6 +1193,7 @@ typedef struct held_fixture{
 
 typedef struct held_sync{
 	void*scope;
+	bool all;
 	volatile bool done;
 	int result;
 }held_sync;
@@ -1206,7 +1207,7 @@ static int held_write(void*private){
 
 static int held_sync_worker(void*private){
 	held_sync*sync=private;
-	sync->result=writeback_global_sync_scope(sync->scope);
+	sync->result=sync->all?writeback_global_sync():writeback_global_sync_scope(sync->scope);
 	__atomic_store_n(&sync->done,true,__ATOMIC_RELEASE);
 	return 0;
 }
@@ -1226,9 +1227,14 @@ static void held_wait(volatile bool*flag,uint64_t ms){
 static void held_sync_test(void){
 	static held_fixture fixture;
 	static int apart;
+	static writeback_entry beside;
+	static unsigned beside_writes;
 	held_sync first={.scope=&fixture},second={.scope=&fixture},other={.scope=&apart};
-	task*a=NULL,*b=NULL,*c=NULL;
+	held_sync queued={.scope=&apart},all={.all=true};
+	task*a=NULL,*b=NULL,*c=NULL,*d=NULL,*e=NULL;
 	fixture=(held_fixture){.fail=true};
+	beside=(writeback_entry){0};
+	beside_writes=0;
 	if(writeback_global_mark_dirty_scope(&fixture.entry,1,held_write,&fixture,&fixture)){
 		check(false,"queue an entry whose write is to hang");
 		return;
@@ -1241,10 +1247,23 @@ static void held_sync_test(void){
 	if(c)held_wait(&other.done,5000);
 	check(c&&__atomic_load_n(&other.done,__ATOMIC_ACQUIRE)&&!other.result,"a sync of another scope does not wait for it");
 	check(b&&!__atomic_load_n(&second.done,__ATOMIC_ACQUIRE),"a second sync of the same scope does");
+	check(!writeback_global_mark_dirty_scope(&beside,1,write_entry,&beside_writes,&apart),"queue another scope beside it");
+	d=held_sync_start(&queued);
+	if(d)held_wait(&queued.done,5000);
+	check(d&&__atomic_load_n(&queued.done,__ATOMIC_ACQUIRE)&&!queued.result&&__atomic_load_n(&beside_writes,__ATOMIC_ACQUIRE)==1,
+		"another scope is written while the first write hangs");
+	check(!writeback_global_mark_dirty_scope(&beside,1,write_entry,&beside_writes,&apart),"queue it again");
+	e=held_sync_start(&all);
+	const uint64_t deadline=timer_read_milliseconds()+5000;
+	while(e&&__atomic_load_n(&beside_writes,__ATOMIC_ACQUIRE)<2&&timer_read_milliseconds()<deadline)task_msleep(1);
+	check(e&&__atomic_load_n(&beside_writes,__ATOMIC_ACQUIRE)==2&&!__atomic_load_n(&all.done,__ATOMIC_ACQUIRE),
+		"a sync of all writes past the hung entry and waits for it");
 	__atomic_store_n(&fixture.release,true,__ATOMIC_RELEASE);
 	if(a)selftest_task_join(a,NULL);
 	if(b)selftest_task_join(b,NULL);
 	if(c)selftest_task_join(c,NULL);
+	if(d)selftest_task_join(d,NULL);
+	if(e)selftest_task_join(e,NULL);
 	/*
 	 * The one whose writes failed reports it. It gave the entry up after its
 	 * retries, so the one behind it finds nothing left to report.
