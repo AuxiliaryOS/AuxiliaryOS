@@ -100,8 +100,11 @@ struct desktop_multimon_display{
 	uint32_t ui_scale_milli;
 	uint32_t font_scale_milli;
 	bool present;
-	/* Its manager may take the windows still parked here now. */
+	/* Its manager may take the windows still parked here now, though no sooner than restore_at. */
 	bool restore_pending;
+	uint64_t restore_at;
+	/* How long after the last failure that is; 0 without one. */
+	unsigned restore_retry_ms;
 };
 
 struct desktop_multimon_window{
@@ -235,10 +238,20 @@ extern int desktop_multimon_set_window_birth(
 extern bool desktop_multimon_window_is(
 	const desktop_multimon_window*window,uint32_t handle,uint64_t birth
 );
-/* The manager of this display came up: windows it did not take before are tried once more. */
+/* The manager of this display came up: windows it did not take before are tried at once. */
 extern void desktop_multimon_request_restore(desktop_multimon*model,uint32_t display);
-/* Make the tries asked for since the last call; how many registrations changed. */
-extern size_t desktop_multimon_restore_windows(desktop_multimon*model);
+/* Something happened there: windows it was given up on for are tried again, though not sooner than they would have been. */
+extern void desktop_multimon_restore_again(desktop_multimon*model,uint32_t display);
+/* Whether windows wait for this display, which is there, to take them back. */
+extern bool desktop_multimon_waits_for(const desktop_multimon*model,uint32_t display);
+/*
+ * Make the tries that are due; how many registrations changed. What fails is
+ * tried again after ever longer waits, and past the longest only once the
+ * display's manager is heard of.
+ */
+extern size_t desktop_multimon_restore_windows(desktop_multimon*model,uint64_t now_ms);
+/* When the next try is due, or UINT64_MAX. */
+extern uint64_t desktop_multimon_next_restore(const desktop_multimon*model);
 extern int desktop_multimon_set_window_rect(
 	desktop_multimon*model,uint32_t id,const desktop_multimon_rect*pixel_rect
 );

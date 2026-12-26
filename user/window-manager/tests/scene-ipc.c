@@ -485,6 +485,10 @@ int wm_test_scene_shell(unsigned output){
 		!scene_bound(path,replacement.id,replacement.birth,false,NULL)||
 		gui_wm_client_activate(path,replacement.id,replacement.birth)==0||errno!=ESTALE||
 		gui_wm_client_snapshot(path,replacement.id,replacement.birth,1,1,pixels,sizeof(pixels),NULL)==0||errno!=ESTALE)goto out;
+	/* The session tells by this whether a window is still there, which no Scene lists now. */
+	step="placeholder of a window no Scene lists";
+	if(!scene_ipc_stale_at("placeholder",gui_wm_client_placeholder(path,old.id,old.birth,true))||
+		gui_wm_client_placeholder(path,replacement.id,replacement.birth,true)<0)goto out;
 	step="locked Scene and screen capture";
 	struct wm_snapshot_info screen_info;
 	if(scene_ipc_window(&lock,output,WINDOW_UAPI_ID_AUTO,"Lock Screen",&old)<0||

@@ -69,26 +69,6 @@ static int session_migration_path(
 	return gui_wm_client_path(entry->transport_index,path,length);
 }
 
-static int session_migration_window_birth(
-	const char*path,uint32_t handle,uint64_t*birth
-){
-	struct wm_window_info*windows;
-	size_t count=0;
-	int result=-1;
-	if(!path||!handle||!birth){errno=EINVAL;return -1;}
-	if(!(windows=calloc(WM_SCENE_TASK_MAX,sizeof(*windows))))return -1;
-	if(gui_wm_client_scene_tasks(path,windows,WM_SCENE_TASK_MAX,&count)<0)goto out;
-	for(size_t index=0;index<count&&index<WM_SCENE_TASK_MAX;index++)
-		if(windows[index].id==handle&&windows[index].birth){
-			*birth=windows[index].birth;
-			result=0;
-			break;
-		}
-	if(result<0)errno=ENOENT;
-out:
-	free(windows);
-	return result;
-}
 
 static int session_migration_freeze(void*opaque,const desktop_multimon_window*window){
 	desktop_session*session=opaque;
@@ -169,13 +149,15 @@ static int session_migration_route(void*opaque,uint32_t seat,uint32_t id,uint64_
 static int session_migration_placeholder(void*opaque,const desktop_multimon_window*window,bool visible){
 	desktop_session*session=opaque;
 	char path[DESKTOP_SESSION_WM_PATH_MAX];
-	uint64_t birth;
 	if(!window||window->display==DESKTOP_MULTIMON_DISPLAY_NONE)return 0;
-	if(session_migration_path(session,window->display,path,sizeof(path))<0||
-		session_migration_window_birth(path,window->handle,&birth)<0)return -1;
-	/* While its display was away the window may have gone and left its number to another. */
-	if(!desktop_multimon_window_is(window,window->handle,birth)){errno=ESTALE;return -1;}
-	return gui_wm_client_placeholder(path,window->handle,birth,visible);
+	if(!window->birth){errno=ESTALE;return -1;}
+	if(session_migration_path(session,window->display,path,sizeof(path))<0)return -1;
+	/*
+	 * While its display was away the window may have gone, and may have left its
+	 * number to another: ESTALE for both, and for nothing else. The Scene cannot
+	 * tell, as it lists no window under a lock screen or on another desktop.
+	 */
+	return gui_wm_client_placeholder(path,window->handle,window->birth,visible);
 }
 
 static const desktop_multimon_migration_ops session_migration_ops={
@@ -1219,9 +1201,10 @@ int desktop_session_step(desktop_session*session){
 		size_t changed=desktop_multimon_expire_moves(&session->multimon,now);
 		changed+=desktop_multimon_release_dead_owners(&session->multimon);
 		changed+=desktop_session_release_disconnected_windows(session);
-		changed+=desktop_multimon_restore_windows(&session->multimon);
+		changed+=desktop_multimon_restore_windows(&session->multimon,now);
 		if(changed)(void)desktop_session_publish_multimon(session);
 		desktop_session_wake_at(session,desktop_multimon_next_expiry(&session->multimon));
+		desktop_session_wake_at(session,desktop_multimon_next_restore(&session->multimon));
 	}
 	if(!session->stopping&&session_output_presence(session,now)<0)return -1;
 	if(!session->stopping&&session_start_due(session,now)<0)return -1;

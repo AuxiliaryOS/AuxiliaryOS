@@ -321,34 +321,73 @@ unsigned desktop_session_multimon_selftest(void){
 			window.migration==DESKTOP_MULTIMON_MIGRATION_PARKED&&window.generation==generation,
 			"a window its manager did not take stays parked");
 		revision=model.revision;
-		mock.placeholder=0,mock.placeholder_error=0;
-		check(!desktop_multimon_restore_windows(&model)&&!mock.placeholder,
-			"the manager is not asked again unless something happened");
-		mock.placeholder_error=ENOENT;
+		uint64_t now=1000;
+		unsigned tries=0;
+		mock.placeholder=0,mock.placeholder_error=EAGAIN;
 		desktop_multimon_request_restore(&model,1);
-		check(!desktop_multimon_restore_windows(&model)&&mock.placeholder==2&&
-			!desktop_multimon_restore_windows(&model)&&mock.placeholder==2&&
-			model.revision==revision,
-			"a manager that came up is asked once, and changes nothing if it fails");
-		mock.placeholder_error=0;
-		check(desktop_multimon_add_display(&model,1,2,2)==0&&mock.placeholder==2,
+		check(desktop_multimon_waits_for(&model,1)&&desktop_multimon_next_restore(&model)==0&&
+			!desktop_multimon_restore_windows(&model,now)&&mock.placeholder==2&&
+			model.revision==revision&&desktop_multimon_next_restore(&model)==now+500U,
+			"a manager that came up is asked at once, and again half a second after it failed");
+		check(!desktop_multimon_restore_windows(&model,now+499U)&&mock.placeholder==2&&
+			desktop_multimon_next_restore(&model)==now+500U,"but no sooner");
+		now+=500U;
+		check(!desktop_multimon_restore_windows(&model,now)&&mock.placeholder==4&&
+			desktop_multimon_next_restore(&model)==now+1000U,"the next wait is twice as long");
+		while(desktop_multimon_next_restore(&model)!=UINT64_MAX&&tries<100U){
+			now=desktop_multimon_next_restore(&model),tries++;
+			(void)desktop_multimon_restore_windows(&model,now);
+		}
+		check(tries==7U&&!desktop_multimon_restore_windows(&model,now+1000000U)&&
+			mock.placeholder==18&&model.window_count==2,
+			"in the end only news of the manager has it asked again");
+		desktop_multimon_restore_again(&model,1);
+		check(desktop_multimon_next_restore(&model)==now+64000U&&
+			!desktop_multimon_restore_windows(&model,now+63999U)&&mock.placeholder==18&&
+			!desktop_multimon_restore_windows(&model,now+64000U)&&mock.placeholder==20&&
+			desktop_multimon_next_restore(&model)==UINT64_MAX,
+			"however much news there is, once in the longest wait");
+		mock.placeholder=0,mock.placeholder_error=ETIMEDOUT;
+		desktop_multimon_request_restore(&model,1);
+		check(!desktop_multimon_restore_windows(&model,now)&&mock.placeholder==1&&
+			desktop_multimon_next_restore(&model)==now+500U,
+			"one that does not answer is not asked for each window, and a new one starts over");
+		mock.placeholder=0,mock.placeholder_error=0;
+		check(desktop_multimon_add_display(&model,1,2,2)==0&&!mock.placeholder,
 			"an output that never went is not one that came back");
 		revision=model.revision;
-		desktop_multimon_request_restore(&model,1);
-		check(desktop_multimon_restore_windows(&model)==2&&model.revision!=revision&&
+		check(desktop_multimon_restore_windows(&model,now+500U)==2&&model.revision!=revision&&
 			desktop_multimon_get_window(&model,7,&window)==0&&!window.parked&&
 			!window.placeholder&&window.display==1&&window.workspace==1&&
-			window.migration==DESKTOP_MULTIMON_MIGRATION_STABLE&&window.generation!=generation,
-			"and it is restored once the manager takes it");
+			window.migration==DESKTOP_MULTIMON_MIGRATION_STABLE&&window.generation!=generation&&
+			desktop_multimon_next_restore(&model)==UINT64_MAX,
+			"and it is restored once the manager takes it, with nothing else happening");
 		mock.placeholder=0;
+		desktop_multimon_restore_again(&model,1);
+		check(!desktop_multimon_waits_for(&model,1)&&
+			desktop_multimon_next_restore(&model)==UINT64_MAX,"news then asks for nothing");
 		desktop_multimon_request_restore(&model,1);
-		check(!desktop_multimon_restore_windows(&model)&&!mock.placeholder,
+		check(!desktop_multimon_restore_windows(&model,now)&&!mock.placeholder,
 			"a window that is back is left alone");
+		mock.placeholder_error=EBUSY;
+		check(desktop_multimon_remove_display(&model,1,DESKTOP_MULTIMON_DISPLAY_NONE)==0&&
+			!desktop_multimon_waits_for(&model,1)&&desktop_multimon_add_display(&model,1,2,3)==0&&
+			desktop_multimon_next_restore(&model)==0,
+			"what a returned output's manager does not take at once is tried again");
+		check(desktop_multimon_remove_display(&model,1,DESKTOP_MULTIMON_DISPLAY_NONE)==0&&
+			desktop_multimon_next_restore(&model)==UINT64_MAX&&
+			!desktop_multimon_restore_windows(&model,now)&&mock.placeholder==4,
+			"though not while that output is away again");
+		mock.placeholder_error=0;
+		check(desktop_multimon_add_display(&model,1,2,4)==0&&
+			desktop_multimon_get_window(&model,7,&window)==0&&!window.parked,
+			"and it takes them when it is back");
 		mock.placeholder_error=ESTALE;
 		check(desktop_multimon_remove_display(&model,1,DESKTOP_MULTIMON_DISPLAY_NONE)==0&&
-			model.window_count==2&&desktop_multimon_add_display(&model,1,2,3)==0&&
-			!model.window_count&&desktop_multimon_get_window(&model,7,&window)<0,
-			"windows whose numbers went to others are released, not restored");
+			model.window_count==2&&desktop_multimon_add_display(&model,1,2,5)==0&&
+			!model.window_count&&desktop_multimon_get_window(&model,7,&window)<0&&
+			desktop_multimon_next_restore(&model)==UINT64_MAX,
+			"windows that are gone are released, not restored");
 	}
 	window=(desktop_multimon_window){.handle=7,.birth=70};
 	check(desktop_multimon_window_is(&window,7,70)&&!desktop_multimon_window_is(&window,7,71)&&

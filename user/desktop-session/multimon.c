@@ -10,6 +10,9 @@
 #include<unistd.h>
 
 #define DESKTOP_MULTIMON_LOCAL_OWNER UINT64_MAX
+/* How long after a failure parked windows are tried again, doubled each time up to the last. */
+#define DESKTOP_MULTIMON_RESTORE_RETRY_MS 500U
+#define DESKTOP_MULTIMON_RESTORE_RETRY_MAX_MS 64000U
 
 static desktop_multimon_display*multimon_display(
 	desktop_multimon*model,uint32_t id
@@ -180,11 +183,13 @@ static void multimon_drop_window(
 /*
  * A window is back on its display once its manager took it, and stays parked
  * until then: the manager of a display that just returned may not be up yet.
+ * What it did not take leaves the display pending.
  */
 static size_t multimon_restore_parked(
-	desktop_multimon*model,const desktop_multimon_display*display
+	desktop_multimon*model,desktop_multimon_display*display
 ){
 	size_t changed=0;
+	display->restore_pending=false;
 	for(size_t index=0;index<model->window_count;){
 		desktop_multimon_window*window=&model->windows[index];
 		desktop_multimon_window restored=*window;
@@ -205,7 +210,13 @@ static size_t multimon_restore_parked(
 			model->migration->show_placeholder(
 				model->migration_opaque,&restored,false
 			)<0){
-			if(errno!=ESTALE){index++;continue;}
+			if(errno!=ESTALE){
+				display->restore_pending=true;
+				/* One that does not answer would hold up the session for each of them. */
+				if(errno==ETIMEDOUT)break;
+				index++;
+				continue;
+			}
 			/* Another registration is in its place now, so look here again. */
 			multimon_drop_window(model,window);
 			changed++;
@@ -219,20 +230,55 @@ static size_t multimon_restore_parked(
 
 void desktop_multimon_request_restore(desktop_multimon*model,uint32_t display){
 	desktop_multimon_display*found=model?multimon_display(model,display):NULL;
-	if(found&&found->present)found->restore_pending=true;
+	if(!found||!found->present)return;
+	found->restore_pending=true;
+	found->restore_at=0;
+	found->restore_retry_ms=0;
 }
 
-size_t desktop_multimon_restore_windows(desktop_multimon*model){
+bool desktop_multimon_waits_for(const desktop_multimon*model,uint32_t display){
+	const desktop_multimon_display*found=multimon_display_const(model,display);
+	if(!found||!found->present)return false;
+	for(size_t index=0;index<model->window_count;index++)
+		if(model->windows[index].parked&&model->windows[index].parked_display==display)return true;
+	return false;
+}
+
+void desktop_multimon_restore_again(desktop_multimon*model,uint32_t display){
+	if(desktop_multimon_waits_for(model,display))
+		multimon_display(model,display)->restore_pending=true;
+}
+
+/* Past the longest wait there is no next try but the one something that happens asks for. */
+static void multimon_restore_failed(desktop_multimon_display*display,uint64_t now){
+	if(display->restore_retry_ms>=DESKTOP_MULTIMON_RESTORE_RETRY_MAX_MS)display->restore_pending=false;
+	else display->restore_retry_ms=display->restore_retry_ms?
+		display->restore_retry_ms*2U:DESKTOP_MULTIMON_RESTORE_RETRY_MS;
+	display->restore_at=now+display->restore_retry_ms;
+}
+
+size_t desktop_multimon_restore_windows(desktop_multimon*model,uint64_t now_ms){
 	size_t changed=0;
 	if(!model)return 0;
 	for(size_t index=0;index<model->display_count;index++){
 		desktop_multimon_display*display=&model->displays[index];
-		if(!display->restore_pending)continue;
-		display->restore_pending=false;
-		if(display->present)changed+=multimon_restore_parked(model,display);
+		if(!display->present)display->restore_pending=false;
+		if(!display->restore_pending||now_ms<display->restore_at)continue;
+		changed+=multimon_restore_parked(model,display);
+		if(display->restore_pending)multimon_restore_failed(display,now_ms);
+		else display->restore_at=0,display->restore_retry_ms=0;
 	}
 	if(changed)multimon_bump(model);
 	return changed;
+}
+
+uint64_t desktop_multimon_next_restore(const desktop_multimon*model){
+	uint64_t next=UINT64_MAX;
+	for(size_t index=0;model&&index<model->display_count;index++){
+		const desktop_multimon_display*display=&model->displays[index];
+		if(display->present&&display->restore_pending&&display->restore_at<next)next=display->restore_at;
+	}
+	return next;
 }
 
 int desktop_multimon_add_output(
@@ -275,7 +321,8 @@ int desktop_multimon_add_output(
 		display->active_workspace=display->workspace_count-1U;
 	if(!display->present){
 		display->present=true;
-		display->restore_pending=false;
+		display->restore_at=0;
+		display->restore_retry_ms=0;
 		(void)multimon_restore_parked(model,display);
 	}
 	multimon_bump(model);

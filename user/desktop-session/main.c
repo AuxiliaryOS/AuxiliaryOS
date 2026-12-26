@@ -217,7 +217,8 @@ static int desktop_session_window_geometry(
 
 /*
  * What the session hears of a display's manager: that it holds its output,
- * and, while windows are registered there, that one of them is gone.
+ * and, while windows are registered there, that one of them is gone. While
+ * windows are parked there, any news of it is worth another try.
  */
 typedef struct desktop_session_manager_watch{
 	desktop_session*session;
@@ -270,10 +271,11 @@ static void desktop_session_manager_scene(
 	int bus,int watch,const ipcbus_message*message,void*userdata
 ){
 	desktop_session_manager_watch*manager=userdata;
-	const desktop_multimon*model=&manager->session->multimon;
+	desktop_multimon*model=&manager->session->multimon;
 	(void)bus,(void)watch;
 	if(message->type==IPCBUS_MSG_LOST)manager->renew=true;
 	if(message->type!=IPCBUS_MSG_CHANGED)return;
+	desktop_multimon_restore_again(model,manager->display);
 	for(size_t index=0;index<model->window_count&&!manager->check;index++)
 		if(model->windows[index].display==manager->display&&
 			!desktop_session_scene_lists(message->value,&model->windows[index]))manager->check=true;
@@ -308,7 +310,7 @@ static void desktop_session_watch_managers(desktop_session*session){
 	for(size_t index=0;index<options->display_count&&index<DESKTOP_MULTIMON_MAX_DISPLAYS;index++){
 		const desktop_session_display*display=&options->displays[index];
 		desktop_session_manager_watch*manager=&desktop_session_managers[index];
-		bool registered=false;
+		bool registered=desktop_multimon_waits_for(&session->multimon,display->id);
 		if(index>=desktop_session_manager_count){
 			*manager=(desktop_session_manager_watch){.session=session,.ready=-1,.scene=-1};
 			desktop_session_manager_count=index+1U;
