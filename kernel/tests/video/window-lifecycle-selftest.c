@@ -1230,6 +1230,55 @@ static void test_lock_input_race(lock_input_fixture*t){
 	window_device_accessibility_release_owner(t->manager);
 }
 
+static bool lock_shown(const window_client*client){
+	display_layer_info info;
+	return client->win&&!display_layer_get_info(client->win->layer,&info)&&info.state.visible;
+}
+
+/* Whether nothing but the given window is shown, or nothing at all, and only it is hit. */
+static bool lock_shows_only(lock_input_fixture*t,const window_client*client){
+	window_client*clients[]={t->app,t->overlay,t->lock};
+	window_info hit;
+	for(size_t index=0;index<ARRAY_SIZE(clients);index++)
+		if(lock_shown(clients[index])!=(clients[index]==client))return false;
+	return client!=t->lock||(!window_compositor_hit_test(t->manager->device->compositor,1,1,&hit)&&
+		hit.config.id==t->lock->window_id);
+}
+
+/* Nothing behind the lock is seen, whatever becomes of the lock screen and of what is behind it. */
+static void test_lock_cover(lock_input_fixture*t){
+	int r;
+	named_check(lock_shown(t->app)&&lock_shown(t->overlay),"what is open is shown while the output is unlocked");
+	r=window_client_set_locked(t->lock,true);
+	named_check(!r&&lock_shows_only(t,NULL),"none of it is before the lock screen shows");
+	if(!r)r=window_set_visible(t->overlay->win,false);
+	if(!r)r=window_set_visible(t->overlay->win,true);
+	if(!r)r=window_raise(t->app->win);
+	named_check(!r&&lock_shows_only(t,NULL),"nor when it is shown again or raised");
+	if(!r)r=window_set_cursor(t->overlay->win,true);
+	named_check(!r&&lock_shows_only(t,t->overlay),"but the manager's cursor is");
+	if(!r)r=window_set_cursor(t->overlay->win,false);
+	named_check(!r&&lock_shows_only(t,NULL),"until it is that no more");
+	if(!r)r=window_set_visible(t->lock->win,true);
+	if(!r)r=call(t->lock,window_method_buffer,0);
+	if(!r)r=call(t->lock,window_method_present,4);
+	named_check(!r&&lock_shows_only(t,t->lock),"the lock screen is shown and hit once it is there");
+	if(!r)r=window_raise(t->app->win);
+	if(!r)r=window_raise(t->overlay->win);
+	named_check(!r&&lock_shows_only(t,t->lock),"with nothing raised over it");
+	if(!r)r=window_set_visible(t->lock->win,false);
+	named_check(!r&&lock_shows_only(t,NULL),"nothing is when it is hidden");
+	if(!r)r=call(t->lock,window_method_destroy,0);
+	named_check(!r&&lock_shows_only(t,NULL),"nor when it is gone");
+	if(!r)r=call(t->lock,window_method_create,1);
+	if(!r)r=window_client_set_locked(t->lock,true);
+	named_check(!r&&lock_shows_only(t,NULL),"nor while a new one takes over the lock");
+	if(!r)r=window_client_set_locked(t->lock,false);
+	named_check(!r&&lock_shown(t->app)&&lock_shown(t->overlay)&&!lock_shown(t->lock),
+		"the unlock shows all of it again");
+	(void)window_seat_set_keyboard_focus(t->seat,t->app->win);
+}
+
 /* No input reaches a window behind the lock, be there a lock screen to take it or not. */
 static void test_lock_input(window_lifecycle_fixture*f,window_client*manager,window_client*lock){
 	static lock_input_fixture t;
@@ -1324,6 +1373,7 @@ static void test_lock_input(window_lifecycle_fixture*f,window_client*manager,win
 	r=window_seat_set_keyboard_focus(t.seat,t.app->win);
 	if(!r)r=lock_call(manager,window_method_manager_action,"setLocked",lock,false,NULL,NULL);
 	named_check(!r,"the output is unlocked again");
+	test_lock_cover(&t);
 	test_lock_input_race(&t);
 out:
 	if(t.seat){
