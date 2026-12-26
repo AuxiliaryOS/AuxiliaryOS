@@ -553,8 +553,6 @@ static int splash_release_wait(void){
 		r=display_compose_wait(display,epoch,timeout);
 	#ifdef CONFIG_FULL_SELFTEST
 		splash_test_release_waiting=false;
-		if(splash_test_reference_sample)
-			splash_test_reference_wake_count=atomic_read(&display->references);
 	#endif
 		if(r&&r!=ETIMEDOUT){
 			splash_lock_take();
@@ -574,6 +572,10 @@ static int splash_release_wait(void){
 		}
 	}
 out:
+#ifdef CONFIG_FULL_SELFTEST
+	if(splash_test_reference_sample&&owned_display)
+		splash_test_reference_wake_count=atomic_read(&owned_display->references);
+#endif
 	if(owned_display)display_device_put(owned_display);
 	return result;
 }
@@ -1082,11 +1084,10 @@ static void bootlogo_test_remove_gate_wait(display_device*display){
 	gate->entered=true;
 	wait_queue_wake_all(&gate->entered_wait);
 	/* A compose event may wake release_wait before it arms the next wait. */
-	(void)wait_event_timeout(
+	gate->wait_seen=wait_event_timeout(
 		&gate->proceed_wait,gate->proceed&&splash_test_release_waiting,
 		BOOTLOGO_RELEASE_BUDGET_MS*2U
-	);
-	gate->wait_seen=splash_test_release_waiting;
+	)==0;
 	if(gate->screen){
 		flags=spinlock_lock_irqsave(&gate->screen->lock);
 		gate->screen->flushing=false;
@@ -1279,6 +1280,8 @@ int bootlogo_test_handoff(device*dev,unsigned mode){
 		spinlock_unlock_irqrestore(&display->layer_lock,layer_flags);
 		spinlock_unlock_irqrestore(&display->screen.lock,screen_flags);
 	}
+	uint64_t final_refs=atomic_read(&display->references);
+	size_t final_layers=display_layer_count(dev);
 	if(!r&&status)r=EIO;
 	if(!r&&mode==2&&release.unregister_result!=EBUSY)r=EIO;
 	if(!r&&mode==3&&release.unregister_result!=0)r=EIO;
@@ -1287,9 +1290,16 @@ int bootlogo_test_handoff(device*dev,unsigned mode){
 	if(!r&&mode==5&&!gate.wait_seen)r=EIO;
 	if(!r&&mode==5&&splash_test_reference_wait_count!=2)r=EIO;
 	if(!r&&mode==5&&splash_test_reference_wake_count!=1)r=EIO;
-	if(!r&&mode==5&&atomic_read(&display->references))r=EIO;
+	if(!r&&mode==5&&final_refs)r=EIO;
+	if(!r&&final_layers!=initial_layers)r=EIO;
+	if(r)log_error(
+		"bootlogo_test_handoff mode=%u failed: r=%d status=%d unregister=%d wait_seen=%u refs(wait=%"FMT_U64" wake=%"FMT_U64" final=%"FMT_U64") layers=%zu/%zu",
+		mode,r,status,release.unregister_result,(unsigned)gate.wait_seen,
+		(uint64_t)splash_test_reference_wait_count,
+		(uint64_t)splash_test_reference_wake_count,
+		final_refs,final_layers,initial_layers
+	);
 	if(mode==5)splash_test_reference_sample=false;
-	if(!r&&display_layer_count(dev)!=initial_layers)r=EIO;
 	splash_lock_take();
 	splash_planes_release_locked();
 	if(!r&&display_layer_count(dev)!=initial_layers)r=EIO;
