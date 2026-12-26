@@ -8462,6 +8462,8 @@ static void test_kiosk_armed(void){
 	check_named(wm_sync_all(&state)==0&&state.kiosk.active&&state.kiosk_cover&&
 		!wm_test_window_shown(client)&&!wm_kiosk_takes_input(&state,client),
 		"the output stays covered without its shell");
+	/* Its next window is a new one, which it shows itself; the turned output had this one hidden. */
+	wm_test_windows[1].flags|=WINDOW_STATE_VISIBLE;
 	wm_test_window_count=2;
 	check(wm_sync_all(&state)==0,"the shell is back");
 	wm_test_route_focus(&state,&mock,client,-EPERM,"nothing is given the focus before the program");
