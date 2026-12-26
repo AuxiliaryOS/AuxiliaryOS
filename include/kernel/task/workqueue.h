@@ -65,9 +65,23 @@ struct delayed_work{
 #define WQ_HIGHPRI 0x2
 #define WQ_FREEZE_LATE 0x4
 
+#ifdef CONFIG_FULL_SELFTEST
+// warns for an item still on a queue's list within the memory about to be freed or set up anew
+extern void work_debug_release(uintptr_t base,size_t size);
+extern bool work_debug_listed(void);
+#endif
+
+#ifdef CONFIG_FULL_SELFTEST
+#define INIT_WORK(_w,_fn) do{\
+	work_struct*_init_work=(_w);\
+	work_debug_release((uintptr_t)_init_work,sizeof(*_init_work));\
+	*_init_work=(work_struct){.func=(_fn)};\
+}while(0)
+#else
 #define INIT_WORK(_w,_fn) do{\
 	*(_w)=(work_struct){.func=(_fn)};\
 }while(0)
+#endif
 #define INIT_DELAYED_WORK(_d,_fn) delayed_work_init((_d),(_fn))
 
 // the function a delayed work item's timer runs, for DECLARE_DELAYED_WORK

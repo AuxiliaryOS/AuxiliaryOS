@@ -15,6 +15,8 @@
 #include<errno.h>
 #include<stdlib.h>
 #include<string.h>
+#include<kernel/core/irq.h>
+#include<kernel/core/kernel.h>
 #include<kernel/core/log.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/spinlock.h>
@@ -44,6 +46,10 @@ struct workqueue{
 	// how many have been put on the list, each numbered so
 	uint64_t queued;
 	bool dying;
+#ifdef CONFIG_FULL_SELFTEST
+	// every queue, for work_debug_release() to look through
+	workqueue*debug_next;
+#endif
 };
 
 static spinlock work_lock=spinlock_initiator;
@@ -72,18 +78,78 @@ static workqueue system_highpri_wq_storage={
 workqueue*system_wq=&system_wq_storage;
 workqueue*system_highpri_wq=&system_highpri_wq_storage;
 
+#ifdef CONFIG_FULL_SELFTEST
+// the two above are looked at first, the allocated ones follow
+static workqueue*debug_queues;
+// items on any list, and by the page they start in: most memory given back has none near, and takes no lock
+static unsigned debug_listed;
+#define DEBUG_PAGES 1024U
+static unsigned debug_pages[DEBUG_PAGES];
+#define debug_page(at) (((at)/4096U)%DEBUG_PAGES)
+
+static void debug_count(const work_struct*work,int n){
+	__atomic_add_fetch(&debug_listed,n,__ATOMIC_RELAXED);
+	__atomic_add_fetch(&debug_pages[debug_page((uintn_t)work)],n,__ATOMIC_RELAXED);
+}
+
+bool work_debug_listed(void){
+	return __atomic_load_n(&debug_listed,__ATOMIC_RELAXED)!=0;
+}
+
+static bool debug_near(uintn_t at,size_t size){
+	uintn_t first=at/4096U,count=(at+(size?size-1U:0U))/4096U-first+1U;
+	if(count>=DEBUG_PAGES)return true;
+	for(uintn_t i=0;i<count;i++)
+		if(__atomic_load_n(&debug_pages[(first+i)%DEBUG_PAGES],__ATOMIC_RELAXED))return true;
+	return false;
+}
+
+// the first item of wq within the range, work_lock held
+static work_struct*debug_find_locked(workqueue*wq,uintn_t at,size_t size){
+	for(list*l=wq->items.head;l;l=list_next(l)){
+		work_struct*work=container_of(l,work_struct,node);
+		if((uintn_t)work-at<size)return work;
+	}
+	return NULL;
+}
+
+void work_debug_release(uintptr_t base,size_t size){
+	uintn_t at=base,flags;
+	work_struct*work;
+	workqueue*wq=system_wq;
+	work_func_t fn=NULL;
+	if(!work_debug_listed()||!debug_near(at,size))return;
+	flags=irq_save();
+	// not waited for: the caller may hold what the holder of this lock is after, so a busy one skips the check
+	for(unsigned tries=0;spinlock_trylock(&work_lock);tries++)if(tries>=10000U){
+		irq_restore(flags);
+		return;
+	}
+	if(!(work=debug_find_locked(wq,at,size)))work=debug_find_locked(wq=system_highpri_wq,at,size);
+	if(!work)for(wq=debug_queues;wq;wq=wq->debug_next)if((work=debug_find_locked(wq,at,size)))break;
+	if(work)fn=work->func;
+	spinlock_unlock_irqrestore(&work_lock,flags);
+	// logged outside the lock, as a line logged can queue work
+	WARN_WITH(work!=NULL,"work %p function %p released while queued on %s",work,fn,wq->name);
+}
+#else
+#define debug_count(work,n) ((void)0)
+#endif
+
 // on wq's list, wq pending already, work_lock held
 static void list_locked(workqueue*wq,work_struct*work){
 	work->wq=wq;
 	work->listed=true;
 	work->seq=++wq->queued;
 	list_queue_push(&wq->items,&work->node);
+	debug_count(work,1);
 }
 
 // off its list, work_lock held, one that has to be listed
 static void unlist_locked(work_struct*work){
 	list_queue_remove(&work->wq->items,&work->node);
 	work->listed=false;
+	debug_count(work,-1);
 }
 
 // the worker slot of wq the current task is, -1 for none, work_lock held
@@ -210,6 +276,9 @@ void delayed_work_timer_fn(ktimer*timer){
 }
 
 void delayed_work_init(delayed_work*dw,work_func_t fn){
+#ifdef CONFIG_FULL_SELFTEST
+	work_debug_release((uintptr_t)&dw->work,sizeof(dw->work));
+#endif
 	*dw=(delayed_work){
 		.work={.func=fn},
 		.timer=ktimer_initiator(delayed_work_timer_fn),
@@ -329,6 +398,7 @@ static work_struct*next_locked(workqueue*wq){
 		if(running_locked(work))continue;
 		list_queue_remove(&wq->items,&work->node);
 		work->listed=false;
+		debug_count(work,-1);
 		return work;
 	}
 	return NULL;
@@ -432,6 +502,11 @@ workqueue*alloc_workqueue(const char*name,unsigned flags,unsigned max_active){
 		errno=r;
 		return NULL;
 	}
+#ifdef CONFIG_FULL_SELFTEST
+	uintn_t debug_flags=spinlock_lock_irqsave(&work_lock);
+	wq->debug_next=debug_queues,debug_queues=wq;
+	spinlock_unlock_irqrestore(&work_lock,debug_flags);
+#endif
 	return wq;
 }
 
@@ -469,6 +544,14 @@ void destroy_workqueue(workqueue*wq){
 	if(unlikely(!wq||wq==system_wq||wq==system_highpri_wq))return;
 	flush_workqueue(wq);
 	workers_stop(wq);
+#ifdef CONFIG_FULL_SELFTEST
+	uintn_t flags=spinlock_lock_irqsave(&work_lock);
+	for(workqueue**at=&debug_queues;*at;at=&(*at)->debug_next)if(*at==wq){
+		*at=wq->debug_next;
+		break;
+	}
+	spinlock_unlock_irqrestore(&work_lock,flags);
+#endif
 	free(wq);
 }
 

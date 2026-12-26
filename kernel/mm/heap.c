@@ -43,6 +43,7 @@
 #include<kernel/mm/numa.h>
 #include<kernel/mm/fault.h>
 #include<kernel/soc/cpu.h>
+#include<kernel/task/workqueue.h>
 #include<platform.h>
 
 static size_t heap_size=0;
@@ -215,6 +216,10 @@ void*mm_mem_alloc_align_below(size_t align,size_t size,uintn_t max_phys){
 void mm_mem_free(void*buffer){
 	// ISO C requires free(NULL) to be a no-op and cleanup paths rely on it
 	if(unlikely(!buffer))return;
+#ifdef CONFIG_FULL_SELFTEST
+	if(unlikely(work_debug_listed()))
+		work_debug_release((uintptr_t)buffer,mm_early_owns(buffer)?mm_early_size_of(buffer):mm_slab_size(buffer));
+#endif
 	// an early allocation is always freed back to the early pool
 	if(mm_early_owns(buffer)){
 		mm_early_free(buffer);
