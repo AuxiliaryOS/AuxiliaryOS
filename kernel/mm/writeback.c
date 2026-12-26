@@ -23,6 +23,7 @@ static unsigned interval_msecs=WRITEBACK_DEFAULT_INTERVAL_MSECS;
 static unsigned limit_pages=WRITEBACK_DEFAULT_LIMIT_PAGES;
 static ipcbus_kproperty*expire_property,*interval_property,*limit_property;
 static void writeback_rearm(writeback_domain*wb);
+#define WRITEBACK_WARN_MSECS 5000U
 
 static void writeback_rearm_all(void){
 	mutex_lock_uninterruptible(&domains_lock);
@@ -246,17 +247,29 @@ static writeback_release_fn finish_entry_locked(writeback_domain*wb,
 	return release;
 }
 
+/* One warning of each kind per interval; a race only lets one more through. */
+static bool writeback_may_warn(uint64_t*next,uint64_t now){
+	if(now<__atomic_load_n(next,__ATOMIC_RELAXED))return false;
+	__atomic_store_n(next,now+WRITEBACK_WARN_MSECS,__ATOMIC_RELAXED);
+	return true;
+}
+
 static int writeback_one(writeback_domain*wb,writeback_entry*entry,bool*terminal){
+	static uint64_t failed_warn_at,dropped_warn_at;
 	int error=entry->write?entry->write(entry->private):EINVAL;
 	uint64_t now=timer_read_milliseconds();
 	void*release_private=NULL;
 	writeback_release_fn release;
 	*terminal=false;
-	if(error)log_warn("writeback callback failed: %s",strerror(error));
+	if(error&&writeback_may_warn(&failed_warn_at,now))
+		log_warn("writeback callback failed: %s",strerror(error));
 	mutex_lock_uninterruptible(&wb->lock);
 	release=entry->queued?finish_entry_locked(wb,entry,error,now,&release_private,
 		terminal):NULL;
 	mutex_unlock(&wb->lock);
+	/* The callback has recorded the error for those who sync; say that nothing retries it. */
+	if(*terminal&&writeback_may_warn(&dropped_warn_at,now))
+		log_warn("writeback given up after %u attempts: %s",WRITEBACK_MAX_RETRIES,strerror(error));
 	if(release)release(release_private);
 	return error;
 }
