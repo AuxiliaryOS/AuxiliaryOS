@@ -398,6 +398,12 @@ static void writeback_bdi_destroy(work_struct*work){
 	writeback_domain*wb=container_of(work,writeback_domain,destroy);
 	if(WARN_ON(writeback_destroy(wb)))return;
 	destroy_workqueue(wb->queue);
+	/* Its share is free once the worker is gone, not when the last holder let go. */
+	if(wb->key>>63){
+		mutex_lock_uninterruptible(&devices_lock);
+		diskless_domains--;
+		mutex_unlock(&devices_lock);
+	}
 	free(wb);
 }
 
@@ -455,10 +461,7 @@ void writeback_bdi_put(writeback_domain*wb){
 	if(!wb||wb==&global_domain)return;
 	mutex_lock_uninterruptible(&devices_lock);
 	const bool last=!--wb->refs;
-	if(last){
-		list_obj_strip(&devices,&wb->device);
-		if(wb->key>>63)diskless_domains--;
-	}
+	if(last)list_obj_strip(&devices,&wb->device);
 	mutex_unlock(&devices_lock);
 	if(last)(void)schedule_work(&wb->destroy);
 }
