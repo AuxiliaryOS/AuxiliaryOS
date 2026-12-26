@@ -48,6 +48,7 @@ struct recorder{
 	size_t count;
 };
 
+/* main() runs each test once, and may have all of them in its frame: what is large in them is static. */
 static unsigned passed,failed;
 static window_fake window_mock;
 static unsigned observed_events;
@@ -104,7 +105,7 @@ static bool recorded_synthetic(const struct recorder*recorder,size_t index){
 }
 
 static void test_model(void){
-	struct fake_send fake;
+	static struct fake_send fake;
 	emulated_input_model model;
 	fake_reset(&fake);
 	emulated_input_model_init(&model,fake_send,&fake);
@@ -155,9 +156,9 @@ static size_t find_modifier(const emulated_input_ui*ui,uint32_t modifier){
 }
 
 static void test_ui(void){
-	struct fake_send fake;
+	static struct fake_send fake;
 	emulated_input_model model;
-	emulated_input_ui ui;
+	static emulated_input_ui ui;
 	struct aux_lv_window_create options={
 		.width=640,
 		.height=480,
@@ -574,7 +575,7 @@ static void test_gesture_frames(void){
 }
 
 static void test_rate_limit(const char*device){
-	emulated_input_event events[65];
+	static emulated_input_event events[65];
 	char path[EMULATED_INPUT_PATH_MAX]={0};
 	char invalid_path[EMULATED_INPUT_PATH_MAX]={0};
 	bool burst=true,limited=false;
@@ -797,7 +798,7 @@ static void test_gesture_authorization(void){
 
 static void test_gesture(void){
 	struct touch_found found={0};
-	struct recorder recorder={0};
+	static struct recorder recorder;
 	emulated_input_client client={.bus=-1};
 	emulated_input_touch_caps caps;
 	static emulated_input_step steps[EMULATED_INPUT_STEP_MAX];
@@ -971,7 +972,7 @@ out:
 static void test_injection(void){
 	emulated_input_client client={.bus=-1};
 	emulated_input_model model;
-	struct recorder recorder={0};
+	static struct recorder recorder;
 	char reader_path[EMULATED_INPUT_PATH_MAX];
 	int reader=-1,subscription=-1,status=0;
 	pid_t child;
@@ -1157,7 +1158,7 @@ static void test_keyboard_failure(int reader,struct recorder*recorder){
 
 static void test_keyboard_service(void){
 	emulated_input_client client={.bus=-1};
-	struct recorder recorder={0};
+	static struct recorder recorder;
 	char reader_path[EMULATED_INPUT_PATH_MAX];
 	int up[2]={-1,-1},ready[2]={-1,-1},reader=-1,result=-1,status=0;
 	pid_t server=-1,app=-1;
