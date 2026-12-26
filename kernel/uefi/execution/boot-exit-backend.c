@@ -63,8 +63,10 @@ static void boot_disk_mark(const efi_execution*image,const efi_image_record*reco
 }
 
 /* The next OS reads the disks its loaders came from: their controllers keep
- * reaching memory after the handoff. Needs the providers still callable.
- * Without an image it only takes the marks back. */
+ * reaching memory after the handoff. So does that of a built-in disk, which the
+ * next OS drives with physical addresses even if it came from memory or USB.
+ * Needs the providers still callable. Without an image it only takes the marks
+ * back. */
 static int boot_disks_mark(const efi_execution*image){
 	size_t count;
 	device**devices=device_bus_snapshot(&count);
@@ -73,7 +75,11 @@ static int boot_disks_mark(const efi_execution*image){
 		if(error&&!image)log_warn("EFI handoff: the boot disk's mark stays until the next handoff: %s",strerror(error));
 		return error;
 	}
-	for(size_t i=0;i<count;i++)__atomic_store_n(&devices[i]->dma_handoff_boot,false,__ATOMIC_RELEASE);
+	for(size_t i=0;i<count;i++){
+		bool builtin=image&&__atomic_load_n(&devices[i]->dma_handoff_builtin,__ATOMIC_ACQUIRE);
+		__atomic_store_n(&devices[i]->dma_handoff_boot,builtin,__ATOMIC_RELEASE);
+		if(builtin)log_debug("EFI handoff: %s is a built-in disk's",devices[i]->id);
+	}
 	if(image){
 		boot_disk_mark(image,image->root,devices,count);
 		boot_disk_mark(image,image->current,devices,count);

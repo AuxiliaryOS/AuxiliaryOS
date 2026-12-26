@@ -343,6 +343,7 @@ static int qcom_ufs_probe(device*dev){
 	q->rpmb.get_info=qcom_ufs_rpmb_info;
 	if((r=rpmb_device_register(&q->rpmb))!=0)goto fail;
 	if((r=device_dma_handoff_register(&q->handoff,dev,qcom_ufs_handoff_stop))!=0)goto fail;
+	__atomic_store_n(&dev->dma_handoff_builtin,true,__ATOMIC_RELEASE);
 	return 0;
 fail:
 	probe_error=r;
@@ -359,6 +360,7 @@ static int qcom_ufs_remove(device*dev){
 	int r;
 	if(unlikely(!q))return EINVAL;
 	if(q->handoff.dev&&(r=device_dma_handoff_unregister(&q->handoff))!=0)return r;
+	__atomic_store_n(&dev->dma_handoff_builtin,false,__ATOMIC_RELEASE);
 	return qcom_ufs_release(q);
 }
 
