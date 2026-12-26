@@ -53,6 +53,35 @@ void remote_put(void *held)
 	put_device(held);
 }
 
+static int find_remote(struct device *dev, void *found)
+{
+	*(struct device **)found = device_find_child(dev, NULL, is_remote);
+	return *(struct device **)found != NULL;
+}
+
+static int count_remote(struct device *dev, void *count)
+{
+	*(unsigned int *)count += is_remote(dev, NULL);
+	return 0;
+}
+
+/*
+ * How many processors the running system has registered, with a node in the
+ * tree or not. Their class is asked for all of them, and any one platform
+ * device leads to it. May sleep.
+ */
+unsigned int remote_total(void)
+{
+	struct device *any = NULL;
+	unsigned int count = 0;
+
+	bus_for_each_dev(&platform_bus_type, NULL, &any, find_remote);
+	if (any && any->class)
+		class_for_each_device(any->class, NULL, &count, count_remote);
+	put_device(any);
+	return count;
+}
+
 /* Whether some driver runs the device for the security processor's channels. */
 static bool spcom_bound(void)
 {

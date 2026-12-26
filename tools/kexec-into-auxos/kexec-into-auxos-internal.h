@@ -257,6 +257,7 @@ struct remote_heaps {
 };
 extern const char *remote_driver(struct device_node *np, unsigned long *state, void **held);
 extern void remote_put(void *held);
+extern unsigned int remote_total(void);
 extern bool remote_state(unsigned long at, u32 *state);
 extern bool remote_heaps_held(struct remote_heaps *heaps);
 

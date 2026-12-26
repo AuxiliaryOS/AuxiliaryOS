@@ -182,6 +182,17 @@ void remote_put(void *device)
 	devices_held -= device != NULL;
 }
 
+static unsigned int elsewhere;	/* registered, but at no node of the tree */
+
+unsigned int remote_total(void)
+{
+	unsigned int count = elsewhere;
+
+	for (int i = 0; i < NODES; i++)
+		count += driver[i] && of_device_is_available(&nodes[i]);
+	return count;
+}
+
 bool remote_state(unsigned long at, u32 *state)
 {
 	*state = states[at];
@@ -374,8 +385,17 @@ int main(void)
 	check(flags(SOC) == -1 && written[1] == 2, "one without a driver is left out");
 	driver[SOC] = "qcom_q6v5_pas";
 	nodes[SOC].phandle = 0;
-	check(jump() && written[1] == 2, "so is one without a phandle");
+	check(jump() && !written[0] && written[1] == 5, "one with a driver but no phandle leaves no list");
 	nodes[SOC].phandle = HANDLE(SOC);
+	elsewhere = 1;
+	check(jump() && !written[0] && written[1] == 5 && !written[FIRST], "nor does one the tree does not have");
+	elsewhere = 0;
+	remotes_find();
+	elsewhere = 1;
+	remotes_recheck();
+	check(remotes_write() && !written[0] && written[1] == 5, "or one that was registered after the plan");
+	elsewhere = 0;
+	check(jump() && written[0] == KEXEC_INTO_AUXOS_REMOTES_VERSION, "with every one of them listed there is a list");
 
 	WITHOUT(&fence_props[0], flags(SOC) == (int)(all & ~users), "a fence table without a region of its own");
 	WITHOUT(&props[FENCE_MEM][0], flags(SOC) == (int)(all & ~users), "or in RAM");

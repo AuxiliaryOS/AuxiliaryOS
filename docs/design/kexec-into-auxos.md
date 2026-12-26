@@ -390,10 +390,12 @@ found at the jump:
   2, count, the same checksum, then phandle, state (0 off, 1 started by the
   firmware, 2 running) and flags per entry, big-endian, zeroes to the end.
   Version 0 means that no list could be made. A remote processor is a node
-  with a compatible that ends in -pas, -pil, -rproc or -remoteproc, with a
-  glink-edge or smd-edge child, or named remoteproc; both sides ask the same.
-  The module also lists whatever a driver of remote processors is bound to,
-  and gives no list if such a one has no phandle.
+  with a compatible that ends in -pas, -pil, -rproc or -remoteproc or whose
+  model starts with pil-, with a glink-edge or smd-edge child, or named
+  remoteproc; both sides ask the same, and AuxOS its drivers as well.
+  The module lists every node whose device has a remote processor registered,
+  whatever it is called, and gives no list if such a one has no phandle or if
+  the system has registered another number of them than are listed.
   AuxOS asks its own driver first: one the driver shut down or started again
   passes, one it only reads as off must be off in the list as well; one it
   has no driver for must have every flag, or no marked page is taken back,

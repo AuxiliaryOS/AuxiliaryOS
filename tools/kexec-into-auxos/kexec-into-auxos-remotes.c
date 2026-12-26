@@ -29,6 +29,7 @@ static struct remote {
 static unsigned int remotes_count;
 static bool remotes_full;
 static bool remotes_nameless;
+static bool remotes_missing;	/* the system has more or fewer of them than are listed */
 
 /* Where a part of the region lies, once it has a place: from its reg, or where the kernel put it. */
 static bool region_at(struct device_node *np, int part, u64 *base, u64 *size)
@@ -146,6 +147,14 @@ static bool remote_described(struct device_node *np)
 		return true;
 	for (; at && at < end; at += strnlen(at, end - at) + 1) {
 		size_t size = strnlen(at, end - at);
+		const char *comma = memchr(at, ',', size), *model = comma ? comma + 1 : at;
+
+		/* "pil-reloc-info" is only where a loader leaves notes */
+		if (!strncmp(model, "pil-", 4)) {
+			if (size < 5 || strncmp(at + size - 5, "-info", 5))
+				return true;
+			continue;
+		}
 
 		for (unsigned int i = 0; i < ARRAY_SIZE(endings); i++)
 			if (size > strlen(endings[i]) &&
@@ -211,6 +220,8 @@ void remotes_recheck(void)
 
 	if (!remotes_wanted)
 		return;
+	/* one that was added since, or went */
+	remotes_missing = remote_total() != remotes_count;
 	heaps_changed = !remote_heaps_held(&now);
 	for (unsigned int i = 0; i < now.count; i++) {
 		bool known = false;
@@ -377,13 +388,16 @@ void remotes_find(void)
 		remotes_count++;
 		pr_info("kexec-into-auxos: %pOFn: flags %#x, %#x more while off\n", np, r->flags, r->if_off);
 	}
+	remotes_missing = remote_total() != remotes_count;
+	if (remotes_missing)
+		pr_info("kexec-into-auxos: %u remote processors listed, %u registered\n", remotes_count, remote_total());
 }
 
 /* With only this CPU left and IRQs off. Gives false only when the staged tree cannot be written. */
 bool remotes_write(void)
 {
 	static __be32 data[KEXEC_INTO_AUXOS_REMOTES_BYTES / 4];
-	bool good = !remotes_full && !remotes_nameless && !heaps_changed;
+	bool good = !remotes_full && !remotes_nameless && !remotes_missing && !heaps_changed;
 
 	if (!remotes_wanted)
 		return true;
@@ -401,8 +415,12 @@ bool remotes_write(void)
 	if (!good)
 		memset(data, 0, sizeof(data));
 	data[0] = cpu_to_be32(good ? KEXEC_INTO_AUXOS_REMOTES_VERSION : 0);
-	/* without a list: why, 1 no room, 2 a state that cannot be read, 3 a heap that came later, 4 one with no phandle */
-	data[1] = cpu_to_be32(good ? remotes_count : remotes_full ? 1 : remotes_nameless ? 4 : heaps_changed ? 3 : 2);
+	/*
+	 * without a list: why, 1 no room, 2 a state that cannot be read, 3 a heap that came later,
+	 * 4 one with no phandle, 5 the system has another number of them
+	 */
+	data[1] = cpu_to_be32(good ? remotes_count : remotes_full ? 1 : remotes_nameless ? 4 :
+			      remotes_missing ? 5 : heaps_changed ? 3 : 2);
 	if (good)
 		list_seal(data, sizeof(data));
 	return staged_write(full_mem_bitmap_reg + remotes_offset, data, sizeof(data));
