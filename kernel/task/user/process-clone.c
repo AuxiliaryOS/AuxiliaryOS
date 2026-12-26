@@ -4,6 +4,7 @@
 #include"../signal/signal-group.h"
 #include<kernel/task/cgroup.h>
 #include<kernel/task/handoff.h>
+#include<kernel/task/limits.h>
 #include<kernel/ns/pid.h>
 #include<kernel/ns/namespace.h>
 #include<kernel/ns/nsproxy.h>
@@ -146,6 +147,13 @@ intn_t task_clone(
 		task_environment_put(environ);
 		mm_unref(mm);
 		return -ENOMEM;
+	}
+	if((r=task_account_fork(child,parent))!=0){
+		task_free(child);
+		kvfree(cmdline);
+		task_environment_put(environ);
+		mm_unref(mm);
+		return -r;
 	}
 	if((r=nsproxy_clone(parent->nsproxy,flags,&nsproxy))!=0){
 		task_free(child);

@@ -29,6 +29,7 @@
 #include<kernel/fs/filesystem.h>
 #include<kernel/task/fd.h>
 #include<kernel/task/cgroup.h>
+#include<kernel/task/limits.h>
 #include<kernel/ns/pid.h>
 #include<kernel/ns/capable.h>
 #include<kernel/security/security.h>
@@ -337,6 +338,7 @@ task*task_new(void){
 	t->ns_ppid=(uint32_t)t->ppid;
 	t->ns_pgid=(uint32_t)t->pgid;
 	t->ns_sid=(uint32_t)t->sid;
+	task_account_new(t);
 	return t;
 }
 
@@ -354,6 +356,7 @@ static void task_destroy(task*t){
 	PANIC_IF(__atomic_load_n(&t->refs,__ATOMIC_ACQUIRE)!=0,
 		"destroying task with %d references",t->refs);
 	security_task_free(t);
+	task_account_release(t);
 	struct security_cred cred=security_cred_read(t);
 	security_cred_abort(&cred);
 	security_blob_free(t->security);

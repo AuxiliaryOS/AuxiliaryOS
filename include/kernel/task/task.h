@@ -509,6 +509,8 @@ struct task{
 	 */
 	uid_t uid,euid,suid,fsuid;
 	gid_t gid,egid,sgid,fsgid;
+	// counted in threads-max
+	bool counted;
 	void *security;
 	void *cred_security;
 	/*

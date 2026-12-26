@@ -35,6 +35,7 @@ endif
 target-kernel-tests += $(O)/kernel/tests/task/ns-core-selftest.c.o
 target-kernel-tests += $(O)/kernel/tests/task/ns-lifetime-selftest.c.o
 target-kernel-tests += $(O)/kernel/tests/task/userns-selftest.c.o
+target-kernel-tests += $(O)/kernel/tests/task/user-limits-selftest.c.o
 target-kernel-tests += $(O)/kernel/tests/virt/run-seq-bound-selftest.c.o
 target-kernel-tests += $(O)/kernel/tests/virt/teardown-gate-selftest.c.o
 target-kernel-tests += $(O)/kernel/tests/virt/ioevent-ref-selftest.c.o
