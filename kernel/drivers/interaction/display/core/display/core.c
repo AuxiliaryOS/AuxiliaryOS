@@ -138,6 +138,8 @@ void display_set_cover(display_device*display,bool covered){
 	flags=spinlock_lock_irqsave(&display_redraw_lock);
 	__atomic_store_n(&display->covered,covered,__ATOMIC_RELEASE);
 	display->cover_waiting=false,display->cover_retry_ms=0;
+	/* It is armed under the same lock, so none comes for a wait that is over. */
+	(void)cancel_delayed_work(&display->cover_retry_work);
 	spinlock_unlock_irqrestore(&display_redraw_lock,flags);
 	if(covered)display_present_cover(display);
 	if(!display_primary_settle(display))display_fenced_redraw_owe(display);

@@ -383,7 +383,9 @@ void test_display_primary_cover(void){
 	flush_workqueue(system_wq);
 	check(!r&&primary_screen->buffer==fallback&&cover_test_all(output,true),"with that gone the output is black again");
 
+	(void)mod_delayed_work(system_wq,&test.display.cover_retry_work,60000);
 	display_set_cover(&test.display,false);
+	check(!delayed_work_pending(&test.display.cover_retry_work),"uncovered it is not tried again for the lock screen");
 	r=screen_mark_dirty(primary_screen,&full);
 	if(!r)r=display_refresh(&dev);
 	flush_workqueue(system_wq);
