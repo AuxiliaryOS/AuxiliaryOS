@@ -1490,6 +1490,7 @@ static __attribute__((noinline)) void test_session_stop(void){
 		char group[256]={0},*text=NULL;
 		long long scope=0;
 		int leader=0;
+		bool started;
 		(void)call("Stop","desktop-session");
 		unlink(path);
 		unlink(ready);
@@ -1497,11 +1498,11 @@ static __attribute__((noinline)) void test_session_stop(void){
 		snprintf(unit,sizeof(unit),
 			"name: desktop-session\ntype: service\nrestart: none\ntimeout:\n  stopping: %s\n"
 			"service:\n  mode: foreground\n  console: log\n  session-scopes: true\n"
-			"  security:\n    role: service\n"
 			"  actions:\n    start:\n      command: /bin/ktests ktest --esysmgr-scope-owner %s\n"
 			"      user: root\n",cases[i][1],cases[i][0]);
-		check(!write_file(path,unit)&&!call("DaemonReload",NULL)&&!call("Start","desktop-session"),
-			"start a session which leaves a kept application");
+		started=!write_file(path,unit)&&!call("DaemonReload",NULL)&&!call("Start","desktop-session");
+		check(started,"start a session which leaves a kept application");
+		if(!started)continue;
 		test_wait_while(!(text=read_file(ready))||!*text){
 			free(text);
 			text=NULL;
