@@ -311,6 +311,13 @@ VALID_GROUPS="$VALID_GROUPS klib"
 VALID_GROUPS="$VALID_GROUPS nanosic"
 VALID_GROUPS="$VALID_GROUPS libwim"
 VALID_GROUPS="$VALID_GROUPS ramdisk"
+VALID_GROUPS="$VALID_GROUPS acpi assistive clipboard devctl image-viewer imaged libc-tz mount-manager"
+VALID_GROUPS="$VALID_GROUPS auxfs-catalog auxfs-files auxfs-fuse auxfs-mount-proxy auxfs-transport"
+VALID_GROUPS="$VALID_GROUPS desktop-shell-battery desktop-shell-mobile-history desktop-shell-notification"
+VALID_GROUPS="$VALID_GROUPS desktop-shell-production-accessibility desktop-shell-task-preview"
+VALID_GROUPS="$VALID_GROUPS gui-activity gui-i18n gui-simd gui-terminal-protocol"
+VALID_GROUPS="$VALID_GROUPS pointer-test screen-test touch-test xml-demo"
+VALID_GROUPS="$VALID_GROUPS sve thermal-status vm-host window-manager-activation"
 GROUP_CASES=()
 KNOWN_CASE_NAMES='all-kernel-smp1 all-smp1 all-smp4 efi-net nomap-smp1 nomap-smp4 nomap-failure-smp1
 fmreclaim-smp1
@@ -1567,6 +1574,8 @@ run_case(){
 		desktop-shell-network|desktop-shell-wallpaper|desktop-shell-principal)memory=384;;
 		gui-lvgl|gui-lvgl-eink|gui-app-host|gui-cutout-window|gui-gfx2d|gui-app-bar|\
 		window-manager|window-caps*|window-latency)memory=512;;
+		assistive|image-viewer|imaged|desktop-shell-production-accessibility|desktop-shell-task-preview|\
+		gui-terminal-protocol|pointer-test|screen-test|touch-test|xml-demo|window-manager-activation)memory=512;;
 		dropbox)memory=1024;;
 		vfs-parity)memory=512;;
 		charger-mode-policy|fuse|portal)memory=384;;
@@ -6872,6 +6881,142 @@ run_case "window-manager" 1 yes \
 expect_in "window-manager" "$LOGDIR/window-manager.log" \
 	'window-manager selftest: all checks passed' \
 	'nested transient modal chains and geometry helpers pass'
+
+# Some of these say nothing when they pass: there the exit status of init is the result.
+run_case "acpi" 1 yes "loglevel=6 rdinit=/bin/acpi-selftest poweroff_after_test"
+expect_in "acpi" "$LOGDIR/acpi.log" \
+	'acpi selftest: all checks passed' \
+	'the ACPI table tool checks pass'
+run_case "assistive" 1 yes "loglevel=6 rdinit=/bin/assistive-selftest poweroff_after_test"
+expect_in "assistive" "$LOGDIR/assistive.log" \
+	'assistive selftest passed' \
+	'the assistive consumer announces and activates controls'
+run_case "auxfs-catalog" 1 yes "loglevel=6 rdinit=/bin/auxfs-catalog-selftest poweroff_after_test"
+expect_in "auxfs-catalog" "$LOGDIR/auxfs-catalog.log" \
+	'userspace init exited with 0' \
+	'auxfs catalog names and read windows pass'
+run_case "auxfs-files" 1 yes "loglevel=6 rdinit=/bin/auxfs-files-selftest poweroff_after_test"
+expect_in "auxfs-files" "$LOGDIR/auxfs-files.log" \
+	'userspace init exited with 0' \
+	'auxfs parses the list of files'
+run_case "auxfs-fuse" 1 yes "loglevel=6 rdinit=/bin/auxfs-fuse-selftest poweroff_after_test"
+expect_in "auxfs-fuse" "$LOGDIR/auxfs-fuse.log" \
+	'userspace init exited with 0' \
+	'auxfs answers FUSE requests'
+run_case "auxfs-mount-proxy" 1 yes \
+	"loglevel=6 rdinit=/bin/auxfs-mount-proxy-selftest poweroff_after_test"
+expect_in "auxfs-mount-proxy" "$LOGDIR/auxfs-mount-proxy.log" \
+	'auxfs mount-proxy: [1-9][0-9]* checks, 0 failures' \
+	'the auxfs mount proxy checks pass'
+run_case "auxfs-transport" 1 yes \
+	"loglevel=6 rdinit=/bin/auxfs-transport-selftest poweroff_after_test"
+expect_in "auxfs-transport" "$LOGDIR/auxfs-transport.log" \
+	'userspace init exited with 0' \
+	'the auxfs transport ends at its deadline and stays dead'
+run_case "clipboard" 1 yes "loglevel=6 rdinit=/bin/clipboard-selftest poweroff_after_test"
+expect_in "clipboard" "$LOGDIR/clipboard.log" \
+	'clipboard selftest: all checks passed' \
+	'the clipboard history model passes'
+run_case "desktop-shell-battery" 1 yes \
+	"loglevel=6 rdinit=/bin/desktop-shell-battery-selftest poweroff_after_test"
+expect_in "desktop-shell-battery" "$LOGDIR/desktop-shell-battery.log" \
+	'battery selftest: all checks passed' \
+	'the shell reads batteries from the power supplies'
+run_case "desktop-shell-mobile-history" 1 yes \
+	"loglevel=6 rdinit=/bin/desktop-shell-mobile-history-selftest poweroff_after_test"
+expect_in "desktop-shell-mobile-history" "$LOGDIR/desktop-shell-mobile-history.log" \
+	'userspace init exited with 0' \
+	'the history of the handheld views passes'
+run_case "desktop-shell-notification" 1 yes \
+	"loglevel=6 rdinit=/bin/desktop-shell-notification-selftest poweroff_after_test"
+expect_in "desktop-shell-notification" "$LOGDIR/desktop-shell-notification.log" \
+	'desktop shell notification store selftest: all checks passed' \
+	"the shell's notification store passes"
+run_case "desktop-shell-production-accessibility" 1 yes \
+	"loglevel=6 rdinit=/bin/desktop-shell-production-accessibility-selftest poweroff_after_test"
+expect_in "desktop-shell-production-accessibility" \
+	"$LOGDIR/desktop-shell-production-accessibility.log" \
+	'desktop-shell production accessibility selftest passed' \
+	'the production shell describes its controls'
+run_case "desktop-shell-task-preview" 1 yes \
+	"loglevel=6 rdinit=/bin/desktop-shell-task-preview-selftest poweroff_after_test"
+expect_in "desktop-shell-task-preview" "$LOGDIR/desktop-shell-task-preview.log" \
+	'task preview selftest: all checks passed' \
+	'the pictures of the windows in Recents pass'
+run_case "devctl" 1 yes "loglevel=6 rdinit=/bin/devctl-selftest poweroff_after_test"
+expect_in "devctl" "$LOGDIR/devctl.log" \
+	'devctl self test done: [1-9][0-9]* passed, 0 failed' \
+	'devctl reports errors and releases what it was given'
+run_case "gui-activity" 1 yes "loglevel=6 rdinit=/bin/gui-activity-selftest poweroff_after_test"
+expect_in "gui-activity" "$LOGDIR/gui-activity.log" \
+	'GUI activity selftest: all checks passed' \
+	'the activity helpers of the GUI library pass'
+run_case "gui-i18n" 1 yes "loglevel=6 rdinit=/bin/gui-i18n-selftest poweroff_after_test"
+expect_in "gui-i18n" "$LOGDIR/gui-i18n.log" \
+	'gui-i18n-selftest passed' \
+	'translations and locales pass'
+run_case "gui-simd" 1 yes "loglevel=6 rdinit=/bin/gui-simd-selftest poweroff_after_test"
+expect_in "gui-simd" "$LOGDIR/gui-simd.log" \
+	'gui-simd-selftest: [1-9][0-9]* checks, 0 failed' \
+	'vector drawing equals the reference'
+run_case "gui-terminal-protocol" 1 yes \
+	"loglevel=6 rdinit=/bin/gui-terminal-protocol-selftest poweroff_after_test"
+expect_in "gui-terminal-protocol" "$LOGDIR/gui-terminal-protocol.log" \
+	'Terminal protocol selftest: all checks passed' \
+	'the terminal follows its control sequences'
+run_case "image-viewer" 1 yes "loglevel=6 rdinit=/bin/image-viewer-selftest poweroff_after_test"
+expect_in "image-viewer" "$LOGDIR/image-viewer.log" \
+	'Image viewer selftest: all checks passed' \
+	'the image viewer decoder, model and window pass'
+run_case "imaged" 1 yes "loglevel=6 rdinit=/bin/imaged-selftest poweroff_after_test"
+expect_in "imaged" "$LOGDIR/imaged.log" \
+	'imaged selftest: all checks passed' \
+	'the image service and its cache pass'
+run_case "libc-tz" 1 yes "loglevel=6 rdinit=/bin/libc-tz-selftest poweroff_after_test"
+expect_in "libc-tz" "$LOGDIR/libc-tz.log" \
+	'libc time zone self test: 0 failed' \
+	'time zones pass'
+run_case "mount-manager" 1 yes "loglevel=6 rdinit=/bin/mount-manager-selftest poweroff_after_test"
+expect_in "mount-manager" "$LOGDIR/mount-manager.log" \
+	'mount-manager selftest: all checks passed' \
+	'the mount manager checks pass'
+run_case "pointer-test" 1 yes "loglevel=6 rdinit=/bin/pointer-test-selftest poweroff_after_test"
+expect_in "pointer-test" "$LOGDIR/pointer-test.log" \
+	'pointer-test selftest: all checks passed' \
+	'the pointer test application tells devices apart'
+run_case "screen-test" 1 yes "loglevel=6 rdinit=/bin/screen-test-selftest poweroff_after_test"
+expect_in "screen-test" "$LOGDIR/screen-test.log" \
+	'screen-test selftest: all checks passed' \
+	'the screen test application draws and steps through its patterns'
+if [ "${ARCH:-arm64}" = arm64 ];then
+	run_case "sve" 1 yes "loglevel=6 rdinit=/bin/sve-selftest poweroff_after_test"
+	expect_in "sve" "$LOGDIR/sve.log" \
+		'sve-selftest: [1-9][0-9]* passed, 0 failed' \
+		'vector state survives switches, or is refused where the CPU has none'
+fi
+run_case "thermal-status" 1 yes "loglevel=6 rdinit=/bin/thermal-status-selftest poweroff_after_test"
+expect_in "thermal-status" "$LOGDIR/thermal-status.log" \
+	'thermal status selftest: [1-9][0-9]* passed, 0 failed' \
+	'thermal levels, their notifications and restarts pass'
+run_case "touch-test" 1 yes "loglevel=6 rdinit=/bin/touch-test-selftest poweroff_after_test"
+expect_in "touch-test" "$LOGDIR/touch-test.log" \
+	'touch-test selftest: all checks passed' \
+	'the touch test application checks pass'
+if [ "${ARCH:-arm64}" = arm64 ];then
+	run_case "vm-host" 1 yes "loglevel=6 rdinit=/bin/vm-host-selftest poweroff_after_test"
+	expect_in "vm-host" "$LOGDIR/vm-host.log" \
+		'vm-host self test: [1-9][0-9]* passed, 0 failed' \
+		'the virtual machine configuration, layout, image and device tree pass'
+fi
+run_case "window-manager-activation" 1 yes \
+	"loglevel=6 rdinit=/bin/window-manager-activation-selftest poweroff_after_test"
+expect_in "window-manager-activation" "$LOGDIR/window-manager-activation.log" \
+	'window-manager activation selftest: all checks passed' \
+	'windows are activated with their first frame, also by a busy application'
+run_case "xml-demo" 1 yes "loglevel=6 rdinit=/bin/xml-demo-selftest poweroff_after_test"
+expect_in "xml-demo" "$LOGDIR/xml-demo.log" \
+	'xml-demo-selftest: [1-9][0-9]* passed, 0 failed' \
+	'the XML demo builds its view and runs its script'
 
 run_case "window-ime-target" 1 yes \
 		"loglevel=6 driver_selftest=window-output-hotplug rdinit=/bin/window-ime-target-selftest poweroff_after_test" gpu
