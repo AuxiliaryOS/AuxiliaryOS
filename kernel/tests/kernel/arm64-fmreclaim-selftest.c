@@ -438,14 +438,16 @@ static void list_changes(fmr_run*run){
 
 #ifdef CONFIG_FULL_SELFTEST
 static uint64_t late_base;
-static bool late_go,late_entered,late_reserved,late_overtook;
+static bool late_running,late_go,late_entered,late_reserved,late_overtook;
 static int late_error,late_binding;
 static completion late_done;
 
 /* A device's memory, to be entered in the physical map as the hole that has it is taken. */
 static int late_reservation(void*arg){
 	(void)arg;
-	while(!__atomic_load_n(&late_go,__ATOMIC_ACQUIRE))cpu_relax();
+	__atomic_store_n(&late_running,true,__ATOMIC_RELEASE);
+	/* Yielding: the take first asks every CPU about itself, this one too. */
+	while(!__atomic_load_n(&late_go,__ATOMIC_ACQUIRE))task_yield();
 	__atomic_store_n(&late_entered,true,__ATOMIC_RELEASE);
 	late_error=mm_add_phy_mem_simple("fmreclaim-test",MEM_RESERVED,late_base,PAGE_SIZE,MEM_FLAG_RW);
 	__atomic_store_n(&late_reserved,true,__ATOMIC_RELEASE);
@@ -471,7 +473,7 @@ static void late_wait(void){
  */
 static bool late_start(void){
 	completion_init(&late_done,"fmreclaim-late");
-	late_go=late_entered=late_reserved=late_overtook=false;
+	late_running=late_go=late_entered=late_reserved=late_overtook=false;
 	late_binding=-1;
 	(void)task_get_cpu_binding(task_current(),&late_binding);
 	if(task_bind_cpu(task_current(),(int)cpu_get_current()->index))return false;
@@ -480,7 +482,12 @@ static bool late_start(void){
 		if(!cpus_virt_map[i]||cpus_virt_map[i]->status!=CPU_RUNNING||i==cpu_get_current()->index)continue;
 		one=task_create_kernel("fmreclaim-late",late_reservation,NULL);
 		if(!one)continue;
-		if(!task_bind_cpu(one,(int)i)&&!task_start(one))return true;
+		if(!task_bind_cpu(one,(int)i)&&!task_start(one)){
+			/* The take calls for it with interrupts off, and does not wait long. */
+			uint64_t until=timer_read_milliseconds()+2000U;
+			while(!__atomic_load_n(&late_running,__ATOMIC_ACQUIRE)&&timer_read_milliseconds()<until)task_msleep(1);
+			return true;
+		}
 		task_free(one);
 	}
 	return false;
