@@ -193,6 +193,18 @@ static void camera_add_regulator(acpi_dt_context*context,int chip,aml_bytes*reso
 	*bus_path=path;
 }
 
+/* False without a reset. One that cannot be read leaves no cells. */
+static bool camera_reset(const void*fdt,int node,const uint32_t**cells){
+	uint64_t index;
+	if(fdt_getprop(fdt,node,"reset-gpios",NULL))
+		*cells=acpi_dt_gpio_at(fdt,node,"reset-gpios",0);
+	else if(fdt_getprop(fdt,node,"gpio-reset",NULL))
+		*cells=!acpi_dt_get_integer(fdt,node,"gpio-reset",&index)&&index<=UINT32_MAX?
+			acpi_dt_gpio_at(fdt,node,"gpios",(uint32_t)index):NULL;
+	else return false;
+	return true;
+}
+
 static void camera_add_resets(
 	acpi_dt_context*context,const camss_resources*r,aml_bytes*resources,
 	const char**dependencies,size_t*count
@@ -203,13 +215,7 @@ static void camera_add_resets(
 	for(size_t i=0;i<r->sensor_count;i++){
 		int node=r->sensors[i];
 		const uint32_t*cells;
-		uint64_t index;
-		if(fdt_getprop(fdt,node,"reset-gpios",NULL))
-			cells=acpi_dt_gpio_at(fdt,node,"reset-gpios",0);
-		else if(fdt_getprop(fdt,node,"gpio-reset",NULL))
-			cells=!acpi_dt_get_integer(fdt,node,"gpio-reset",&index)&&index<=UINT32_MAX?
-				acpi_dt_gpio_at(fdt,node,"gpios",(uint32_t)index):NULL;
-		else continue;
+		if(!camera_reset(fdt,node,&cells))continue;
 		if(!cells||fdt32_to_cpu(cells[1])>UINT16_MAX){
 			acpi_dt_warn("%s: invalid camera reset",fdt_get_name(fdt,node,NULL));
 			continue;
@@ -311,8 +317,8 @@ static int camera_pads(const void*fdt,int node,const char*on,const char*off,
                        dsdt_camera_pad*pads,size_t capacity,bool optional_sleep){
 	dsdt_tlmm_pin active[4],sleep[4];
 	if(capacity>ARRAY_SIZE(active))return 0;
-	int n=dsdt_tlmm_state(fdt,node,on,active,capacity);
-	int m=dsdt_tlmm_state(fdt,node,off,sleep,capacity);
+	int n=dsdt_tlmm_state(fdt,node,on,false,active,capacity);
+	int m=dsdt_tlmm_state(fdt,node,off,false,sleep,capacity);
 	if(n<=0)return 0;
 	if(optional_sleep&&m==-ENOENT){
 		for(int i=0;i<n;i++)pads[i]=(dsdt_camera_pad){.active=active[i]};
@@ -417,41 +423,166 @@ static bool camera_clock_input(const void*fdt,int node,bool sensor,dsdt_camera_c
 	return clock->name!=NULL;
 }
 
+/* Narrow a range to the consumer's limits, which the downstream binding
+ * indexes by the supply's name. */
+static bool camera_supply_limits(const void*fdt,int node,const char*name,uint32_t*low,uint32_t*high){
+	static const char*const bounds[]={"rgltr-min-voltage","rgltr-max-voltage"};
+	int i=fdt_stringlist_search(fdt,node,"regulator-names",name),len;
+	if(i<0)return false;
+	for(unsigned n=0;n<ARRAY_SIZE(bounds);n++){
+		const uint32_t*cells=fdt_getprop(fdt,node,bounds[n],&len);
+		if(!cells||len%4||i>=len/4)return false;
+		uint32_t uv=fdt32_to_cpu(cells[i]);
+		if(n){
+			if(uv<*high)*high=uv;
+		}else if(uv>*low)*low=uv;
+	}
+	return true;
+}
+
+/* The lowest voltage which both the range and the regulator allow. */
+static bool camera_rail(const void*fdt,int regulator,uint32_t low,uint32_t high,dsdt_camera_vote*vote){
+	uint64_t minimum,maximum;
+	dsdt_rpmh_rail_id id;
+	if(!dsdt_rpmh_rail(fdt,regulator,&id)||!dsdt_camera_rail(&id,vote)||
+	   acpi_dt_get_integer(fdt,regulator,"regulator-min-microvolt",&minimum)||
+	   acpi_dt_get_integer(fdt,regulator,"regulator-max-microvolt",&maximum))return false;
+	if(minimum<low)minimum=low;
+	if(minimum>high||minimum>maximum)return false;
+	vote->uv=(uint32_t)minimum;
+	return true;
+}
+
+static int camera_phandle(const void*fdt,int node,const char*property){
+	uint64_t phandle;
+	if(acpi_dt_get_integer(fdt,node,property,&phandle)||!phandle||phandle>UINT32_MAX)return -1;
+	return acpi_dt_node_by_phandle(fdt,(uint32_t)phandle);
+}
+
 /* Select the intersection of regulator limits, analogue requirements and
- * the indexed consumer voltages in the downstream binding. */
+ * the consumer's voltages. */
 static int camera_phy_supply(const void*fdt,int node,int index,bool pll,
                              const dsdt_camera_soc*soc,dsdt_camera_vote*vote){
 	char name[36];
 	const char*rail=pll?"1p2":"0p9";
-	uint64_t phandle,minimum,maximum;
 	uint32_t low=pll?soc->pll_min_uv:soc->analog_min_uv;
 	uint32_t high=pll?soc->pll_max_uv:soc->analog_max_uv;
 	if(index<0){
 		snprintf(name,sizeof(name),"csi-vdd-%s",rail);
-		int i=fdt_stringlist_search(fdt,node,"regulator-names",name),len;
-		const uint32_t*constraints;
-		if(i<0)return -1;
-		constraints=fdt_getprop(fdt,node,"rgltr-min-voltage",&len);
-		if(!constraints||len%4||i>=len/4)return -1;
-		uint32_t lower=fdt32_to_cpu(constraints[i]);
-		constraints=fdt_getprop(fdt,node,"rgltr-max-voltage",&len);
-		if(!constraints||len%4||i>=len/4)return -1;
-		uint32_t upper=fdt32_to_cpu(constraints[i]);
-		if(lower>low)low=lower;
-		if(upper<high)high=upper;
+		if(!camera_supply_limits(fdt,node,name,&low,&high))return -1;
 		snprintf(name,sizeof(name),"csi-vdd-%s-supply",rail);
 	}else snprintf(name,sizeof(name),"vdd-csiphy%d-%s-supply",index,rail);
-	if(acpi_dt_get_integer(fdt,node,name,&phandle)||!phandle||phandle>UINT32_MAX)return -1;
-	int regulator=acpi_dt_node_by_phandle(fdt,(uint32_t)phandle);
-	dsdt_rpmh_rail_id id;
-	if(regulator<0||!acpi_dt_is_enabled(fdt,regulator)||
-	   !dsdt_rpmh_rail(fdt,regulator,&id)||!dsdt_camera_rail(&id,vote)||
-	   acpi_dt_get_integer(fdt,regulator,"regulator-min-microvolt",&minimum)||
-	   acpi_dt_get_integer(fdt,regulator,"regulator-max-microvolt",&maximum))return -1;
-	if(minimum<low)minimum=low;
-	if(minimum>high||minimum>maximum)return -1;
-	vote->uv=(uint32_t)minimum;
+	int regulator=camera_phandle(fdt,node,name);
+	if(regulator<0||!acpi_dt_is_enabled(fdt,regulator)||!camera_rail(fdt,regulator,low,high,vote))return -1;
 	return regulator;
+}
+
+/* What else hangs on a module's rails is of no use without its sensor. */
+static const char*const camera_modules[]={
+	"qcom,cam-sensor","qcom,cam-i2c-sensor","qcom,eeprom","qcom,cam-i2c-eeprom",
+	"qcom,actuator","qcom,ois","qcom,camera-flash",
+};
+
+static const char*const camera_supply_names[CAMERA_SUPPLIES][2]={
+	[CAMERA_VIO]={"cam_vio","vddio"},
+	[CAMERA_VDIG]={"cam_vdig","vddd"},
+	[CAMERA_VANA]={"cam_vana","vdda"},
+	[CAMERA_VAF]={"cam_vaf","afvdd"},
+};
+
+/* A fixed regulator which one pin turns on. The delay after a sensor's
+ * supplies covers a millisecond, and nobody votes for what feeds the switch. */
+static bool camera_switch(const void*fdt,int regulator,uint32_t low,uint32_t high,dsdt_camera_supply*s){
+	const char*property=fdt_getprop(fdt,regulator,"gpio",NULL)?"gpio":"gpios";
+	const uint32_t*cells=acpi_dt_gpio_at(fdt,regulator,property,0);
+	uint64_t uv,delay;
+	if(!cells||fdt_getprop(fdt,regulator,"vin-supply",NULL)||
+	   acpi_dt_get_integer(fdt,regulator,"regulator-min-microvolt",&uv)||uv<low||uv>high)return false;
+	int provider=acpi_dt_node_by_phandle(fdt,fdt32_to_cpu(cells[0]));
+	if(provider<0||!acpi_dt_compatible_contains(fdt,provider,"-tlmm"))return false;
+	if(fdt_getprop(fdt,regulator,"startup-delay-us",NULL)&&
+	   (acpi_dt_get_integer(fdt,regulator,"startup-delay-us",&delay)||delay>1000))return false;
+	if(dsdt_tlmm_state(fdt,regulator,NULL,true,&s->pin,1)!=1||s->pin.number!=fdt32_to_cpu(cells[1]))return false;
+	s->high=fdt_getprop(fdt,regulator,"enable-active-high",NULL)!=NULL;
+	return true;
+}
+
+/* Zero when the module has no such supply, negative when it has one that cannot be driven. */
+static int camera_supply(const void*fdt,int sensor,unsigned role,bool vendor,dsdt_camera_supply*s){
+	const char*name=camera_supply_names[role][vendor?0:1];
+	uint32_t low=0,high=UINT32_MAX;
+	char property[24];
+	int node=sensor;
+	snprintf(property,sizeof(property),"%s-supply",name);
+	/* Downstream the lens is a node of its own. */
+	if(vendor&&role==CAMERA_VAF&&!fdt_getprop(fdt,sensor,property,NULL)){
+		if(!fdt_getprop(fdt,sensor,"actuator-src",NULL))return 0;
+		node=camera_phandle(fdt,sensor,"actuator-src");
+		if(node<0)return -1;
+		if(!acpi_dt_is_enabled(fdt,node))return 0;
+	}
+	if(!fdt_getprop(fdt,node,property,NULL))return 0;
+	int regulator=camera_phandle(fdt,node,property);
+	if(regulator<0||!acpi_dt_is_enabled(fdt,regulator)||
+	   (vendor&&!camera_supply_limits(fdt,node,name,&low,&high)))return -1;
+	*s=(dsdt_camera_supply){0};
+	if(acpi_dt_is_compatible(fdt,regulator,"regulator-fixed")){
+		if(!camera_switch(fdt,regulator,low,high,s))return -1;
+	}else if(!camera_rail(fdt,regulator,low,high,&s->rail))return -1;
+	s->keep=fdt_getprop(fdt,regulator,"regulator-always-on",NULL)||
+	        fdt_getprop(fdt,regulator,"regulator-boot-on",NULL)||
+	        dsdt_supply_shared(fdt,regulator,sensor,camera_modules,ARRAY_SIZE(camera_modules));
+	return 1;
+}
+
+/* PEP writes a pin as it is told and counts no users, so nothing else may own it. */
+static bool camera_pin_used(const void*fdt,const camss_resources*r,const dsdt_camera_plan*plan,uint32_t pin){
+	const uint32_t*cells;
+	for(size_t i=0;i<plan->pad_count;i++)if(plan->cci_pads[i].active.number==pin)return true;
+	for(unsigned i=0;i<plan->sensors;i++){
+		if(plan->mclk_pads[i].active.number==pin)return true;
+		for(unsigned role=0;role<CAMERA_SUPPLIES;role++){
+			const dsdt_camera_supply*s=&plan->supplies[i][role];
+			if((plan->supplied[i]&(1U<<role))&&!s->rail.name[0]&&s->pin.number==pin)return true;
+		}
+	}
+	for(size_t i=0;i<r->sensor_count;i++)
+		if(camera_reset(fdt,r->sensors[i],&cells)&&(!cells||fdt32_to_cpu(cells[1])==pin))return true;
+	return false;
+}
+
+/* Let PEP power a sensor from the platform's regulators. A module behind a
+ * camera regulator of its own stays with the driver. Publish all or nothing. */
+static void camera_supplies(const void*fdt,const camss_resources*r,int sensor,unsigned slot,dsdt_camera_plan*plan){
+	const unsigned required=1U<<CAMERA_VIO|1U<<CAMERA_VDIG|1U<<CAMERA_VANA;
+	dsdt_camera_supply found[CAMERA_SUPPLIES];
+	bool vendor=fdt_getprop(fdt,sensor,"cam_vio-supply",NULL)!=NULL;
+	int io=camera_phandle(fdt,sensor,vendor?"cam_vio-supply":"vddio-supply");
+	unsigned mask=0;
+	if(io<0||acpi_dt_is_compatible(fdt,acpi_dt_parent(fdt,io),"will,wl2868c"))return;
+	for(unsigned role=0;role<CAMERA_SUPPLIES;role++){
+		dsdt_camera_supply*s=&found[role];
+		int result=camera_supply(fdt,sensor,role,vendor,s);
+		if(!result)continue;
+		bool pin=result>0&&!s->rail.name[0];
+		bool taken=pin&&camera_pin_used(fdt,r,plan,s->pin.number);
+		for(unsigned i=0;result>0&&i<role;i++){
+			if(!(mask&(1U<<i))||pin!=!found[i].rail.name[0])continue;
+			taken|=pin?found[i].pin.number==s->pin.number:!strcmp(found[i].rail.name,s->rail.name);
+		}
+		if(result<0||taken){
+			acpi_dt_warn("%s: %s %s, the sensor stays unpowered",fdt_get_name(fdt,sensor,NULL),
+				taken?"shared":"unusable",camera_supply_names[role][vendor?0:1]);
+			return;
+		}
+		mask|=1U<<role;
+	}
+	if((mask&required)!=required){
+		acpi_dt_warn("%s: incomplete supplies, the sensor stays unpowered",fdt_get_name(fdt,sensor,NULL));
+		return;
+	}
+	for(unsigned role=0;role<CAMERA_SUPPLIES;role++)if(mask&(1U<<role))plan->supplies[slot][role]=found[role];
+	plan->supplied[slot]=(uint8_t)mask;
 }
 
 static bool camera_phy_clocks(const void*fdt,int node,int index,uint32_t hz,dsdt_camera_phy*p){
@@ -521,8 +652,10 @@ bool dsdt_camera_power_plan(acpi_dt_context*context,dsdt_camera_plan*plan){
 	const void*fdt=context->fdt;
 	camss_resources r={.only_clocks=true};
 	bool phy=false,csid=false,ife=false;
-	int aggregate=-1;
-	*plan=(dsdt_camera_plan){.soc=&dsdt_sm8750_camera};
+	int aggregate=-1,owner[ARRAY_SIZE(plan->mclk)];
+	unsigned users[ARRAY_SIZE(plan->mclk)]={0};
+	memset(plan,0,sizeof(*plan));
+	plan->soc=&dsdt_sm8750_camera;
 	if(!acpi_dt_is_compatible(fdt,0,plan->soc->compatible))return false;
 	for(int node=fdt_next_node(fdt,-1,NULL);node>=0;node=fdt_next_node(fdt,node,NULL)){
 		size_t first=r.sensor_count;
@@ -586,14 +719,19 @@ bool dsdt_camera_power_plan(acpi_dt_context*context,dsdt_camera_plan*plan){
 				acpi_dt_warn("%s: conflicting sensor clock rates",clock.name);
 				return false;
 			}
+			users[j]++;
 			camera_add_phy(fdt,sensor,aggregate,plan);
 			continue;
 		}
 		if(j==ARRAY_SIZE(plan->mclk))return false;
 		plan->mclk_pads[j]=pad;
 		plan->mclk[plan->sensors++]=clock;
+		owner[j]=sensor;
+		users[j]=1;
 		camera_add_phy(fdt,sensor,aggregate,plan);
 	}
+	/* Every pin is known now. The component of a shared clock cannot tell its sensors apart. */
+	for(unsigned i=0;i<plan->sensors;i++)if(users[i]==1)camera_supplies(fdt,&r,owner[i],i,plan);
 	if(plan->receivers&&aggregate<0)camera_pipeline(fdt,&r,plan);
 	return true;
 }
@@ -819,6 +957,33 @@ invalid:
 	acpi_dt_warn("camera branch registers unavailable, omitting clock status");
 }
 
+/* Name the sensor clocks whose components power the sensor as well, and which
+ * of its supplies, so that the driver does not look for a regulator. */
+static void camera_supply_method(aml_bytes*device,const dsdt_camera_plan*plan){
+	aml_bytes fields,package,body;
+	unsigned count=0;
+	for(unsigned i=0;i<plan->sensors;i++)if(plan->supplied[i])count++;
+	if(!count)return;
+	aml_bytes_init(&fields);
+	aml_gen_integer(&fields,1);
+	aml_gen_integer(&fields,count);
+	for(unsigned i=0;i<plan->sensors;i++){
+		if(!plan->supplied[i])continue;
+		aml_gen_integer(&fields,plan->mclk[i].index);
+		aml_gen_integer(&fields,plan->supplied[i]);
+		aml_gen_integer(&fields,plan->mclk[i].rate);
+	}
+	aml_bytes_init(&package);
+	aml_gen_package(&package,2+3*count,&fields);
+	aml_bytes_init(&body);
+	aml_gen_return(&body,&package);
+	aml_gen_method(device,"CSUP",0,false,&body);
+	aml_bytes_free(&body);
+	aml_bytes_free(&package);
+	aml_bytes_free(&fields);
+	acpi_dt_info("camera supplies: %u sensors powered by the platform",count);
+}
+
 /* Return the exact order used by the PEP components. A controller can
  * have several sensors, or several sensors can share one master clock.
  * The driver must not infer the PoFx component number from the GPIO. */
@@ -852,6 +1017,7 @@ static bool camera_clock_method(aml_bytes*device,acpi_dt_context*context){
 	aml_bytes_free(&body);
 	aml_bytes_free(&package);
 	aml_bytes_free(&fields);
+	camera_supply_method(device,plan);
 	return true;
 }
 #endif

@@ -517,7 +517,12 @@ static bool pep_is_supply(const char*name){
 	return length>=7&&!strcmp(name+length-7,"-supply");
 }
 
-static bool pep_supply_shared(const void*fdt,int supply,int consumer){
+static bool pep_node_among(const void*fdt,int node,const char*const*compatible,size_t count){
+	for(size_t i=0;i<count;i++)if(!fdt_node_check_compatible(fdt,node,compatible[i]))return true;
+	return false;
+}
+
+static bool pep_supply_shared(const void*fdt,int supply,int consumer,const char*const*except,size_t count){
 	const char*name;
 	int property,length;
 	uint32_t phandle=fdt_get_phandle(fdt,supply);
@@ -525,7 +530,7 @@ static bool pep_supply_shared(const void*fdt,int supply,int consumer){
 	for(int node=fdt_next_node(fdt,-1,NULL);node>=0;node=fdt_next_node(fdt,node,NULL)){
 		if(node==consumer||!acpi_dt_is_enabled(fdt,node))continue;
 		/* The over-current notifier names every rail to watch it, and draws from none. */
-		if(!fdt_node_check_compatible(fdt,node,PEP_OCP_NOTIFIER))continue;
+		if(!fdt_node_check_compatible(fdt,node,PEP_OCP_NOTIFIER)||pep_node_among(fdt,node,except,count))continue;
 		fdt_for_each_property_offset(property,fdt,node){
 			const uint32_t*value=fdt_getprop_by_offset(fdt,property,&name,&length);
 			if(!value||!name||length!=(int)sizeof(uint32_t)||!pep_is_supply(name))continue;
@@ -609,7 +614,7 @@ static bool pep_add_board_device(aml_bytes*device,const void*fdt,const pep_board
 	/* Off in reverse; a rail another consumer shares stays on in D3. */
 	for(size_t i=board->supply_count;i>0;i--){
 		if(fdt_getprop(fdt,supplies[i-1],"regulator-always-on",NULL))continue;
-		if(pep_supply_shared(fdt,supplies[i-1],node)){
+		if(pep_supply_shared(fdt,supplies[i-1],node,NULL,0)){
 			acpi_dt_info(
 				"%s keeps %s on in D3, another consumer shares it",
 				board->compatible,fdt_get_name(fdt,supplies[i-1],NULL)
@@ -845,13 +850,18 @@ static size_t pep_camera_cci(aml_bytes*state,const dsdt_camera_plan*plan,bool ac
 	return count+plan->buses+plan->pad_count;
 }
 
-/* Reject a missing PPP resource before publishing a matching CPLN entry. */
+bool dsdt_supply_shared(const void*fdt,int supply,int consumer,const char*const*except,size_t count){
+	return pep_supply_shared(fdt,supply,consumer,except,count);
+}
+
+/* Reject a missing PPP resource before publishing a matching CPLN entry.
+ * One past the bank's run of ids the PEP finds by its name, as board votes. */
 bool dsdt_camera_rail(const dsdt_rpmh_rail_id*rail,dsdt_camera_vote*vote){
 	if(!rail||!rail->index||strcmp(rail->kind,"ldo"))return false;
 	for(size_t i=0;i<ARRAY_SIZE(pep_ppp_banks);i++){
 		const pep_ppp_bank*bank=pep_ppp_banks+i;
 		if(bank->pmic!=rail->pmic||strcmp(bank->node,rail->kind))continue;
-		if(rail->index>bank->contiguous)return false;
+		if(rail->index>bank->count)return false;
 		snprintf(vote->name,sizeof(vote->name),"PPP_RESOURCE_ID_%s%u_%c",
 		         bank->kind,rail->index,pep_upper(rail->pmic));
 		return true;
@@ -925,31 +935,79 @@ static size_t pep_camera_tfe(aml_bytes*state,const dsdt_camera_plan*plan,bool ac
 	return count+1;
 }
 
+static size_t pep_camera_supply(aml_bytes*state,const dsdt_camera_supply*s,bool on){
+	aml_bytes fields;
+	if(!on&&s->keep)return 0;
+	if(s->rail.name[0]){
+		pep_emit_rail(state,s->rail.name,PEP_VREG_TYPE_LDO,s->rail.uv,on,PEP_VREG_MODE_HPM);
+		return 1;
+	}
+	aml_bytes_init(&fields);
+	aml_gen_integer(&fields,s->pin.number);
+	aml_gen_integer(&fields,on==s->high);
+	aml_gen_integer(&fields,s->pin.mux);
+	aml_gen_integer(&fields,PEP_TLMM_OUTPUT);
+	aml_gen_integer(&fields,s->pin.pull);
+	aml_gen_integer(&fields,s->pin.drive);
+	pep_add_resource(state,"TLMMGPIO",6,&fields);
+	aml_bytes_free(&fields);
+	return 1;
+}
+
+/* The core first, and settled, as the sensors ask that need an order. */
+static size_t pep_camera_supplies(aml_bytes*state,const dsdt_camera_plan*plan,unsigned i,bool active){
+	static const uint8_t order[]={CAMERA_VDIG,CAMERA_VANA,CAMERA_VIO,CAMERA_VAF};
+	size_t count=0;
+	if(!plan->supplied[i])return 0;
+	for(size_t n=0;n<ARRAY_SIZE(order);n++){
+		unsigned role=order[active?n:ARRAY_SIZE(order)-1-n];
+		if(!(plan->supplied[i]&(1U<<role)))continue;
+		if(!active&&role==CAMERA_VDIG){
+			pep_add_delay(state,2);
+			count++;
+		}
+		count+=pep_camera_supply(state,&plan->supplies[i][role],active);
+		if(active&&role==CAMERA_VDIG){
+			pep_add_delay(state,2);
+			count++;
+		}
+	}
+	if(active)pep_add_delay(state,1);
+	return count+(active?1:0);
+}
+
 static size_t pep_camera_sensor(aml_bytes*state,const dsdt_camera_plan*plan,unsigned i,bool active){
 	const dsdt_camera_pad*pad=plan->mclk_pads+i;
 	size_t count;
 	if(active){
 		count=pep_camera_hold(state,plan,true);
+		count+=pep_camera_supplies(state,plan,i,true);
 		pep_camera_pad(state,&pad->active);
 		pep_camera_rate(state,&plan->mclk[i]);
 		return count+2;
 	}
 	pep_add_named_setting(state,"CLOCK",plan->mclk[i].name,PEP_CLOCK_DISABLE);
 	if(pad->sleep.function)pep_camera_pad(state,&pad->sleep);
-	count=pep_camera_hold(state,plan,false);
+	count=pep_camera_supplies(state,plan,i,false);
+	count+=pep_camera_hold(state,plan,false);
 	return count+(pad->sleep.function?2:1);
 }
 
 static bool pep_add_camera_device(aml_bytes*device,acpi_dt_context*context){
-	dsdt_camera_plan plan;
 	aml_bytes fields,component,state,entry,idle;
-	if(!context->topology.core_count||context->camera_plan||!dsdt_camera_power_plan(context,&plan))
+	if(!context->topology.core_count||context->camera_plan)return false;
+	/* Too large for the stack. The later camera descriptor publishes the same resolved plan. */
+	dsdt_camera_plan*plan=malloc(sizeof(*plan));
+	if(!plan||!dsdt_camera_power_plan(context,plan)){
+		free(plan);
 		return false;
+	}
+	context->camera_plan=plan;
 	aml_bytes_init(&fields);
 	aml_gen_string(&fields,"DEVICE");
 	aml_gen_string(&fields,"\\_SB.CMSS");
-	unsigned cci=1+plan.sensors+plan.receivers;
-	unsigned count_components=cci+1+(plan.pipeline.cpas_size?2:0);
+	unsigned cci=1+plan->sensors+plan->receivers;
+	unsigned count_components=cci+1+(plan->pipeline.cpas_size?2:0);
 	for(unsigned i=0;i<count_components;i++){
 		aml_bytes_init(&component);
 		aml_gen_string(&component,"COMPONENT");
@@ -968,12 +1026,12 @@ static bool pep_add_camera_device(aml_bytes*device,acpi_dt_context*context){
 			size_t count;
 			aml_bytes_init(&state);
 			aml_gen_string(&state,level?"EXIT":"ENTER");
-			if(!i)count=pep_camera_domain(&state,&plan,level!=0,true);
-			else if(i<=plan.sensors)count=pep_camera_sensor(&state,&plan,i-1,level!=0);
-			else if(i<cci)count=pep_camera_phy(&state,&plan,&plan.phy[i-plan.sensors-1],level!=0);
-			else if(i==cci)count=pep_camera_cci(&state,&plan,level!=0);
-			else if(i==cci+1)count=pep_camera_fabric(&state,&plan,level!=0);
-			else count=pep_camera_tfe(&state,&plan,level!=0);
+			if(!i)count=pep_camera_domain(&state,plan,level!=0,true);
+			else if(i<=plan->sensors)count=pep_camera_sensor(&state,plan,i-1,level!=0);
+			else if(i<cci)count=pep_camera_phy(&state,plan,&plan->phy[i-plan->sensors-1],level!=0);
+			else if(i==cci)count=pep_camera_cci(&state,plan,level!=0);
+			else if(i==cci+1)count=pep_camera_fabric(&state,plan,level!=0);
+			else count=pep_camera_tfe(&state,plan,level!=0);
 			aml_gen_package(&idle,1+count,&state);
 			aml_bytes_free(&state);
 		}
@@ -990,16 +1048,10 @@ static bool pep_add_camera_device(aml_bytes*device,acpi_dt_context*context){
 	}
 	aml_bytes_init(&entry);
 	aml_gen_package(&entry,2+count_components,&fields);
-	/* Publish the same resolved plan to the later camera descriptor. */
-	context->camera_plan=malloc(sizeof(plan));
-	if(context->camera_plan){
-		*context->camera_plan=plan;
-		pep_add_method_package(device,"CPMX",1,&entry);
-	}
+	pep_add_method_package(device,"CPMX",1,&entry);
 	aml_bytes_free(&entry);
 	aml_bytes_free(&fields);
-	if(!context->camera_plan)return false;
-	acpi_dt_info("camera power: %u control clocks and %u sensor clocks",plan.buses,plan.sensors);
+	acpi_dt_info("camera power: %u control clocks and %u sensor clocks",plan->buses,plan->sensors);
 	return true;
 }
 #endif

@@ -152,12 +152,13 @@ static bool tlmm_reserved(const void*fdt,int controller,uint32_t pin){
 }
 
 /* Both flat bindings and split mux/config nodes describe a pin by name.
- * Collect only alternate functions here. GPIO consumers own their levels. */
-static bool tlmm_merge_group(const void*fdt,int controller,int group,bool config,
+ * Collect only alternate functions here, or only GPIOs, whose consumers own
+ * their levels. */
+static bool tlmm_merge_group(const void*fdt,int controller,int group,bool config,bool gpio,
                              dsdt_tlmm_pin*pins,size_t capacity,size_t*count){
 	int length;
 	const char*function=fdt_getprop(fdt,group,"function",&length);
-	if(!config&&(!function||!length||function[length-1]||!strcmp(function,"gpio")))return true;
+	if(!config&&(!function||!length||function[length-1]||gpio!=!strcmp(function,"gpio")))return true;
 	int n=fdt_stringlist_count(fdt,group,"pins");
 	if(n<0)return false;
 	for(int i=0;i<n;i++){
@@ -171,9 +172,11 @@ static bool tlmm_merge_group(const void*fdt,int controller,int group,bool config
 		size_t slot=0;
 		while(slot<*count&&pins[slot].number!=pin)slot++;
 		if(!config){
-			uint32_t mux;
-			if(slot!=*count||slot==capacity||tlmm_reserved(fdt,controller,pin)||
-			   !acpi_pin_function_mux(fdt,controller,function,pin,&mux)||!mux||mux>15)return false;
+			uint32_t mux=0;
+			/* Vendors list both groups of a switch in its only state. The last one wins. */
+			if(gpio&&slot<*count)continue;
+			if(slot!=*count||slot==capacity||tlmm_reserved(fdt,controller,pin))return false;
+			if(!gpio&&(!acpi_pin_function_mux(fdt,controller,function,pin,&mux)||!mux||mux>15))return false;
 			pins[slot]=(dsdt_tlmm_pin){function,(uint16_t)pin,(uint8_t)mux,0,0};
 			(*count)++;
 		}else if(slot<*count){
@@ -192,10 +195,10 @@ static bool tlmm_merge_group(const void*fdt,int controller,int group,bool config
 	return true;
 }
 
-int dsdt_tlmm_state(const void*fdt,int node,const char*name,dsdt_tlmm_pin*pins,size_t capacity){
+int dsdt_tlmm_state(const void*fdt,int node,const char*name,bool gpio,dsdt_tlmm_pin*pins,size_t capacity){
 	char property[32];
 	int len,controller=-1;
-	int index=fdt_stringlist_search(fdt,node,"pinctrl-names",name);
+	int index=name?fdt_stringlist_search(fdt,node,"pinctrl-names",name):0;
 	if(index<0)return -ENOENT;
 	snprintf(property,sizeof(property),"pinctrl-%d",index);
 	const uint32_t*states=fdt_getprop(fdt,node,property,&len);
@@ -210,10 +213,10 @@ int dsdt_tlmm_state(const void*fdt,int node,const char*name,dsdt_tlmm_pin*pins,s
 		   (controller>=0&&controller!=owner))return -EINVAL;
 		controller=owner;
 		if(fdt_getprop(fdt,state,"pins",NULL)){
-			if(!tlmm_merge_group(fdt,owner,state,pass!=0,pins,capacity,&count))return -EINVAL;
+			if(!tlmm_merge_group(fdt,owner,state,pass!=0,gpio,pins,capacity,&count))return -EINVAL;
 		}else fdt_for_each_subnode(group,fdt,state){
 			if(!acpi_dt_is_enabled(fdt,group))continue;
-			if(!tlmm_merge_group(fdt,owner,group,pass!=0,pins,capacity,&count))return -EINVAL;
+			if(!tlmm_merge_group(fdt,owner,group,pass!=0,gpio,pins,capacity,&count))return -EINVAL;
 		}
 	}
 	return (int)count;

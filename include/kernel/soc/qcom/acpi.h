@@ -25,7 +25,8 @@ typedef struct dsdt_tlmm_pin{
 	uint16_t number;
 	uint8_t mux,pull,drive;
 }dsdt_tlmm_pin;
-extern int dsdt_tlmm_state(const void*fdt,int node,const char*name,dsdt_tlmm_pin*pins,size_t capacity);
+/* The pins of a state given to a peripheral, or those left to a GPIO consumer. No name is the first state. */
+extern int dsdt_tlmm_state(const void*fdt,int node,const char*name,bool gpio,dsdt_tlmm_pin*pins,size_t capacity);
 typedef struct dsdt_camera_pad{
 	dsdt_tlmm_pin active,sleep;
 }dsdt_camera_pad;
@@ -56,6 +57,15 @@ typedef struct dsdt_camera_vote{
 	uint32_t uv;
 }dsdt_camera_vote;
 extern bool dsdt_camera_rail(const dsdt_rpmh_rail_id*rail,dsdt_camera_vote*vote);
+/* A sensor's supply: an RPMh rail, or a switch on a pin, which has no rail name. */
+typedef struct dsdt_camera_supply{
+	dsdt_camera_vote rail;
+	dsdt_tlmm_pin pin;
+	bool high,keep;
+}dsdt_camera_supply;
+enum{CAMERA_VIO,CAMERA_VDIG,CAMERA_VANA,CAMERA_VAF,CAMERA_SUPPLIES};
+/* Whether an enabled node beside consumer, and those compatible with except, names the supply. */
+extern bool dsdt_supply_shared(const void*fdt,int supply,int consumer,const char*const*except,size_t count);
 typedef struct dsdt_camera_phy{
 	dsdt_camera_clock rx,timer;
 	dsdt_camera_vote pll,analog;
@@ -77,6 +87,9 @@ typedef struct dsdt_camera_plan{
 	unsigned buses,sensors;
 	dsdt_camera_pad cci_pads[12],mclk_pads[8];
 	size_t pad_count;
+	/* By sensor clock. No bit in supplied is a sensor which the driver powers. */
+	dsdt_camera_supply supplies[8][CAMERA_SUPPLIES];
+	uint8_t supplied[8];
 	dsdt_camera_phy phy[6];
 	unsigned receivers;
 	dsdt_camera_pipeline pipeline;
