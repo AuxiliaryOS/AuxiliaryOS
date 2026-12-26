@@ -491,6 +491,7 @@ extern int cgroup_remove(cgroup_watch*cg);
 extern int sessions_init(int bus);
 // an id no live scope has, which applications pkgd starts also take theirs from; 0 for none
 extern uint64_t sessions_new_id(void);
+extern int sessions_move(uint64_t id,const char*from,const char*to);
 // every scope of the service of that group goes, nothing being left of the service
 extern void sessions_service_stopped(const char*service);
 

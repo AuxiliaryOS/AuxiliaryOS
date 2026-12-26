@@ -345,6 +345,33 @@ void sessions_service_stopped(const char*service){
 	}
 }
 
+/*
+ * The application of scope id from the group of one display to that of another: 0, or
+ * an errno with all of it where it was. After ENOTRECOVERABLE it has been killed.
+ */
+int sessions_move(uint64_t id,const char*from,const char*to){
+	session_scope*scope=scope_find(id);
+	cgroup_watch*cg;
+	char name[64],path[SCOPE_CGROUP_MAX];
+	bool killed;
+	int error;
+	if(!delegated_display_identifier(from)||!delegated_display_identifier(to)||!strcmp(from,to))return EINVAL;
+	if(!scope)return ESRCH;
+	if(!scope->app)return EPERM;
+	if(scope->closing||scope->left_deadline_ms)return EBUSY;
+	snprintf(path,sizeof(path),ESYSMGR_CGROUP "/desktop-session/%s/apps/%llu",from,(unsigned long long)id);
+	if(strcmp(cgroup_path(scope->cg),path))return ESTALE;
+	snprintf(name,sizeof(name),"desktop-session/%s/apps/%llu",to,(unsigned long long)id);
+	if(!(cg=cgroup_open(name,&error,scope_changed,scope)))return error?error:ENOMEM;
+	if((error=cgroup_move(scope->cg,cg,&killed))){
+		cgroup_discard(cg);
+		return killed?ENOTRECOVERABLE:error;
+	}
+	cgroup_close(scope->cg);
+	scope->cg=cg;
+	return 0;
+}
+
 static session_scope*request_scope(ipcbus_call*call,const ipcbus_message*msg,
 	const char*service){
 	int64_t id;

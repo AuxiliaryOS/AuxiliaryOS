@@ -214,6 +214,7 @@ static const char*error_name(int e){
 		case ESHUTDOWN:return ERROR_PREFIX "ShuttingDown";
 		case ENOMEM:return ERROR_PREFIX "NoMemory";
 		case ENOSPC:return ERROR_PREFIX "ResourceExhausted";
+		case ENOTRECOVERABLE:return ERROR_PREFIX "Killed";
 		default:return ERROR_PREFIX "Failed";
 	}
 }
@@ -515,6 +516,29 @@ static int32_t on_signal_delegated(int bus,ipcbus_call*call,
 		handle<=0||handle>INT64_MAX||signal_number<=0||signal_number>INT_MAX)
 		return reply_error(call,EINVAL,"handle and signal are required");
 	error=service_signal_delegated((uint64_t)handle,(int)signal_number);
+	return error?reply_error(call,error,NULL):0;
+}
+
+/*
+ * MoveApp {from, to, scope}: an open application goes to another display, whose windows
+ * alone it may open from then on. That neither display is locked or a kiosk is for the
+ * session to see to, and that the other has a window manager.
+ */
+static int32_t on_move_app(int bus,ipcbus_call*call,
+	const ipcbus_message*msg,void*userdata){
+	const char*from,*to;
+	int64_t scope;
+	int error;
+	(void)userdata;
+	if(!from_desktop_session(bus,call,msg))return 0;
+	from=ipcbus_view_string(ipcbus_view_get(msg->value,"from"),NULL);
+	to=ipcbus_view_string(ipcbus_view_get(msg->value,"to"),NULL);
+	if(!from||!to||ipcbus_view_count(msg->value)!=3||
+		!ipcbus_view_int(ipcbus_view_get(msg->value,"scope"),&scope)||scope<=0)
+		return reply_error(call,EINVAL,"from, to and scope are required");
+	/* As CreateScope, which places it. */
+	if(msg->uid)return reply_error(call,EACCES,"only root may move a scope");
+	error=sessions_move((uint64_t)scope,from,to);
 	return error?reply_error(call,error,NULL):0;
 }
 
@@ -1198,6 +1222,7 @@ int bus_init(void){
 	}
 	if((e=method("SpawnDelegated",on_spawn_delegated,NULL))||
 		(e=method("SignalDelegated",on_signal_delegated,NULL))||
+		(e=method("MoveApp",on_move_app,NULL))||
 		(e=method("PauseDelegated",on_pause_delegated,NULL)))goto fail;
 	// the kernel refuses these to anyone but root
 	ipcbus_set_mode(bus,0700);
