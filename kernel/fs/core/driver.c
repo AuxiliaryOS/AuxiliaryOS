@@ -334,6 +334,8 @@ static filesystem_move_commit_test_hook move_commit_test_hook;
 static void*move_commit_test_context;
 static filesystem_umount_detach_test_hook umount_detach_test_hook;
 static void*umount_detach_test_context;
+static filesystem_mount_driver_test_hook mount_driver_test_hook;
+static void*mount_driver_test_context;
 static bool mount_move_path_blocked_locked(mnt_namespace*ns,const char*path);
 static bool mount_identity_overlaps_locked(const mount_remove_guard*a,const mount_remove_guard*b);
 static bool mount_overlaps_unmount_locked(mnt_namespace*ns,const char*path);
@@ -397,6 +399,11 @@ void filesystem_set_umount_detach_test_hook(
 ){
 	umount_detach_test_hook=hook;
 	umount_detach_test_context=context;
+}
+
+void filesystem_set_mount_driver_test_hook(filesystem_mount_driver_test_hook hook,void*context){
+	mount_driver_test_context=context;
+	mount_driver_test_hook=hook;
 }
 
 int filesystem_mount_path_begin(void){
@@ -1962,6 +1969,7 @@ static __attribute__((noinline)) int bind_descendant_mounts(
 	char*leaf;
 	uint64_t flags=0;
 	int r=0;
+	if(mount_driver_test_hook)mount_driver_test_hook(mount_driver_test_context);
 	for(size_t index=0;index<count;index++){
 		candidate=NULL;
 		spinlock_lock(&mount_lock);
@@ -2131,6 +2139,30 @@ static int mount_path_enter(
 	return r;
 }
 
+/*
+ * Lets go of the mount path lock for a call which may wait for a file system.
+ * The pin becomes a move in the folders of covered meanwhile: a mount, unmount
+ * or rename at, above or below waits for it, and no other does.
+ */
+static void mount_guard_hold(mount_remove_guard*guard,filesystem*covered){
+	spinlock_lock(&mount_lock);
+	guard->fs=covered;
+	guard->kind=MOUNT_GUARD_MOVE;
+	spinlock_unlock(&mount_lock);
+	filesystem_mount_path_end();
+}
+
+static void mount_guard_resume(mount_remove_guard*guard){
+	/* What was inserted before has to be finished or taken out. */
+	(void)filesystem_mount_path_begin();
+	spinlock_lock(&mount_lock);
+	guard->kind=MOUNT_GUARD_PIN;
+	guard->fs=NULL;
+	mount_remove_count++;
+	spinlock_unlock(&mount_lock);
+	wait_queue_wake_all(&mount_remove_queue);
+}
+
 static void mount_path_leave(mount_remove_guard*guard){
 	filesystem_mount_path_end();
 	filesystem_mount_path_remove_end(guard);
@@ -2227,9 +2259,12 @@ static int bind_mount(file*source,file*target,bool recursive){
 	list_obj_add(&ns->mounts,&e->list);
 	mount_generation++;
 	spinlock_unlock(&mount_lock);
-	if(recursive&&source->type==FILE_FOLDER)
+	if(recursive&&source->type==FILE_FOLDER){
+		/* It looks up each target, through whatever file systems those are in. */
+		mount_guard_hold(&guard,target->fs);
 		r=bind_descendant_mounts(ns,desc,desc_count);
-	else r=0;
+		mount_guard_resume(&guard);
+	}else r=0;
 	if(r){
 		bind_rollback(ns,target_path);
 		goto done;
@@ -2339,7 +2374,7 @@ int filesystem_move(file*source,file*target){
 			r=EBUSY;
 			goto unlock;
 		}
-		if(unlikely(item->unmounting||mount_overlaps_unmount_locked(ns,rebase_path))){
+		if(unlikely(item->mounting||item->unmounting||mount_overlaps_unmount_locked(ns,rebase_path))){
 			r=EBUSY;
 			goto unlock;
 		}
@@ -2686,7 +2721,7 @@ unlock:
 static int filesystem_mount_ex_ns(
 	mnt_namespace*ns,
 	file*at,const char*driver,const char*name,void*userdata,
-	uint64_t flags,const char*options,filesystem**out
+	uint64_t flags,const char*options,filesystem**out,mount_remove_guard*guard
 ){
 	int r;
 	filesystem*fs,*old;
@@ -2775,6 +2810,8 @@ static int filesystem_mount_ex_ns(
 	if(unlikely(next_mount_id==0))next_mount_id=(UL(1)<<31)+1;
 	fs->mount_id=e->id;
 	list_obj_add(&ns->mounts,&e->list);
+	/* A mount which walked before this has to walk again. */
+	mount_generation++;
 	spinlock_unlock(&mount_lock);
 	/*
 	 * Hand the mount point to the driver so it can turn it into its root
@@ -2805,6 +2842,8 @@ static int filesystem_mount_ex_ns(
 	at->fs=fs;
 	at->mount_id=e->id;
 	at->userdata=NULL;
+	mount_guard_hold(guard,old);
+	if(mount_driver_test_hook)mount_driver_test_hook(mount_driver_test_context);
 	r=drv->fs_mount?drv->fs_mount(fs,at):0;
 	if(!r&&block_backed){
 		if(!requested_write){
@@ -2816,6 +2855,7 @@ static int filesystem_mount_ex_ns(
 			r=filesystem_write_gate_check(fs);
 		}
 	}
+	mount_guard_resume(guard);
 	if(unlikely(r!=0)){
 		iput(at->f_inode);
 		at->fs=old;
@@ -2875,7 +2915,7 @@ int filesystem_mount_ex(
 	if((r=mount_path_enter(NULL,NULL,at,path,&guard))!=0)goto out;
 	if(unlikely(!(ns=mnt_ns_current())))r=ENOENT;
 	else{
-		r=filesystem_mount_ex_ns(ns,at,driver,name,userdata,flags,options,out);
+		r=filesystem_mount_ex_ns(ns,at,driver,name,userdata,flags,options,out,&guard);
 		ns_put(&ns->ns);
 	}
 	mount_path_leave(&guard);

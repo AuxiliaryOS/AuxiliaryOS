@@ -956,6 +956,77 @@ out:
 	file_unref(base);
 }
 
+typedef struct hung_mount_fixture{
+	file*at,*from;
+	volatile bool done;
+	int result;
+}hung_mount_fixture;
+
+/* Mounts a tmpfs on at, or binds from there with all below it. */
+static int hung_mount_worker(void*private){
+	hung_mount_fixture*fixture=private;
+	fixture->result=fixture->from?filesystem_bind(fixture->from,fixture->at,true):
+		filesystem_mount(fixture->at,"tmpfs","writeback-hung-mounted",NULL,NULL);
+	__atomic_store_n(&fixture->done,true,__ATOMIC_RELEASE);
+	return 0;
+}
+
+static task*hung_mount_start(runnable_t*entry,void*private){
+	task*worker=task_create_kernel_ex("writeback-hung-mount",entry,private,TASK_PRIORITY_DEFAULT,false);
+	if(worker&&task_start(worker)){task_free(worker);worker=NULL;}
+	return worker;
+}
+
+/*
+ * A mount held in the file system's mount, or a recursive bind held before its
+ * walk, keeps only what is at or below its target waiting.
+ */
+static void hung_mount_test(bool bind){
+	hung_sync_fixture hook={0},others={0};
+	hung_mount_fixture first={0},under={0};
+	task*mounter=NULL,*other=NULL,*below=NULL;
+	file*base=NULL,*a=NULL,*b=NULL,*source=NULL,*child=NULL,*sub=NULL;
+	uint64_t deadline;
+	bool ready=!file_open(NULL,&base,"/usr/lib",FILE_READ)&&
+		!filesystem_mount(base,"tmpfs","writeback-hung-base",NULL,NULL)&&
+		!file_mkdir(base,&a,"a",0700)&&!file_mkdir(base,&b,"b",0700);
+	if(ready&&bind)ready=!file_mkdir(base,&source,"source",0700)&&
+		!filesystem_mount(source,"tmpfs","writeback-hung-source",NULL,NULL)&&
+		!file_mkdir(source,&child,"child",0700)&&
+		!filesystem_mount(child,"tmpfs","writeback-hung-child",NULL,NULL);
+	check(ready,"prepare a mount which is to hang");
+	if(!ready)goto out;
+	first.at=a,first.from=source;
+	filesystem_set_mount_driver_test_hook(hung_sync_hook,&hook);
+	mounter=hung_mount_start(hung_mount_worker,&first);
+	deadline=timer_read_milliseconds()+5000;
+	while(mounter&&!__atomic_load_n(&hook.entered,__ATOMIC_ACQUIRE)&&timer_read_milliseconds()<deadline)task_msleep(1);
+	check(hook.entered,"the mount waits in the file system");
+	other=hung_mount_start(hung_sync_others,&others);
+	deadline=timer_read_milliseconds()+5000;
+	while(other&&!__atomic_load_n(&others.done,__ATOMIC_ACQUIRE)&&timer_read_milliseconds()<deadline)task_msleep(1);
+	check(__atomic_load_n(&others.done,__ATOMIC_ACQUIRE),"and keeps no mount elsewhere waiting");
+	/* A path below the target, taken before the mount shows there. */
+	if(others.done&&!file_open(NULL,&sub,"/usr/lib/a",FILE_PATH|FILE_DIR)){
+		under.at=sub;
+		below=hung_mount_start(hung_mount_worker,&under);
+		task_msleep(50);
+		check(below&&!__atomic_load_n(&under.done,__ATOMIC_ACQUIRE),"one on its target waits, without an error");
+	}
+	__atomic_store_n(&hook.release,true,__ATOMIC_RELEASE);
+	if(mounter)selftest_task_join(mounter,NULL);
+	if(other)selftest_task_join(other,NULL);
+	if(below)selftest_task_join(below,NULL);
+	check(!first.result&&!others.result,"and both end well");
+	/* What was held up saw the target change under it. */
+	check(!below||under.result==EBUSY,"the one which waited finds the target taken");
+	filesystem_set_mount_driver_test_hook(NULL,NULL);
+out:
+	file_unref(sub);file_unref(child);file_unref(source);file_unref(a);file_unref(b);
+	if(base)check(!filesystem_umount2(base,MNT_DETACH),"and the place for them goes");
+	file_unref(base);
+}
+
 static int post_drain_entry(void*private){
 	post_drain_fixture*fixture=private;
 	fixture->writes++;
@@ -1761,6 +1832,8 @@ static int writeback_selftest(void){
 	filesystem_entry_lifetime_test();
 	hung_sync_test(false);
 	hung_sync_test(true);
+	hung_mount_test(false);
+	hung_mount_test(true);
 	failed_unmount_usable_test();
 	held_sync_test();
 	file_error_path_test();
