@@ -67,6 +67,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<sys/reboot.h>
+#include<sys/resource.h>
 #include<sys/capability.h>
 #include<sys/prctl.h>
 #include<sys/wait.h>
@@ -774,6 +775,22 @@ static int shell_touchpad_start(shell_state*state,aux_lv_evdev*input);
 static void shell_touchpad_retry_ungrab(shell_state*state);
 static void shell_touchpad_retry_release_at(shell_state*state,uint64_t now);
 static void shell_touchpad_retry_release(shell_state*state);
+
+/* What laying out an output that turned is made of. */
+enum shell_turn_step{
+	SHELL_TURN_IME_SIZE,SHELL_TURN_IME_DRAW,SHELL_TURN_RESIZE,SHELL_TURN_MODE,SHELL_TURN_WALLPAPER,
+	SHELL_TURN_BARS,SHELL_TURN_HOME,SHELL_TURN_SHADE,SHELL_TURN_DRAW,SHELL_TURN_PRESENT,
+	SHELL_TURN_READERS,SHELL_TURN_VIEW,SHELL_TURN_FINISH,SHELL_TURN_STEPS,
+};
+
+typedef struct shell_turn_usage{
+	uint64_t wall_ms,cpu_ms,faults;
+}shell_turn_usage;
+
+static struct{
+	bool on;
+	shell_turn_usage last,steps[SHELL_TURN_STEPS];
+}shell_turn;
 
 static volatile sig_atomic_t shell_stopping;
 static volatile sig_atomic_t shell_child_event;
@@ -2372,6 +2389,27 @@ static uint64_t shell_now_ms(void){
 	struct timespec now;
 	if(clock_gettime(CLOCK_MONOTONIC,&now)<0)return 0;
 	return (uint64_t)now.tv_sec*1000ULL+(uint64_t)now.tv_nsec/1000000ULL;
+}
+
+static shell_turn_usage shell_turn_now(void){
+	shell_turn_usage now={.wall_ms=shell_now_ms()};
+	struct rusage usage;
+	if(getrusage(RUSAGE_THREAD,&usage)==0){
+		now.cpu_ms=(uint64_t)usage.ru_utime.tv_sec*1000U+(uint64_t)usage.ru_utime.tv_usec/1000U;
+		now.faults=(uint64_t)usage.ru_minflt;
+	}
+	return now;
+}
+
+/* Ends step, which began where the one before it ended. */
+static void shell_turn_mark(enum shell_turn_step step){
+	shell_turn_usage now,*total=&shell_turn.steps[step];
+	if(!shell_turn.on)return;
+	now=shell_turn_now();
+	total->wall_ms+=now.wall_ms-shell_turn.last.wall_ms;
+	total->cpu_ms+=now.cpu_ms-shell_turn.last.cpu_ms;
+	total->faults+=now.faults-shell_turn.last.faults;
+	shell_turn.last=now;
 }
 
 static void shell_anim_opa(void*object,int32_t value){
@@ -4111,13 +4149,44 @@ static void shell_settle_shade(shell_state*state){
 	shell_shade_apply_progress(state,0);
 }
 
+static void shell_turn_begin(void){
+	memset(&shell_turn,0,sizeof(shell_turn));
+	shell_turn.on=true;
+	shell_turn.last=shell_turn_now();
+}
+
+/* One line: of each step its milliseconds, those the processor worked, and the pages it touched first. */
+static void shell_turn_told(const shell_state*state,bool shade){
+	static const char*const names[SHELL_TURN_STEPS]={
+		"ime-size","ime-draw","resize","mode","wallpaper","bars","home","shade",
+		"draw","present","readers","view","finish",
+	};
+	char text[512];
+	size_t used=0;
+	shell_turn_usage all={0};
+	for(size_t step=0;step<SHELL_TURN_STEPS;step++){
+		const shell_turn_usage*usage=&shell_turn.steps[step];
+		int length=snprintf(text+used,sizeof(text)-used," %s %llu/%llu/%llu",names[step],
+			(unsigned long long)usage->wall_ms,(unsigned long long)usage->cpu_ms,
+			(unsigned long long)usage->faults);
+		all.wall_ms+=usage->wall_ms,all.cpu_ms+=usage->cpu_ms,all.faults+=usage->faults;
+		if(length<0||(size_t)length>=sizeof(text)-used)break;
+		used+=(size_t)length;
+	}
+	shell_turn.on=false;
+	fprintf(stderr,"desktop-shell: output %ux%u at %u degrees laid out in %llu ms:%s, all %llu/%llu%s\n",
+		state->width,state->height,state->rotation,(unsigned long long)all.wall_ms,text,
+		(unsigned long long)all.cpu_ms,(unsigned long long)all.faults,shade?" with the shade":"");
+}
+
 static int shell_refresh_output_caps(shell_state*state){
 	gui_window_caps caps;
 	shell_mobile_view view;
 	size_t depth;
-	uint64_t bars_due_ms,started=shell_now_ms(),placed,built;
+	uint64_t bars_due_ms;
 	bool shade_open,old_mobile;
 	int result,saved;
+	shell_turn_begin();
 	if(gui_window_output_caps(state->output,&caps)<0)return -1;
 	/* Before all else: a lock screen leaves nothing of a turned output to be seen. */
 	if(shell_lock_fit(&state->lock,caps.width,caps.height,shell_output_ui_dpi(state,&caps))<0){
@@ -4146,13 +4215,14 @@ static int shell_refresh_output_caps(shell_state*state){
 	state->output_shade_due=shade_open;
 	/* First what has little to draw: the desktop shows where the keyboard was meant to be. */
 	shell_place_ime(state);
+	shell_turn_mark(SHELL_TURN_IME_SIZE);
 	shell_ime_draw(&state->ime);
-	placed=shell_now_ms();
+	shell_turn_mark(SHELL_TURN_IME_DRAW);
 	aux_lv_window_set_dpi(state->window,state->prefs.dpi);
 	if(shell_fit_windows(state)<0)return -1;
+	shell_turn_mark(SHELL_TURN_RESIZE);
 	result=shell_build_ui(state);
 	saved=errno;
-	built=shell_now_ms();
 	/* The build starts at home, also when it fails late: show the view again, which the next try then keeps. */
 	if(old_mobile&&state->ui_mode==SHELL_MODE_MOBILE){
 		state->mobile_view=view;
@@ -4162,6 +4232,7 @@ static int shell_refresh_output_caps(shell_state*state){
 		shell_set_shade_open(state,shade_open);
 		shell_settle_shade(state);
 	}
+	shell_turn_mark(SHELL_TURN_VIEW);
 	if(result<0){
 		errno=saved;
 		return -1;
@@ -4172,11 +4243,8 @@ static int shell_refresh_output_caps(shell_state*state){
 	shell_publish_workarea(state,true);
 	if(shell_present_blit(state->window)<0)return -1;
 	state->output_rebuild_due=state->output_shade_due=false;
-	fprintf(stderr,"desktop-shell: output %ux%u at %u degrees laid out in %llu ms: "
-		"keyboard %llu, desktop %llu, rest %llu%s\n",state->width,state->height,state->rotation,
-		(unsigned long long)(shell_now_ms()-started),(unsigned long long)(placed-started),
-		(unsigned long long)(built-placed),(unsigned long long)(shell_now_ms()-built),
-		shade_open?" with the shade":"");
+	shell_turn_mark(SHELL_TURN_FINISH);
+	shell_turn_told(state,shade_open);
 	return 0;
 }
 
@@ -14113,8 +14181,10 @@ static void shell_build_mobile_ui(shell_state*state,lv_obj_t*screen){
 	state->shade_limit=state->shade_height;
 	state->shade_scrim=shell_create_shade_scrim(state,screen);
 	state->mobile_shade=shell_create_shade_panel(state,screen);
+	shell_turn_mark(SHELL_TURN_BARS);
 	shell_filter_apps(state);
 	shell_refresh_mobile_workspace(state);
+	shell_turn_mark(SHELL_TURN_HOME);
 	shell_build_shade(state);
 	shell_refresh_status_bar(state);
 	shell_update_clock(state);
@@ -14561,7 +14631,9 @@ static int shell_build_ui(shell_state*state){
 		lv_obj_set_style_radius(screen,0,0);
 		lv_obj_set_style_clip_corner(screen,false,0);
 	}
+	shell_turn_mark(SHELL_TURN_MODE);
 	shell_apply_wallpaper(state,screen);
+	shell_turn_mark(SHELL_TURN_WALLPAPER);
 	if(state->watch_mode){
 		if(shell_build_watch_ui(state,screen)<0)return -1;
 	}else if(state->ui_mode==SHELL_MODE_MOBILE)shell_build_mobile_ui(state,screen);
@@ -14578,9 +14650,12 @@ static int shell_build_ui(shell_state*state){
 		}
 	}
 	shell_need_ttf_apply=true;
+	shell_turn_mark(SHELL_TURN_SHADE);
 	aux_lv_tick(16);
 	aux_lv_timer_handler();
+	shell_turn_mark(SHELL_TURN_DRAW);
 	if(aux_lv_window_present(state->window)<0)return -1;
+	shell_turn_mark(SHELL_TURN_PRESENT);
 	if(state->ui_mode!=SHELL_MODE_MOBILE){
 		shell_refresh_clock_text();
 		if(shell_present_desktop_chrome(true)<0)return -1;
@@ -14592,6 +14667,7 @@ static int shell_build_ui(shell_state*state){
 		if(shell_publish_accessibility(state)<0)return -1;
 		shell_publish_workarea(state,true);
 	}
+	shell_turn_mark(SHELL_TURN_READERS);
 	return 0;
 }
 
