@@ -400,6 +400,10 @@ struct gui_window_client{
 	gui_rect eink_damage;
 	bool eink_damage_valid;
 	bool eink_damage_full;
+	/* The cookies of the last frames an E-ink output put on its panel, and failed to. */
+	uint64_t eink_committed_cookie,eink_failed_cookie;
+	/* How long a call may take; 0 is the bus's default. */
+	int call_timeout_ms;
 };
 
 extern void gui_window_client_init(gui_window_client*client);

@@ -104,7 +104,7 @@ static void*worker_checkpoint_call(void*opaque){
 }
 
 int main(void){
-	gui_window_client manager={0},peer={0};
+	static gui_window_client manager,peer;
 	aux_lv_window*window=NULL;
 	lv_obj_t*button=NULL;
 	gui_window_ui_probe first={0},second={0},after={0};

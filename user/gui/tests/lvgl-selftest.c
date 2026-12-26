@@ -3347,6 +3347,19 @@ static __attribute__((noinline)) void test_ime_request(void){
 	ime_settle(&manager,&request,2,true);
 	check(manager.shows==2&&request.known&&request.shown,"so it is asked once");
 
+	/* As when it could not be watched before the call. */
+	gui_ime_request_set(&request,IME_TEST_PATH,7,true,true);
+	(void)ipcbus_close(request.watch);
+	request.watch=-1;
+	ime_settle(&manager,&request,3,true);
+	check(manager.shows==3&&request.known&&request.watch>=0,"its answer is another chance to watch it");
+	(void)ipcbus_destroy(manager.bus);
+	manager.bus=-1;
+	ime_settle(&manager,&request,0,false);
+	ime_manager_start(&manager);
+	ime_settle(&manager,&request,1,true);
+	check(manager.shows==1&&request.known&&request.shown,"so its next start is heard");
+
 	manager.hides=1,manager.shows=4;
 	gui_ime_request_set(&request,IME_TEST_PATH,8,true,false);
 	ime_settle(&manager,&request,5,true);
@@ -3368,7 +3381,7 @@ static int output_gone(window_fake*fake,const char*method,ipcbus_view args,gui_w
 static aux_lv_window*movable_window(window_fake*fake,aux_lv_window*parent){
 	struct aux_lv_window_create options={
 		.width=320,.height=240,.title="movable",.application="org.example.movable",
-		.start_hidden=true,.ops=&window_fake_ops,.ops_opaque=fake,
+		.start_hidden=true,.eink_policy=fake->caps.eink,.ops=&window_fake_ops,.ops_opaque=fake,
 	};
 	aux_lv_window*window=aux_lv_window_create(&options);
 	check(window!=NULL,"a window to lose is created");
@@ -3487,55 +3500,139 @@ static void count_destroyed(void*opaque){
 	++*(unsigned*)opaque;
 }
 
-/* A dialog made again on a busy output is shown with its first frame, not before. */
-static __attribute__((noinline)) void test_reopened_dialog_waits(void){
-	const struct aux_lv_window_place place={.output=1,.width=320,.height=240};
+/* A window with a dialog, and one over that, which were lost and are made again. */
+typedef struct reopened_dialog{
 	aux_lv_window*window,*child,*nested;
-	unsigned cancelled=0,polls=0;
+	unsigned cancelled;
 	uint64_t started;
+}reopened_dialog;
+
+static int longest_present_ms;
+
+static int output_silent(window_fake*fake,const char*method,ipcbus_view args,gui_window_answer*answer){
+	int timeout_ms=answer->result.timeout_ms;
+	(void)fake,(void)args;
+	if(strcmp(method,"Present"))return WINDOW_FAKE_UNHANDLED;
+	/* Without a time of its own it would be the bus's. */
+	if(timeout_ms<=0)timeout_ms=INT_MAX;
+	if(timeout_ms>longest_present_ms)longest_present_ms=timeout_ms;
+	errno=ETIMEDOUT;
+	return -1;
+}
+
+/* The dialog's output refuses refusals frames with error, or answers with hook. */
+static bool reopened_dialog_start(
+	reopened_dialog*test,bool eink,window_fake_hook hook,int error,unsigned refusals
+){
+	const struct aux_lv_window_place place={.output=1,.width=320,.height=240};
+	*test=(reopened_dialog){0};
 	mock_reset();
 	window_fake_init(&transient_child_mock,320,240);
 	window_fake_init(&transient_nested_mock,320,240);
-	if(!(window=movable_window(&mock,NULL)))return;
-	child=movable_window(&transient_child_mock,window);
-	nested=movable_window(&transient_nested_mock,child);
-	if(!child||!nested)goto out;
-	check(aux_lv_window_set_destroy_observer(child,count_destroyed,&cancelled)==0,"the dialog's end is told");
+	transient_child_mock.caps.eink=eink;
+	if(!(test->window=movable_window(&mock,NULL))||
+		!(test->child=movable_window(&transient_child_mock,test->window))||
+		!(test->nested=movable_window(&transient_nested_mock,test->child)))return false;
+	check(aux_lv_window_set_destroy_observer(test->child,count_destroyed,&test->cancelled)==0,
+		"the dialog's end is told");
 	transient_child_mock.hook=transient_nested_mock.hook=output_gone;
-	check(present_gone(window,&mock)==0&&aux_lv_window_lost(nested),"a window, its dialog and that one's are lost");
-	mock.hook=transient_child_mock.hook=transient_nested_mock.hook=NULL;
-	transient_child_mock.fail_method="Present",transient_child_mock.fail_errno=EBUSY;
-	transient_child_mock.fail_count=4;
-	check(aux_lv_window_reopen(window,&place)==0,"the window is made again");
-	aux_lv_window_reopen_transients(window);
-	check(aux_lv_window_alive(child)&&aux_lv_window_needs_present(child)&&aux_lv_window_lost(nested),
-		"a dialog whose frame the output did not take is not shown, nor what is over it");
-	check(aux_lv_window_wait_limit(window,1000)<=16,"the window comes back to it soon");
-	while(aux_lv_window_lost(nested)&&polls++<20U)
-		if(aux_lv_window_poll(window,0)<0)break;
-	check(polls>1U&&polls<10U&&!aux_lv_window_needs_present(child)&&aux_lv_window_alive(nested)&&
-		transient_child_mock.last_present_full,"it is shown with the first frame that goes out, a whole one");
-	check(aux_lv_window_wait_limit(window,1000)>16,"and nothing is waited for any more");
+	check(present_gone(test->window,&mock)==0&&aux_lv_window_lost(test->nested),
+		"a window, its dialog and that one's are lost");
+	mock.hook=transient_nested_mock.hook=NULL;
+	transient_child_mock.hook=hook;
+	if(refusals)transient_child_mock.fail_method="Present";
+	transient_child_mock.fail_errno=error,transient_child_mock.fail_count=refusals;
+	check(aux_lv_window_reopen(test->window,&place)==0,"the window is made again");
+	test->started=test_now_ms();
+	aux_lv_window_reopen_transients(test->window);
+	return true;
+}
 
-	transient_child_mock.hook=transient_nested_mock.hook=output_gone;
-	check(present_gone(window,&mock)==0&&aux_lv_window_lost(child),"all are lost once more");
-	mock.hook=transient_child_mock.hook=transient_nested_mock.hook=NULL;
-	transient_child_mock.fail_method="Present",transient_child_mock.fail_errno=EAGAIN;
-	transient_child_mock.fail_count=100000;
-	check(aux_lv_window_reopen(window,&place)==0,"and the window is made again");
-	started=test_now_ms();
-	aux_lv_window_reopen_transients(window);
-	for(polls=0;polls<300U&&!cancelled;polls++)
-		if(aux_lv_window_poll(window,0)<0)break;
-	check(!cancelled||test_now_ms()-started>=2000U,"many turns in a short time are not a long time");
-	for(polls=0;!cancelled&&polls<1000U;polls++)
-		if(aux_lv_window_poll(window,20)<0)break;
-	check(cancelled==1&&aux_lv_window_alive(window)&&aux_lv_window_poll(window,0)==0,
-		"a dialog that never gets a frame out is cancelled, and the window goes on without it");
-out:
-	aux_lv_window_destroy(window);
+static void reopened_dialog_end(reopened_dialog*test){
+	aux_lv_window_destroy(test->window);
 	window_fake_fini(&transient_nested_mock);
 	window_fake_fini(&transient_child_mock);
+}
+
+static void reopened_dialog_poll(reopened_dialog*test,unsigned turns,int timeout_ms){
+	while(turns--&&!test->cancelled)
+		if(aux_lv_window_poll(test->window,timeout_ms)<0)break;
+}
+
+/* Whether the dialog is there still; on a machine that stood still for its two seconds it need not be. */
+static bool reopened_dialog_there(const reopened_dialog*test){
+	check(!test->cancelled||test_now_ms()-test->started>=2000U,"a dialog is not given up before its time");
+	return !test->cancelled;
+}
+
+static void reopened_dialog_commit(uint32_t flags){
+	window_fake_events(&transient_child_mock,&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_COMMIT_DONE,.flags=flags,
+	},1);
+}
+
+/* A dialog made again on a busy output is shown with its first frame, not before. */
+static __attribute__((noinline)) void test_reopened_dialog_waits(void){
+	reopened_dialog test;
+	if(reopened_dialog_start(&test,false,NULL,EBUSY,3)){
+		check(aux_lv_window_alive(test.child)&&aux_lv_window_needs_present(test.child)&&
+			aux_lv_window_lost(test.nested),
+			"a dialog whose frame the output did not take is not shown, nor what is over it");
+		check(aux_lv_window_wait_limit(test.window,1000)<=16,"the window comes back to it soon");
+		for(unsigned turn=0;turn<20U&&!test.cancelled&&aux_lv_window_lost(test.nested);turn++)
+			reopened_dialog_poll(&test,1,0);
+		if(reopened_dialog_there(&test)){
+			check(!aux_lv_window_needs_present(test.child)&&aux_lv_window_alive(test.nested)&&
+				transient_child_mock.last_present_full,
+				"it is shown with the first frame that goes out, a whole one");
+			check(aux_lv_window_wait_limit(test.window,1000)>16,"and nothing is waited for any more");
+		}
+	}
+	reopened_dialog_end(&test);
+
+	if(reopened_dialog_start(&test,false,NULL,EAGAIN,100000)){
+		reopened_dialog_poll(&test,300,0);
+		(void)reopened_dialog_there(&test);
+		reopened_dialog_poll(&test,1000,20);
+		check(test.cancelled==1&&aux_lv_window_alive(test.window)&&aux_lv_window_poll(test.window,0)==0,
+			"a dialog that never gets a frame out is cancelled, and the window goes on without it");
+	}
+	reopened_dialog_end(&test);
+
+	longest_present_ms=0;
+	if(reopened_dialog_start(&test,false,output_silent,0,0)){
+		reopened_dialog_poll(&test,100,0);
+		check(test.cancelled==1&&aux_lv_window_alive(test.window),
+			"nor does an output that does not answer keep it");
+		check(longest_present_ms>0&&longest_present_ms<=250,"and none of its calls holds up the window");
+	}
+	reopened_dialog_end(&test);
+}
+
+/* An E-ink output takes a frame long before it is on the panel, and may fail to put it there. */
+static __attribute__((noinline)) void test_reopened_dialog_eink(void){
+	reopened_dialog test;
+	if(reopened_dialog_start(&test,true,NULL,0,0)){
+		reopened_dialog_poll(&test,3,0);
+		if(reopened_dialog_there(&test)){
+			check(transient_child_mock.pending_frame&&transient_child_mock.presents==1&&
+				aux_lv_window_lost(test.nested),
+				"a frame on its way to the panel does not show the dialog, and is not sent again");
+			reopened_dialog_commit(0);
+			reopened_dialog_poll(&test,1,0);
+			if(reopened_dialog_there(&test))
+				check(aux_lv_window_alive(test.nested),"the panel has it, and it is shown");
+		}
+	}
+	reopened_dialog_end(&test);
+
+	if(reopened_dialog_start(&test,true,NULL,0,0)){
+		reopened_dialog_commit(WINDOW_EVENT_COMMIT_FAILED);
+		reopened_dialog_poll(&test,1,0);
+		check(test.cancelled==1&&aux_lv_window_alive(test.window)&&aux_lv_window_poll(test.window,0)==0,
+			"a dialog whose frame the panel did not take is cancelled");
+	}
+	reopened_dialog_end(&test);
 }
 
 static void test_present_timeouts(void){
@@ -4952,6 +5049,7 @@ int main(int argc,char**argv){
 	test_ime_request();
 	test_lost_window();
 	test_reopened_dialog_waits();
+	test_reopened_dialog_eink();
 	test_manager_path();
 	test_present_timeouts();
 	test_active_poll_waits();

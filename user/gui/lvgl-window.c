@@ -30,11 +30,10 @@
 #define AUX_LV_CONFIGURE_RETRIES 4U
 #define AUX_LV_PRESENT_TIMEOUT_LIMIT 8U
 #define AUX_LV_PRESENT_LOG_MS 1000U
-/* How long a dialog that is made again may take for its first frame, and how often it is tried. */
+/* How long a dialog that is made again may take for its first frame, how often it is tried, and for how long. */
 #define AUX_LV_REVEAL_LIMIT_MS 2000U
-/* Fewer say little of the output, however long they took: it is this program that did not run. */
-#define AUX_LV_REVEAL_TRIES 10U
 #define AUX_LV_REVEAL_MS 16
+#define AUX_LV_REVEAL_CALL_MS 250U
 /* Defer accessibility tree republish while rapid input is still streaming. */
 #define AUX_LV_ACCESSIBILITY_INPUT_QUIET_MS 80U
 #define AUX_LV_ACCESSIBILITY_HOLD_MS 500U
@@ -96,7 +95,6 @@ struct aux_lv_window{
 	bool covers_parent;
 	/* Made again and not shown yet, as its first frame is not out: until when that may take. */
 	uint64_t reveal_until;
-	unsigned reveal_tries;
 	bool keyboard_focused;
 	lv_display_t*display;
 	lv_draw_buf_t direct;
@@ -3099,16 +3097,50 @@ static int aux_lv_dispatch_transient_events(aux_lv_window*parent){
 	return aux_lv_dispatch_transient_events_depth(parent,0);
 }
 
+enum aux_lv_first_frame{
+	AUX_LV_FIRST_FRAME_DUE,
+	/* An E-ink output has it, and tells when it is on the panel. */
+	AUX_LV_FIRST_FRAME_UNDER_WAY,
+	AUX_LV_FIRST_FRAME_OUT,
+	AUX_LV_FIRST_FRAME_FAILED,
+};
+
+/* How far the first frame of a dialog that was made again is. */
+static enum aux_lv_first_frame aux_lv_window_first_frame(const aux_lv_window*window){
+	const gui_window_client*client=&window->client;
+	const gui_eink_output*eink=client->eink_output;
+	/* An activity has no buffer to fill before the manager shows it. */
+	if(client->activity&&!client->mapping)return AUX_LV_FIRST_FRAME_OUT;
+	if(!window->present_at_valid)return AUX_LV_FIRST_FRAME_DUE;
+	if(!eink||!eink->enabled)
+		return window->needs_present?AUX_LV_FIRST_FRAME_DUE:AUX_LV_FIRST_FRAME_OUT;
+	/* What was drawn since is for the next frame. */
+	if(client->eink_committed_cookie==window->present_cookie)return AUX_LV_FIRST_FRAME_OUT;
+	if(client->eink_failed_cookie==window->present_cookie)return AUX_LV_FIRST_FRAME_FAILED;
+	return eink->state.pending&&eink->pending_owner==client?
+		AUX_LV_FIRST_FRAME_UNDER_WAY:AUX_LV_FIRST_FRAME_DUE;
+}
+
+/* All of the window, as nothing of it is there yet, to an output that may not answer. */
+static int aux_lv_window_present_first(aux_lv_window*window){
+	uint64_t now=aux_lv_now_ms();
+	uint64_t left=now<window->reveal_until?window->reveal_until-now:1U;
+	int result;
+	window->client.call_timeout_ms=(int)MIN(left,(uint64_t)AUX_LV_REVEAL_CALL_MS);
+	result=aux_lv_window_present_full(window);
+	if(result!=AUX_LV_WINDOW_DESTROYED)window->client.call_timeout_ms=0;
+	return result;
+}
+
 static int aux_lv_present_transients(aux_lv_window*parent,unsigned depth){
 	if(depth>=64U){errno=ELOOP;return -1;}
 	for(aux_lv_window*entry=aux_lv_windows,*next;entry;entry=next){
 		next=entry->next;
 		if(!entry->alive||entry->transient_parent!=parent)continue;
 		if(entry->reveal_until){
-			/* All of it, as nothing is there yet; one that fails for good is not the program's end. */
-			entry->reveal_tries++;
-			if(aux_lv_window_present_full(entry)<0)
-				entry->reveal_until=1,entry->reveal_tries=AUX_LV_REVEAL_TRIES;
+			/* One that fails for good is cancelled, and is not the program's end. */
+			if(aux_lv_window_first_frame(entry)==AUX_LV_FIRST_FRAME_DUE&&
+				aux_lv_window_present_first(entry)<0)entry->reveal_until=1;
 			continue;
 		}
 		if(aux_lv_window_present(entry)<0||
@@ -3193,9 +3225,16 @@ int aux_lv_window_wait_limit(const aux_lv_window*window,int timeout_ms){
 	if(!window||!window->alive)return timeout_ms;
 	for(const aux_lv_window*entry=aux_lv_windows;entry;entry=entry->next){
 		const aux_lv_window*under=entry;
+		int limit=AUX_LV_REVEAL_MS;
 		if(!entry->alive||!entry->reveal_until)continue;
 		while(under&&under!=window)under=under->transient_parent;
-		if(under&&(timeout_ms<0||timeout_ms>AUX_LV_REVEAL_MS))timeout_ms=AUX_LV_REVEAL_MS;
+		if(!under)continue;
+		/* An event tells of a frame under way, so only the end of the time for it is waited for. */
+		if(aux_lv_window_first_frame(entry)==AUX_LV_FIRST_FRAME_UNDER_WAY){
+			uint64_t now=aux_lv_now_ms();
+			limit=now<entry->reveal_until?(int)(entry->reveal_until-now):1;
+		}
+		if(timeout_ms<0||timeout_ms>limit)timeout_ms=limit;
 	}
 	if(window->needs_present){
 		if(timeout_ms<0||timeout_ms>(int)AUX_LV_IDLE_WAIT_MS)
@@ -3509,9 +3548,11 @@ int aux_lv_window_reopen(aux_lv_window*window,const struct aux_lv_window_place*p
 /* Shows a dialog made again, once its first frame is out: before that nobody knows what is in its buffer. */
 static int aux_lv_window_reveal(aux_lv_window*window){
 	char path[GUI_WINDOW_PATH_MAX];
-	/* An activity has no buffer to fill before the manager shows it. */
-	if((!window->client.activity||window->client.mapping)&&
-		(window->needs_present||!window->present_at_valid))return 0;
+	switch(aux_lv_window_first_frame(window)){
+	case AUX_LV_FIRST_FRAME_OUT:break;
+	case AUX_LV_FIRST_FRAME_FAILED:errno=EIO;return -1;
+	default:return 0;
+	}
 	window->reveal_until=0;
 	if(window->transient_wm_managed&&(
 		gui_wm_client_path(window->client.caps.output_index,path,sizeof(path))<0||
@@ -3543,7 +3584,7 @@ static bool aux_lv_window_reveal_transients(aux_lv_window*parent){
 		}
 		if(aux_lv_window_reveal(window)<0)aux_lv_window_cancel_transient(window,parent);
 		else if(window->reveal_until){
-			if(window->reveal_tries<AUX_LV_REVEAL_TRIES||aux_lv_now_ms()<window->reveal_until)continue;
+			if(aux_lv_now_ms()<window->reveal_until)continue;
 			errno=ETIMEDOUT;
 			aux_lv_window_cancel_transient(window,parent);
 		}
@@ -3570,10 +3611,9 @@ static int aux_lv_window_reopen_transient(aux_lv_window*window,aux_lv_window*par
 		aux_lv_window_tell_transient(window,parent,window->transient_modal)<0)return -1;
 	lv_obj_invalidate(lv_display_get_screen_active(window->display));
 	lv_refr_now(window->display);
-	if((r=aux_lv_window_present_full(window)))return r;
-	if(window->lost){errno=ENODEV;return -1;}
 	window->reveal_until=aux_lv_now_ms()+AUX_LV_REVEAL_LIMIT_MS;
-	window->reveal_tries=0;
+	if((r=aux_lv_window_present_first(window)))return r;
+	if(window->lost){errno=ENODEV;return -1;}
 	return aux_lv_window_reveal(window);
 }
 

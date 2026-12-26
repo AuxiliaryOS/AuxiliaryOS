@@ -431,7 +431,7 @@ int gui_window_client_call_writer(
 	target->value=(ipcbus_view){0};
 	target->writer=NULL;
 	target->written=target->held=false;
-	target->result=(ipcbus_result){0};
+	target->result=(ipcbus_result){.timeout_ms=client->call_timeout_ms};
 	ipcbus_write_map_end(args);
 	if(args->error){
 		errno=args->error;
@@ -2058,13 +2058,16 @@ static int gui_window_client_apply_event(
 			event->serial != client->eink_output->state.pending_generation ||
 			event->frame != client->eink_output->state.submitted)
 			return 1;
-		else if(event->flags&WINDOW_EVENT_COMMIT_FAILED)
+		else if(event->flags&WINDOW_EVENT_COMMIT_FAILED){
+			client->eink_failed_cookie=event->cookie;
 			gui_window_client_eink_retire_state(client);
-		else if(gui_eink_complete_event(&client->eink_output->policy,
+		}else if(gui_eink_complete_event(&client->eink_output->policy,
 			&client->eink_output->state,
 			(event->flags&WINDOW_EVENT_COMMIT_FULL)!=0,
-			(uint64_t)now.tv_sec*1000U+(uint64_t)now.tv_nsec/1000000U)==0)
+			(uint64_t)now.tv_sec*1000U+(uint64_t)now.tv_nsec/1000000U)==0){
+			client->eink_committed_cookie=event->cookie;
 			client->eink_output->pending_owner=NULL;
+		}
 		if(!client->eink_output->state.pending)
 			gui_window_client_eink_clear_damage(client);
 	}

@@ -43,13 +43,25 @@ static void gui_ime_request_failed(gui_ime_request*request,int error){
 		request->window,request->path,strerror(error));
 }
 
+static void gui_ime_request_manager(int bus,int watch,const ipcbus_message*message,void*opaque){
+	(void)bus,(void)watch;
+	gui_ime_request_heard(opaque,message->type);
+}
+
+static void gui_ime_request_watch(gui_ime_request*request,int bus){
+	if(request->watch<0&&(request->watch=ipcbus_watch_method(
+		bus,request->path,"ImeShow",gui_ime_request_manager,request
+	))<0)fprintf(stderr,"gui: watch the manager at %s: %s\n",request->path,strerror(errno));
+}
+
 static void gui_ime_request_done(int bus,int call,const ipcbus_message*message,void*opaque){
 	gui_ime_request*request=opaque;
 	int error=message->error?message->error:message->status<0?-message->status:0;
-	(void)bus;
 	if(call!=request->call)return;
 	/* The bus lets go of an answered call itself. */
 	request->call=-1;
+	/* Once more when it could not be watched before the call, or its next start would not be heard. */
+	gui_ime_request_watch(request,bus);
 	if(error){
 		gui_ime_request_failed(request,error);
 		return;
@@ -78,11 +90,6 @@ void gui_ime_request_heard(gui_ime_request*request,uint32_t type){
 	if(request->wanted)gui_ime_request_send(request);
 }
 
-static void gui_ime_request_manager(int bus,int watch,const ipcbus_message*message,void*opaque){
-	(void)bus,(void)watch;
-	gui_ime_request_heard(opaque,message->type);
-}
-
 /* The later of two calls is the one that counts, so an earlier one is not waited for any more. */
 static void gui_ime_request_send(gui_ime_request*request){
 	int bus=gui_bus(),call;
@@ -92,9 +99,7 @@ static void gui_ime_request_send(gui_ime_request*request){
 		gui_ime_request_failed(request,errno);
 		return;
 	}
-	if(request->watch<0&&(request->watch=ipcbus_watch_method(
-		bus,request->path,"ImeShow",gui_ime_request_manager,request
-	))<0)fprintf(stderr,"gui: watch the manager at %s: %s\n",request->path,strerror(errno));
+	gui_ime_request_watch(request,bus);
 	request->asked=request->wanted;
 	if((call=gui_ime_request_call(request,bus,request->wanted,gui_ime_request_done,request))<0)
 		gui_ime_request_failed(request,errno);
