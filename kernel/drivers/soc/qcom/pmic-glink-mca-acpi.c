@@ -1,0 +1,377 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/* The MCA charger's cell table, cell identity and connector sensors, as PMGK _DSD properties. */
+
+#include<libfdt.h>
+#include<stdlib.h>
+#include<string.h>
+#include"pmic-glink-mca-acpi.h"
+
+#define MCA_BANDS_PROPERTY "qcom,mca-charge-bands"
+#define MCA_MODEL_PROPERTY "qcom,mca-cell-model"
+#define MCA_MAKER_PROPERTY "qcom,mca-cell-maker"
+#define MCA_CONN_PROPERTY "qcom,mca-conn-sensors"
+#define MCA_JEITA_COMPATIBLE "mca,buckchg_jeita"
+#define MCA_QUICK_COMPATIBLE "mca,quick_charger"
+#define MCA_ANTIBURN_COMPATIBLE "xiaomi,connector_antiburn"
+#define MCA_NO_TABLE "null"
+#define BATTERY_COMPATIBLE "auxiliaryos,battery-description"
+
+/* What Windows' PMIC GLINK driver accepts; it drops a table with anything else in it. */
+#define MCA_BANDS_MIN 3
+#define MCA_BANDS_MAX 16
+#define MCA_BAND_FIELDS 10
+#define MCA_TEMP_MIN (-100)
+#define MCA_TEMP_MAX 200
+#define MCA_HYST_MAX 3
+#define MCA_FLOAT_MIN 3000
+#define MCA_FLOAT_MAX 4530
+#define MCA_CURRENT_MAX 20000
+#define MCA_CELL_NAMES 2
+#define MCA_CELL_NAME_MAX 63
+#define MCA_CONN_SENSORS 2
+#define MCA_CONN_NAME_MAX 31
+
+/* The vendor tables write an open end as +-65535. */
+#define MCA_OPEN_END 65535
+/* jeita_para: low, high, cold and hot hysteresis, mA, mV, end mA, voltage steps. */
+#define JEITA_COLUMNS 8
+/* batt_para_*: low, high, hystereses, mA, mV, fast mV, steps, fast steps, stages, fast stages. */
+#define QUICK_COLUMNS 11
+/* batt_para: type, cell code, table. */
+#define CELL_COLUMNS 3
+#define MCA_STEPS_MAX 3
+
+typedef struct mca_band{
+	int32_t low;
+	int32_t high;
+	int32_t cold_hyst;
+	int32_t hot_hyst;
+	int32_t float_mv;
+	int32_t first_ma;
+	int32_t first_mv;
+	int32_t second_ma;
+	int32_t second_mv;
+	int32_t third_ma;
+}mca_band;
+
+typedef struct mca_bands{
+	mca_band band[MCA_BANDS_MAX];
+	size_t count;
+}mca_bands;
+
+typedef struct mca_tables{
+	int jeita;
+	int quick;
+	const char*cell;
+}mca_tables;
+
+extern const uint8_t battery_embedded_data[];
+extern const uint64_t battery_embedded_size;
+static const battery_description_pack*pack_override;
+
+void battery_description_set_pack(const battery_description_pack*pack){
+	__atomic_store_n(&pack_override,pack,__ATOMIC_RELEASE);
+}
+
+static bool table_number(const void*fdt,int node,const char*name,int index,int32_t*value){
+	int length;
+	char*end;
+	const char*text=fdt_stringlist_get(fdt,node,name,index,&length);
+	if(!text||length<=0)return false;
+	long number=strtol(text,&end,10);
+	if(end==text||*end||number<-MCA_OPEN_END||number>MCA_OPEN_END)return false;
+	*value=(int32_t)number;
+	return true;
+}
+
+static bool table_numbers(const void*fdt,int node,const char*name,int index,int32_t*values,int count){
+	for(int i=0;i<count;i++)if(!table_number(fdt,node,name,index+i,&values[i]))return false;
+	return true;
+}
+
+/* How many rows of @columns strings the table has, 0 when it is not one. */
+static int table_rows(const void*fdt,int node,const char*name,int columns){
+	int count=fdt_stringlist_count(fdt,node,name);
+	return count>0&&count%columns==0?count/columns:0;
+}
+
+/*
+ * Steps are "up to mV, mA" in jeita tables and "up to mV, from mA, to mA" in
+ * quick charging ones. Charging ends at the last one's voltage, so that one
+ * bounds the float voltage rather than adding a step.
+ */
+static bool band_add_steps(const void*fdt,int node,const char*name,int columns,mca_band*band){
+	int32_t mv[MCA_STEPS_MAX],ma[MCA_STEPS_MAX],row[2];
+	int count=table_rows(fdt,node,name,columns);
+	if(count<1||count>MCA_STEPS_MAX||band->first_mv)return false;
+	for(int i=0;i<count;i++){
+		if(!table_numbers(fdt,node,name,i*columns,row,2)||row[0]<=0||row[1]<=0)return false;
+		mv[i]=row[0];
+		ma[i]=row[1];
+		if(i&&(mv[i]<=mv[i-1]||ma[i]>ma[i-1]))return false;
+	}
+	band->float_mv=MIN(band->float_mv,mv[count-1]);
+	band->first_ma=MIN(band->first_ma,ma[0]);
+	if(count>1){
+		band->first_mv=mv[0];
+		band->second_ma=MIN(band->first_ma,ma[1]);
+	}
+	if(count>2){
+		band->second_mv=mv[1];
+		band->third_ma=MIN(band->second_ma,ma[2]);
+	}
+	return true;
+}
+
+static const char*table_steps(const void*fdt,int node,const char*name,int index){
+	const char*steps=fdt_stringlist_get(fdt,node,name,index,NULL);
+	return steps&&*steps?steps:NULL;
+}
+
+static bool bands_read_jeita(const void*fdt,int node,mca_bands*bands){
+	static const char name[]="jeita_para";
+	int rows=table_rows(fdt,node,name,JEITA_COLUMNS);
+	int32_t v[JEITA_COLUMNS-1];
+	if(rows<MCA_BANDS_MIN||rows>MCA_BANDS_MAX)return false;
+	for(int i=0;i<rows;i++){
+		mca_band*band=&bands->band[i];
+		if(!table_numbers(fdt,node,name,i*JEITA_COLUMNS,v,ARRAY_SIZE(v)))return false;
+		*band=(mca_band){
+			.low=v[0]==-MCA_OPEN_END?MCA_TEMP_MIN:v[0],.high=v[1]==MCA_OPEN_END?MCA_TEMP_MAX:v[1],
+			.cold_hyst=v[2],.hot_hyst=v[3],.first_ma=v[4],.float_mv=v[5],
+		};
+		const char*steps=table_steps(fdt,node,name,i*JEITA_COLUMNS+JEITA_COLUMNS-1);
+		if(!steps||(strcmp(steps,MCA_NO_TABLE)&&!band_add_steps(fdt,node,steps,2,band)))return false;
+	}
+	bands->count=(size_t)rows;
+	return true;
+}
+
+/* Quick charging's own limits narrow the band of the same range; its fast tables are left out. */
+static bool bands_limit_quick(const void*fdt,int node,const char*name,mca_bands*bands){
+	int rows=table_rows(fdt,node,name,QUICK_COLUMNS);
+	int32_t v[6];
+	if(!rows)return false;
+	for(int i=0;i<rows;i++){
+		mca_band*band=NULL;
+		if(!table_numbers(fdt,node,name,i*QUICK_COLUMNS,v,ARRAY_SIZE(v)))return false;
+		if(v[4]<0)return false;
+		if(!v[4])continue;
+		for(size_t at=0;at<bands->count&&!band;at++)
+			if(bands->band[at].low==v[0]&&bands->band[at].high==v[1])band=&bands->band[at];
+		if(!band)return false;
+		band->first_ma=MIN(band->first_ma,v[4]);
+		band->float_mv=MIN(band->float_mv,v[5]);
+		const char*steps=table_steps(fdt,node,name,i*QUICK_COLUMNS+7);
+		if(!steps||(strcmp(steps,MCA_NO_TABLE)&&!band_add_steps(fdt,node,steps,3,band)))return false;
+	}
+	return true;
+}
+
+/* Past the band that charges the hardest, heat only ever lowers the limits. */
+static bool bands_derate(const mca_bands*bands){
+	bool falling=false;
+	for(size_t i=1;i<bands->count;i++){
+		const mca_band*b=&bands->band[i],*cooler=b-1;
+		if(b->first_ma<cooler->first_ma)falling=true;
+		else if(falling&&b->first_ma>cooler->first_ma)return false;
+		if(falling&&b->first_ma&&b->float_mv>cooler->float_mv)return false;
+	}
+	return true;
+}
+
+static bool bands_valid(const mca_bands*bands){
+	if(!bands_derate(bands))return false;
+	for(size_t i=0;i<bands->count;i++){
+		const mca_band*b=&bands->band[i];
+		if(b->low<MCA_TEMP_MIN||b->high>MCA_TEMP_MAX||b->low>=b->high||(i&&b->low!=bands->band[i-1].high))return false;
+		if(b->cold_hyst<0||b->cold_hyst>MCA_HYST_MAX||b->hot_hyst<0||b->hot_hyst>MCA_HYST_MAX)return false;
+		if(b->float_mv<MCA_FLOAT_MIN||b->float_mv>MCA_FLOAT_MAX||b->first_ma<0||b->first_ma>MCA_CURRENT_MAX)return false;
+		if(b->first_mv>=b->float_mv||b->second_mv>=b->float_mv)return false;
+	}
+	/* Beyond either end there is no charging. */
+	return !bands->band[0].first_ma&&!bands->band[bands->count-1].first_ma;
+}
+
+/* The table that quick charging keeps for the cell code. */
+static const char*quick_table(const void*fdt,int node,const char*cell){
+	static const char name[]="batt_para";
+	int rows=table_rows(fdt,node,name,CELL_COLUMNS);
+	for(int i=0;i<rows;i++){
+		const char*code=fdt_stringlist_get(fdt,node,name,i*CELL_COLUMNS+1,NULL);
+		if(code&&!strcmp(code,cell))return table_steps(fdt,node,name,i*CELL_COLUMNS+2);
+	}
+	return NULL;
+}
+
+/*
+ * Which of the tree's tables apply. The chargers' own nodes, and not their
+ * _gbl, _tmp and _second siblings, are what the vendor's driver was seen to
+ * load for a cell whose code the node lists.
+ */
+static bool tables_find(const void*fdt,mca_tables*tables){
+	tables->jeita=acpi_dt_find_compatible(fdt,MCA_JEITA_COMPATIBLE);
+	tables->quick=acpi_dt_find_compatible(fdt,MCA_QUICK_COMPATIBLE);
+	return tables->jeita>=0&&tables->quick>=0&&
+		acpi_dt_is_enabled(fdt,tables->jeita)&&acpi_dt_is_enabled(fdt,tables->quick);
+}
+
+static bool properties_match(const void*description,const char*name,const void*fdt,int node){
+	int property,count=0,wanted=fdt_subnode_offset(description,0,name);
+	if(wanted<0)return false;
+	fdt_for_each_property_offset(property,description,wanted){
+		const char*key;
+		int length,found;
+		const void*value=fdt_getprop_by_offset(description,property,&key,&length);
+		const void*actual=value?fdt_getprop(fdt,node,key,&found):NULL;
+		if(!actual||length<=0||found!=length||memcmp(actual,value,(size_t)length))return false;
+		count++;
+	}
+	return count>0;
+}
+
+/* A cell is known by its whole charging table, never by the machine. */
+static const void*battery_description_find(const void*fdt,mca_tables*tables){
+	const battery_description_pack*pack=__atomic_load_n(&pack_override,__ATOMIC_ACQUIRE);
+	const uint8_t*p=pack?pack->data:battery_embedded_data;
+	size_t left=pack?pack->size:(size_t)battery_embedded_size;
+	while(left>=sizeof(struct fdt_header)&&!fdt_check_header(p)){
+		size_t size=fdt_totalsize(p),padded=(size+7)&~(size_t)7;
+		if(size<sizeof(struct fdt_header)||size>left)break;
+		if(!fdt_node_check_compatible(p,0,BATTERY_COMPATIBLE)&&
+			properties_match(p,"match-buckchg-jeita",fdt,tables->jeita)&&
+			properties_match(p,"match-quick-charger",fdt,tables->quick)){
+			tables->cell=fdt_stringlist_get(p,0,"auxiliaryos,cell-code",0,NULL);
+			return tables->cell?p:NULL;
+		}
+		if(padded>=left)break;
+		p+=padded;
+		left-=padded;
+	}
+	return NULL;
+}
+
+static bool name_valid(const char*name,size_t max){
+	size_t length=name?strlen(name):0;
+	if(!length||length>max)return false;
+	for(size_t i=0;i<length;i++)if((unsigned char)name[i]<0x20||(unsigned char)name[i]>0x7e)return false;
+	return true;
+}
+
+static size_t cell_names(const void*description,const char*property,const char**names){
+	int count=fdt_stringlist_count(description,0,property);
+	if(count<1||count>MCA_CELL_NAMES)return 0;
+	for(int i=0;i<count;i++){
+		names[i]=fdt_stringlist_get(description,0,property,i,NULL);
+		if(!name_valid(names[i],MCA_CELL_NAME_MAX))return 0;
+	}
+	return (size_t)count;
+}
+
+static void add_package(aml_bytes*properties,const char*name,size_t count,const aml_bytes*members){
+	aml_bytes pair;
+	aml_bytes_init(&pair);
+	aml_gen_string(&pair,name);
+	aml_gen_package(&pair,count,members);
+	aml_gen_package(properties,2,&pair);
+	aml_bytes_free(&pair);
+}
+
+static void add_names(aml_bytes*properties,const char*name,const char*const*names,size_t count){
+	aml_bytes members;
+	aml_bytes_init(&members);
+	for(size_t i=0;i<count;i++)aml_gen_string(&members,names[i]);
+	add_package(properties,name,count,&members);
+	aml_bytes_free(&members);
+}
+
+static void add_bands(aml_bytes*properties,const mca_bands*bands){
+	aml_bytes members;
+	aml_bytes_init(&members);
+	for(size_t i=0;i<bands->count;i++){
+		const mca_band*b=&bands->band[i];
+		const int32_t values[MCA_BAND_FIELDS]={
+			b->low,b->high,b->cold_hyst,b->hot_hyst,b->float_mv,
+			b->first_ma,b->first_mv,b->second_ma,b->second_mv,b->third_ma,
+		};
+		/* Negative temperatures go out as their 32-bit two's complement. */
+		for(size_t at=0;at<ARRAY_SIZE(values);at++)aml_gen_integer(&members,(uint32_t)values[at]);
+	}
+	add_package(properties,MCA_BANDS_PROPERTY,bands->count*MCA_BAND_FIELDS,&members);
+	aml_bytes_free(&members);
+}
+
+static size_t add_cell(aml_bytes*properties,const void*fdt){
+	const char*models[MCA_CELL_NAMES],*makers[MCA_CELL_NAMES],*quick;
+	mca_tables tables={0};
+	mca_bands bands={0};
+	if(!tables_find(fdt,&tables)){
+		acpi_dt_warn("no charging table; the charge pump stays off");
+		return 0;
+	}
+	const void*description=battery_description_find(fdt,&tables);
+	if(!description){
+		acpi_dt_warn("the charging table is of no known cell; the charge pump stays off");
+		return 0;
+	}
+	size_t model_count=cell_names(description,"auxiliaryos,cell-model",models);
+	size_t maker_count=cell_names(description,"auxiliaryos,cell-maker",makers);
+	if(!model_count||!maker_count||!(quick=quick_table(fdt,tables.quick,tables.cell))||
+		!bands_read_jeita(fdt,tables.jeita,&bands)||!bands_limit_quick(fdt,tables.quick,quick,&bands)||!bands_valid(&bands)){
+		acpi_dt_warn("the charging table of cell %s cannot be used; the charge pump stays off",tables.cell);
+		return 0;
+	}
+	add_bands(properties,&bands);
+	add_names(properties,MCA_MODEL_PROPERTY,models,model_count);
+	add_names(properties,MCA_MAKER_PROPERTY,makers,maker_count);
+	acpi_dt_info("cell %s, %u bands from %s",tables.cell,(unsigned)bands.count,quick);
+	return 3;
+}
+
+/* The name under which the ADC channel behind a thermal zone is published. */
+static const char*zone_channel(const void*fdt,const char*zone){
+	int child,length,zones=fdt_path_offset(fdt,"/thermal-zones");
+	if(zones<0)zones=fdt_path_offset(fdt,"/soc/thermal-zones");
+	int node=zones<0?-1:fdt_subnode_offset(fdt,zones,zone);
+	const fdt32_t*sensor=node<0?NULL:fdt_getprop(fdt,node,"thermal-sensors",&length);
+	if(!sensor||length!=2*(int)sizeof(*sensor))return NULL;
+	int adc=acpi_dt_node_by_phandle(fdt,fdt32_to_cpu(sensor[0]));
+	if(adc<0)return NULL;
+	fdt_for_each_subnode(child,fdt,adc){
+		uint64_t reg;
+		if(acpi_dt_get_integer(fdt,child,"reg",&reg)||reg!=fdt32_to_cpu(sensor[1])||!acpi_dt_is_enabled(fdt,child))continue;
+		const char*label=fdt_getprop(fdt,child,"label",NULL);
+		return label?label:fdt_get_name(fdt,child,NULL);
+	}
+	return NULL;
+}
+
+/* Every sensor the tree names, or none: half a connector is not watched. */
+static size_t add_connector(aml_bytes*properties,const void*fdt){
+	static const char*const keys[MCA_CONN_SENSORS]={"thermal-zone-name","thermal-zone-name2"};
+	const char*names[MCA_CONN_SENSORS];
+	size_t count=0;
+	int node=acpi_dt_find_compatible(fdt,MCA_ANTIBURN_COMPATIBLE);
+	if(node<0||!acpi_dt_is_enabled(fdt,node)){
+		acpi_dt_warn("no connector sensor; the charge pump stays off");
+		return 0;
+	}
+	for(size_t i=0;i<MCA_CONN_SENSORS;i++){
+		const char*zone=fdt_stringlist_get(fdt,node,keys[i],0,NULL);
+		if(!zone)continue;
+		names[count]=zone_channel(fdt,zone);
+		if(!name_valid(names[count],MCA_CONN_NAME_MAX)){
+			acpi_dt_warn("no ADC channel for thermal zone %s; the charge pump stays off",zone);
+			return 0;
+		}
+		count++;
+	}
+	if(!count)return 0;
+	add_names(properties,MCA_CONN_PROPERTY,names,count);
+	return 1;
+}
+
+size_t pmic_glink_mca_charge_properties(aml_bytes*properties,const void*fdt){
+	size_t count=add_cell(properties,fdt);
+	return count+add_connector(properties,fdt);
+}

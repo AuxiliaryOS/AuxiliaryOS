@@ -45,6 +45,7 @@ driver-acpi-sources := \
 	kernel/drivers/connections/pinctrl/qcom/qcom-sm8750-data/acpi.c \
 	kernel/drivers/connections/pinctrl/qcom/qcom-eliza-acpi.c \
 	kernel/drivers/soc/qcom/pmic-glink-acpi.c \
+	kernel/drivers/soc/qcom/pmic-glink-mca-acpi.c \
 	kernel/drivers/crypt/crypto/qcom-qce/acpi.c \
 	kernel/drivers/power/regulator/fixed-regulator-acpi.c \
 	kernel/drivers/power/regulator/qcom/qcom-rpmh-regulator/acpi.c \
@@ -151,6 +152,7 @@ driver-acpi-$(CONFIG_PINCTRL_QCOM) += kernel/drivers/connections/pinctrl/qcom/qc
 driver-acpi-$(CONFIG_PINCTRL_QCOM) += kernel/drivers/connections/pinctrl/qcom/qcom-sm8750-data/acpi.c
 driver-acpi-$(CONFIG_PINCTRL_QCOM) += kernel/drivers/connections/pinctrl/qcom/qcom-eliza-acpi.c
 driver-acpi-$(CONFIG_QCOM_SOC) += kernel/drivers/soc/qcom/pmic-glink-acpi.c
+driver-acpi-$(CONFIG_QCOM_SOC) += kernel/drivers/soc/qcom/pmic-glink-mca-acpi.c
 driver-acpi-$(CONFIG_CRYPTO_QCOM_QCE) += kernel/drivers/crypt/crypto/qcom-qce/acpi.c
 driver-acpi-y += kernel/drivers/power/regulator/fixed-regulator-acpi.c
 driver-acpi-$(CONFIG_QCOM_SOC) += kernel/drivers/power/regulator/qcom/qcom-rpmh-regulator/acpi.c

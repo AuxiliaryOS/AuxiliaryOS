@@ -3,6 +3,7 @@
 
 #include<kernel/soc/qcom/acpi.h>
 #include<stdio.h>
+#include"pmic-glink-mca-acpi.h"
 
 #define PMGK_DEVICE_NAME "PMGK"
 #define PMGK_HID "QCOMF189"
@@ -545,6 +546,15 @@ static void pmic_glink_add_buck_only(aml_bytes*device){
 	aml_bytes_free(&pair);
 }
 
+/* What the driver needs before it lets the pump charge above 5 V. */
+static void pmic_glink_add_charge_policy(aml_bytes*device,const void*fdt){
+	aml_bytes properties;
+	aml_bytes_init(&properties);
+	size_t count=pmic_glink_mca_charge_properties(&properties,fdt);
+	dsdt_add_properties(device,&properties,count);
+	aml_bytes_free(&properties);
+}
+
 static void pmic_glink_add_ports(aml_bytes*device){
 	aml_bytes body,value;
 	aml_bytes_init(&body);
@@ -760,6 +770,7 @@ static void pmic_glink_end(aml_bytes*scope,acpi_dt_context*context,size_t claime
 	if(resources.size)aml_gen_current_resources(&device,&resources);
 	aml_bytes_free(&resources);
 	if(gauges&&buck_only)pmic_glink_add_buck_only(&device);
+	else if(gauges)pmic_glink_add_charge_policy(&device,context->fdt);
 	pmic_glink_add_ports(&device);
 	ucsi=(ucsi||gauges)&&ucsi_reserve_mailbox(context,&mailbox);
 	if(ucsi)ucsi_add_link_state(&device,gauges?UCSI_PATH:PMBM_PATH,gauges?NULL:UCSI_PATH);

@@ -1,0 +1,42 @@
+# Battery descriptions
+
+`data/battery/*.dts` name the cells for which a vendor charging table has been
+confirmed on hardware. The device tree carries the table but not the names the
+fuel gauges report, and Windows' PMIC GLINK driver only starts its charge pump
+for a cell it can recognize. Each file describes one cell, with root compatible
+`auxiliaryos,battery-description`, and is embedded in the kernel.
+
+## Selection
+
+A description is selected by the charging table itself, never by the machine.
+`match-buckchg-jeita` and `match-quick-charger` list properties of the enabled
+`mca,buckchg_jeita` and `mca,quick_charger` nodes. Every listed property must
+be there with exactly the same bytes, and neither list may be empty.
+
+| Property | Meaning |
+| --- | --- |
+| `auxiliaryos,cell-code` | The vendor's code of the cell, which picks its row in `batt_para` |
+| `auxiliaryos,cell-model` | One or two model names, exactly as the gauges report them |
+| `auxiliaryos,cell-maker` | One or two maker names, exactly as the gauges report them |
+
+The two name lists are checked separately, so any listed model with any listed
+maker must be a cell this table is good for.
+
+## Published limits
+
+All limits come from the device tree, none from the description:
+
+| `qcom,mca-charge-bands` field | Source |
+| --- | --- |
+| Temperatures, hystereses | `jeita_para` columns 1 to 4; an open end becomes -100 or 200 |
+| Float voltage | The lowest of `jeita_para` column 6, `batt_para_*` column 6 and the last voltage in the row's `normal_volt_para*` |
+| First current | The lowest of `jeita_para` column 5, `batt_para_*` column 5 and the first current in `normal_volt_para*` |
+| Further steps | The remaining rows of `normal_volt_para*` |
+
+The faster `*_ffc` tables are not used. `qcom,mca-conn-sensors` names the ADC
+channels behind the thermal zones of `xiaomi,connector_antiburn`.
+
+The table is dropped as a whole, with a warning, when no description matches,
+when a value cannot be read, when bands leave a gap, when a row's current rises
+with its voltage, when a hotter band takes back what a cooler one gave up, when
+a limit is out of the driver's range, or when either end still charges. Without it the driver stays at 5 V and 500 mA.

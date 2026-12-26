@@ -1,0 +1,53 @@
+/dts-v1/;
+
+/*
+ * Two XM78 cells in parallel, each with its own TI BQ27Z561 gauge. The names
+ * are what the two gauges reported on the hardware; the vendor's driver was
+ * seen to know them as cell "lwn" and to load the tables below, from the
+ * mca,buckchg_jeita and mca,quick_charger nodes of the device tree. The
+ * values are copied from there and only serve to recognize the tables; the
+ * published limits are read from the device tree itself.
+ */
+/ {
+	compatible = "auxiliaryos,battery-description";
+	auxiliaryos,cell-code = "lwn";
+	auxiliaryos,cell-model = "XM78@BM83-1#", "XM78@BM83-2#";
+	auxiliaryos,cell-maker = "MI6447daC9#@@@E";
+
+	match-buckchg-jeita {
+		jeita_para =
+			"-65535", "-9", "0", "0", "0", "4500", "452", "null",
+			"-9", "3", "1", "2", "880", "4500", "452", "null",
+			"3", "8", "1", "2", "1768", "4500", "452", "null",
+			"8", "13", "1", "2", "4520", "4500", "452", "null",
+			"13", "18", "0", "2", "7232", "4500", "452", "null",
+			"18", "35", "2", "2", "8000", "4480", "452", "null",
+			"35", "48", "2", "0", "8000", "4480", "452", "null",
+			"48", "55", "2", "2", "4520", "4060", "452", "null",
+			"55", "65535", "2", "2", "0", "4060", "452", "null";
+	};
+
+	match-quick-charger {
+		batt_para = "0", "lwn", "batt_para_lwn";
+		batt_para_lwn =
+			"-65535", "8", "0", "1", "0", "4500", "4500",
+				"null", "null", "null", "null",
+			"8", "13", "0", "0", "4520", "4500", "4500",
+				"normal_volt_para8_13", "null", "null", "null",
+			"13", "18", "0", "0", "7232", "4500", "4500",
+				"normal_volt_para13_18", "null", "null", "null",
+			"18", "35", "0", "2", "12400", "4480", "4550",
+				"normal_volt_para18_35", "ffc_volt_para18_35", "null", "ffc_stage_para18_35",
+			"35", "48", "0", "2", "12400", "4480", "4550",
+				"normal_volt_para35_48", "ffc_volt_para35_48", "null", "ffc_stage_para35_48",
+			"48", "55", "0", "2", "4520", "4060", "4060",
+				"normal_volt_para48_55", "null", "null", "null",
+			"55", "65535", "0", "0", "0", "4060", "4060",
+				"null", "null", "null", "null";
+		normal_volt_para8_13 = "4493", "4320", "452";
+		normal_volt_para13_18 = "4493", "7100", "452";
+		normal_volt_para18_35 = "4150", "8000", "7230", "4473", "7230", "452";
+		normal_volt_para35_48 = "4150", "8000", "7230", "4473", "7230", "452";
+		normal_volt_para48_55 = "4053", "4320", "452";
+	};
+};
