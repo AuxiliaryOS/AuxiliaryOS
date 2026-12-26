@@ -14,11 +14,12 @@ allow test_link_source_t file_t:dir { search write add_name };
 allow test_link_source_t device_t:chr_file link;
 device_context "/tmp/mac-link/secret" system_u:object_r:test_protected_t:s0
 type test_mount_source_t, domain, object_type;
-allow test_mount_source_t file_t:dir { open search };
+allow test_mount_source_t file_t:dir { open search mounton };
 allow test_mount_source_t device_t:chr_file { open mounton };
 allow test_mount_source_t test_protected_t:chr_file open;
 allow test_mount_source_t file_t:filesystem mount;
 device_context "/tmp/mac-mounton/secret" system_u:object_r:test_protected_t:s0
+device_context "/tmp/mac-mounton/hidden" system_u:object_r:test_protected_t:s0
 genfs kifs "/test-label-tree/sub" system_u:object_r:test_protected_t:s0
 bool permissive_test_denied_t false;
 

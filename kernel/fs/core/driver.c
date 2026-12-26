@@ -2593,11 +2593,22 @@ typedef struct mount_request{
 	const char*options;
 }mount_request;
 
+#ifdef CONFIG_FULL_SELFTEST
+static bool mount_place_view_fails;
+
+void filesystem_test_fail_mount_place_view(bool fail){
+	mount_place_view_fails=fail;
+}
+#endif
+
 /*
  * A handle on fo as one opened at place has it. That of fo itself keeps what a
  * policy settled for the name it was opened by, which a rename leaves behind.
  */
 static int mount_place_view(file*fo,const mount_place*place,file**out){
+#ifdef CONFIG_FULL_SELFTEST
+	if(unlikely(mount_place_view_fails))return ENOMEM;
+#endif
 	// the top of a tree has no name to lose
 	if(!place->parent||!place->name[0])*out=file_ref(fo);
 	else *out=file_new_alias(fo,place->parent,place->name);
@@ -3228,21 +3239,54 @@ int filesystem_test_set_superblock_readonly(file*fo,bool readonly){
 }
 #endif
 
+/*
+ * Pins at where it is now, which path tells, and asks for request there. As for
+ * an unmount, a mount under way is not waited for: its entry answers.
+ */
+static int mount_path_pin_permitted(
+	file*at,char*path,const mount_request*request,mount_remove_guard*guard
+){
+	mount_place place={.parent=NULL};
+	char*now=malloc(FILE_PATH_MAX);
+	int r;
+	if(unlikely(!now))RET(ENOMEM);
+	for(unsigned attempt=1;;attempt++){
+		if(!file_get_path(at,path,FILE_PATH_MAX)){
+			r=ENAMETOOLONG;
+			break;
+		}
+		if((r=filesystem_mount_path_pin(path,NULL,false,true,guard)))break;
+		if(file_get_path(at,now,FILE_PATH_MAX)&&!strcmp(now,path)){
+			if(!(r=file_get_place(at,&place.parent,place.name)))
+				r=mount_place_permission(at,&place,request);
+			file_unref(place.parent);
+			if(r)filesystem_mount_path_remove_end(guard);
+			break;
+		}
+		// renamed before the pin was there
+		filesystem_mount_path_remove_end(guard);
+		if(attempt==MOUNT_PATH_TRIES){
+			r=EBUSY;
+			break;
+		}
+	}
+	free(now);
+	return r;
+}
+
 int filesystem_set_propagation(file*at,uint64_t flags,bool recursive){
+	// mount takes MS_REMOUNT along with a propagation and ignores it
+	const mount_request request={.flags=flags&~(uint64_t)MS_REMOUNT};
 	char path[FILE_PATH_MAX];
+	mount_remove_guard guard;
 	mount_entry*e;
 	mnt_namespace*ns;
 	unsigned kind;
 	list*l;
 	int r=0;
 	if(unlikely(!at))RET(EINVAL);
-	// mount takes MS_REMOUNT along with a propagation and ignores it
-	if((r=security_sb_mount(at,NULL,flags&~(uint64_t)MS_REMOUNT,NULL)))return r;
+	if((r=security_sb_mount(at,NULL,request.flags,NULL)))return r;
 	if(unlikely(!(ns=mnt_ns_current())))RET(EINVAL);
-	if(unlikely(!file_get_path(at,path,sizeof(path)))){
-		ns_put(&ns->ns);
-		return ENAMETOOLONG;
-	}
 	if(flags&(MS_SHARED|MS_SLAVE)){
 		ns_put(&ns->ns);
 		return EOPNOTSUPP;
@@ -3252,6 +3296,10 @@ int filesystem_set_propagation(file*at,uint64_t flags,bool recursive){
 	else{
 		ns_put(&ns->ns);
 		return EINVAL;
+	}
+	if((r=mount_path_pin_permitted(at,path,&request,&guard))){
+		ns_put(&ns->ns);
+		return r;
 	}
 	spinlock_lock(&mount_lock);
 	if(unlikely(!(e=mount_lookup_locked(ns,path)))||e->mounting||e->unmounting){
@@ -3272,6 +3320,7 @@ int filesystem_set_propagation(file*at,uint64_t flags,bool recursive){
 	mount_generation++;
 unlock:
 	spinlock_unlock(&mount_lock);
+	filesystem_mount_path_remove_end(&guard);
 	ns_put(&ns->ns);
 	return r;
 }

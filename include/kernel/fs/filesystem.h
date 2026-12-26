@@ -668,6 +668,8 @@ extern void filesystem_set_mutation_test_hook(
 extern void filesystem_set_sync_test_hook(filesystem_sync_test_hook hook);
 extern void filesystem_test_mutation_hook(file *fo);
 extern int filesystem_test_set_superblock_readonly(file *fo, bool readonly);
+/* No memory for asking a policy about where a mount is now. */
+extern void filesystem_test_fail_mount_place_view(bool fail);
 #endif
 extern struct file*file_mount_namespace_rebind(struct file*fo,mnt_namespace*to);
 

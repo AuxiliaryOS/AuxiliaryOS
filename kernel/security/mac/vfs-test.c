@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include <errno.h>
+#include <string.h>
 #include <sys/mount.h>
 #include <kernel/core/log.h>
 #include <kernel/fs/filesystem.h>
@@ -175,7 +176,8 @@ static bool mount_test(struct verdict *verdict)
 	for(unsigned i=0;i<4;i++){
 		enter(verdict);
 		error=filesystem_set_propagation(mounted,kinds[i],false);
-		valid&=leave(verdict,i<2&&error==EOPNOTSUPP?0:error,2,"mount propagation");
+		// the others are asked about by the handle and by where it is
+		valid&=leave(verdict,i<2&&error==EOPNOTSUPP?0:error,i<2?2:4,"mount propagation");
 	}
 	enter(verdict);
 	error=filesystem_bind(mounted,target,false);
@@ -200,6 +202,86 @@ out:
 		(void)file_remove_name_kernel(root,"mac-mount-to");
 		file_unref(root);
 	}
+	return valid;
+}
+
+/* What the domain may do is refused where it cannot be asked about the place. */
+static bool place_view_test(struct verdict *verdict,file *source,file *at)
+{
+	file *mounted=NULL;
+	enter(verdict);
+	filesystem_test_fail_mount_place_view(true);
+	int bind=filesystem_bind(source,at,false);
+	int mount=filesystem_mount_ex(at,"tmpfs","mac-vfs-test",NULL,0,NULL,NULL);
+	filesystem_test_fail_mount_place_view(false);
+	int again=filesystem_bind(source,at,false);
+	verdict->cred->sid=verdict->saved;
+	int propagation=again?again:file_open(NULL,&mounted,"/tmp/mac-mounton/node",FILE_PATH);
+	if(!propagation){
+		verdict->cred->sid=verdict->subject;
+		filesystem_test_fail_mount_place_view(true);
+		propagation=filesystem_set_propagation(mounted,MS_PRIVATE,false);
+		filesystem_test_fail_mount_place_view(false);
+		verdict->cred->sid=verdict->saved;
+	}
+	file_unref(mounted);
+	bool valid=bind==ENOMEM&&mount==ENOMEM&&!again&&propagation==ENOMEM&&
+		mac_denial_count()==verdict->denials;
+	if(!again)valid&=!filesystem_umount(at);
+	log_info("MAC test: %s no memory to ask about a mount %s (bind %d, mount %d, propagation %d)",
+		verdict->enforcing?"enforcing":"permissive",valid?"PASS":"FAIL",bind,mount,propagation);
+	return valid;
+}
+
+/* As the test below for the folders of pivot_root, in a file system labelled by path. */
+static bool renamed_pivot_test(const struct verdict *outer)
+{
+	static fs_driver labelled;
+	struct verdict verdict={.enforcing=outer->enforcing,.cred=outer->cred};
+	fs_driver *tmpfs=fs_driver_lookup("tmpfs");
+	filesystem *fs=filesystem_new();
+	file *root=file_new(),*tree=NULL,*next=NULL,*old=NULL,*at=NULL;
+	bool valid=false;
+	if(!tmpfs||!fs||!root||mac_context_to_sid("system_u:system_r:test_mount_source_t:s0",&verdict.subject)){
+		filesystem_unref(fs);
+		goto out;
+	}
+	labelled=*tmpfs;labelled.fs_getxattr=NULL;
+	strlcpy(labelled.name,"kifs",sizeof(labelled.name));
+	fs->drv=&labelled;fs->anonymous=true;
+	root->fs=fs;root->type=FILE_FOLDER;root->flags=FILE_RW;
+	int error=labelled.fs_mount(fs,root);
+	if(!error)error=file_mkdir(root,&tree,"test-label-tree",0755);
+	if(!error)error=file_mkdir(tree,&next,"next",0755);
+	if(!error)error=file_mkdir(root,&old,"old",0755);
+	if(!error)error=file_open(tree,&at,"next",FILE_PATH|FILE_DIR);
+	if(error)goto failed;
+	enter(&verdict);
+	filesystem_test_fail_mount_place_view(true);
+	int refused=filesystem_pivot_root(at,old);
+	filesystem_test_fail_mount_place_view(false);
+	// the old root would not be below the new one, which a caller let past the hooks gets to hear
+	error=filesystem_pivot_root(at,old);
+	verdict.cred->sid=verdict.saved;
+	valid=refused==ENOMEM&&error==EINVAL&&mac_denial_count()==verdict.denials;
+	log_info("MAC test: %s pivot_root to an allowed name %s (error %d, without memory %d)",
+		verdict.enforcing?"enforcing":"permissive",valid?"PASS":"FAIL",error,refused);
+	if((error=file_rename(next,tree,"sub")))goto failed;
+	enter(&verdict);
+	error=filesystem_pivot_root(at,old);
+	valid&=leave(&verdict,error==EINVAL?0:error,1,"pivot_root to a renamed folder");
+	goto done;
+failed:
+	valid=false;
+	log_error("MAC test: renamed pivot_root folder: %s",strerror(error));
+done:
+	file_unref(at);
+	file_unref(old);
+	file_unref(next);
+	file_unref(tree);
+	(void)writeback_global_sync_scope(fs);
+out:
+	file_unref(root);
 	return valid;
 }
 
@@ -228,6 +310,7 @@ static bool renamed_mount_point_test(const struct verdict *outer)
 	log_info("MAC test: %s mount on an allowed name %s (error %d)",verdict.enforcing?"enforcing":"permissive",
 		valid?"PASS":"FAIL",error);
 	if(!error)error=filesystem_umount(at);
+	if(!error)valid&=place_view_test(&verdict,source,at);
 	// by another handle than the one which is mounted on
 	if(!error)error=file_rename(node,folder,"secret");
 	if(!error)error=filesystem_bind(source,spare,false);
@@ -239,8 +322,21 @@ static bool renamed_mount_point_test(const struct verdict *outer)
 	error=filesystem_bind(source,at,false);
 	valid&=leave(&verdict,error,1,"bind mount on a renamed node");
 	if(!error)valid&=!filesystem_umount(at);
+	enter(&verdict);
+	error=filesystem_mount_ex(at,"tmpfs","mac-vfs-test",NULL,0,NULL,NULL);
+	// not a folder, which only a caller let past the hooks gets to hear
+	valid&=leave(&verdict,error==ENOTDIR?0:error,1,"mount on a renamed node");
 	error=file_open(NULL,&mounted,other,FILE_PATH);
 	if(!error){
+		enter(&verdict);
+		error=filesystem_set_propagation(mounted,MS_PRIVATE,false);
+		verdict.cred->sid=verdict.saved;
+		valid&=!error&&mac_denial_count()==verdict.denials;
+		// what is mounted there has the label of its own name
+		valid&=!file_rename(source,folder,"hidden");
+		enter(&verdict);
+		error=filesystem_set_propagation(mounted,MS_PRIVATE,false);
+		valid&=leave(&verdict,error,1,"mount propagation of a renamed node");
 		enter(&verdict);
 		error=filesystem_move(mounted,at);
 		valid&=leave(&verdict,error,1,"mount move to a renamed node");
@@ -256,6 +352,7 @@ out:
 	file_unref(spare);
 	if(folder){
 		(void)file_remove_name_kernel(folder,"source");
+		(void)file_remove_name_kernel(folder,"hidden");
 		(void)file_remove_name_kernel(folder,"node");
 		(void)file_remove_name_kernel(folder,"secret");
 		(void)file_remove_name_kernel(folder,"other");
@@ -390,6 +487,7 @@ int mac_vfs_test(bool enforcing)
 	valid&=replace_test(&verdict);
 	valid&=mount_test(&verdict);
 	valid&=renamed_mount_point_test(&verdict);
+	valid&=renamed_pivot_test(&verdict);
 	valid&=stale_mount_test();
 	valid&=label_test();
 	return valid?0:EIO;
