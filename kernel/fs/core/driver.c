@@ -1411,8 +1411,13 @@ static bool filesystem_writeback_busy(filesystem*fs){
 	return filesystem_writeback_ref_count(fs)!=0;
 }
 
+/* A written entry is off its queue before the release which drops its reference has run. */
+static bool filesystem_writeback_releasing(filesystem*fs){
+	return filesystem_writeback_ref_held(fs)&&!__atomic_load_n(&fs->f_writeback.queued,__ATOMIC_ACQUIRE);
+}
+
 static void filesystem_writeback_wait_idle(filesystem*fs){
-	while(fs&&__atomic_load_n(&fs->f_writeback_active,__ATOMIC_ACQUIRE))
+	while(fs&&(__atomic_load_n(&fs->f_writeback_active,__ATOMIC_ACQUIRE)||filesystem_writeback_releasing(fs)))
 		task_msleep(1);
 }
 
@@ -3407,6 +3412,8 @@ static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root,bool 
 		goto done;
 	}
 	if(r)log_warn("%s: unmounting %s despite failed writeback: %s",fs?fs->name:"?",path,strerror(r));
+	/* The background worker may have written the entry just now, which the barrier does not wait for. */
+	filesystem_writeback_wait_idle(fs);
 	if((r=filesystem_mount_path_begin())!=0){
 		spinlock_lock(&mount_lock);
 		e=mount_lookup_id_locked(ns,id,fs);
