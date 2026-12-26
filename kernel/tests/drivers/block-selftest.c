@@ -1681,7 +1681,18 @@ static void block_test_probe_volume_claim(void){
 		free(fixture);
 		return;
 	}
-	int r=file_probe_block_volume(&fat_driver,fixture->disk.registry_id,&probe_root);
+	unsigned char claim_holder=0;
+	int r;
+	check(!blk_claim(&fixture->disk,&claim_holder),
+		"acquire an exclusive block claim before background probing");
+	r=file_probe_block_volume(&fat_driver,fixture->disk.registry_id,&probe_root);
+	check(r==EBUSY&&!probe_root,
+		"non-owning background probe defers with EBUSY while an exclusive claim is held");
+	r=file_view_block_volume(&fat_driver,fixture->disk.registry_id,&probe_root);
+	check(r==EBUSY&&!probe_root,
+		"non-owning read-only view defers with EBUSY while an exclusive claim is held");
+	blk_release(&fixture->disk,&claim_holder);
+	r=file_probe_block_volume(&fat_driver,fixture->disk.registry_id,&probe_root);
 	check(!r&&probe_root,"open an ephemeral background filesystem probe");
 	if(!probe_root)goto out;
 	check(!fixture->disk.shared_claim_count,

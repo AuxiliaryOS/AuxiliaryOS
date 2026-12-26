@@ -1779,6 +1779,26 @@ bool blk_range_claimed(gendisk*d,sector_t start,sector_t count){
 	return claimed;
 }
 
+bool blk_range_exclusively_claimed(gendisk*d,sector_t start,sector_t count){
+	gendisk*root=whole_disk(d);
+	bool claimed=false;
+	if(!root)return true;
+	if(!count){
+		spinlock_lock(&root->claim_lock);
+		claimed=root->rescan_active||root->raw_owner!=NULL||root->claim_holder!=NULL;
+		spinlock_unlock(&root->claim_lock);
+		return claimed;
+	}
+	if(!range_bounds(d,&start,count))return true;
+	sector_t end=start+count;
+	spinlock_lock(&root->claim_lock);
+	if(root->rescan_active||root->raw_owner||root->claim_holder)claimed=true;
+	for(blk_range_claim*claim=root->range_claims;!claimed&&claim;claim=claim->next)
+		if(start<claim->end&&end>claim->start&&!claim->shared)claimed=true;
+	spinlock_unlock(&root->claim_lock);
+	return claimed;
+}
+
 /*
  * Whether a mounted partition is only part of the disk. A whole-disk range
  * claim leaves the whole disk to the range checks. A partition claim leaves

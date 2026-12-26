@@ -95,11 +95,19 @@ static int attach_root(filesystem*fs,const blk_disk_record*record,bool creator,b
 	return 0;
 }
 
-// probe: claim nothing and share with nobody; put is what lets go of the reference to disk this takes over
+typedef enum block_volume_open_mode{
+	BLOCK_VOLUME_OPEN,
+	BLOCK_VOLUME_PROBE,
+	BLOCK_VOLUME_VIEW,
+}block_volume_open_mode;
+
+// probe/view: claim nothing and share with nobody; put is what lets go of the reference to disk this takes over
 static int open_volume(
 	fs_driver*driver,gendisk*disk,void(*put)(void*),const blk_disk_record*record,
-	bool read_only,uint64_t extra_flags,bool probe,file**output
+	bool read_only,uint64_t extra_flags,block_volume_open_mode mode,file**output
 ){
+	bool probe=mode!=BLOCK_VOLUME_OPEN;
+	bool has_live_volume=false;
 	filesystem*candidate=NULL,*selected=NULL;
 	block_volume*entry=NULL;
 	bool creator=false;
@@ -108,19 +116,32 @@ static int open_volume(
 	uint64_t deadline=timer_read_milliseconds()+BLOCK_VOLUME_WAIT_MS;
 	for(;;){
 		bool waiting=false;
+		has_live_volume=false;
 		spinlock_lock(&fs_lock);
 		for(list*l=list_first(volumes);l;l=list_next(l)){
 			container_val(volume,l,block_volume,node);
-			if(probe)continue;
 			if(volume->disk_id!=record->id||volume->fs->drv->fs_mount!=driver->fs_mount||
 			   volume->fs->drv->fs_umount!=driver->fs_umount||
 			   volume->extra_flags!=extra_flags)continue;
 			if(volume->state==BLOCK_VOLUME_CLOSING){
-				waiting=true;
+				if(probe)r=EBUSY;
+				else waiting=true;
 				break;
 			}
 			if(volume->generation!=record->generation)continue;
-			if(read_only&&!(volume->fs->mount_flags&MS_RDONLY)&&!probe){
+			if(probe){
+				if(volume->state==BLOCK_VOLUME_BUILDING){
+					r=EBUSY;
+					break;
+				}
+				has_live_volume=true;
+				if(mode==BLOCK_VOLUME_PROBE&&!(volume->fs->mount_flags&MS_RDONLY)){
+					r=EROFS;
+					break;
+				}
+				continue;
+			}
+			if(read_only&&!(volume->fs->mount_flags&MS_RDONLY)){
 				r=EROFS;
 				break;
 			}
@@ -159,6 +180,15 @@ static int open_volume(
 				break;
 			}
 			continue;
+		}
+		if(probe&&!has_live_volume){
+			spinlock_unlock(&fs_lock);
+			/* Non-owning probes must defer while an external holder exclusively claims the disk. */
+			if(blk_range_exclusively_claimed(disk,0,disk->capacity)){
+				r=EBUSY;
+				break;
+			}
+			spinlock_lock(&fs_lock);
 		}
 		if(!candidate){
 			spinlock_unlock(&fs_lock);
@@ -209,6 +239,12 @@ static int open_volume(
 	if(!creator)put(disk);
 	if(r)return r;
 	r=attach_root(selected,record,creator,probe,output);
+	if(!r&&mode==BLOCK_VOLUME_PROBE&&!has_live_volume&&
+	   blk_range_exclusively_claimed(disk,0,disk->capacity)){
+		file_unref(*output);
+		*output=NULL;
+		return EBUSY;
+	}
 	if(!r&&creator&&!probe){
 		spinlock_lock(&fs_lock);
 		find_filesystem(selected)->state=BLOCK_VOLUME_READY;
@@ -237,14 +273,14 @@ int file_open_block_volume_ex(
 		blk_disk_put(disk);
 		return EROFS;
 	}
-	return open_volume(driver,disk,release_source,&record,want_read,mount_flags,false,root);
+	return open_volume(driver,disk,release_source,&record,want_read,mount_flags,BLOCK_VOLUME_OPEN,root);
 }
 
 int file_open_block_volume(fs_driver*driver,uint64_t disk_id,bool read_only,file**root){
 	return file_open_block_volume_ex(driver,disk_id,read_only,0,root);
 }
 
-static int open_unclaimed(fs_driver*driver,gendisk*disk,void(*put)(void*),file**root){
+static int open_unclaimed(fs_driver*driver,gendisk*disk,void(*put)(void*),block_volume_open_mode mode,file**root){
 	if(!disk)return ENODEV;
 	blk_disk_record record;
 	int r=blk_disk_record_get(disk,&record);
@@ -253,17 +289,17 @@ static int open_unclaimed(fs_driver*driver,gendisk*disk,void(*put)(void*),file**
 		put(disk);
 		return r;
 	}
-	return open_volume(driver,disk,put,&record,true,0,true,root);
+	return open_volume(driver,disk,put,&record,true,0,mode,root);
 }
 
 int file_probe_block_volume(fs_driver*driver,uint64_t disk_id,file**root){
 	if(!driver||!driver->requires_device||!driver->fs_mount||!root)return EINVAL;
 	*root=NULL;
-	return open_unclaimed(driver,blk_disk_probe_get_by_id(disk_id),release_probe_source,root);
+	return open_unclaimed(driver,blk_disk_probe_get_by_id(disk_id),release_probe_source,BLOCK_VOLUME_PROBE,root);
 }
 
 int file_view_block_volume(fs_driver*driver,uint64_t disk_id,file**root){
 	if(!driver||!driver->requires_device||!driver->fs_mount||!root)return EINVAL;
 	*root=NULL;
-	return open_unclaimed(driver,blk_disk_get_by_id(disk_id),release_source,root);
+	return open_unclaimed(driver,blk_disk_get_by_id(disk_id),release_source,BLOCK_VOLUME_VIEW,root);
 }
