@@ -4,6 +4,7 @@
 #include<kernel/security/security.h>
 #include<kernel/security/commoncap.h>
 #include<kernel/task/exec.h>
+#include<kernel/task/limits.h>
 #include<kernel/task/perm.h>
 #include<kernel/task/restart.h>
 #include<kernel/ns/nsproxy.h>
@@ -512,6 +513,10 @@ static intn_t task_execve_common(
 	if(unlikely(!t||!t->mm||!t->trap_ctx||!path||!path[0])){
 		if(opened)file_unref(opened);
 		return -EINVAL;
+	}
+	if(unlikely((r=task_account_exec(t))!=0)){
+		if(opened)file_unref(opened);
+		return -r;
 	}
 	if(unlikely((r=mutex_lock(&t->mm->exec_lock))!=0)){
 		if(r==EINTR)syscall_restart_mark(SYSCALL_RESTART_NOINTR);

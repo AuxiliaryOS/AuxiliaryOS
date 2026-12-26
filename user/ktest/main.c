@@ -355,6 +355,7 @@ extern void test_prot_none(void);
 extern void test_user_catalog(void);
 extern void test_user_store(void);
 extern void test_procctl(void),test_child_autoreap(void),test_child_wait(void),test_fork_code(void);
+extern void test_user_limits(void);
 #if defined(__aarch64__)
 extern void test_user_cache(void);
 #endif
@@ -20733,7 +20734,7 @@ int main(int argc,char**argv){
 			{"procctl",test_procctl},{"pdeath-many",test_pdeath_many},
 			{"pdeath-zombie",test_pdeath_zombie},{"child-autoreap",test_child_autoreap},
 			{"child-wait",test_child_wait},{"unix-connect",test_unix_connect},
-			{"fork-code",test_fork_code},
+			{"fork-code",test_fork_code},{"user-limits",test_user_limits},
 #if defined(__aarch64__)
 			{"user-cache",test_user_cache},
 #endif
@@ -20999,6 +21000,7 @@ int main(int argc,char**argv){
 	RUN_TEST(test_child_wait);
 	RUN_TEST(test_unix_connect);
 	RUN_TEST(test_fork_code);
+	RUN_TEST(test_user_limits);
 #if defined(__aarch64__)
 	RUN_TEST(test_user_cache);
 #endif

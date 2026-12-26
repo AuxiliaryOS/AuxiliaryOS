@@ -1,23 +1,40 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /*
- * How many tasks there may be: threads-max on the machine. A task counts until
- * it is freed rather than reaped as on Linux, as its kernel stack is kept until
- * then, and a pidfd can hold one for as long as it likes.
+ * How many tasks there may be: threads-max on the machine, and RLIMIT_NPROC
+ * for the tasks of each real user but root. A task counts until it is freed
+ * rather than reaped as on Linux, as its kernel stack is kept until then, and
+ * a pidfd can hold one for as long as it likes.
+ *
+ * A user's account is made before its id is given to a task, outside every
+ * lock, and fork takes its parent's, so counting never allocates or fails.
  */
 #include<defines.h>
 #include<errno.h>
 #include<limits.h>
 #include<stdint.h>
+#include<stdlib.h>
 #include<kernel/core/cmdline.h>
 #include<kernel/core/kernel.h>
+#include<kernel/core/spinlock.h>
 #include<kernel/mm/memory.h>
 #include<kernel/ns/capable.h>
 #include<kernel/task/limits.h>
 #include"task.h"
 
+#define ACCOUNT_BUCKETS 64
 #define THREADS_FLOOR 512
 #define THREADS_RESERVE_MAX 128
 
+struct user_account{
+	struct user_account*next;
+	uid_t uid;
+	// who holds it, the last of whom frees it, and how many tasks are its user's
+	size_t refs,tasks;
+};
+
+// the table and every step of refs from or to zero
+static spinlock account_lock=spinlock_initiator;
+static struct user_account*accounts[ACCOUNT_BUCKETS];
 static size_t threads_live;
 
 static uint64_t threads_max;
@@ -44,7 +61,72 @@ void task_account_new(task*t){
 	__atomic_add_fetch(&threads_live,1,__ATOMIC_RELAXED);
 }
 
+static struct user_account*account_find_locked(uid_t uid){
+	struct user_account*account=accounts[uid%ACCOUNT_BUCKETS];
+	while(account&&account->uid!=uid)account=account->next;
+	return account;
+}
+
+int task_account_prepare(uid_t uid,struct user_account**out){
+	struct user_account*found,*fresh;
+	*out=NULL;
+	if(!uid)return 0;
+	spinlock_lock(&account_lock);
+	if((found=account_find_locked(uid)))__atomic_add_fetch(&found->refs,1,__ATOMIC_RELAXED);
+	spinlock_unlock(&account_lock);
+	if(!found){
+		if(!(fresh=zalloc(sizeof(*fresh))))return EAGAIN;
+		fresh->uid=uid;
+		fresh->refs=1;
+		spinlock_lock(&account_lock);
+		if((found=account_find_locked(uid)))__atomic_add_fetch(&found->refs,1,__ATOMIC_RELAXED);
+		else{
+			fresh->next=accounts[uid%ACCOUNT_BUCKETS];
+			accounts[uid%ACCOUNT_BUCKETS]=found=fresh;
+		}
+		spinlock_unlock(&account_lock);
+		if(found!=fresh)free(fresh);
+	}
+	*out=found;
+	return 0;
+}
+
+void user_account_put(struct user_account*account){
+	if(!account)return;
+	size_t refs=__atomic_load_n(&account->refs,__ATOMIC_RELAXED);
+	while(refs>1)if(__atomic_compare_exchange_n(&account->refs,&refs,refs-1,false,
+		__ATOMIC_ACQ_REL,__ATOMIC_RELAXED))return;
+	spinlock_lock(&account_lock);
+	const bool last=!__atomic_sub_fetch(&account->refs,1,__ATOMIC_ACQ_REL);
+	if(last){
+		struct user_account**link=&accounts[account->uid%ACCOUNT_BUCKETS];
+		while(*link!=account)link=&(*link)->next;
+		*link=account->next;
+	}
+	spinlock_unlock(&account_lock);
+	if(last)free(account);
+}
+
+static bool account_over(const task*t,uint64_t limit){
+	return t->account&&__atomic_load_n(&t->account->tasks,__ATOMIC_ACQUIRE)>limit;
+}
+
+void task_account_move(task*t,struct user_account**account){
+	struct user_account*old=t->account;
+	if(old)__atomic_sub_fetch(&old->tasks,1,__ATOMIC_ACQ_REL);
+	t->account=*account;
+	*account=old;
+	if(t->account)__atomic_add_fetch(&t->account->tasks,1,__ATOMIC_ACQ_REL);
+	// as Linux, set*uid() itself does not fail, the execve after it does
+	t->nproc_exceeded=account_over(t,t->rlimits[TASK_RLIMIT_NPROC].cur);
+}
+
 void task_account_release(task*t){
+	if(t->account){
+		__atomic_sub_fetch(&t->account->tasks,1,__ATOMIC_ACQ_REL);
+		user_account_put(t->account);
+		t->account=NULL;
+	}
 	if(!t->counted)return;
 	t->counted=false;
 	__atomic_sub_fetch(&threads_live,1,__ATOMIC_RELAXED);
@@ -57,10 +139,29 @@ static bool fork_privileged(const task*t){
 }
 
 int task_account_fork(task*child,task*parent){
-	// counted when it was made
-	(void)child;
 	const uint64_t live=__atomic_load_n(&threads_live,__ATOMIC_RELAXED);
 	const uint64_t max=task_threads_max();
 	if(!task_threads_admit(live,max,false)&&!task_threads_admit(live,max,fork_privileged(parent)))return EAGAIN;
+	// the parent holds it while this runs, so neither step can reach zero
+	if((child->account=parent->account)){
+		__atomic_add_fetch(&child->account->refs,1,__ATOMIC_RELAXED);
+		__atomic_add_fetch(&child->account->tasks,1,__ATOMIC_ACQ_REL);
+		if(account_over(child,parent->rlimits[TASK_RLIMIT_NPROC].cur)&&!fork_privileged(parent))return EAGAIN;
+	}
+	parent->nproc_exceeded=false;
 	return 0;
+}
+
+int task_account_exec(task*t){
+	if(t->nproc_exceeded&&account_over(t,t->rlimits[TASK_RLIMIT_NPROC].cur))return EAGAIN;
+	t->nproc_exceeded=false;
+	return 0;
+}
+
+uint64_t task_account_tasks(uid_t uid){
+	spinlock_lock(&account_lock);
+	const struct user_account*account=account_find_locked(uid);
+	const uint64_t tasks=account?__atomic_load_n(&account->tasks,__ATOMIC_ACQUIRE):0;
+	spinlock_unlock(&account_lock);
+	return tasks;
 }

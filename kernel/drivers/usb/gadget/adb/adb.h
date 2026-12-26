@@ -11,6 +11,7 @@
 #include <adb/service.h>
 #include <auxinstall/service.h>
 #include <kernel/task/cgroup.h>
+#include <kernel/task/limits.h>
 #include <kernel/task/sync.h>
 #include <kernel/task/task-api.h>
 #include <kernel/fs/filesystem.h>
@@ -149,10 +150,16 @@ static inline int adb_set_shell_identity_with_failure(
 	if (!adb_shell_credentials_valid(&c))
 		return EINVAL;
 
+	struct user_account *account = NULL;
+	int error = task_account_prepare(c.uid, &account);
+
+	if (error)
+		return error;
 	/* TASK_NEW is not visible to the scheduler; publish all fields together. */
 	sched_lock_acquire();
 	if (t->state != TASK_NEW) {
 		sched_lock_release();
+		user_account_put(account);
 		return EBUSY;
 	}
 	t->uid = c.uid;
@@ -171,7 +178,9 @@ static inline int adb_set_shell_identity_with_failure(
 	t->keep_caps = c.keep_caps;
 	t->securebits = c.securebits;
 	t->no_new_privs = c.no_new_privs;
+	task_account_move(t, &account);
 	sched_lock_release();
+	user_account_put(account);
 	return 0;
 }
 

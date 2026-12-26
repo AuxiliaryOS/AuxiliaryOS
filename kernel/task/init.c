@@ -281,9 +281,11 @@ static task*task_alloc(void){
 	numa_memory_mask(&t->mems_allowed);
 	if(nodemask_empty(&t->mems_allowed))nodemask_set(&t->mems_allowed,0);
 	t->node_nid=-1;
-	// unlimited, but for descriptors, which the table bounds
+	// unlimited, but for descriptors, which the table bounds, and a user's tasks
 	for(size_t i=0;i<TASK_RLIMITS;i++)t->rlimits[i]=(struct task_rlimit){UINT64_MAX,UINT64_MAX};
 	t->rlimits[TASK_RLIMIT_NOFILE]=(struct task_rlimit){FD_MAX,FD_MAX};
+	const uint64_t tasks=task_threads_max()/2;
+	t->rlimits[TASK_RLIMIT_NPROC]=(struct task_rlimit){tasks,tasks};
 	t->exited=wait_queue_initiator("task-exit");
 	t->vfork=wait_queue_initiator("task-vfork");
 	t->wait_entries=list_queue_initiator;

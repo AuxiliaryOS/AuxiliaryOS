@@ -24,6 +24,7 @@
 #include <kernel/ns/capable.h>
 #include <kernel/security/commoncap.h>
 #include <kernel/security/security.h>
+#include <kernel/task/limits.h>
 #include <kernel/task/syscall.h>
 #include <kernel/soc/cpu.h>
 #include <stdbool.h>
@@ -220,7 +221,7 @@ static intn_t ids_set(task*t,uint32_t old_uid,uint32_t old_euid,
 }
 
 // the user ids before, kept apart from the call that may change them
-#define SET_IDS(t,call) ({ \
+#define SET_IDS(t,account,call) ({ \
 	sched_lock_acquire(); \
 	uint32_t _uid=(t)->uid,_euid=(t)->euid,_suid=(t)->suid; \
 	uint32_t _egid=(t)->egid; \
@@ -235,7 +236,10 @@ static intn_t ids_set(task*t,uint32_t old_uid,uint32_t old_euid,
 			else security_cred_abort(&_ids); \
 		} \
 	} \
-	if(!_r&&(t)->uid!=_uid)sched_app_account_uid_changed(t); \
+	if(!_r&&(t)->uid!=_uid){ \
+		sched_app_account_uid_changed(t); \
+		task_account_move((t),(account)); \
+	} \
 	intn_t _result=_r?-_r:ids_set((t),_uid,_euid,_suid,_egid,0); \
 	bool _changed=!_r&&((t)->euid!=_euid||(t)->egid!=_egid); \
 	if(!_r)(t)->generation++; \
@@ -254,12 +258,22 @@ static intn_t ids_set(task*t,uint32_t old_uid,uint32_t old_euid,
 	_result; \
 })
 
+// with the account of the uid the call may make the real one, got before sched_lock
+#define SET_UIDS(t,real,call) ({ \
+	struct user_account*_account=NULL; \
+	uint32_t _real=(uint32_t)(real); \
+	intn_t _done=_real==KEEP||_real==(t)->uid?0:-task_account_prepare(_real,&_account); \
+	if(!_done)_done=SET_IDS(t,&_account,call); \
+	user_account_put(_account); \
+	_done; \
+})
+
 static intn_t sys_setuid(uintn_t id,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
 	task*t=current_user();
 	(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!t)return -ESRCH;
 	bool privileged=task_capable(t,NS_CAP_SETUID);
-	return SET_IDS(t,set_id(&_ids.uid,&_ids.euid,&_ids.suid,(uint32_t)id,privileged));
+	return SET_UIDS(t,id,set_id(&_ids.uid,&_ids.euid,&_ids.suid,(uint32_t)id,privileged));
 }
 
 static intn_t sys_setgid(uintn_t id,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
@@ -267,7 +281,7 @@ static intn_t sys_setgid(uintn_t id,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,
 	(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!t)return -ESRCH;
 	bool privileged=task_capable(t,NS_CAP_SETGID);
-	return SET_IDS(t,set_id(&_ids.gid,&_ids.egid,&_ids.sgid,(uint32_t)id,privileged));
+	return SET_IDS(t,NULL,set_id(&_ids.gid,&_ids.egid,&_ids.sgid,(uint32_t)id,privileged));
 }
 
 static intn_t sys_setreuid(uintn_t r,uintn_t e,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
@@ -275,7 +289,7 @@ static intn_t sys_setreuid(uintn_t r,uintn_t e,uintn_t a2,uintn_t a3,uintn_t a4,
 	(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!t)return -ESRCH;
 	bool privileged=task_capable(t,NS_CAP_SETUID);
-	return SET_IDS(t,set_re(&_ids.uid,&_ids.euid,&_ids.suid,(uint32_t)r,(uint32_t)e,privileged));
+	return SET_UIDS(t,r,set_re(&_ids.uid,&_ids.euid,&_ids.suid,(uint32_t)r,(uint32_t)e,privileged));
 }
 
 static intn_t sys_setregid(uintn_t r,uintn_t e,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
@@ -283,7 +297,7 @@ static intn_t sys_setregid(uintn_t r,uintn_t e,uintn_t a2,uintn_t a3,uintn_t a4,
 	(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!t)return -ESRCH;
 	bool privileged=task_capable(t,NS_CAP_SETGID);
-	return SET_IDS(t,set_re(&_ids.gid,&_ids.egid,&_ids.sgid,(uint32_t)r,(uint32_t)e,privileged));
+	return SET_IDS(t,NULL,set_re(&_ids.gid,&_ids.egid,&_ids.sgid,(uint32_t)r,(uint32_t)e,privileged));
 }
 
 static intn_t sys_setresuid(uintn_t r,uintn_t e,uintn_t s,uintn_t a3,uintn_t a4,uintn_t a5){
@@ -291,7 +305,7 @@ static intn_t sys_setresuid(uintn_t r,uintn_t e,uintn_t s,uintn_t a3,uintn_t a4,
 	(void)a3;(void)a4;(void)a5;
 	if(!t)return -ESRCH;
 	bool privileged=task_capable(t,NS_CAP_SETUID);
-	return SET_IDS(t,set_res(&_ids.uid,&_ids.euid,&_ids.suid,(uint32_t)r,(uint32_t)e,(uint32_t)s,privileged));
+	return SET_UIDS(t,r,set_res(&_ids.uid,&_ids.euid,&_ids.suid,(uint32_t)r,(uint32_t)e,(uint32_t)s,privileged));
 }
 
 static intn_t sys_setresgid(uintn_t r,uintn_t e,uintn_t s,uintn_t a3,uintn_t a4,uintn_t a5){
@@ -299,7 +313,7 @@ static intn_t sys_setresgid(uintn_t r,uintn_t e,uintn_t s,uintn_t a3,uintn_t a4,
 	(void)a3;(void)a4;(void)a5;
 	if(!t)return -ESRCH;
 	bool privileged=task_capable(t,NS_CAP_SETGID);
-	return SET_IDS(t,set_res(&_ids.gid,&_ids.egid,&_ids.sgid,(uint32_t)r,(uint32_t)e,(uint32_t)s,privileged));
+	return SET_IDS(t,NULL,set_res(&_ids.gid,&_ids.egid,&_ids.sgid,(uint32_t)r,(uint32_t)e,(uint32_t)s,privileged));
 }
 
 static intn_t sys_getresuid(uintn_t r,uintn_t e,uintn_t s,uintn_t a3,uintn_t a4,uintn_t a5){

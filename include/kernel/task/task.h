@@ -42,6 +42,7 @@ struct exec_binding;
 struct nsproxy;
 struct fs_context;
 struct perm_cred;
+struct user_account;
 
 enum aux_role {
 	AUX_ROLE_NONE,
@@ -176,6 +177,7 @@ struct task_info_snapshot{
 #define TASK_UMASK_DEFAULT 0022
 // resource limits, numbered as Linux's RLIMIT_*
 #define TASK_RLIMITS 16
+#define TASK_RLIMIT_NPROC 6
 #define TASK_RLIMIT_NOFILE 7
 #define TASK_RLIMIT_MEMLOCK 8
 #define TASK_RLIMIT_LOCKS 10
@@ -509,8 +511,11 @@ struct task{
 	 */
 	uid_t uid,euid,suid,fsuid;
 	gid_t gid,egid,sgid,fsgid;
-	// counted in threads-max
+	// the count of uid's tasks this one is in, NULL for root; counted in threads-max
+	struct user_account*account;
 	bool counted;
+	// set*uid() took its user beyond RLIMIT_NPROC, which the next execve answers
+	bool nproc_exceeded;
 	void *security;
 	void *cred_security;
 	/*
