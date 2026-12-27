@@ -88,6 +88,15 @@ typedef struct panel_rate{
 	const panel_timing*timing;
 }panel_rate;
 
+typedef struct panel_packet{
+	const uint8_t*payload;
+	uint32_t length;
+	uint8_t type;
+	uint8_t wait;
+	/* The last mark is a flag and the channel is one there is. */
+	bool plain;
+}panel_packet;
+
 __attribute__((format(printf,2,3)))
 static void panel_put(panel_buffer*buffer,const char*format,...){
 	va_list args;
@@ -315,19 +324,28 @@ static size_t panel_rates(const void*fdt,int panel,const panel_timing*timings,si
 	return count;
 }
 
-/* Downstream packets: type, last, channel, flags, wait in ms, a 16-bit length, then the payload. */
+/* The packet at the offset, which moves behind it: type, last, channel, flags, wait in ms, a 16-bit length, then the payload. */
+static bool next_packet(const uint8_t*bytes,int length,int*offset,panel_packet*packet){
+	const uint8_t*header=bytes+*offset;
+	int left=length-*offset-PANEL_PACKET_HEADER;
+	if(left<0)return false;
+	*packet=(panel_packet){
+		.payload=header+PANEL_PACKET_HEADER,.length=((uint32_t)header[5]<<8)|header[6],
+		.type=header[0],.wait=header[4],.plain=header[1]<=1U&&header[2]<=3U,
+	};
+	if((uint32_t)left<packet->length)return false;
+	*offset+=PANEL_PACKET_HEADER+(int)packet->length;
+	return true;
+}
+
 static bool put_packets(panel_buffer*buffer,const uint8_t*bytes,int length){
+	panel_packet packet;
 	for(int at=0;at<length;){
-		uint32_t payload,wait;
-		if(length-at<PANEL_PACKET_HEADER)return false;
-		payload=((uint32_t)bytes[at+5]<<8)|bytes[at+6];
-		wait=bytes[at+4];
-		if((uint32_t)(length-at-PANEL_PACKET_HEADER)<payload)return false;
-		panel_put(buffer," %02X",bytes[at]);
-		for(uint32_t i=0;i<payload;i++)panel_put(buffer," %02X",bytes[at+PANEL_PACKET_HEADER+i]);
+		if(!next_packet(bytes,length,&at,&packet))return false;
+		panel_put(buffer," %02X",packet.type);
+		for(uint32_t i=0;i<packet.length;i++)panel_put(buffer," %02X",packet.payload[i]);
 		panel_put(buffer,"\n");
-		if(wait)panel_put(buffer," %02X %02X\n",PANEL_COMMAND_DELAY,wait);
-		at+=PANEL_PACKET_HEADER+(int)payload;
+		if(packet.wait)panel_put(buffer," %02X %02X\n",PANEL_COMMAND_DELAY,packet.wait);
 	}
 	return true;
 }
@@ -352,14 +370,11 @@ static bool put_sequence(panel_buffer*buffer,const void*fdt,int node,const char*
 /* What the display driver takes to hold the packets, each behind its 32-bit length, or 0 when they are no packet list. */
 static uint32_t packets_size(const uint8_t*bytes,int length){
 	uint32_t size=0;
+	panel_packet packet;
 	for(int at=0;at<length;){
-		uint32_t payload;
-		if(length-at<PANEL_PACKET_HEADER)return 0;
-		payload=((uint32_t)bytes[at+5]<<8)|bytes[at+6];
-		if(bytes[at+1]>1U||bytes[at+2]>3U||(uint32_t)(length-at-PANEL_PACKET_HEADER)<payload)return 0;
-		size+=sizeof(uint32_t)+1U+payload;
-		if(bytes[at+4])size+=sizeof(uint32_t)+2U;
-		at+=PANEL_PACKET_HEADER+(int)payload;
+		if(!next_packet(bytes,length,&at,&packet)||!packet.plain)return 0;
+		size+=sizeof(uint32_t)+1U+packet.length;
+		if(packet.wait)size+=sizeof(uint32_t)+2U;
 	}
 	return size;
 }
@@ -613,6 +628,12 @@ static void panel_tear_check(panel_buffer*buffer,const void*fdt,int panel,int di
 		panel_put(buffer," <DSITEvSyncInitVal>%u</DSITEvSyncInitVal>\n",value);
 }
 
+/* A brightness level is one cell, as the DSI driver reads it. An absent one leaves the value. */
+static bool brightness_level(const void*fdt,int panel,const char*name,uint32_t*value){
+	int r=acpi_dt_described_number(fdt,panel,name,value);
+	return !r||r==ENOENT;
+}
+
 /*
  * The range and form of the DCS brightness command. Without them the display
  * driver writes one byte. It sends a two-byte level high byte first, so a
@@ -620,13 +641,15 @@ static void panel_tear_check(panel_buffer*buffer,const void*fdt,int panel,int di
  * Levels above the vendor's normal maximum need commands of their own.
  */
 static void panel_dcs_backlight(panel_buffer*buffer,const void*fdt,int panel){
-	uint64_t max,normal,min=0;
+	uint32_t max=0,normal=0,min=0;
 	const char*state=fdt_getprop(fdt,panel,"qcom,bl-dsc-cmd-state",NULL);
 	bool wide=has(fdt,panel,"qcom,mdss-dsi-bl-inverted-dbv")||has(fdt,panel,"qcom,mdss-dsi-bl-dcs-type-ss");
-	if(acpi_dt_get_integer(fdt,panel,"qcom,mdss-dsi-bl-max-level",&max))return;
-	if(has(fdt,panel,"qcom,mdss-dsi-bl-min-level")&&acpi_dt_get_integer(fdt,panel,"qcom,mdss-dsi-bl-min-level",&min))min=UINT64_MAX;
-	if(!acpi_dt_get_integer(fdt,panel,"mi,max-brightness-normal",&normal)&&normal&&normal<max)max=normal;
-	if(!max||min>max||max>(wide?UINT16_MAX:UINT8_MAX)){
+	bool read=brightness_level(fdt,panel,"qcom,mdss-dsi-bl-max-level",&max)&&
+		brightness_level(fdt,panel,"qcom,mdss-dsi-bl-min-level",&min)&&
+		brightness_level(fdt,panel,"mi,max-brightness-normal",&normal);
+	if(!has(fdt,panel,"qcom,mdss-dsi-bl-max-level"))return;
+	if(normal&&normal<max)max=normal;
+	if(!read||!max||min>max||max>(wide?UINT16_MAX:UINT8_MAX)){
 		acpi_dt_info("%s brightness range does not fit the display driver's command; left out",fdt_get_name(fdt,panel,NULL));
 		return;
 	}

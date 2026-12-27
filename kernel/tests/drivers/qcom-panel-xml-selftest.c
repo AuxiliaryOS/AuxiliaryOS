@@ -297,6 +297,32 @@ static int qcom_panel_xml_selftest(void){
 		check(panel_xml_has(xml,"<VerticalActive>2772</VerticalActive>")&&
 			panel_xml_has(xml,"DSICmdModeRateCommand")==commands[i].written,commands[i].message);
 	}
+	/* Sent to both controllers, the command shares the 512 bytes with a broadcast mark of six. */
+	static const struct{
+		int payload;
+		bool broadcast,written;
+		const char*message;
+	}pairs[]={
+		{497,true,true,"write a broadcast command that just fits the display driver"},
+		{498,true,false,"write the panel without rate commands when a broadcast one is a byte too long"},
+		{503,false,true,"count no broadcast mark for two controllers that take their own commands"},
+	};
+	const fdt32_t both[]={cpu_to_fdt32(0),cpu_to_fdt32(1)};
+	full[1]=1,full[2]=0,full[4]=0;
+	panel=fdt_path_offset(tree,"/soc/panel");
+	check(panel>=0&&fdt_setprop(tree,panel,"qcom,dsi-ctrl-num",both,sizeof(both))>=0,"wire the panel to both controllers");
+	for(size_t i=0;i<ARRAY_SIZE(pairs);i++){
+		full[5]=(uint8_t)(pairs[i].payload>>8),full[6]=(uint8_t)pairs[i].payload;
+		check(!panel_xml_set_flag(tree,"qcom,mdss-dsi-panel-broadcast-mode",pairs[i].broadcast)&&
+			(panel=fdt_path_offset(tree,TIMING "1"))>=0&&
+			fdt_setprop(tree,panel,"qcom,mdss-dsi-timing-switch-command",full,7+pairs[i].payload)>=0,"change the command both controllers take");
+		REBUILD();
+		check(panel_xml_has(xml,"<HorizontalActive>2560</HorizontalActive>")&&
+			panel_xml_has(xml,"<DSICmdModeRateCommand1>")==pairs[i].written&&
+			panel_xml_has(xml,"<DSICmdModeRateCommand1>\n FD 03\n 39 ")==(pairs[i].written&&pairs[i].broadcast),pairs[i].message);
+	}
+	check(!panel_xml_set_flag(tree,"qcom,mdss-dsi-panel-broadcast-mode",false)&&
+		!panel_xml_set_flag(tree,"qcom,dsi-ctrl-num",false),"wire the panel to one controller again");
 	panel=fdt_path_offset(tree,TIMING "1");
 	check(panel>=0&&fdt_setprop(tree,panel,"qcom,mdss-dsi-timing-switch-command",fast,sizeof(fast))>=0,"put the command to 120 Hz back");
 	#undef TIMING
@@ -327,6 +353,29 @@ static int qcom_panel_xml_selftest(void){
 	check(!panel_xml_set_number(tree,"/soc/panel","mi,max-brightness-normal",0x7fff),"name a normal maximum above the panel's");
 	REBUILD();
 	check(panel_xml_has(xml,DCS("2","5","16383","False")),"never go above the panel's maximum");
+	/* The DSI driver takes one cell for a level and no other length. */
+	static const struct{
+		const char*name;
+		uint32_t value;
+		const char*message;
+	}levels[]={
+		{"qcom,mdss-dsi-bl-max-level",0x3fff,"leave out a range whose maximum is two cells"},
+		{"qcom,mdss-dsi-bl-min-level",5,"leave out a range whose minimum is two cells"},
+		{"mi,max-brightness-normal",0x7fff,"leave out a range whose normal maximum is two cells"},
+	};
+	for(size_t i=0;i<ARRAY_SIZE(levels);i++){
+		panel=fdt_path_offset(tree,"/soc/panel");
+		check(panel>=0&&fdt_setprop_u64(tree,panel,levels[i].name,levels[i].value)>=0,"name a brightness level in two cells");
+		REBUILD();
+		check(panel_xml_has(xml,"<BacklightType>3</BacklightType>")&&!panel_xml_has(xml,"BacklightDcs"),levels[i].message);
+		check(!panel_xml_set_number(tree,"/soc/panel",levels[i].name,levels[i].value),"name it in one cell again");
+	}
+	panel=fdt_path_offset(tree,"/soc/panel");
+	check(panel>=0&&fdt_setprop_string(tree,panel,"qcom,bl-dsc-cmd-state","dsi_other_mode")>=0,"name a command state there is none of");
+	REBUILD();
+	check(panel_xml_has(xml,DCS("2","5","16383","True")),"send the brightness at high speed for a state it does not know");
+	panel=fdt_path_offset(tree,"/soc/panel");
+	check(panel>=0&&fdt_setprop_string(tree,panel,"qcom,bl-dsc-cmd-state","dsi_lp_mode")>=0,"send it in low power again");
 	check(!panel_xml_set_number(tree,"/soc/panel","qcom,mdss-dsi-bl-min-level",0x4000),"name a minimum above the maximum");
 	REBUILD();
 	check(xml&&!panel_xml_has(xml,"BacklightDcs"),"leave out a range that is empty");
