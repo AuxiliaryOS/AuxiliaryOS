@@ -307,6 +307,12 @@ efi_status efi_arena_grow_locked(
 		request.pages=pages;
 		memory=mm_pinned_alloc_range(&request);
 	}
+	/* With memory in pieces, movable pages are shifted out of a run's way: an
+	 * upper bound is kept, the preference for the top of it is not. */
+	if(!memory&&allocation!=allocate_address){
+		request.policy=MM_PAGE_RANGE_FIRST;
+		memory=mm_pinned_alloc_range_compact_any(&request);
+	}
 	if(!memory)return allocation==allocate_address?EFI_NOT_FOUND:EFI_OUT_OF_RESOURCES;
 	return adopt_range(domain,memory,pages,prot,maximum,false,view);
 }

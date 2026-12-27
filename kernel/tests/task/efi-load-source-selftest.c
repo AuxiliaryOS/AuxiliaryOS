@@ -8,6 +8,14 @@
 #undef TAG
 #define TAG "efi-load-source-test"
 #include<libfdt.h>
+#include<kernel/mm/page.h>
+#include<kernel/mm/page-range.h>
+#include<kernel/mm/pinned-range.h>
+#include<kernel/mm/memory.h>
+#include<kernel/mm/vma.h>
+#include<kernel/mm/filemap.h>
+#include<kernel/task/sync.h>
+#include<kernel/task/task-api.h>
 #include<kernel/firmware/smbios-dt.h>
 #include<kernel/storage/block-registry.h>
 #include<kernel/task/file-url.h>
@@ -213,6 +221,118 @@ done:
 	efi_domain_unref(domain);
 }
 
+/* Free memory in pieces, between the pages of a task that sleeps and those of a file. */
+typedef struct memory_fragments{
+	mm_struct*mm;
+	struct address_space file;
+	size_t cached;
+	task*owner;
+	completion release;
+}memory_fragments;
+
+static int fragments_owner(void*context){
+	memory_fragments*fragments=context;
+	(void)wait_for_completion_uninterruptible(&fragments->release);
+	return 0;
+}
+
+static int fragments_fill(struct address_space*m,folio*f){
+	(void)m;
+	memset(page_to_virt(f),0x5a,PAGE_SIZE);
+	return 0;
+}
+
+static bool fragments_read(memory_fragments*fragments,uint64_t index){
+	folio*f=NULL;
+	size_t bytes;
+	if(filemap_read_folio(&fragments->file,NULL,index<<PAGE_SIZE_BITS,PAGE_SIZE,&f,&bytes)||!f)return false;
+	folio_put(f);
+	return true;
+}
+
+static void fragments_free(memory_fragments*fragments){
+	if(fragments->owner){
+		complete(&fragments->release);
+		(void)task_join(fragments->owner,NULL);
+	}
+	if(fragments->mm)mm_unref(fragments->mm);
+	filemap_destroy(&fragments->file);
+	fragments->owner=NULL;
+	fragments->mm=NULL;
+}
+
+/*
+ * Nearly all free memory goes to user pages, and of eight one is kept and one
+ * goes to a file: plenty is free, no large run of it is, and whatever is in the
+ * way can be moved or read again.
+ */
+static bool fragment_memory(memory_fragments*fragments){
+	const size_t margin=((size_t)24<<20)/PAGE_SIZE,table=PAGE_SIZE/sizeof(uint64_t),node=64;
+	const uintn_t base=VIRT_USER_MMAP_BASE;
+	static const struct address_space_operations ops={.read_folio=fragments_fill};
+	const uint8_t marker=1;
+	size_t pages=mm_page_free_count();
+	mm_struct*mm=mm_new();
+	*fragments=(memory_fragments){.mm=mm};
+	filemap_init(&fragments->file,&ops,pages*PAGE_SIZE);
+	completion_init(&fragments->release,"efi-fragments");
+	if(!mm||pages<=margin)goto fail;
+	pages-=margin;
+	if(mm_map_area(mm,base,pages*PAGE_SIZE,VM_READ|VM_WRITE,0,NULL,0))goto fail;
+	fragments->cached=pages/8U;
+	/* The page tables and the file's index cannot be moved: first, for them to stay together. */
+	for(size_t i=0;i<pages;i+=table)if(mm_copy_to_user(mm,base+i*PAGE_SIZE,&marker,sizeof(marker)))goto fail;
+	for(size_t i=0;i<fragments->cached;i+=node)if(!fragments_read(fragments,i))goto fail;
+	for(size_t i=0;i<pages;i++)if(mm_copy_to_user(mm,base+i*PAGE_SIZE,&marker,sizeof(marker)))goto fail;
+	/* Dropped, not unmapped: an area for each page left would lie all over memory, never to be moved. */
+	for(size_t i=0;i+8U<=pages;i+=8U)if(mm_discard_area(mm,base+(i+1U)*PAGE_SIZE,7U*PAGE_SIZE))goto fail;
+	/* The single pages left free of each eight go first. */
+	for(size_t i=0;i<fragments->cached;i++)if(!fragments_read(fragments,i))goto fail;
+	/* Only the pages of a task that is not running are moved. */
+	task*owner=task_create_kernel_ex("efi-fragments",fragments_owner,fragments,TASK_PRIORITY_DEFAULT,false);
+	if(!owner)goto fail;
+	owner->mm=mm_ref(mm);
+	if(task_start(owner)){
+		task_free(owner);
+		goto fail;
+	}
+	fragments->owner=owner;
+	return true;
+fail:
+	fragments_free(fragments);
+	return false;
+}
+
+/* A large allocation and a large image load, with memory in pieces. */
+static void execute_fragmented(void){
+	const size_t pages=((size_t)36<<20)/PAGE_SIZE;
+	const size_t before=mm_page_free_count();
+	static memory_fragments held;
+	if(!check(fragment_memory(&held),"leave free memory in small pieces"))return;
+	mm_page_range_request request={.pages=pages,.minimum=VIRT_USER_START,.maximum=VIRT_USER_END-1,
+		.alignment_pages=1,.policy=MM_PAGE_RANGE_FIRST};
+	mm_pinned_region*run=mm_pinned_alloc_range(&request);
+	check(!run,"no run of the size is left free");
+	if(run)mm_pinned_unref(run);
+	efi_domain*domain=efi_domain_create(10,EFI_EXECUTION_EL0);
+	if(check(domain!=NULL,"create a Runtime with memory in pieces")){
+		uintn_t address=0;
+		const efi_status status=efi_domain_allocate_pages(domain,allocate_any_pages,efi_loader_data,pages,&address);
+		check(status==EFI_SUCCESS&&held.file.nrpages<held.cached,
+			"AllocatePages finds a large run in fragmented memory, where a file's pages were too");
+		if(status==EFI_SUCCESS)(void)efi_domain_free_pages(domain,address,pages);
+		(void)efi_domain_terminate(domain);
+		efi_domain_unref(domain);
+	}
+	execute(false);
+	fragments_free(&held);
+	/* What the fixture took comes back, less what caches and the Runtimes still being retired hold. */
+	const size_t slack=((size_t)32<<20)/PAGE_SIZE;
+	const uint64_t deadline=timer_read_milliseconds()+2000;
+	while(mm_page_free_count()+slack<before&&timer_read_milliseconds()<deadline)task_msleep(1);
+	check(mm_page_free_count()+slack>=before,"the fragmented memory is given back");
+}
+
 static int load_source_selftest(void){
 	file*f=NULL;
 	if(file_open(NULL,&f,"/efi/load-source-probe.efi",FILE_ROX))return ENODEV;
@@ -221,6 +341,7 @@ static int load_source_selftest(void){
 	execute(false);
 	execute(true);
 	execute_url();
+	execute_fragmented();
 	log_info("EFI load source self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }

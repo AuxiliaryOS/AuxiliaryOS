@@ -47,8 +47,10 @@ efi_status efi_domain_allocate_region(efi_domain*domain,efi_memory_type type,siz
 		unsigned order=0;
 		while(size>((size_t)PAGE_SIZE<<order))order++;
 		memory=mm_pinned_alloc(order);
-	}else{
-		if(size>SIZE_MAX-(PAGE_SIZE-1))return EFI_INVALID_PARAMETER;
+	}else if(size>SIZE_MAX-(PAGE_SIZE-1))return EFI_INVALID_PARAMETER;
+	/* Free memory is seldom one block: any run of the size will do, with
+	 * movable pages shifted out of its way. */
+	if(!memory){
 		mm_page_range_request request={
 			.pages=round_up(size,PAGE_SIZE)/PAGE_SIZE,
 			.minimum=VIRT_USER_START,
@@ -56,7 +58,7 @@ efi_status efi_domain_allocate_region(efi_domain*domain,efi_memory_type type,siz
 			.alignment_pages=1,
 			.policy=MM_PAGE_RANGE_FIRST,
 		};
-		memory=mm_pinned_alloc_range(&request);
+		memory=mm_pinned_alloc_range_compact_any(&request);
 	}
 	if(!memory)return EFI_OUT_OF_RESOURCES;
 	efi_status status=efi_domain_adopt_region(domain,memory,type,prot,out);
