@@ -168,8 +168,18 @@ int gunyah_watchdog_adopt(gunyah_watchdog_invoke invoke,bool disabled,bool*take_
 	return 0;
 }
 
+/* Its warning came while nobody fed the watchdog, and was turned off. */
+static unsigned gunyah_wdt_bark_irq;
+static bool gunyah_wdt_bark_masked;
+
+static void gunyah_wdt_bark_rearm(void){
+	if(__atomic_exchange_n(&gunyah_wdt_bark_masked,false,__ATOMIC_ACQ_REL))irq_enable(gunyah_wdt_bark_irq);
+}
+
 static int gunyah_wdt_start(watchdog_device*wd){
-	return gunyah_watchdog_start_service(wd,gunyah_wdt_invoke,&gunyah_wdt_state);
+	int r=gunyah_watchdog_start_service(wd,gunyah_wdt_invoke,&gunyah_wdt_state);
+	if(!r)gunyah_wdt_bark_rearm();
+	return r;
 }
 
 static int gunyah_wdt_stop(watchdog_device*wd){
@@ -188,7 +198,7 @@ static int gunyah_wdt_ping(watchdog_device*wd){
 	if(r){
 		gunyah_wdt_state=GUNYAH_WATCHDOG_STATE_UNKNOWN;
 		gunyah_watchdog_report("ping",r,gunyah_wdt_state);
-	}
+	}else gunyah_wdt_bark_rearm();
 	return r;
 }
 
@@ -376,9 +386,10 @@ REGISTER_TASK_INIT(gunyah_watchdog_task_init);
  */
 static bool gunyah_wdt_bark(unsigned irq,void*arg){
 	(void)arg;
-	/* not ours to feed: do not come back for ever */
+	/* not ours to feed: do not come back for ever, only once it is fed again */
 	if(!gunyah_wdt.registered||!gunyah_wdt.running){
 		irq_disable(irq);
+		__atomic_store_n(&gunyah_wdt_bark_masked,true,__ATOMIC_RELEASE);
 		return true;
 	}
 	panic("watchdog %s: not fed for %u seconds",gunyah_wdt.name,gunyah_wdt.timeout);
@@ -391,7 +402,9 @@ static void gunyah_wdt_bark_init(void){
 	int r;
 	if(of_get_root(&root)||of_find_compatible_node(&root,NULL,"qcom,gh-watchdog",&node))return;
 	if(!(r=of_irq_get(&node,0,&irq,&type))){
-		if(type!=IRQ_TYPE_NONE&&(r=irq_set_type(irq,type))==ENOTSUP)r=0;
+		if(type==IRQ_TYPE_NONE)type=IRQ_TYPE_EDGE_RISING;
+		if((r=irq_set_type(irq,type))==ENOTSUP)r=0;
+		gunyah_wdt_bark_irq=irq;
 		if(!r)r=irq_register(irq,gunyah_wdt_bark,NULL,"gunyah-wdt-bark");
 	}
 	if(r)log_warn("Gunyah watchdog gives no warning before it resets: %s",strerror(r));
