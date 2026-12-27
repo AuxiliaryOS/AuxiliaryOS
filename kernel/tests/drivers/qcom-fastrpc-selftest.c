@@ -112,6 +112,8 @@ extern int fastrpc_test_banks(void);
 extern int fastrpc_test_banks_init(device *parent, of_node *node,
 				   fastrpc_domain domain, bool *translated,
 				   uint32_t *sessions);
+extern int fastrpc_test_banks_removal(device *parent, of_node *node,
+				      fastrpc_domain domain);
 extern int fastrpc_test_program_calls(void);
 
 /* The session of the bank that the sensors of a DSP get, or the error, negative. */
@@ -562,6 +564,9 @@ static void fastrpc_translation_test(unsigned int *passed, unsigned int *failed)
 				    &translated, &sessions);
 	bankcheck(r == ENODEV && translated && !sessions,
 		  "no device if no bank has a session");
+	bankcheck(!fastrpc_test_banks_removal(&test->parent, &banks,
+					      FASTRPC_DOMAIN_CDSP),
+		  "leave the banks to the next channel, whoever is open still");
 	r = iommu_attach_device(&test->parent);
 	bankcheck(!r && iommu_device_is_attached(&test->parent),
 		  "translate for the parent as a whole");

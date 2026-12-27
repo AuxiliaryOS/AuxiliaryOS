@@ -2205,7 +2205,7 @@ static int fastrpc_bank_attach(struct fastrpc_bank *bank)
 }
 
 /* EBUSY if something is still mapped there: they are kept then. */
-static int fastrpc_banks_release(fastrpc_channel *channel)
+static int fastrpc_banks_detach(fastrpc_channel *channel)
 {
 	for (size_t i = 0; i < channel->bank_count; i++) {
 		struct fastrpc_bank *bank = &channel->banks[i];
@@ -2215,6 +2215,15 @@ static int fastrpc_banks_release(fastrpc_channel *channel)
 			return r;
 		bank->attached = false;
 	}
+	return 0;
+}
+
+static int fastrpc_banks_release(fastrpc_channel *channel)
+{
+	int r = fastrpc_banks_detach(channel);
+
+	if (r)
+		return r;
 	channel->bank_count = 0;
 	free(channel->banks);
 	free(channel->bank_descs);
@@ -2320,6 +2329,12 @@ static int fastrpc_user_take_bank(fastrpc_user *user,
 	if (r)
 		return r;
 	flags = spinlock_lock_irqsave(&channel->lock);
+	if (channel->removing) {
+		/* They are, or will be, of the channel that comes after it. */
+		spinlock_unlock_irqrestore(&channel->lock, flags);
+		r = ENOTCONN;
+		goto out;
+	}
 	old = user->bank;
 	if (old && fastrpc_bank_suits(
 		       &channel->bank_descs[old - channel->banks],
@@ -3698,6 +3713,21 @@ static void fastrpc_rpmsg_remove(rpmsg_device *rpdev)
 		for (size_t i = 0; i < count; i++)
 			fastrpc_context_destroy(pending[i]);
 	}
+	/*
+	 * Nothing is mapped any more, and no file gets to map something. Files
+	 * may stay open for long, and a DSP that is started anew needs these.
+	 */
+	if (channel->bank_count) {
+		int r;
+
+		(void)mutex_lock_uninterruptible(&channel->bank_lock);
+		r = fastrpc_banks_detach(channel);
+		mutex_unlock(&channel->bank_lock);
+		if (r)
+			dev_warn(channel->dev,
+				 "FastRPC %s: context banks stay until its files are closed: %s",
+				 channel->domain.name, strerror(r));
+	}
 	(void)fastrpc_unregister_devfs(channel);
 	fastrpc_channel_put(channel);
 }
@@ -4136,6 +4166,59 @@ int fastrpc_test_banks_init(device *parent, of_node *node,
 	if (cleanup)
 		return EIO;
 	free(channel);
+	return r;
+}
+
+/* A file that stays open when its DSP goes keeps no bank from the next channel. */
+int fastrpc_test_banks_removal(device *parent, of_node *node,
+			       fastrpc_domain domain)
+{
+	static rpmsg_device rpdev;
+	fastrpc_channel *channel = zalloc(sizeof(*channel));
+	fastrpc_user *users[2] = {0};
+	uint64_t flags;
+	int r = EIO;
+
+	if (!channel)
+		return ENOMEM;
+	rpdev = (rpmsg_device){.parent = parent, .of = node};
+	channel->rpdev = &rpdev;
+	channel->dev = parent;
+	channel->domain = (fastrpc_domain_desc){.domain = domain, .name = "test"};
+	channel->lock = (spinlock)spinlock_initiator;
+	mutex_init(&channel->tx_lock, "qcom-fastrpc-removal-tx");
+	mutex_init(&channel->bank_lock, "qcom-fastrpc-removal-bank");
+	completion_init(&channel->idle, "qcom-fastrpc-removal-idle");
+	channel->refs = 1;
+	r = fastrpc_banks_init(channel);
+	for (size_t i = 0; i < ARRAY_SIZE(users); i++) {
+		users[i] = r ? NULL : fastrpc_test_bank_user(channel);
+		if (!r && !users[i])
+			r = ENOMEM;
+	}
+	if (!r && (fastrpc_user_take_bank(users[0], FASTRPC_ROOT_PD) ||
+		   !iommu_device_is_attached(&users[0]->bank->dev)))
+		r = EIO;
+	flags = spinlock_lock_irqsave(&fastrpc_lock);
+	channel->next = fastrpc_channels;
+	fastrpc_channels = channel;
+	spinlock_unlock_irqrestore(&fastrpc_lock, flags);
+	fastrpc_rpmsg_remove(&rpdev);
+	if (!users[0] || !users[1])
+		goto out;
+	for (size_t i = 0; !r && i < channel->bank_count; i++)
+		if (channel->banks[i].attached ||
+		    iommu_device_is_attached(&channel->banks[i].dev))
+			r = EIO;
+	/* Neither the file that had one nor another one gets it back. */
+	if (!r && (fastrpc_user_take_bank(users[0], FASTRPC_ROOT_PD) != ENOTCONN ||
+		   fastrpc_user_take_bank(users[1], FASTRPC_ROOT_PD) != ENOTCONN ||
+		   users[1]->bank))
+		r = EIO;
+out:
+	for (size_t i = 0; i < ARRAY_SIZE(users); i++)
+		if (users[i])
+			fastrpc_user_put(users[i]);
 	return r;
 }
 
