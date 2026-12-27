@@ -184,6 +184,7 @@ static bool adc_gen4_channel(uint32_t channel,uint32_t*denominator,bool*thermist
 	switch(channel){
 		case 0x00:case 0x01:case 0x02:return true;
 		case ADC_CHANNEL_DIE_TEMP:case 0x18:*die=true;return true;
+		case 0x11:case 0x12:*denominator=20;return true;
 		case 0x8e:case 0x8f:*denominator=3;return true;
 		case 0x5e:*thermistor=true;return true;
 		default:return *thermistor;
