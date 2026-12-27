@@ -140,6 +140,28 @@ static void rejection_tests(void){
 	check(!mm_page_range_alloc_compact(NULL)&&errno==EINVAL,"compacting acquisition rejects a missing request");
 }
 
+/* The owner of the page comes after more tasks than one look at them takes. */
+static void crowded_test(void){
+	static task*crowd[130];
+	owner_fixture fixture={.wait=wait_queue_initiator("range-crowd"),.lock=spinlock_initiator};
+	size_t count=0;
+	for(;count<ARRAYLEN(crowd);count++){
+		task*t=task_create_kernel_ex("range-crowd",owner_worker,&fixture,TASK_PRIORITY_DEFAULT,false);
+		if(!t)break;
+		if(task_start(t)){
+			task_free(t);
+			break;
+		}
+		crowd[count]=t;
+	}
+	if(check(count==ARRAYLEN(crowd),"start more tasks than one look at them takes"))movable_test(false);
+	uintn_t flags=spinlock_lock_irqsave(&fixture.lock);
+	fixture.stop=true;
+	(void)wait_queue_wake_all(&fixture.wait);
+	spinlock_unlock_irqrestore(&fixture.lock,flags);
+	for(size_t i=0;i<count;i++)(void)task_join(crowd[i],NULL);
+}
+
 static unsigned cached_reads;
 
 static int cached_fill(struct address_space*m,folio*f){
@@ -288,6 +310,7 @@ static int selftest(void){
 	passed=failed=0;
 	movable_test(false);
 	movable_test(true);
+	crowded_test();
 	rejection_tests();
 	cached_test(false);
 	cached_test(true);

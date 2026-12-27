@@ -38,21 +38,31 @@ static bool owners_are_pinned(uintn_t start,size_t pages,mm_struct**pins,size_t 
 int mm_compact_migrate_range(uintn_t start,size_t pages,bool files){
 	if(!pages||pages>UINTN_MAX-start)return EINVAL;
 	if(files)CHKRET(evict_file_pages(start,pages));
-	task*tasks[128];
+	task*tasks[32];
 	mm_struct*pins[128]={0};
-	size_t pin_count=0,n=task_snapshot_get(tasks,ARRAY_SIZE(tasks));
+	size_t pin_count=0,n;
+	uint64_t last=0;
 	int error=0;
-	for(size_t j=0;j<n;j++){
-		if(!tasks[j]->mm||!range_uses_mm(start,pages,tasks[j]->mm))continue;
-		size_t k=0;
-		while(k<pin_count&&pins[k]!=tasks[j]->mm)k++;
-		if(k<pin_count)continue;
-		if(!(pins[pin_count]=task_mm_reclaim_begin(tasks[j]))){
-			error=EBUSY;
-			break;
+	/*
+	 * All tasks, however many: an owner that is not found keeps its pages where they are.
+	 * The first look that finds fewer than it could is the last, whatever starts meanwhile.
+	 */
+	do{
+		n=task_snapshot_next(tasks,ARRAY_SIZE(tasks),&last);
+		for(size_t j=0;j<n;j++){
+			mm_struct*mm=error?NULL:tasks[j]->mm;
+			if(mm&&range_uses_mm(start,pages,mm)){
+				size_t k=0;
+				while(k<pin_count&&pins[k]!=mm)k++;
+				if(k==ARRAY_SIZE(pins))error=ENOSPC;
+				else if(k==pin_count){
+					if((pins[k]=task_mm_reclaim_begin(tasks[j])))pin_count++;
+					else error=EBUSY;
+				}
+			}
+			task_put(tasks[j]);
 		}
-		pin_count++;
-	}
+	}while(!error&&n==ARRAY_SIZE(tasks));
 	if(!error&&!owners_are_pinned(start,pages,pins,pin_count))error=EBUSY;
 	for(size_t i=0;i<pages&&!error;i++){
 		mm_struct*owner=NULL;
@@ -64,6 +74,5 @@ int mm_compact_migrate_range(uintn_t start,size_t pages,bool files){
 		else error=mm_migrate_user_page(owner,address);
 	}
 	for(size_t j=0;j<pin_count;j++)task_mm_reclaim_end(pins[j]);
-	for(size_t j=0;j<n;j++)task_put(tasks[j]);
 	return error;
 }
