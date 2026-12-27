@@ -34,6 +34,16 @@ static uint64_t fake_read(clocksource*source){
 	return __atomic_load_n(&fake_raw,__ATOMIC_RELAXED);
 }
 
+/*
+ * One that moves by itself: where it stood still just before a tick, the
+ * interrupt for the rest of the way came again and again, with nothing else
+ * run in between.
+ */
+static uint64_t fake_read_moving(clocksource*source){
+	(void)source;
+	return __atomic_add_fetch(&fake_raw,1000,__ATOMIC_RELAXED);
+}
+
 static uint64_t reference_milliseconds(uint64_t start,uint64_t end){
 	uint64_t ticks=(end-start)&source_before_fake->mask;
 	uint64_t frequency=source_before_fake->frequency;
@@ -151,7 +161,7 @@ out:
 static bool switch_race_test(void){
 	enum{READERS=8,ROUNDS=300};
 	clocksource source={
-		.name="clocksource-switch-race",.read=fake_read,
+		.name="clocksource-switch-race",.read=fake_read_moving,
 		.frequency=1000000000,.rating=UINT32_MAX,.mask_bits=32,
 	};
 	static clocksource_read_race races[READERS];
