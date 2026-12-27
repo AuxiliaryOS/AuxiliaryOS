@@ -170,6 +170,13 @@ static void storage_core_test(void){
 		virtio_blk_test_discard_segment_limit(UINT64_MAX)*BLOCK_SECTOR_SIZE<=UINT32_MAX-1U,
 		"split range requests at the 32-bit byte limit"
 	);
+	/* FLUSH is bit 9 and CONFIG_WCE bit 11. */
+	check(
+		!virtio_blk_test_write_cache(0,1)&&virtio_blk_test_write_cache(BIT(9),0)&&
+		!virtio_blk_test_write_cache(BIT(9)|BIT(11),0)&&
+		virtio_blk_test_write_cache(BIT(9)|BIT(11),1)&&!virtio_blk_test_write_cache(BIT(11),1),
+		"tell from FLUSH and the cache mode of a virtio disk whether it caches writes"
+	);
 	if(!(wide=fake_create("storage-wide",makedev(243,2),
 		(sector_t)(wide_bytes/BLOCK_SECTOR_SIZE+1U)))){
 		check(false,"create the wide discard fixture");

@@ -12,6 +12,7 @@ extern int virtio_blk_test_hwkm_fail_evict(gendisk*disk,int error);
 extern bool virtio_blk_test_hwkm_stats(gendisk*disk,unsigned*programs,
 	unsigned*duplicates,unsigned*evicts);
 #ifdef CONFIG_FULL_SELFTEST
+extern bool virtio_blk_test_write_cache(uint64_t features,uint8_t writeback);
 extern sector_t virtio_blk_test_discard_segment_limit(sector_t maximum);
 typedef int(*virtio_blk_test_discard_submit_fn)(
 	void*context,sector_t sector,size_t bytes

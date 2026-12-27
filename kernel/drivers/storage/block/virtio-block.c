@@ -36,6 +36,7 @@
 #define VIRTIO_BLK_F_BLK_SIZE 6
 #define VIRTIO_BLK_F_FLUSH 9
 #define VIRTIO_BLK_F_TOPOLOGY 10
+#define VIRTIO_BLK_F_CONFIG_WCE 11
 #define VIRTIO_BLK_F_DISCARD 13
 #define VIRTIO_BLK_F_SECURE_ERASE 16
 #define VIRTIO_BLK_T_IN 0
@@ -50,6 +51,7 @@
 #define VIRTIO_BLK_MAJOR 254
 #define VIRTIO_BLK_MINOR_STRIDE 16U
 #define VIRTIO_BLK_RAW_IO_SIZE (128U*1024U)
+#define VIRTIO_BLK_CFG_WCE 32U
 #define VIRTIO_BLK_CFG_DISCARD_SECTORS 36U
 #define VIRTIO_BLK_CFG_DISCARD_SEGMENTS 40U
 #define VIRTIO_BLK_CFG_DISCARD_ALIGNMENT 44U
@@ -528,6 +530,12 @@ void vblk_normalize_discard(uint64_t capacity,uint32_t sectors,
 		alignment*BLOCK_SECTOR_SIZE:block_size;
 }
 
+/* Without FLUSH the device writes through; the field says what it does if it has one. */
+static bool vblk_write_cache(uint64_t features,uint8_t writeback){
+	if(!(features&BIT(VIRTIO_BLK_F_FLUSH)))return false;
+	return !(features&BIT(VIRTIO_BLK_F_CONFIG_WCE))||writeback;
+}
+
 static sector_t vblk_discard_segment_limit(sector_t maximum){
 	return MIN(maximum,(sector_t)((UINT32_MAX-1U)/BLOCK_SECTOR_SIZE));
 }
@@ -562,6 +570,10 @@ static int vblk_discard_segments(
 }
 
 #ifdef CONFIG_FULL_SELFTEST
+bool virtio_blk_test_write_cache(uint64_t features,uint8_t writeback){
+	return vblk_write_cache(features,writeback);
+}
+
 sector_t virtio_blk_test_discard_segment_limit(sector_t maximum){
 	return vblk_discard_segment_limit(maximum);
 }
@@ -875,7 +887,7 @@ static int vblk_probe(virtio_device*vdev){
 	uint64_t wanted=BIT(VIRTIO_BLK_F_SIZE_MAX)|BIT(VIRTIO_BLK_F_SEG_MAX)|
 		BIT(VIRTIO_BLK_F_RO)|BIT(VIRTIO_BLK_F_BLK_SIZE)|BIT(VIRTIO_BLK_F_FLUSH)|
 		BIT(VIRTIO_BLK_F_TOPOLOGY)|BIT(VIRTIO_BLK_F_DISCARD)|
-		BIT(VIRTIO_BLK_F_SECURE_ERASE);
+		BIT(VIRTIO_BLK_F_SECURE_ERASE)|BIT(VIRTIO_BLK_F_CONFIG_WCE);
 	if(unlikely(!vdev||vdev->device_id!=VIRTIO_ID_BLOCK))RET(EINVAL);
 	if(unlikely(!(blk=zalloc(sizeof(*blk)))))RET(ENOMEM);
 	blk->vdev=vdev;
@@ -971,6 +983,14 @@ static int vblk_probe(virtio_device*vdev){
 	blk->disk.alignment_offset=alignment_offset;
 	blk->disk.max_raw_io_bytes=MIN(max_bytes,VIRTIO_BLK_RAW_IO_SIZE);
 	blk->disk.read_only=!!(vdev->features&BIT(VIRTIO_BLK_F_RO));
+	/* As with FLUSH alone when it cannot be read: a flush too many loses nothing. */
+	uint8_t writeback=1;
+	if(vdev->features&BIT(VIRTIO_BLK_F_CONFIG_WCE)&&
+		(r=vblk_read_config(vdev,VIRTIO_BLK_CFG_WCE,&writeback,sizeof(writeback)))!=0){
+		log_warn("virtio-blk: read cache mode failed: %s",strerror(r));
+		writeback=1;
+	}
+	blk->disk.write_caching=vblk_write_cache(vdev->features,writeback);
 	if(vdev->features&BIT(VIRTIO_BLK_F_DISCARD)){
 		if(vblk_read_config(vdev,VIRTIO_BLK_CFG_DISCARD_SECTORS,&value,sizeof(value))==0){
 			uint32_t segments=0,alignment=0;
@@ -1032,7 +1052,8 @@ static virtio_driver vblk_driver={
 	.features=BIT(VIRTIO_BLK_F_SIZE_MAX)|BIT(VIRTIO_BLK_F_SEG_MAX)|
 		BIT(VIRTIO_BLK_F_RO)|BIT(VIRTIO_BLK_F_BLK_SIZE)|BIT(VIRTIO_BLK_F_FLUSH)|
 		BIT(VIRTIO_BLK_F_TOPOLOGY)|
-		BIT(VIRTIO_BLK_F_DISCARD)|BIT(VIRTIO_BLK_F_SECURE_ERASE),
+		BIT(VIRTIO_BLK_F_DISCARD)|BIT(VIRTIO_BLK_F_SECURE_ERASE)|
+		BIT(VIRTIO_BLK_F_CONFIG_WCE),
 	.probe=vblk_probe,
 	.remove=vblk_remove,
 };
