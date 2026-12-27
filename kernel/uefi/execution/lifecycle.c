@@ -136,7 +136,8 @@ done:
 	}
 	if(!r)wait_queue_wake_all(&domain->event_wait);
 #if defined(__aarch64__)
-	if(!r)r=efi_el1_bind(image);
+	if(!r&&(r=efi_el1_bind(image)))
+		log_error("Runtime %"FMT_U64" cannot enter EL1: %s",domain->id,strerror(r));
 #endif
 	if(r)efi_console_unbind_input(image);
 	return r;

@@ -251,6 +251,7 @@ static int run_image(ipcbus_kcall*call,void*priv){
 	task*child=NULL;
 	task*pin=NULL;
 	efi_initrd_source source={0};
+	const char*step="prepare";
 	int r=check_request(call);
 	(void)priv;
 	if(r)return -r;
@@ -328,7 +329,9 @@ static int run_image(ipcbus_kcall*call,void*priv){
 		log_warn("efi run %s: no debug port to yield to the boot debugger",path);
 	pin=task_get(child);
 	if(initrd.at)efi_initrd_attach(domain,&source,pin);
+	step="start the task";
 	if((r=task_start(child))){user_task_discard(child);goto done;}
+	step="wait";
 	notify_change("Running",domain);
 	int waited=ipcbus_kcall_wait(call,&pin->exited,run_finished,pin);
 	if(waited){
@@ -339,7 +342,9 @@ static int run_image(ipcbus_kcall*call,void*priv){
 	r=task_join_handoff(child,NULL);
 	if(waited)r=waited;
 	if(r)goto done;
+	step="load";
 	if(pin->exec_error){r=pin->exec_error;goto done;}
+	step="reply";
 	uint32_t reset_type=0;
 	uint64_t reset_status=0;
 	uint8_t reset_data[EFI_DOMAIN_RESET_DATA_MAX]={0};
@@ -370,7 +375,7 @@ static int run_image(ipcbus_kcall*call,void*priv){
 	ipcbus_writer_fini(&w);
 done:
 	if(yielded)efi_domain_debug_yield_end(domain);
-	if(r)log_warn("efi run %s: %s",path?:"image",strerror(r));
+	if(r)log_warn("efi run %s: cannot %s: %s",path?:"image",step,strerror(r));
 	efi_initrd_release(domain,&source);
 	if(pin)task_put(pin);
 	if(image_file)file_unref(image_file);
