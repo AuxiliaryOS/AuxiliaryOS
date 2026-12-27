@@ -3,7 +3,7 @@
 #include<endian.h>
 #include<stdio.h>
 #include<string.h>
-#include"../refuse.h"
+#include"../request.h"
 
 typedef struct buffer{
 	const void*data;
@@ -264,49 +264,6 @@ static void test_others(void){
 	check(refused(&wide),"getenv","a value has 1024 bytes at most");
 }
 
-/* What the probe says to a request, or UINT32_MAX if that ends the session. */
-static uint32_t say_to(dspfiles_session*session,const sample*s,uint32_t*length){
-	dspfiles_head head=pack(s);
-	dspfiles_request request;
-	const char*wrong;
-	uint32_t result;
-	*length=0;
-	if(dspfiles_parse(&head,room,DSPFILES_ROOM,&request))return UINT32_MAX;
-	result=dspfiles_refuse(session,&request,answer,sizeof(answer),length,&wrong);
-	return wrong?UINT32_MAX:result;
-}
-
-static void test_refusal(void){
-	const sample*open=&samples[0],*close=&samples[2];
-	const sample other={"open",0,0x00020200U,DSPFILES_OPEN,{WORDS(9,255),TEXT("apps_mem")},{8,255}};
-	const sample second={"close",0,0x01010200U,DSPFILES_CLOSE,{WORDS(2,255)},{4,255}};
-	const sample unknown={"unknown",1,0x02000000U,DSPFILES_OTHER,{{0}},{0}};
-	dspfiles_session session={0};
-	uint32_t length,handle;
-	check(say_to(&session,&samples[3],&length)==UINT32_MAX,"session","nothing is asked of a service before it is open");
-	check(say_to(&session,close,&length)==DSPFILES_EBADF&&!length,"session","and it is not closed");
-	check(say_to(&session,&other,&length)==DSPFILES_UNABLE_TO_LOAD&&!length&&!session.opened,"session","there is no other");
-	check(say_to(&session,open,&length)==DSPFILES_OK&&length==8U+8U+8U+255U,"session","it opens");
-	memcpy(&handle,answer+8,sizeof(handle));
-	check(le32toh(handle)==1U,"session","and has its handle");
-	for(size_t i=3;i<sizeof(samples)/sizeof(*samples);i++){
-		const dspfiles_op op=samples[i].op;
-		const bool named=op==DSPFILES_FOPEN||op==DSPFILES_GETENV||op==DSPFILES_EXISTS||op==DSPFILES_OPENDIR||
-			op==DSPFILES_STAT;
-		check(say_to(&session,&samples[i],&length)==(named?DSPFILES_ENOENT:DSPFILES_EBADF)&&!length,
-			samples[i].what,"no name is there, and no number");
-	}
-	check(say_to(&session,&unknown,&length)==DSPFILES_UNSUPPORTED&&!length,"session","what is unknown is not supported");
-	check(say_to(&session,open,&length)==DSPFILES_OK&&session.opened==2,"session","it opens a second time");
-	check(say_to(&session,&second,&length)==DSPFILES_EBADF&&session.opened==2,"session","another handle is not closed");
-	check(say_to(&session,close,&length)==DSPFILES_OK&&length&&say_to(&session,&samples[3],&length)==DSPFILES_ENOENT,
-		"session","closed once it is still open");
-	check(say_to(&session,close,&length)==DSPFILES_OK&&say_to(&session,&samples[3],&length)==UINT32_MAX,
-		"session","closed as often as opened it is not");
-	check(say_to(&session,open,&length)==DSPFILES_OK&&say_to(&session,&samples[3],&length)==DSPFILES_ENOENT,
-		"session","and can be opened anew");
-}
-
 int main(int argc,char**argv){
 	(void)argc;(void)argv;
 	passed=failed=0;
@@ -327,7 +284,6 @@ int main(int argc,char**argv){
 	test_strings(&samples[3],2,1);
 	test_strings(&samples[16],1,1);
 	test_others();
-	test_refusal();
 	printf("dspfiles requests: %u passed, %u failed\n",passed,failed);
 	return failed?1:0;
 }

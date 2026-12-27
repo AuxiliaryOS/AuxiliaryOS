@@ -101,7 +101,6 @@ include $(TOPDIR)/user/xml-demo/Makefile
 include $(TOPDIR)/user/framework-demo/Makefile
 include $(TOPDIR)/user/wifi-test/Makefile
 include $(TOPDIR)/user/fastrpc-hw-test/Makefile
-include $(TOPDIR)/user/dspfiles/Makefile
 include $(TOPDIR)/user/smbiosctl/Makefile
 include $(TOPDIR)/user/ktest/Makefile
 include $(TOPDIR)/user/ktools/Makefile

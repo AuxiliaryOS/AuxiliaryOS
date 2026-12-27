@@ -42,7 +42,7 @@ $(O)/user/ktests/standby-selftest.o: $(O)/user/ktests/obj/user/standby/selftest.
 	@$(call objcopy-applet,standby_selftest_main)
 ktests-aggregates += $(O)/user/ktests/standby-selftest.o
 
-$(O)/user/ktests/dspfiles-selftest.o: $(O)/user/ktests/obj/user/dspfiles/tests/selftest.c.o $(O)/user/ktests/obj/user/dspfiles/request.c.o $(O)/user/ktests/obj/user/dspfiles/refuse.c.o
+$(O)/user/ktests/dspfiles-selftest.o: $(O)/user/ktests/obj/user/dspfiles/tests/selftest.c.o $(O)/user/ktests/obj/user/dspfiles/request.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)

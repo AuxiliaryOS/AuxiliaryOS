@@ -6,7 +6,6 @@ type dspfiles_exec_t, object_type;
 type vendor_sensor_config_t, object_type;
 device_context "/dev/fastrpc-adsp-secure" system_u:object_r:fastrpc_adsp_secure_device_t:s0
 genfs kifs "/bin/dspfilesd" system_u:object_r:dspfiles_exec_t:s0
-genfs kifs "/bin/dspfiles-probe" system_u:object_r:dspfiles_exec_t:s0
 # The settings of the vendor for the sensors, wherever its partition is mounted.
 genfs erofs "/etc/sensors" system_u:object_r:vendor_sensor_config_t:s0
 

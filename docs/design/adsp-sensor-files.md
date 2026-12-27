@@ -1,8 +1,9 @@
 # Files for the ADSP's sensors
 
-Status: the fourth version passed its security review; what that asked for is in
-here. Being written in the order at the end. No program is started before its
-own review. Belongs to
+Status: the first step was tried once, got no request, and is withdrawn, see
+[below](#the-first-step-and-why-it-is-withdrawn). What the program is to do
+instead needs a design of its own; until that has passed its review nothing is
+attached to the sensor domain on any device. Belongs to
 [adsp-sensors.md](adsp-sensors.md).
 
 ## Why
@@ -203,7 +204,7 @@ A process of its own, `dspfilesd`.
   label, and there the program gets nothing to read.
 - Its unit starts it when the sensor service appears on a board whose vendor
   partition has the directory. No more than three starts in a boot, which
-  esysmgr counts; and see the first step below.
+  esysmgr counts.
 
 ## What the program checks
 
@@ -274,8 +275,8 @@ all 9 bytes with the NUL, or the result is `AEE_EUNABLETOLOAD`.
 "Unsupported" is also `fopen_with_env` (19), and every other method that makes a name out of
 several, or tells where to look for one: only `fopen`, `fileExists`, `opendir`
 and `stat` take a name, and it is the whole of it. `getenv` is `ENOENT` for all
-names, without a look at the program's environment. If step one shows that the
-ADSP needs one of them, that is a new design and a new review.
+names, without a look at the program's environment. If the ADSP turns out to
+need one of them, that is a new design and a new review.
 
 An answer B is the outputs: for each its length, and the bytes from the next
 multiple of 8. With an error it is empty. Room that is not used is zero.
@@ -340,61 +341,45 @@ the DSP has open.
 In the kernel it is a file like others: 8 contexts, and 16 MiB in one call at
 most, of which it uses 2 and 136 KiB.
 
-## The first step, and what stops it
+## The first step, and why it is withdrawn
 
-Step one gives out nothing of any file. It is not the unit above but one of
-its own, which no other starts: `dspfiles-probe`, `mode: once`, with the same
-account and domain and without directories.
+It was to give out nothing: a program `dspfiles-probe`, started by hand once in
+a boot, that granted `open` of `apps_std`, answered every name with `ENOENT`
+and noted what was asked for. It ran once, on 2026-12-27, on the tablet above:
 
-**The gate** is esysmgr's alone. The probe neither writes nor sees it, so its
-policy stays as it is above. It is a key of units, trusted ones only as well:
-`once-per-boot: true`. Before esysmgr forks for such a unit it creates
-`/run/esysmgr/once/<unit>` with `O_CREAT|O_EXCL|O_NOFOLLOW`, in a directory
-that only it may write; if that fails, for whatever reason, so does the start.
-There is nothing in that file, and nobody removes it. `/run` is memory, so a
-new boot has a new try, and only one made by hand, as nothing starts the unit.
+- The attach succeeded. `init2` failed with 0x8000040E, `AEE_EBADPARM` of the
+  DSP. The program ended 10 ms after its start; no request came.
+- The ADSP and the CDSP kept running and lost no service. Android's hash of
+  the 356 files of persist was the same before and after.
+- 50 s later the tablet restarted into Android. The last thing in the log is
+  that the service of the Wi-Fi chip went. The cause is not known, so it may
+  have to do with the attach.
 
-How it went is not in the gate but in what esysmgr has of every unit, the exit
-code or signal, and in the log, where the probe's last line has the reason:
+**Why `init2` failed** is not proven. The numbers are those of Qualcomm's stub,
+and what goes to the DSP is the same as from Linux. But
+[hexagonrpcd](https://github.com/linux-msm/hexagonrpc), which does this on
+Linux, makes three calls between the attach and `init2` that are missing here:
+`open` of `adsp_default_listener` by remotectl, handle 0; `register`, method 0
+of the handle that gives; `close` of it.
 
-| In this boot | Gate | The unit's result | A start |
-| --- | --- | --- | --- |
-| not started | no file | none | is done |
-| running | file | none yet | is refused |
-| *clean*: all 60 s or 2000 requests, and closed | file | exit code 0 | is refused |
-| *failed*: a check, `init2` or `next2` | file | another exit code | is refused |
-| *stopped* by who watches, or crashed | file | the signal | is refused |
-| esysmgr itself ended and began anew | file | none | is refused |
+**Why it is not done again**, with these calls added: there are reports that the
+sensor domain does not bear a refusal. They are of users, in
+[issue 29 of hexagonrpc](https://github.com/linux-msm/hexagonrpc/issues/29), and
+not confirmed by its maintainers or by us:
 
-**What is watched**, by a script of the one who does the step, in their own root
-shell and not in the probe's domain, from 10 s before to 60 s after:
+- On the same model of tablet, with configuration files of 0 bytes, the domain
+  failed an assertion in `sns_registry` at every attach. The whole SoC was reset
+  some ms after the recovery of the ADSP began. With the vendor's files there
+  was no assertion, without support for writing yet.
+- On an X1P42100 a registry that could not be written was enough for the
+  assertion, and the ADSP restarted.
 
-| What | Where from |
-| --- | --- |
-| the root, audio, charger and sensor domains | the service registry's notifications, as the kernel gets them |
-| restarts of the ADSP | the state and crash count of its remoteproc |
-| faults of the ADSP's contexts | the IOMMU's fault count |
-| battery | the power supply's readings, still changing |
-| Wi-Fi | the link |
-
-Before the step nothing plays and no charger is attached; before and after it
-a sound is played and heard, and Android's hash of persist is compared.
-
-**The step**: attach, `init2`, then 60 s or 2000 requests, whichever is first.
-`open` of `apps_std` is granted; every name is `ENOENT`. Method, name and
-sizes are noted. Then the file is closed, which releases the domain.
-
-**It stops at once** on a change of a domain, a restart, a fault, a check that
-fails, or an error of `init2` or `next2`. For the last two the probe ends by
-itself, for the others the script stops the unit. Then the logs are saved and
-the tablet is started anew. It is reported and not tried again before it is
-understood.
-
-**Step two** needs: a step one that was *clean*, all records the same before
-and after, and names asked for that are in the two directories. The unit of
-`dspfilesd` is not part of any image before that. Then `accel` has to be
-found, and the hash of persist be the same. If the ADSP does not bear a
-refusal, this way ends here.
+So the domain gets the vendor's files from its first request on, or nothing is
+attached to it. The gate, the key `once-per-boot` of esysmgr's trusted units,
+stays: before esysmgr forks for such a unit it creates
+`/run/esysmgr/once/<unit>` with `O_CREAT|O_EXCL|O_NOFOLLOW` in a directory that
+only it may write, and does not start the unit if that fails. Nobody removes
+the file, and `/run` is memory, so there is one start in a boot.
 
 ## Tests
 
@@ -421,13 +406,12 @@ refusal, this way ends here.
 - Policy: that what is written above works, the loader included, that each
   `neverallow` holds, and that no other domain and no other group opens the
   node.
-- Gate: a start in each row of its table; a link in the place of its file or
-  directory; two starts at a time.
+- Gate: a second start after each way the first one can end; a link in the place
+  of its file or directory; two starts at a time.
 
 ## Order
 
-1. The seven changes of the kernel; 1, 4 and 5 are written. 2. The two keys of
-esysmgr. 3. Account, types and
-policy. 4. The probe with its gate, and step one, with someone present. 5. The
-program and step two. Each is reviewed by itself, and 4 needs a word of its
-own.
+1. The seven changes of the kernel. 2. The two keys of esysmgr. 3. Account, types
+and policy. These are written. 4. A design of what is served from the first
+request on, and of what becomes of writes. 5. The program. 6. A start on a
+device. Each is reviewed by itself, and 6 needs a word of its own.
