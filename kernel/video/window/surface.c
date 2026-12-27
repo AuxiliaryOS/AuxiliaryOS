@@ -725,6 +725,50 @@ screen*window_get_screen(window*win){
 	return r?NULL:scr;
 }
 
+/*
+ * Has the 2D engine draw what fits of the window into its new surface. A client's
+ * own buffer is not cached, and the CPU took 19 ms to read a full screen of it with
+ * every other window waiting. EBUSY once an engine failed: it may be writing there
+ * still, so that surface is let go, and the next try makes one of its own.
+ */
+static int window_surface_copy_prepared(
+	window *win, window_surface_prepared *prepared, size_t width, size_t height
+)
+{
+	gfx_bo *from = win->bo;
+	size_t offset = (size_t)((const uint8_t *)win->content.buffer - (const uint8_t *)win->buffer);
+	size_t bytes = prepared->bytes;
+	int r;
+
+	if (!from || !prepared->bo || !from->uncached || win->cpu_exposed ||
+	    from->cpu != win->buffer || from->stride != win->content.stride)
+		return ENOTSUP;
+	width = MIN(width, win->content.width);
+	height = MIN(height, win->content.height);
+	gfx2d_op op = {
+		.src = from, .dst = prepared->bo,
+		.cmd = {
+			.op = GFX2D_COPY,
+			.from = {
+				(uint32_t)(offset % from->stride / bytes),
+				(uint32_t)(offset / from->stride),
+				(uint32_t)width, (uint32_t)height,
+			},
+			.to = {
+				(uint32_t)(prepared->content_offset % prepared->stride / bytes),
+				(uint32_t)(prepared->content_offset / prepared->stride),
+				(uint32_t)width, (uint32_t)height,
+			},
+		},
+	};
+
+	r = gfx2d_accelerate_batch(&op, 1);
+	if (!r || r == ENOTSUP || r == EBUSY)
+		return r ? ENOTSUP : 0;
+	window_surface_release_prepared(prepared);
+	return EBUSY;
+}
+
 static int window_surface_replace_locked(
 	window *win, size_t width, size_t height, size_t border,
 	color border_color, window_surface_prepared *prepared,
@@ -769,6 +813,13 @@ static int window_surface_replace_locked(
 	if (r)
 		goto restore;
 	if (borrowed) {
+		if (!drawn) {
+			r = window_surface_copy_prepared(win, prepared, width, height);
+			if (r == EBUSY)
+				goto restore;
+			drawn = !r;
+			r = 0;
+		}
 		buffer = prepared->buffer;
 		bo = prepared->bo;
 		layout.allocation_size = prepared->allocation_size;

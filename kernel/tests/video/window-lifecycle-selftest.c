@@ -1457,7 +1457,7 @@ typedef struct resize_copy_engine{
 /* Only what is asked of it here, and nothing of the compositor's. */
 static int resize_copy_check(gfx2d_engine*engine,const gfx2d_op*op){
 	(void)engine;
-	return op->cmd.op==GFX2D_COPY&&op->src->uncached&&op->dst->uncached?0:ENOTSUP;
+	return op->cmd.op==GFX2D_COPY&&op->src->uncached?0:ENOTSUP;
 }
 
 static int resize_copy_exec(gfx2d_engine*engine,const gfx2d_op*op,void*src,void*dst){
@@ -1482,6 +1482,17 @@ static bool resize_copied(const window_client*client,size_t width,size_t height,
 	if(staging->width!=width||staging->height!=height)return false;
 	for(size_t y=0;y<height;y++)for(size_t x=0;x<width*bytes;x++)
 		if(((const uint8_t*)staging->buffer)[y*staging->stride+x]!=(x<white_width*bytes&&y<white_height?0xff:0))
+			return false;
+	return true;
+}
+
+/* The same of what the window shows. */
+static bool resize_shown(window_client*client,size_t white_width,size_t white_height){
+	const screen*content=&client->win->content;
+	size_t bytes=color_format_bytes(content->format);
+	if(gfx_bo_cpu_acquire(client->win->bo))return false;
+	for(size_t y=0;y<content->height;y++)for(size_t x=0;x<content->width*bytes;x++)
+		if(((const uint8_t*)content->buffer)[y*content->stride+x]!=(x<white_width*bytes&&y<white_height?0xff:0))
 			return false;
 	return true;
 }
@@ -1520,6 +1531,22 @@ static void test_resize_copy(lock_input_fixture*t){
 	named_check(!r&&resize_copied(client,width+3U,height,width,height)&&state.batches==(uncached?3U:0U)&&
 		file_mapping_uncached(client->staging.memfd)==uncached,
 		"nothing of what an engine that failed has written is in the window");
+	for(unsigned at=0;at<3U;at++){
+		/* The window shows the client's own buffer, which an engine copies, is too busy for, or spoils. */
+		static const int errors[]={0,EBUSY,EIO};
+		area full={{0,0},{width,height}};
+		bool taken;
+		if(!r)r=window_client_resize(client,width,height,0);
+		if(r)break;
+		memset(client->staging.buffer,0xff,client->staging.buffer_size);
+		r=window_upload_bo_swap(client->win,client->staging.bo,&full);
+		taken=client->win->bo==client->staging.bo;
+		state.error=errors[at],state.batches=0;
+		if(!r)r=window_client_resize(client,width+1U,height+2U,0);
+		named_check(!r&&resize_copied(client,width+1U,height+2U,width,height)&&resize_shown(client,width,height)&&
+			state.batches==(uncached?taken?2U:1U:0U),"and so does what the window shows of it");
+		state.error=0;
+	}
 	gfx2d_engine_unregister(&engine);
 	if(!r)r=window_client_resize(client,width,height,0);
 	named_check(!r&&resize_copied(client,width,height,width,height),"without one the CPU does it");
