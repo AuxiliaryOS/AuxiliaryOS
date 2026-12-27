@@ -31,7 +31,7 @@ embed() {
 		dtc -q -I dts -O dtb -o "$WORK/$name.dtb" "$WORK/$name.dts"
 		cat "$WORK/$name.dtb" >> "$WORK/$name.bin"
 		n=$(stat -c %s "$WORK/$name.dtb")
-		dd if=/dev/zero bs=1 count=$(((8-n%8)%8)) status=none >> "$WORK/$name.bin"
+		head -c $(((8-n%8)%8)) /dev/zero >> "$WORK/$name.bin"
 	done
 	{
 		echo '#include<stdint.h>'

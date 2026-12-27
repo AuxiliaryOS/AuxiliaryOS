@@ -19,7 +19,7 @@ $(O)/data/panel/embedded.bin: $(panel-description-dtbs) $(TOPDIR)/kernel/drivers
 	@echo "  PACK    $$(realpath --relative-to=$(O) $@)"
 	@set -e; : > $@.tmp; for dtb in $(panel-description-dtbs);do \
 		cat $$dtb >> $@.tmp; n=$$(stat -c %s $$dtb); \
-		dd if=/dev/zero bs=1 count=$$(((8-n%8)%8)) status=none >> $@.tmp; \
+		head -c $$(((8-n%8)%8)) /dev/zero >> $@.tmp; \
 	done; mv $@.tmp $@
 
 $(O)/data/panel/%.dtb: data/panel/%.dts

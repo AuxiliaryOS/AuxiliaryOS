@@ -29,7 +29,7 @@ $(O)/data/machine/embedded.bin: $(machine-description-dtbs) $(TOPDIR)/kernel/fir
 	@echo "  PACK    $$(realpath --relative-to=$(O) $@)"
 	@set -e; : > $@.tmp; for dtb in $(machine-description-dtbs);do \
 		cat $$dtb >> $@.tmp; n=$$(stat -c %s $$dtb); \
-		dd if=/dev/zero bs=1 count=$$(((8-n%8)%8)) status=none >> $@.tmp; \
+		head -c $$(((8-n%8)%8)) /dev/zero >> $@.tmp; \
 	done; mv $@.tmp $@
 
 # An SMBIOS table unit address is an SMBIOS handle, not a bus register address.
