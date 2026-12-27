@@ -1097,6 +1097,7 @@ $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/tcp-ack-loop.c.o
 $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/url-memory.c.o
 $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/libc-abort.c.o
 $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/libc-smash.c.o
+$(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/vhdmap.c.o
 $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/security.c.o
 $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/fat.c.o
 $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/review-cap.c.o
