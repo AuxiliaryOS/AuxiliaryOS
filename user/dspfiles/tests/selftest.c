@@ -222,6 +222,24 @@ static void test_others(void){
 	check(!dspfiles_parse(&head,room,DSPFILES_ROOM,&request)&&request.op==DSPFILES_OTHER&&request.method==2,
 		"unknown","a method that is not in the table is told");
 	test_cut(&unknown);
+	/* What nobody has looked at for its end is no name. */
+	static char endless[DSPFILES_STRING_MAX];
+	sample unnamed=unknown;
+	memset(endless,'a',sizeof(endless));
+	unnamed.inputs[1]=(buffer){endless,sizeof(endless)};
+	head=pack(&unnamed);
+	check(!dspfiles_parse(&head,room,DSPFILES_ROOM,&request)&&request.op==DSPFILES_OTHER&&!request.name&&
+		request.input_length[1]==sizeof(endless),"unknown","a method that is not in the table has no name");
+	const sample as_number={"unknown",1,0x1f020100U,DSPFILES_OTHER,{WORDS(24,256),{endless,sizeof(endless)}},{96}};
+	head=pack(&as_number);
+	check(!dspfiles_parse(&head,room,DSPFILES_ROOM,&request)&&request.op==DSPFILES_OTHER&&!request.name,
+		"unknown","nor has one that is told by a number");
+	const sample empty={"unknown",1,0x02000000U,DSPFILES_OTHER,{{0}},{0}};
+	head=pack(&empty);
+	check(!head.length&&!dspfiles_parse(&head,room,DSPFILES_ROOM,&request)&&request.op==DSPFILES_OTHER&&
+		!request.name&&!request.inputs&&!request.outputs,"unknown","one without any buffers is told as well");
+	head.length=1;
+	check(dspfiles_parse(&head,room,DSPFILES_ROOM,&request)!=NULL,"unknown","but not with something behind it");
 	for(unsigned int count=1;count<=255;count+=127){
 		size_t at=0;
 		for(unsigned int i=0;i<count;i++){
