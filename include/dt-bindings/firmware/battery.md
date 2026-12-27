@@ -63,7 +63,7 @@ channels behind the thermal zones of `xiaomi,connector_antiburn`.
 The table is dropped as a whole, with a warning, when no description matches,
 when a value cannot be read, when bands leave a gap, when a row's current rises
 with its voltage, when a row takes more than three steps, when a hotter band
-takes back what a cooler one gave up, when a limit is out of the driver's range,
-when a hysteresis is wider than its band, when no band charges, when either end
-still charges, or when the bands do not reach from -100 to 200. Without it the
-driver stays at 5 V and 500 mA.
+takes back at any voltage what a cooler one gave up, when a limit is out of the
+driver's range, when a hysteresis is wider than its band, when no band charges,
+when either end still charges, or when the bands do not reach from -100 to 200.
+Without it the driver stays at 5 V and 500 mA.

@@ -198,14 +198,26 @@ static bool bands_cap_float(mca_bands*bands){
 	return true;
 }
 
-/* Past the band that charges the hardest, heat only ever lowers the limits. */
+/* Whether there is a voltage at which steps allow more current than limit does. */
+static bool steps_exceed(const mca_steps*steps,const mca_steps*limit){
+	for(int a=0,b=0;a<steps->count;){
+		if(steps->ma[a]>(b<limit->count?limit->ma[b]:0))return true;
+		if(b==limit->count)break;
+		int32_t mv=MIN(steps->mv[a],limit->mv[b]);
+		if(steps->mv[a]==mv)a++;
+		if(limit->mv[b]==mv)b++;
+	}
+	return false;
+}
+
+/* Once a hotter band allows less, no band past it allows more than the cooler one next to it, at any voltage. */
 static bool bands_derate(const mca_bands*bands){
 	bool falling=false;
 	for(size_t i=1;i<bands->count;i++){
-		const mca_band*b=&bands->band[i],*cooler=b-1;
-		if(b->steps.ma[0]<cooler->steps.ma[0])falling=true;
-		else if(falling&&b->steps.ma[0]>cooler->steps.ma[0])return false;
-		if(falling&&b->steps.ma[0]&&band_float(b)>band_float(cooler))return false;
+		const mca_steps*hotter=&bands->band[i].steps,*cooler=&bands->band[i-1].steps;
+		bool more=steps_exceed(hotter,cooler);
+		if(hotter->ma[0]<cooler->ma[0]||(!more&&steps_exceed(cooler,hotter)))falling=true;
+		if(falling&&more)return false;
 	}
 	return true;
 }

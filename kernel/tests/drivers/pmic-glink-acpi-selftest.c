@@ -116,6 +116,13 @@ static const char jeita_steps[]=
 	"-65535\0" "0\0" "0\0" "0\0" "0\0" "4500\0" "452\0" "null\0"
 	"0\0" "45\0" "1\0" "2\0" "5000\0" "4480\0" "452\0" "own\0"
 	"45\0" "65535\0" "2\0" "2\0" "0\0" "4060\0" "452\0" "null";
+#define JEITA_FALLING(ma) \
+	"-65535\0" "0\0" "0\0" "0\0" "0\0" "4500\0" "452\0" "null\0" \
+	"0\0" "45\0" "1\0" "2\0" "5000\0" "4480\0" "452\0" "own\0" \
+	"45\0" "50\0" "2\0" "2\0" ma "\0" "4480\0" "452\0" "null\0" \
+	"50\0" "65535\0" "2\0" "2\0" "0\0" "4060\0" "452\0" "null"
+static const char jeita_falling[]=JEITA_FALLING("3000"),jeita_crossing[]=JEITA_FALLING("4500");
+static const char own_falling[]="4150\0" "4800\0" "4480\0" "3000";
 static const char own_steps[]="4000\0" "5000\0" "4480\0" "4500",own_many[]="4000\0" "5000\0" "4300\0" "4500\0" "4480\0" "3000";
 static const char quick_rows[]=QUICK_ROWS("9000"),quick_cells[]="0\0" "abc\0" "rows";
 static const char steps_good[]="4150\0" "4800\0" "4000\0" "4470\0" "4000\0" "452";
@@ -205,6 +212,12 @@ static const int32_t bands_merged[]={
 	0,45,1,2,4470,4800,4000,4500,4150,4000,
 	45,200,2,2,4060,0,0,0,0,0,
 };
+static const int32_t bands_falling[]={
+	-100,0,0,0,4470,0,0,0,0,0,
+	0,45,1,2,4470,4800,4150,3000,0,0,
+	45,50,2,2,4470,3000,0,0,0,0,
+	50,200,2,2,4060,0,0,0,0,0,
+};
 
 static bool has_bands(const aml_bytes*scope,const int32_t*bands,size_t count){
 	aml_bytes values;
@@ -265,6 +278,19 @@ static void check_charging(void){
 	c.own_size=sizeof(own_many);
 	built=generate_charging(&c,&scope);
 	check(built&&no_cell(&scope),"a known table which takes more steps than the driver knows is dropped as a whole");
+	aml_bytes_free(&scope);
+	c.jeita=c.tree_jeita=jeita_falling;
+	c.jeita_size=sizeof(jeita_falling);
+	c.own=own_falling;
+	c.own_size=sizeof(own_falling);
+	built=generate_charging(&c,&scope);
+	check(built&&has_bands(&scope,bands_falling,ARRAY_SIZE(bands_falling)),
+		"a hotter band may allow as much as the cooler one does at the highest voltage");
+	aml_bytes_free(&scope);
+	c.jeita=c.tree_jeita=jeita_crossing;
+	c.jeita_size=sizeof(jeita_crossing);
+	built=generate_charging(&c,&scope);
+	check(built&&no_cell(&scope),"a known table whose hotter band allows more at some voltage is dropped as a whole");
 	aml_bytes_free(&scope);
 	c=good;
 	c.jeita=c.tree_jeita=jeita_hot;
