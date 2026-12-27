@@ -1600,6 +1600,23 @@ static void test_resize_copy(lock_input_fixture*t){
 	gfx2d_engine_unregister(&engine);
 	if(!r)r=window_client_resize(client,width,height,0);
 	named_check(!r&&resize_copied(client,width,height,width,height),"without one the CPU does it");
+	/* Only an engine draws from what is not cached, and there is none from here on. */
+	if(!r)r=window_staging_alloc(width,height,client->staging.format,0,false,&next);
+	named_check(!r,"the window gets a cached buffer again");
+	if(r)return;
+	window_client_staging_settled(client);
+	was=client->staging;
+	client->staging=next;
+	window_staging_free(&was);
+}
+
+/* What is drawn just then may hold the output. */
+static int turn_output(window_lifecycle_fixture*f,uint32_t degrees){
+	int r;
+	selftest_wait_loop("the output turns"){
+		if((r=display_set_rotation_override(&f->dev,degrees!=0,degrees))!=EBUSY)return r;
+		task_yield();
+	}
 }
 
 /* A turned output waits for the manager and for each window that is to be drawn anew. */
@@ -1608,13 +1625,15 @@ static void test_turn_hold(window_lifecycle_fixture*f,lock_input_fixture*t){
 	display_device*display=&f->display;
 	window_client*app=t->app;
 	uint32_t width=(uint32_t)app->staging.width,height=(uint32_t)app->staging.height;
+	/* Where a device has what is at 1,1 of the output turned by 90 degrees. */
+	const int32_t turned=14;
 	int r;
 	named_check(window_client_laid_out(t->manager,90,16,16)==ESTALE,"windows laid out for another way round are none");
 	named_check(window_client_laid_out(app,0,16,16)==EPERM,"nor are those of who does not manage them, or no longer");
-	r=display_set_rotation_override(&f->dev,true,90);
+	r=turn_output(f,90);
 	window_turn_begin(compositor);
 	named_check(!r&&!display_turn_held(display,NULL,NULL),"a manager that never says it is done gets no turn held");
-	if(!r)r=display_set_rotation_override(&f->dev,false,0);
+	if(!r)r=turn_output(f,0);
 	if(!r)r=window_client_laid_out(t->manager,0,16,16);
 	named_check(!r,"the manager says that it is done");
 
@@ -1625,7 +1644,7 @@ static void test_turn_hold(window_lifecycle_fixture*f,lock_input_fixture*t){
 	if(!r)r=lock_input_touch(t,41,2);
 	if(!r)r=lock_input_button(t,1);
 	named_check(!r&&lock_input_events(app,WINDOW_EVENT_TOUCH_DOWN)==1,"a window is touched");
-	if(!r)r=display_set_rotation_override(&f->dev,true,90);
+	if(!r)r=turn_output(f,90);
 	window_turn_begin(compositor);
 	named_check(!r&&display_turn_held(display,NULL,NULL)&&lock_input_events(app,WINDOW_EVENT_TOUCH_CANCEL)==1,
 		"the turn is held, and what was down is cancelled");
@@ -1633,10 +1652,10 @@ static void test_turn_hold(window_lifecycle_fixture*f,lock_input_fixture*t){
 	if(!r)r=lock_input_touch(t,0,3);
 	if(!r)r=lock_input_touch(t,-1,0);
 	if(!r)r=lock_input_button(t,0);
-	if(!r)r=lock_input_touch(t,42,2);
+	if(!r)r=lock_input_touch(t,42,turned);
 	if(!r)r=lock_input_button(t,1);
-	if(!r)r=lock_input_pen(t,0,2);
-	if(!r)r=lock_input_pen(t,1,2);
+	if(!r)r=lock_input_pen(t,0,turned);
+	if(!r)r=lock_input_pen(t,1,turned);
 	named_check(!r&&!lock_input_events(app,WINDOW_EVENT_TOUCH_DOWN)&&!lock_input_events(app,WINDOW_EVENT_TOUCH_UP)&&
 		!lock_input_events(app,WINDOW_EVENT_POINTER_BUTTON)&&!lock_input_events(app,WINDOW_EVENT_STYLUS_DOWN),
 		"what is pressed meanwhile reaches no window");
@@ -1652,19 +1671,19 @@ static void test_turn_hold(window_lifecycle_fixture*f,lock_input_fixture*t){
 	window_turn_check(compositor);
 	named_check(!r&&!display_turn_held(display,NULL,NULL),"and is shown once that has");
 	lock_input_forget(t);
-	if(!r)r=lock_input_touch(t,0,3);
+	if(!r)r=lock_input_touch(t,0,turned-1);
 	if(!r)r=lock_input_touch(t,-1,0);
 	if(!r)r=lock_input_button(t,0);
-	if(!r)r=lock_input_pen(t,0,2);
+	if(!r)r=lock_input_pen(t,0,turned);
 	named_check(!r&&!lock_input_events(app,WINDOW_EVENT_TOUCH_DOWN)&&!lock_input_events(app,WINDOW_EVENT_TOUCH_MOTION)&&
 		!lock_input_events(app,WINDOW_EVENT_TOUCH_UP)&&!lock_input_events(app,WINDOW_EVENT_POINTER_BUTTON)&&
 		!lock_input_events(app,WINDOW_EVENT_STYLUS_UP),"what was pressed before that stays without a window");
-	if(!r)r=lock_input_touch(t,43,2);
+	if(!r)r=lock_input_touch(t,43,turned);
 	if(!r)r=lock_input_touch(t,-1,0);
 	named_check(!r&&lock_input_events(app,WINDOW_EVENT_TOUCH_DOWN)==1,"and what is pressed after it has one");
 
 	/* One that is hidden, or never answers, holds nothing up for good. */
-	if(!r)r=display_set_rotation_override(&f->dev,false,0);
+	if(!r)r=turn_output(f,0);
 	window_turn_begin(compositor);
 	lock_input_forget(t);
 	if(!r)r=lock_input_begin_press(t,44);
@@ -1686,7 +1705,7 @@ static void test_turn_hold(window_lifecycle_fixture*f,lock_input_fixture*t){
 		lock_input_events(app,WINDOW_EVENT_POINTER_BUTTON)==1,"the next finger, pen and button are not");
 	if(!r)r=lock_input_lift(t);
 	for(int32_t fingers=1;fingers<=2;fingers++){
-		if(!r)r=display_set_rotation_override(&f->dev,fingers==1,90);
+		if(!r)r=turn_output(f,fingers==1?90:0);
 		window_turn_begin(compositor);
 		lock_input_forget(t);
 		if(!r)r=lock_input_tap(t,fingers,true);

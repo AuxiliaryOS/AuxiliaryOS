@@ -3600,20 +3600,23 @@ static void test_output_refresh_rotation(void){
 		!strcmp(state.configurations[0].bus.current.posture,"book"),
 		"a half folded output turned on its side is a book to the applications");
 	{
-		/* It is told of each change, as soon as this is its manager, and of none twice. */
+		/* It is told of each change, as long as this is its manager, and of none twice. */
 		const bool claimed=state.manager.manager_claimed;
 		unsigned before=wm_test_laid_outs;
-		state.manager.manager_claimed=false;
+		state.manager.manager_claimed=true;
 		mock.output->caps.rotation=270;
 		mock.output->caps.output_generation=3;
 		state.output_check_pending=true,state.output_check_ms=0;
-		check(wm_state_refresh_pending_output(&state)==0&&state.rotation==270&&wm_test_laid_outs==before,
-			"an output is not told of a layout by who does not manage it");
-		state.manager.manager_claimed=true;
-		check(wm_state_refresh_pending_output(&state)==0&&wm_test_laid_outs==before+1U&&
+		check(wm_state_refresh_pending_output(&state)==0&&state.rotation==270&&wm_test_laid_outs==before+1U&&
 			wm_test_laid_out[0]==270&&wm_test_laid_out[1]==480&&wm_test_laid_out[2]==800,
 			"a turned output is told once its windows are laid out");
 		check(wm_state_refresh_pending_output(&state)==0&&wm_test_laid_outs==before+1U,"and only once");
+		before=wm_test_laid_outs;
+		state.manager.manager_claimed=false,state.laid_out_due=true;
+		check(wm_state_refresh_pending_output(&state)==0&&wm_test_laid_outs==before,
+			"it is not told by who does not manage it");
+		state.manager.manager_claimed=true;
+		check(wm_state_refresh_pending_output(&state)==0&&wm_test_laid_outs==before+1U,"but once that does");
 		state.output_check_pending=true,state.output_check_ms=0;
 		check(wm_state_refresh_pending_output(&state)==0&&wm_test_laid_outs==before+2U,
 			"it is also when a turn there and back leaves nothing to change");
