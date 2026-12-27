@@ -10,8 +10,11 @@
 #include<linux/input-event-codes.h>
 #include<string.h>
 
-/* Long enough for a changed accessibility tree to come due. */
-#define WINDOW_TEST_SETTLE_MS 300
+/*
+ * Long enough for a changed accessibility tree to come due: the host holds it
+ * for 500ms while something moves, as a cursor blinking in a field does.
+ */
+#define WINDOW_TEST_SETTLE_MS 600
 
 /* A two by one picture, one red and one blue pixel. */
 static const uint8_t window_image[]="P6\n2 1\n255\n\xff\x00\x00\x00\x00\xff";
