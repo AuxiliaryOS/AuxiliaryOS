@@ -379,6 +379,8 @@ KIFS_TEXT(passwd,"/etc/passwd","root::0:0:root:/:/bin/sh\n" KIFS_TEST_PASSWD
 	"storaged:x:" KIFS_STR(AUX_ACCOUNT_STORAGED_UID) ":"
 	KIFS_STR(AUX_GROUP_STORAGED_GID) ":Storage service:/:/bin/false\n"
 	"deviced:x:986:986:Device service:/:/bin/false\n"
+	"dspfiles:x:" DEVICE_GROUP_STRING(DEVICE_GID_FASTRPC_SENSORS) ":"
+	DEVICE_GROUP_STRING(DEVICE_GID_FASTRPC_SENSORS) ":Files for the sensors of a DSP:/:/bin/false\n"
 	"thermal:x:1017:1017:Thermal status service:/:/bin/false\n")
 KIFS_TEXT(group,"/etc/group","root:x:0:\n" KIFS_TEST_GROUP
 	"sshd:x:987:\n"

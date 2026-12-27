@@ -135,11 +135,10 @@ this service. They come first, in this order.
    is not the ADSP, and not this service. `INIT_ATTACH`, the root domain, stays
    as it is, with or without an IOMMU, for the users it has.
 6. **A label for the secure node of the ADSP.** All FastRPC nodes are
-   `fastrpc_device_t` now. This one gets `fastrpc_adsp_secure_device_t`. Until
-   the program is there, only `kernel_t`, `init_t` and `sysadm_t` may open it,
-   and a `neverallow` says so. The commit with the program adds `dspfiles_t` to
-   both, and takes `init_t` and `sysadm_t` out. Without that the group is of no
-   use to the program.
+   `fastrpc_device_t` now, which the policy does not tell from other devices.
+   This one gets `fastrpc_adsp_secure_device_t`. Only the program's `dspfiles_t`
+   and `kernel_t` may open it, and a `neverallow` says so: not root's
+   `sysadm_t` either, nor `init_t`, which starts the program.
 7. **A group for it.** The kernel makes secure nodes with `0:0` and `0600`. This
    one is made with `0:DEVICE_GID_FASTRPC_SENSORS` and `0660`, a fixed number in
    `device-groups.h` like the group of the other nodes, which is the group of
@@ -182,28 +181,26 @@ A process of its own, `dspfilesd`.
   other. No capability, no new privileges, limits of 1 process, 32 descriptors,
   with those that esysmgr gives it, and 8 MiB of memory.
 - `dspfiles_exec_t`, and a domain `dspfiles_t` that is not in
-  `service_domain`: that attribute has files, processes, `/proc`, the bus and
-  the log socket, and nothing of it is needed. The whole of its policy:
+  `service_domain`: that attribute has files, processes, `/proc` and the bus,
+  and nothing of it is needed. The whole of its policy is in
+  `data/security/policy/85-dspfiles.te`:
 
-      allow kernel_t/esysmgr_t -> dspfiles_t by dspfiles_exec_t
-      allow dspfiles_t { dspfiles_exec_t lib_t ld_so_t }:file { open read getattr map execute }
-      allow dspfiles_t fastrpc_adsp_secure_device_t:chr_file { open read write ioctl }
-      allow dspfiles_t vendor_sensor_config_t:dir { read search getattr }
-      allow dspfiles_t vendor_sensor_config_t:file { open read getattr }
-      allow dspfiles_t esysmgr_t:fd use, esysmgr_t:fifo_file { write }
-      neverallow { domain -dspfiles_t } fastrpc_adsp_secure_device_t:chr_file open
-      neverallow dspfiles_t *:{ socket_class_set ipcbus_method process(fork) }
-      neverallow dspfiles_t { file_type -vendor_sensor_config_t -dspfiles_exec_t
-                              -lib_t -ld_so_t }:file open
-      neverallow dspfiles_t *:file { write append create unlink execute_no_trans }
+  - It is entered from `init_t` alone, by `dspfiles_exec_t`.
+  - It opens three kinds of files: its program, the libraries of the image
+    (`lib_t`), and `vendor_sensor_config_t`. To get to the libraries it may
+    walk through directories, but not list any.
+  - It opens one device, the node, and uses what it is started with: the null
+    device, the stream to the log, the pipes to esysmgr.
+  - `neverallow` says that it opens no other file and no other device, writes to
+    no file, makes no process, runs no other program, and has no socket of its
+    own and no call on the bus.
 
-  The names of the first three lines are to be those of the policy as it is;
-  what the loader opens is the program and the C library, no more.
-  `vendor_sensor_config_t` is a type of its own, by path on the read-only vendor
-  mount: the directory `etc/sensors`, the file `sns_reg_config` in it, and
-  `config` with what is in it. Nothing else has that type. So a program that
-  was taken over can read those 140 files, listed or not, and no other: they
-  are the vendor's settings, the same on every tablet, with no secret.
+  `vendor_sensor_config_t` is `etc/sensors` of an EROFS file system, with all
+  that is in it, by the path in that file system. So a program that was taken
+  over can read the vendor's settings for the sensors, listed or not: 139 files
+  in `config` and a handful next to it on the tablet above, the same on every
+  one, with no secret. A vendor partition with another file system has no such
+  label, and there the program gets nothing to read.
 - Its unit starts it when the sensor service appears on a board whose vendor
   partition has the directory. No more than three starts in a boot, which
   esysmgr counts; and see the first step below.

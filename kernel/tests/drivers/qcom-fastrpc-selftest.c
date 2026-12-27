@@ -38,13 +38,15 @@ static bool fastrpc_group_access(file *node, gid_t group, bool allowed)
 	const int expected = allowed ? 0 : EACCES;
 
 	security_subject_capture(NULL, &cred.security);
+	/* Only the group is asked for here, whatever domain this runs in. */
+	security_identity_set(&cred.security, &mac_operations, MAC_SID_KERNEL);
 	return file_permission_cred(node, &cred, PERM_READ) == expected &&
 	       file_permission_cred(node, &cred, PERM_WRITE) == expected;
 }
 
 static bool fastrpc_node_labelled(file *node, const char *context, bool open)
 {
-	uint32_t sid, expected, user, confd;
+	uint32_t sid, expected, user, confd, server;
 
 	if (!mac_active_serial())
 		return true;
@@ -53,11 +55,15 @@ static bool fastrpc_node_labelled(file *node, const char *context, bool open)
 	       (open ||
 		(!mac_context_to_sid("system_u:system_r:user_t:s0", &user) &&
 		 !mac_context_to_sid("system_u:system_r:confd_t:s0", &confd) &&
+		 !mac_context_to_sid("system_u:system_r:dspfiles_t:s0",
+				     &server) &&
 		 !mac_allowed(user, sid, "chr_file", "read") &&
 		 !mac_allowed(confd, sid, "chr_file", "read") &&
-		 !mac_allowed(MAC_SID_INIT, sid, "chr_file", "link") &&
+		 !mac_allowed(MAC_SID_INIT, sid, "chr_file", "open") &&
 		 !mac_allowed(MAC_SID_INIT, sid, "chr_file", "relabelfrom") &&
-		 mac_allowed(MAC_SID_INIT, sid, "chr_file", "read")));
+		 !mac_allowed(server, sid, "chr_file", "setattr") &&
+		 mac_allowed(server, sid, "chr_file", "open") &&
+		 mac_allowed(server, sid, "chr_file", "ioctl")));
 }
 
 /* A node as a probe makes it, by the rules that a kernel starts with. */

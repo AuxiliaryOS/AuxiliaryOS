@@ -329,6 +329,29 @@ static bool library_probe(const char *context)
 	return child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&WEXITSTATUS(status)==0;
 }
 
+static bool open_refused(const char *path)
+{
+	int fd=open(path,O_RDONLY|O_CLOEXEC);
+	return fd<0&&errno==EACCES;
+}
+
+/* What answers a DSP can start, and beyond that has nothing but what it is given. */
+static bool dspfiles_probe(void)
+{
+	pid_t child=fork();
+	if(!child){
+		if(auxmac_set_context(LSM_ATTR_CURRENT,"system_u:system_r:dspfiles_t:s0"))_exit(2);
+		if(!open_refused("/kifs/etc/passwd")||!open_refused("/kifs/bin/toolbox")||!open_refused("/tmp")||
+			!open_refused("/dev/null")||!open_refused("/proc/self/status"))_exit(3);
+		if(socket(AF_UNIX,SOCK_STREAM,0)>=0||errno!=EACCES||socket(AF_INET,SOCK_STREAM,0)>=0||errno!=EACCES)_exit(4);
+		pid_t other=fork();
+		if(!other)_exit(0);
+		_exit(other<0&&errno==EACCES?0:5);
+	}
+	int status;
+	return child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&WEXITSTATUS(status)==0;
+}
+
 static void mac_services_live(void)
 {
 	char context[64];
@@ -363,9 +386,10 @@ static void mac_services_live(void)
 	static const char *const domains[]={"system_u:system_r:confd_t:s0","system_u:system_r:sshd_t:s0",
 		"system_u:system_r:netd_t:s0","system_u:system_r:dhcpd_t:s0","system_u:system_r:dnsd_t:s0",
 		"system_u:system_r:httpd_t:s0","system_u:system_r:logd_t:s0",
-		"system_u:system_r:storaged_t:s0","system_u:system_r:user_t:s0"};
+		"system_u:system_r:storaged_t:s0","system_u:system_r:user_t:s0","system_u:system_r:dspfiles_t:s0"};
 	for(size_t i=0;i<sizeof(domains)/sizeof(*domains);i++)
 		ktest_check(library_probe(domains[i]),"MAC services: a confined program gets its libraries");
+	ktest_check(dspfiles_probe(),"MAC services: what answers a DSP gets no other files, sockets or processes");
 }
 
 KTEST_ACCESS_EXPLICIT(mac_services_live_test,"mac-services-live",mac_services_live);

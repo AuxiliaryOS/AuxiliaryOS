@@ -1,10 +1,51 @@
-# The way to the domains of the ADSP, the sensors' among them. As the stores of
-# confd and sshd it is no object_type, so that no rule for all objects gives it.
+# What answers the requests of an ADSP for files, and the way to the domains of
+# that DSP, the sensors' among them. As the stores of confd and sshd the node is
+# no object_type, so that no rule for all objects gives it.
 type fastrpc_adsp_secure_device_t;
+type dspfiles_exec_t, object_type;
+type vendor_sensor_config_t, object_type;
 device_context "/dev/fastrpc-adsp-secure" system_u:object_r:fastrpc_adsp_secure_device_t:s0
-allow { kernel_t init_t sysadm_t } fastrpc_adsp_secure_device_t:chr_file { getattr open read write ioctl };
+genfs kifs "/bin/dspfilesd" system_u:object_r:dspfiles_exec_t:s0
+genfs kifs "/bin/dspfiles-probe" system_u:object_r:dspfiles_exec_t:s0
+# The settings of the vendor for the sensors, wherever its partition is mounted.
+genfs erofs "/etc/sensors" system_u:object_r:vendor_sensor_config_t:s0
+
 # The kernel makes the node and takes it away, whoever starts the DSP.
-allow kernel_t fastrpc_adsp_secure_device_t:chr_file { create setattr unlink };
-neverallow ~{ kernel_t init_t sysadm_t } fastrpc_adsp_secure_device_t:chr_file { open read write ioctl };
+allow kernel_t fastrpc_adsp_secure_device_t:chr_file { getattr open read write ioctl create setattr unlink };
+allow { init_t sysadm_t } fastrpc_adsp_secure_device_t:chr_file getattr;
+neverallow ~{ kernel_t dspfiles_t } fastrpc_adsp_secure_device_t:chr_file { open read write ioctl };
 neverallow ~kernel_t fastrpc_adsp_secure_device_t:chr_file { create setattr unlink };
 neverallow domain fastrpc_adsp_secure_device_t:chr_file { link rename relabelfrom relabelto mounton };
+
+# It is no service_domain, which has files, the bus and more. This is all it gets.
+allow dspfiles_t dspfiles_exec_t:file { open read getattr execute entrypoint };
+allow dspfiles_t lib_t:file { open read getattr execute };
+# The way to the libraries: /lib is a link, and so are the names in it.
+allow dspfiles_t { file_t lib_t }:dir { search getattr };
+allow dspfiles_t { file_t lib_t }:lnk_file { open read getattr };
+allow dspfiles_t fastrpc_adsp_secure_device_t:chr_file { getattr open read write ioctl };
+# Its directories come as descriptors, see service.directories of esysmgr.
+allow dspfiles_t vendor_sensor_config_t:dir { read getattr search };
+allow dspfiles_t vendor_sensor_config_t:file { open read getattr };
+# What it is started with: its input, its log, and the pipes to esysmgr.
+allow dspfiles_t init_t:fd use;
+allow dspfiles_t null_device_t:chr_file { read write getattr };
+allow dspfiles_t logd_t:unix_stream_socket write;
+allow dspfiles_t file_t:fifo_file { write getattr };
+
+neverallow ~{ kernel_t init_t } dspfiles_t:process { transition dyntransition };
+neverallow dspfiles_t ~{ dspfiles_exec_t lib_t vendor_sensor_config_t }:file { open read };
+neverallow dspfiles_t object_type:file { write execute_no_trans create setattr link unlink rename relabelfrom relabelto mounton };
+neverallow dspfiles_t object_type:dir { write create setattr unlink rename mounton add_name remove_name };
+neverallow dspfiles_t ~fastrpc_adsp_secure_device_t:chr_file open;
+neverallow dspfiles_t object_type:blk_file { open read write };
+neverallow dspfiles_t object_type:process { fork transition dyntransition setexec ptrace signal setuid setgid setcap };
+neverallow dspfiles_t object_type:capability { dac_override dac_read_search sys_admin sys_rawio sys_ptrace setuid setgid mac_admin mac_override };
+neverallow dspfiles_t object_type:unix_stream_socket { create connect connectto listen accept };
+neverallow dspfiles_t object_type:unix_dgram_socket { create connect sendto };
+neverallow dspfiles_t object_type:tcp_socket create;
+neverallow dspfiles_t object_type:udp_socket create;
+neverallow dspfiles_t object_type:netlink_socket create;
+neverallow dspfiles_t object_type:socket create;
+neverallow dspfiles_t object_type:ipcbus_method call;
+neverallow dspfiles_t object_type:ipcbus_name create;
