@@ -1,8 +1,10 @@
 # What may be done with the Android userdata
 
 On a boot with `qcom_qtee.query=keymint-ro-fbe` the kernel mounts the decrypted Android userdata
-read-only on `/android-data` and publishes it as `/system/storage/AndroidData`. AuxiliaryOS never
-writes it. Three things go beyond reading, and each is off by default:
+read-only on `/android-data` and publishes it as `/system/storage/AndroidData`. AuxiliaryOS may write
+userdata and may grow and shrink it, when the user asks for that. This mount cannot do it yet: with
+the hardware-wrapped keys of a device it has a read-only mapping alone. Three things go beyond
+reading, and each is off by default:
 
 | Option | Effect | Boot parameter | Setting (confd, namespace `system`) |
 | --- | --- | --- | --- |
