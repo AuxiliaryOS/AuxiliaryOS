@@ -13,10 +13,12 @@
 #include<fcntl.h>
 #include<stdio.h>
 #include<libfdt.h>
+#include<kernel/core/board-serial.h>
 #include<kernel/core/cmdline.h>
 #include<kernel/core/sections.h>
 #include<kernel/storage/block.h>
 #include<kernel/storage/block-registry.h>
+#include<kernel/storage/device-mapper.h>
 #include<kernel/core/log.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/task/task.h>
@@ -2151,6 +2153,106 @@ static __attribute__((noinline)) void block_test_boot_linux_name(void){
 	free(saved);
 }
 
+static __attribute__((noinline)) void block_test_slot_name(void){
+	static const struct{
+		const char*label,*suffix,*name,*what;
+	}cases[]={
+		{"vendor_a","_a","vendor","name a partition of the slot booted without its slot"},
+		{"vendor_dlkm_b","_b","vendor_dlkm","also one with more than one part"},
+		{"vendor_b","_a",NULL,"leave that of the other slot alone"},
+		{"vendor_a","",NULL,"name none without a slot"},
+		{"vendor_a","a",NULL,"nor with a slot that is no suffix"},
+		{"vendor_c","_c",NULL,"nor with one that there is not"},
+		{"vendor_a","_a_a",NULL,"nor with more than a slot"},
+		{"vendor","_a",NULL,"nor one that has no slot"},
+		{"_a","_a",NULL,"nor one that is all slot"},
+	};
+	char name[16];
+	for(size_t i=0;i<ARRAYLEN(cases);i++){
+		bool named=block_link_slot_name(cases[i].label,cases[i].suffix,name,sizeof(name));
+		check(cases[i].name?named&&!strcmp(name,cases[i].name):!named,cases[i].what);
+	}
+	check(!block_link_slot_name("vendor_a","_a",name,6),
+		"and cut none short");
+}
+
+static void block_test_set_slot(const char*suffix){
+	char line[48];
+	int length=snprintf(line,sizeof(line),"androidboot.slot_suffix=%s",suffix);
+	cmdline_apply_lines(line,(size_t)length,"androidboot.",INITDATA_CMDLINE);
+}
+
+static void block_test_slot_mark(gendisk*logical,uint64_t super){
+	spinlock_lock(&logical->lifetime_lock);
+	logical->logical_of=super;
+	spinlock_unlock(&logical->lifetime_lock);
+	blk_disk_notify_policy_change(logical);
+}
+
+/* What is mapped of a super is marked, and anything else of that name is not. */
+static void block_test_slot_mapped(gendisk*super){
+	for(int logical=0;logical<2;logical++){
+		gendisk*disk=NULL;
+		dm_target target={0};
+		dm_target_zero(&target,0,8);
+		int r=logical?dm_create_logical("slotmap_a",&target,1,super,&disk):
+			dm_create("slotmap_a",NULL,&target,1,true,&disk);
+		check(!r&&disk->logical_of==(logical?super->registry_id:0),
+			logical?"mark what is mapped of the super":"mark no other mapped disk, whatever its name");
+		if(!r)check(dm_remove(disk)==0,"remove the mapped disk");
+	}
+}
+
+/* The link by the slot needs a boot device that is named, one that is found does not do. */
+static void block_test_slot_link(gendisk*board,gendisk*other){
+	gendisk*logical=NULL;
+	char slot[16];
+	strlcpy(slot,board_slot_suffix(),sizeof(slot));
+	block_test_set_slot("_a");
+	if(ramdisk_create("dm-slot-test",makedev(242,176),16U*BLOCK_SECTOR_SIZE,&logical)){
+		check(false,"create a logical partition");
+		goto out;
+	}
+	spinlock_lock(&logical->lifetime_lock);
+	logical->read_only=true;
+	strlcpy(logical->part_label,"slottest_a",sizeof(logical->part_label));
+	logical->logical_of=board->partitions[0]->registry_id;
+	spinlock_unlock(&logical->lifetime_lock);
+	cmdline_set("androidboot.boot_devices=soc/super.ufshc",0);
+	blk_disk_notify_policy_change(logical);
+	check(block_test_wait_link("block/by-slot/slottest","/dev/dm-slot-test"),
+		"link it by its slot when the boot device and the slot are named");
+	block_test_set_slot("_b");
+	blk_disk_notify_policy_change(logical);
+	check(block_test_wait_missing("block/by-slot/slottest"),
+		"have no such link for the other slot");
+	block_test_set_slot("_a");
+	blk_disk_notify_policy_change(logical);
+	check(block_test_wait_link("block/by-slot/slottest","/dev/dm-slot-test"),
+		"have it again for its own");
+	block_test_slot_mark(logical,0);
+	check(block_test_wait_missing("block/by-slot/slottest"),
+		"have none for a disk that only has the name");
+	block_test_slot_mark(logical,board->partitions[0]->registry_id);
+	check(block_test_wait_link("block/by-slot/slottest","/dev/dm-slot-test"),
+		"have it for one that is part of the super");
+	block_test_slot_mark(logical,other->partitions[0]->registry_id);
+	check(block_test_wait_missing("block/by-slot/slottest"),
+		"have none for one that is part of the super of another disk");
+	block_test_slot_mark(logical,board->partitions[0]->registry_id);
+	check(block_test_wait_link("block/by-slot/slottest","/dev/dm-slot-test"),
+		"and have it once more");
+	block_test_slot_mapped(board->partitions[0]);
+	cmdline_set("block-board-super-test=1",0);
+	blk_disk_notify_policy_change(logical);
+	check(block_test_wait_missing("block/by-slot/slottest")&&
+		blk_disk_is_board_super(board->partitions[0]),
+		"have none without a boot device, though the only super built in is taken");
+	out:
+	if(logical)del_disk(logical);
+	block_test_set_slot(slot);
+}
+
 /* A disk with a partition called super, behind a controller of its own. */
 static gendisk*block_test_super_disk(const char*name,unsigned minor,const char*controller,bool built_in){
 	gendisk*disk=NULL;
@@ -2179,6 +2281,7 @@ static __attribute__((noinline)) void block_test_board_super(void){
 		"take the only super built in when no boot device is named");
 	check(!blk_disk_is_board_super(stick->partitions[0]),
 		"never take that of a disk that is plugged in instead");
+	block_test_slot_link(soldered,stick);
 	cmdline_set("androidboot.boot_devices=soc/super.gone",0);
 	check(!blk_disk_is_board_super(soldered->partitions[0]),
 		"take none when the boot device that is named is not there");
@@ -2504,6 +2607,7 @@ static __attribute__((noinline)) void block_test_links(void){
 	block_test_boot_linux_name();
 	block_test_boot_fallback();
 	block_test_board_super();
+	block_test_slot_name();
 	if((r=ramdisk_create("link-dup-a",makedev(242,16),16U*BLOCK_SECTOR_SIZE,&dup_a))!=0){
 		check(false,"create the first duplicate-label disk");
 		goto out;

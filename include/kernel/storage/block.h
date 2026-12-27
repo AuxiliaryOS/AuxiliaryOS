@@ -395,6 +395,8 @@ struct gendisk{
 	bool removable;
 	/* Part of the board, as its UFS and its soldered eMMC: nobody plugged it in. */
 	bool built_in;
+	/* The registry id of the "super" that the kernel mapped this logical partition of, or 0. */
+	uint64_t logical_of;
 	bool no_media;
 	/* The device can never do I/O again; see blk_disk_gone(). */
 	bool gone;

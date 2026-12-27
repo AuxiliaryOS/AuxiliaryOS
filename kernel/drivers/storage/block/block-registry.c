@@ -387,6 +387,7 @@ static void record_locked(gendisk*disk,blk_disk_record*record){
 	uintn_t flags=spinlock_lock_irqsave(&disk->lifetime_lock);
 	record->id=disk->registry_id;
 	record->parent_id=disk->parent?disk->parent->registry_id:0;
+	record->logical_of=disk->logical_of;
 	record->generation=disk->media_generation;
 	record->dev=disk->dev;
 	strlcpy(record->name,disk->name,sizeof(record->name));

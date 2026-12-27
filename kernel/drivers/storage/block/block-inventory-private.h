@@ -11,6 +11,8 @@ extern void block_objects_test_pause(bool pause);
 extern void block_objects_test_snapshot_hook(void(*hook)(void));
 #endif
 extern void block_links_foreach_alias(uint64_t id,block_alias_fn fn,void*priv);
+/* The name of a partition of the slot with that suffix, "_a" or "_b", without it. */
+extern bool block_link_slot_name(const char*label,const char*suffix,char*out,size_t size);
 /* The shared block leaf serializers, for a subsystem object that inherits
  * them. ENODEV when no such disk is published. */
 struct ipcbus_writer;

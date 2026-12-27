@@ -20,6 +20,8 @@ typedef enum blk_disk_capability{
 typedef struct blk_disk_record{
 	uint64_t id;
 	uint64_t parent_id;
+	/* Of a logical partition, the "super" that it is part of. */
+	uint64_t logical_of;
 	uint64_t diskseq;
 	uint64_t read_bytes,write_bytes,read_ops,write_ops,errors;
 	/* Media incarnation; policy-only changes do not invalidate cached MediaId. */

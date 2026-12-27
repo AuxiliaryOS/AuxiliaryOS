@@ -16,6 +16,7 @@
 #include<list.h>
 #include<libfdt.h>
 #include<kernel/core/of.h>
+#include<kernel/core/board-serial.h>
 #include<kernel/core/cmdline.h>
 #include<kernel/core/kernel.h>
 #include<kernel/core/log.h>
@@ -794,6 +795,41 @@ static __attribute__((noinline)) int block_link_add_partition(
 	return 0;
 }
 
+bool block_link_slot_name(const char*label,const char*suffix,char*out,size_t size){
+	size_t length=strlen(label);
+	if(suffix[0]!='_'||(suffix[1]!='a'&&suffix[1]!='b')||suffix[2])return false;
+	if(length<3U||length-2U>=size||strcmp(label+length-2U,suffix))return false;
+	memcpy(out,label,length-2U);
+	out[length-2U]=0;
+	return true;
+}
+
+/*
+ * /dev/block/by-slot/NAME: the logical partition NAME of the slot booted. Who
+ * reads it trusts what is there, so the bootloader has to have named the slot
+ * and the storage: neither is guessed, though logical partitions are mapped of
+ * the only storage built in as well. A name proves nothing: vhdmap gives a disk
+ * that of a file which the user made. The super that it was mapped of does.
+ */
+static __attribute__((noinline)) int block_link_add_slot(
+	list**links,const blk_disk_record*records,size_t count,const blk_disk_record*record
+){
+	char target[FILE_PATH_MAX],path[FILE_PATH_MAX],name[FILE_NAME_MAX],value[FILE_NAME_MAX];
+	const blk_disk_record*super,*boot;
+	bool named;
+	int used,r;
+	if(record->parent_id||!record->logical_of||!record->read_only||
+		!block_link_slot_name(record->part_label,board_slot_suffix(),name,sizeof(name)))return 0;
+	if(!(super=block_link_record_by_id(records,count,record->logical_of))||
+		!(boot=block_link_boot_named(records,count,&named))||
+		!block_link_same_controller(records,count,super,boot))return 0;
+	if((r=block_link_target(record->name,target,sizeof(target)))!=0)return r;
+	if((r=block_link_escape(name,value,sizeof(value),false))!=0)return r;
+	if((used=snprintf(path,sizeof(path),"block/by-slot/%s",value))<0||
+		(size_t)used>=sizeof(path))return ENAMETOOLONG;
+	return block_link_add(links,path,target,record);
+}
+
 static int block_link_desired_build(
 	blk_disk_record*records,size_t count,list**links,bool*retry
 ){
@@ -811,6 +847,7 @@ static int block_link_desired_build(
 		block_link_build_error(block_link_add_id(links,record,suffix),&result,retry);
 		block_link_build_error(block_link_add_path(links,record,suffix),&result,retry);
 		block_link_build_error(block_link_add_partition(links,record),&result,retry);
+		block_link_build_error(block_link_add_slot(links,records,count,record),&result,retry);
 		if(!(r=block_link_target(record->name,target,sizeof(target)))){
 			if(snprintf(path,sizeof(path),"disk/by-diskseq/%"FMT_U64"%s",
 				record->diskseq,suffix)<0)r=ENAMETOOLONG;

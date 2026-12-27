@@ -311,8 +311,8 @@ static int dm_check_table(const dm_target*targets,size_t count,bool read_only,un
 	return 0;
 }
 
-int dm_create_flags(const char*name,const char*uuid,dm_target*targets,size_t count,
-	bool read_only,bool partitions,gendisk**out){
+static int dm_create_disk(const char*name,const char*uuid,dm_target*targets,size_t count,
+	bool read_only,bool partitions,uint64_t logical_of,gendisk**out){
 	dm_device*dm=NULL;
 	unsigned index,block;
 	sector_t capacity,claim_start=0;
@@ -363,6 +363,7 @@ int dm_create_flags(const char*name,const char*uuid,dm_target*targets,size_t cou
 	dm->disk.logical_block_size=block;
 	dm->disk.physical_block_size=block;
 	dm->disk.read_only=read_only;
+	dm->disk.logical_of=logical_of;
 	for(index=0;index<count;index++)
 		if(dm->targets[index].device&&dm->targets[index].device->write_caching)
 			dm->disk.write_caching=true;
@@ -397,6 +398,16 @@ int dm_create_flags(const char*name,const char*uuid,dm_target*targets,size_t cou
 	mutex_unlock(&dm_lock);
 	dm_default_key_object_changed();
 	return 0;
+}
+
+int dm_create_flags(const char*name,const char*uuid,dm_target*targets,size_t count,
+	bool read_only,bool partitions,gendisk**out){
+	return dm_create_disk(name,uuid,targets,count,read_only,partitions,0,out);
+}
+
+int dm_create_logical(const char*name,dm_target*targets,size_t count,const gendisk*super,gendisk**out){
+	if(unlikely(!super||!super->registry_id))RET(EINVAL);
+	return dm_create_disk(name,NULL,targets,count,true,false,super->registry_id,out);
 }
 
 int dm_default_key_resize(gendisk*disk,sector_t length){

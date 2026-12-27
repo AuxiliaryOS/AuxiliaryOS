@@ -137,6 +137,8 @@ extern int dm_create(const char*name,const char*uuid,dm_target*targets,size_t co
 /* partitions: scan the mapped disk for a partition table (a VHDX's virtual disk) */
 extern int dm_create_flags(const char*name,const char*uuid,dm_target*targets,size_t count,
 	bool read_only,bool partitions,gendisk**out);
+/* A read-only logical partition of super. Nothing that userspace has mapped is marked as one, whatever its name. */
+extern int dm_create_logical(const char*name,dm_target*targets,size_t count,const gendisk*super,gendisk**out);
 /* Kernel-internal counterpart, under the same rule; EBUSY while the device is open. */
 extern int dm_remove(gendisk*disk);
 
