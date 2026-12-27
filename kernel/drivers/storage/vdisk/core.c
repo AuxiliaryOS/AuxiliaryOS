@@ -562,6 +562,18 @@ int vdisk_device_find_instance(uint32_t instance,unsigned*slot){
 	return ENODEV;
 }
 
+bool vdisk_boot_disk_present(void){
+	bool found=false;
+	mutex_lock_uninterruptible(&vdisk_slots_lock);
+	for(unsigned i=0;i<VDISK_LIMIT&&!found;i++){
+		const vdisk_device*dev=vdisk_devices+i;
+		found=dev->in_use&&dev->partscan&&dev->disk.read_only&&
+			__atomic_load_n(&dev->used,__ATOMIC_ACQUIRE);
+	}
+	mutex_unlock(&vdisk_slots_lock);
+	return found;
+}
+
 static int vdisk_device_validate_locked(vdisk_device*dev,uint32_t instance,
 	uint64_t generation,bool check_instance,bool check_generation){
 	if(!dev||__atomic_load_n(&dev->removing,__ATOMIC_ACQUIRE)||

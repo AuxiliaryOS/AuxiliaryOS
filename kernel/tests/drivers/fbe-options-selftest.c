@@ -2,6 +2,7 @@
 /* Who may switch what the next OS gets of the Android userdata, and when the key page is wiped. */
 #define TAG "fbe-options-test"
 #include"../../drivers/soc/firmware/qcom-qtee/fbe.h"
+#include"../../drivers/storage/vdisk/vdisk-private.h"
 #include<aux/permissions.h>
 #include<errno.h>
 #include<stdbool.h>
@@ -48,6 +49,29 @@ static int fill(void){
 	if(fill_stale)qcom_fbe_keys_gone();
 	return r?:fill_result;
 }
+
+#if defined(CONFIG_VDISK)&&CONFIG_VDISK
+/* Any image does: only that there is such a disk counts. */
+static int attach_image(bool partitions,struct vdisk_device_result*made){
+	static const char name[]="fbe-options-vdisk.img";
+	file*root=NULL,*image=NULL;
+	int r=file_open(NULL,&root,"/",FILE_READ|FILE_DIR);
+	if(!r)r=file_create(root,&image,name,FILE_RW,0600);
+	if(!r)r=file_truncate(image,1U<<20);
+	if(!r)r=vdisk_device_create(image,"raw",true,partitions,0,made);
+	/* the disk goes on having it */
+	if(image){
+		(void)file_remove(image);
+		file_unref(image);
+	}
+	if(root)file_unref(root);
+	return r;
+}
+
+static int detach_image(const struct vdisk_device_result*made){
+	return vdisk_device_detach_slot(made->slot,made->instance,made->generation,true,true);
+}
+#endif
 
 static void caller_get(const task*t,test_caller*c){
 	*c=(test_caller){.pid=t->pid,.uid=t->uid,.euid=t->euid,.gid=t->gid,.egid=t->egid,.group=t->groups[0],
@@ -335,6 +359,22 @@ static int fbe_options_selftest(void){
 		"Options shows that no handoff can carry the keys");
 	check(option_is(mm,bus,"vhdx-scan",false,"off")&&!option_error,"which is nothing to the scan");
 	qcom_fbe_test_join=0;
+
+#if defined(CONFIG_VDISK)&&CONFIG_VDISK
+	/* No list can name the blocks that a disk with snapshots is going to get. */
+	struct vdisk_device_result made;
+	check(!bus_call(mm,bus,"Enable","key-handoff")&&!bus_call(mm,bus,"Enable","next-os-write")&&
+		!bus_call(mm,bus,"Disable","next-os-write"),"without a vdisk the write goes on and off");
+	check(!attach_image(false,&made)&&!bus_call(mm,bus,"Enable","next-os-write")&&
+		!bus_call(mm,bus,"Disable","next-os-write")&&!detach_image(&made),"one that nobody can start from does not matter");
+	check(!attach_image(true,&made),"attach a read-only disk with partitions");
+	check(bus_call(mm,bus,"Enable","next-os-write")==-EBUSY&&!qcom_ufs_key_handoff_write_enabled()&&
+		option_is(mm,bus,"next-os-write",false,"off")&&option_is(mm,bus,"key-handoff",true,"config"),
+		"with it there the write stays off, and the keys on");
+	check(!detach_image(&made)&&!bus_call(mm,bus,"Enable","next-os-write")&&qcom_ufs_key_handoff_write_enabled(),
+		"once it is gone the write goes on");
+	check(!bus_call(mm,bus,"Disable","key-handoff"),"both off again");
+#endif
 
 	/* The boot parameter 0 wins over everyone. */
 	qcom_fbe_test_options(1U<<QCOM_FBE_KEY_HANDOFF);

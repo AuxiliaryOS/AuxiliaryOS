@@ -139,6 +139,13 @@ extern int vdisk_write(vdisk_image*image,uint64_t offset,const void*buff,
 	size_t length);
 extern int vdisk_flush(vdisk_image*image);
 extern int vdisk_inspect(vdisk_image*image,vdisk_info*info);
+/* Whether a read-only disk with partitions is there: the next OS may start from it, but no list can say
+ * which blocks of the storage it is going to write for it. */
+#if defined(CONFIG_VDISK)&&CONFIG_VDISK
+extern bool vdisk_boot_disk_present(void);
+#else
+static inline bool vdisk_boot_disk_present(void){return false;}
+#endif
 extern unsigned vdisk_chain_depth(const vdisk_image*image);
 extern uint64_t vdisk_source_size(vdisk_source*source);
 extern int vdisk_source_read(vdisk_source*source,uint64_t offset,void*buff,

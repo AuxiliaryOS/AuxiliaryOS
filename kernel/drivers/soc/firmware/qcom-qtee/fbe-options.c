@@ -16,6 +16,7 @@
 #include<kernel/ns/capable.h>
 #include<kernel/storage/device-mapper.h>
 #include<kernel/storage/ufs-key-handoff.h>
+#include<kernel/storage/vdisk.h>
 #include<kernel/task/sync.h>
 
 /* The service that applies the saved settings; anyone else must be a full administrator. */
@@ -143,6 +144,10 @@ static int set_locked(qcom_fbe_option which,bool on,qcom_fbe_source by){
 	if(on&&o==write&&!options[QCOM_FBE_KEY_HANDOFF].enabled)return EPERM;
 	bool was=o->enabled;
 	int r=0;
+	if(on&&!was&&o==write&&vdisk_boot_disk_present()){
+		log_warn("%s stays off: a vdisk was made of a disk with snapshots, and the next OS could not write to it",o->name);
+		return EBUSY;
+	}
 	/* Write goes on only with the keys on, and off only from there. */
 	if(on!=was&&o==write)r=apply_locked(true,on);
 	else if(on!=was&&which==QCOM_FBE_KEY_HANDOFF)r=apply_locked(on,false);

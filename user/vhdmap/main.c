@@ -363,8 +363,24 @@ static void derive_label(const char*path,char*out,size_t out_size){
 	if(!out[0])snprintf(out,out_size,"vhdx");
 }
 
+/* The disk is of no use when the option went on while it was made: only one of both sees the other. */
+static int undo_vdisk(int bus,int64_t instance,int64_t generation){
+	ipcbus_result reply={.timeout_ms=10000};
+	ipcbus_writer w;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"instance");ipcbus_write_int(&w,instance);
+	ipcbus_write_key(&w,"generation");ipcbus_write_int(&w,generation);
+	ipcbus_write_map_end(&w);
+	int r=ipcbus_call_method_writer(bus,VDISK_OBJECT,"Detach",&w,&reply)<0?errno:-reply.status;
+	ipcbus_result_release(bus,&reply);
+	ipcbus_writer_fini(&w);
+	return r;
+}
+
 /* Makes a read-only disk of the file and those it differs from, which the kernel looks for next to it. */
 static int create_vdisk(int bus,int fd,char*name,size_t size){
+	int64_t instance=0,generation=0;
 	ipcbus_result reply={.timeout_ms=60000};
 	ipcbus_writer w;
 	const char*device;
@@ -377,11 +393,14 @@ static int create_vdisk(int bus,int fd,char*name,size_t size){
 	ipcbus_write_map_end(&w);
 	int r=ipcbus_call_method_writer(bus,VDISK_OBJECT,"Create",&w,&reply)<0?errno:-reply.status;
 	if(!r){
-		if(!(device=ipcbus_view_string(ipcbus_view_get(reply.value,"device"),NULL)))r=EPROTO;
+		if(!(device=ipcbus_view_string(ipcbus_view_get(reply.value,"device"),NULL))||
+			!ipcbus_view_int(ipcbus_view_get(reply.value,"instance"),&instance)||
+			!ipcbus_view_int(ipcbus_view_get(reply.value,"generation"),&generation))r=EPROTO;
 		else snprintf(name,size,"%s",device);
 	}
 	ipcbus_result_release(bus,&reply);
 	ipcbus_writer_fini(&w);
+	if(!r&&follow_enabled(bus,FOLLOW_NEXT_OS_WRITE))r=undo_vdisk(bus,instance,generation)?:EBUSY;
 	return r;
 }
 

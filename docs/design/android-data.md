@@ -17,8 +17,7 @@ A VHDX that differs from another one, which is what a snapshot leaves, is not ma
 the storage: the kernel reads it and its parents as a read-only `vdisk`. The parents have to be plain
 files in the same folder. The next OS gives such a disk new blocks as it writes, and none of those
 could be on the list of `next-os-write`. So with that option on, vhdmap reports the disk and does not
-make it. Do not switch the option on after it was made: the next OS would start and then fail to
-write.
+make it, and while there is a read-only `vdisk` with partitions, switching the option on gives `EBUSY`.
 
 ## Interface
 
@@ -33,7 +32,7 @@ The methods look at the caller of each call. They take full root only: uid 0 wit
 every capability, in the initial user namespace (source `runtime`), or the `android-data` service,
 which applies the settings (source `config`). adb root, adb shell, apps and other services get
 `EACCES`. Other errors: `EPERM` when the boot parameter says 0 or `next-os-write` lacks
-`key-handoff`, `EBUSY` once a handoff started, `ENODEV` for `Scan` before the mount.
+`key-handoff`, `EBUSY` once a handoff started or as said above, `ENODEV` for `Scan` before the mount.
 
     busctl call /system/storage/AndroidData Enable '{"option":"key-handoff"}'
     confctl set /storage/android-data/key-handoff true
