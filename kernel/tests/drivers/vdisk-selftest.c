@@ -67,6 +67,8 @@ typedef struct vdisk_test_reply{
 	uint64_t cache_bytes;
 }vdisk_test_reply;
 
+extern void vdisk_vhdx_selftest(unsigned*passed,unsigned*failed);
+
 static unsigned passed,failed;
 static uint64_t test_reply[VDISK_TEST_REPLY_WORDS];
 static uint64_t test_prop[VDISK_TEST_PROP_WORDS];
@@ -1372,6 +1374,7 @@ static int vdisk_selftest(void){
 		fuzz_count++;
 	}
 	vdisk_check(fuzz_count==72,"P0 fuzz corpus count %lu",fuzz_count);
+	vdisk_vhdx_selftest(&passed,&failed);
 	uint64_t count=0;
 	vdisk_check(!vdisk_root_count(&count)&&count==0,
 		"P1 final collection count %llu",(unsigned long long)count);

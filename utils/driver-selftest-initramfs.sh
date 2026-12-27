@@ -113,6 +113,7 @@ python3 "$TOPDIR/utils/test-driver-initramfs.py" \
 rm -f -- "${output%.cpio}.vdisk.cpio"
 if [ "${VDISK_FIXTURES:-0}" = 1 ];then
 	python3 "$TOPDIR/utils/vdisk-fixtures.py" "$root/vdisk-fixtures"
+	python3 "$TOPDIR/utils/vdisk-vhdx-fixtures.py" "$root/vdisk-fixtures/vhdx"
 	pack "${output%.cpio}.vdisk.cpio"
 fi
 find "$root" -type d -exec chmod u+rwx {} +
