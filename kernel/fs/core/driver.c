@@ -3003,8 +3003,8 @@ typedef struct mount_tree_move_update{
 }mount_tree_move_update;
 
 static int filesystem_move_once(file*source,file*target,mount_place*place){
-	char source_path[FILE_PATH_MAX],target_path[FILE_PATH_MAX];
-	char rebase_path[FILE_PATH_MAX];
+	// of FILE_PATH_MAX each, which is too much for the stack
+	char*source_path=malloc(3*FILE_PATH_MAX),*target_path,*rebase_path;
 	char old_target_name[FILE_NAME_MAX];
 	file*root=NULL,*alias=NULL,*old=NULL;
 	mount_tree_move_update*updates=NULL;
@@ -3020,7 +3020,14 @@ static int filesystem_move_once(file*source,file*target,mount_place*place){
 	mount_remove_guard guard;
 	const mount_request request={.flags=MS_MOVE};
 	int r;
-	if((r=mount_path_enter(source,source_path,target,target_path,place,&request,&guard))!=0)return r;
+	*place=(mount_place){0};
+	if(unlikely(!source_path))RET(ENOMEM);
+	target_path=source_path+FILE_PATH_MAX;
+	rebase_path=target_path+FILE_PATH_MAX;
+	if((r=mount_path_enter(source,source_path,target,target_path,place,&request,&guard))!=0){
+		free(source_path);
+		return r;
+	}
 	if(unlikely(!(ns=mnt_ns_current()))){r=ENOENT;goto done;}
 	if((source->type==FILE_FOLDER)!=(target->type==FILE_FOLDER)){
 		r=EINVAL;
@@ -3081,7 +3088,7 @@ static int filesystem_move_once(file*source,file*target,mount_place*place){
 		mount_entry*item=container_of(l,mount_entry,list);
 		if(!mount_within_locked(item,e))continue;
 		if(unlikely((r=mount_path_rebase(source_path,target_path,
-			item->path,rebase_path,sizeof(rebase_path)))!=0))goto unlock;
+			item->path,rebase_path,FILE_PATH_MAX))!=0))goto unlock;
 		if(unlikely(item!=e&&mount_lookup_locked(ns,rebase_path))){
 			r=EBUSY;
 			goto unlock;
@@ -3176,6 +3183,7 @@ done:
 	if(old)file_unref(old);
 	if(ns)ns_put(&ns->ns);
 	mount_path_leave(&guard,place);
+	free(source_path);
 	return r;
 }
 
