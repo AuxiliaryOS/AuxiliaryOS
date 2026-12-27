@@ -112,6 +112,7 @@ static const char*const rtc_compatibles[]={"qcom,pmk8350-rtc","qcom,pm8941-rtc"}
 #define SPMI_DEFAULT_POLLING_MODE 1
 
 #define PMIC_SLOT_COUNT 10
+#define SPMI_SLAVE_ID_MAX 0xFU
 #define PMIC_SLOT_ABSENT 16
 
 static const char*const spmi_arbiter_compatibles[]={
@@ -285,7 +286,8 @@ static size_t spmi_collect_slave_ids(const void*fdt,int node,uint32_t*slave_ids,
 		if(count>=capacity)break;
 		if(!spmi_pmic_fitted(fdt,child))continue;
 		cell=fdt_getprop(fdt,child,"reg",&length);
-		if(!cell||length<(int)sizeof(uint32_t))continue;
+		/* What has an address there is a bus which names no registers. */
+		if(!cell||length<(int)sizeof(uint32_t)||fdt32_to_cpu(*cell)>SPMI_SLAVE_ID_MAX)continue;
 		for(i=0;i<count&&slave_ids[i]!=fdt32_to_cpu(*cell);i++);
 		if(i==count)slave_ids[count++]=fdt32_to_cpu(*cell);
 	}
