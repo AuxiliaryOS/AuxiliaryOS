@@ -102,6 +102,11 @@ static const acpi_clock_branch gcc_vendor[]={KAANAPALI_GCC(VENDOR_BRANCH)};
 static const acpi_clock_branch dispcc_upstream[]={KAANAPALI_DISPCC,{80,0x8040,1U<<0}};
 static const acpi_clock_branch dispcc_vendor[]={KAANAPALI_DISPCC,{82,0x8040,1U<<0}};
 
+/* The vote that keeps the GPU SMMU clocked, numbered alike too. */
+static const acpi_clock_branch gpucc[]={
+	{11,0x7000,1U<<0}, /* GPU_CC_GPU_SMMU_VOTE_CLK */
+};
+
 #define CONTROLLER(_compatible,_branches) {.compatible=_compatible,.branches=_branches,.count=ARRAY_SIZE(_branches)}
 
 /* The vendor nodes get no upstream alias: their numbers would be read from the wrong table. */
@@ -110,6 +115,8 @@ static const acpi_clock_controller controllers[]={
 	CONTROLLER("qcom,kaanapali-gcc",gcc_upstream),
 	CONTROLLER("qcom,canoe-dispcc",dispcc_vendor),
 	CONTROLLER("qcom,kaanapali-dispcc",dispcc_upstream),
+	CONTROLLER("qcom,canoe-gpucc",gpucc),
+	CONTROLLER("qcom,kaanapali-gpucc",gpucc),
 };
 
 const acpi_clock_soc acpi_clock_kaanapali={controllers,ARRAY_SIZE(controllers)};
