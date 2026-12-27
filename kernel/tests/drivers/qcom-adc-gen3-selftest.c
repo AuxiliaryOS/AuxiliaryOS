@@ -286,6 +286,13 @@ static int gen3_test_transport(void){
 	sim.data=ADC5_DATA_INVALID;
 	check(qcom_adc_gen3_convert(&adc,&channel,&result)==EINVAL,
 		"reject the gen3 invalid sample marker");
+	channel.calibration=1;
+	check(qcom_adc_gen3_convert(&adc,&channel,&result)==0&&result==0x8000U,
+		"take half of the gen4 ratio as a sample");
+	channel.raw_max=ADC7_RATIO_MAX;
+	check(qcom_adc_gen3_convert(&adc,&channel,&result)==EINVAL,
+		"still reject it on a gen3 ratio channel");
+	channel.calibration=2,channel.raw_max=ADC5_GEN4_RATIO_MAX;
 	sim.complete_on_request=false;
 	sim.data=0x1234;
 	value=ADC5_GEN3_EOC_CHAN_0;

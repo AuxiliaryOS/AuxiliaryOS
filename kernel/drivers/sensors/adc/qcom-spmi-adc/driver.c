@@ -115,7 +115,9 @@ int qcom_adc_gen3_convert(qcom_spmi_adc*adc,qcom_adc_channel*channel,uint16_t*re
 	r=qcom_adc_read(adc,ADC5_GEN3_CH_DATA0,data,sizeof(data));
 	if(!r){
 		*result=(uint16_t)(data[0]|((uint16_t)data[1]<<8));
-		if(*result==ADC5_DATA_INVALID)r=EINVAL;
+		/* Half of a 16-bit ratio is a real sample: a 100k thermistor at 25 degrees. */
+		if(*result==ADC5_DATA_INVALID&&
+			!(channel->calibration==1U&&channel->raw_max==ADC5_GEN4_RATIO_MAX))r=EINVAL;
 	}
 	clear=qcom_adc_gen3_status_clear(adc,ADC5_GEN3_EOC_CLR,ADC5_GEN3_EOC_CHAN_0);
 	return r?r:clear;
