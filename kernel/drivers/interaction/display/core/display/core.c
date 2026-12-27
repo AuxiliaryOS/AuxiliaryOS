@@ -18,7 +18,7 @@
 
 typedef struct display_layer_snapshot{
 	display_layer*layer;
-	gfx_bo*bo;
+	gfx_bo*bo,*readable;
 	uint64_t generation;
 	area dirty;
 	/*
@@ -1830,6 +1830,7 @@ static void display_snapshot_release(
 		if(snapshots[i].owns_flushing)screen_set_flushing_locked(scr,false);
 		spinlock_unlock_irqrestore(&scr->lock,flags);
 		gfx_bo_put(snapshots[i].bo);
+		gfx_bo_put(snapshots[i].readable);
 	}
 	flags=spinlock_lock_irqsave(&display->layer_lock);
 	bool held=false;
@@ -1915,11 +1916,14 @@ static int display_snapshot_prepare(
 				},
 				.buffer=scr->buffer,
 				.bo=snapshot->layer->bo,
+				.readable=snapshot->layer->readable,
 			};
 			/* The console is behind the lock screen, too, and must not show where that is not. */
 			if(covered&&snapshot->layer->state.z==INT32_MIN)views[prepared].info.state.visible=false;
 			snapshot->bo=snapshot->layer->bo;
 			gfx_bo_get(snapshot->bo);
+			snapshot->readable=snapshot->layer->readable;
+			gfx_bo_get(snapshot->readable);
 			/*
 			 * Do not expand the flush rectangle to every layer's dirty
 			 * region. Overlay cursor moves would union a 12x18 sprite

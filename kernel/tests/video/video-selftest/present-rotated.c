@@ -39,6 +39,7 @@ typedef struct rotated_fixture{
 	bool draw;
 	int draw_error;
 	unsigned drawn;
+	const gfx_bo*drawn_from;
 	/* How many frames the output is to take and never show, and how often it was stopped and started. */
 	unsigned lose,stops,starts;
 	/* How often it is not to be stopped when asked to. */
@@ -73,6 +74,7 @@ static int rotated_test_batch(gfx2d_engine*engine,const gfx2d_binding*ops,size_t
 	rotated_fixture*t=engine->private_data;
 	if(!t->draw||!count||!ops[0].op->dst->pages)return ENOTSUP;
 	t->drawn++;
+	t->drawn_from=ops[count-1U].op->src;
 	for(size_t i=0;i<count;i++){
 		const gfx_bo*dst=ops[i].op->dst;
 		int r=gfx2d_cpu_exec(ops[i].op);
@@ -590,6 +592,45 @@ static int rotated_test_new_picture(rotated_fixture*t,const uint32_t*picture){
 	return r?:rotated_test_settle(t,picture);
 }
 
+/* Plain memory under the windows, as the console's, does not keep the engine from drawing all of them. */
+static void rotated_test_readable(rotated_fixture*t,const uint32_t*picture,display_layer*over,gfx2d_engine*engine){
+	display_layer_state under={.z=INT32_MIN,.visible=true,.opaque=true,.opacity=255};
+	display_layer_visibility shown={.layer=over,.visible=false};
+	display_layer*layer=NULL;
+	gfx_bo*bo=NULL,*other=NULL;
+	uint32_t*console=NULL,caps=engine->caps;
+	int r=gfx_bo_create_cached(3,2,12,FORMAT_BGRA8888,&bo);
+	if(!r)r=gfx_bo_create_cached(2,3,8,FORMAT_BGRA8888,&other);
+	if(!r){
+		console=bo->cpu;
+		for(unsigned i=0;i<6U;i++)console[i]=0xff000000U|(0xd01U+i);
+		flush_workqueue(system_wq);
+		r=display_layer_create_owned_with_state(&t->f.dev,&layer,2,console,bo->size,3,2,12,
+			FORMAT_BGRA8888,&under,t);
+	}
+	check(!r&&display_layer_set_readable(layer,&under,bo)==EPERM&&
+		display_layer_set_readable(layer,t,other)==EINVAL&&!display_layer_set_readable(layer,t,bo),
+		"only its owner lets an engine read a layer, and only as it is");
+	engine->caps=GFX2D_CAP_ALL,t->draw=true,t->drawn=0,t->drawn_from=NULL;
+	flush_workqueue(system_wq);
+	if(!r)r=display_layers_set_visibility(&shown,1);
+	if(!r)r=rotated_test_settle(t,console);
+	check(!r&&t->drawn&&t->drawn_from==bo,"the engine draws it from there");
+	if(!r){
+		console[2]=0xff000000U|0xd13U;
+		r=rotated_test_settle(t,console);
+	}
+	check(!r&&!t->torn,"with what its owner has written since");
+	engine->caps=caps,t->draw=false;
+	shown.visible=true;
+	flush_workqueue(system_wq);
+	(void)display_layers_set_visibility(&shown,1);
+	if(layer)r=display_layer_destroy_owned(layer,t);
+	gfx_bo_put(bo);
+	gfx_bo_put(other);
+	check(!r&&!rotated_test_settle(t,picture),"and what was over it is shown again");
+}
+
 /* Turned from wide to tall the picture has another shape, but is as large. */
 static void rotated_test_reshaped(rotated_fixture*t,const uint32_t*picture){
 	const file*memory;
@@ -795,6 +836,7 @@ void test_display_rotated_present(void){
 	rotated_test_covered(t,picture);
 	rotated_test_console(t,picture,layer);
 	rotated_test_reshaped(t,picture);
+	if(engine_registered)rotated_test_readable(t,picture,layer,&engine);
 	if(engine_registered)rotated_test_drawn(t,picture,&engine);
 	{
 		bool same=true;

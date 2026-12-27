@@ -481,6 +481,14 @@ static size_t compositor_subtract_rect(
 	return out;
 }
 
+/* What an engine can read the layer through, or NULL if that is not as the layer is now. */
+static gfx_bo*compositor_layer_source(const display_layer_view*layer){
+	gfx_bo*bo=layer->bo?:layer->readable;
+	return bo&&(bo==layer->bo||(bo->cpu==layer->buffer&&
+		bo->width==layer->info.width&&bo->height==layer->info.height&&
+		bo->stride==layer->info.stride&&bo->format==layer->info.format))?bo:NULL;
+}
+
 static int compositor_gfx2d_submit(gfx2d_queue*queue,screen*output,
 	const display_layer_view*layers,size_t count,const area*clip,bool clear,
 	gfx_bo*destination,uint64_t*release){
@@ -526,14 +534,11 @@ static int compositor_gfx2d_submit(gfx2d_queue*queue,screen*output,
 				destination->cpu,destination->size))goto out;
 		source[i]=(gfx_bo){.cpu=(void*)layer->buffer,.size=layer->info.buffer_size,
 			.width=layer->info.width,.height=layer->info.height,.stride=layer->info.stride,.format=layer->info.format};
-		gfx_bo*bo=layer->bo?:&source[i];
-		if(queue){
-			if(!layer->bo||layer->bo->cpu!=layer->buffer||
-				layer->bo->width!=layer->info.width||layer->bo->height!=layer->info.height||
-				layer->bo->stride!=layer->info.stride||layer->bo->format!=layer->info.format||
-				gfx_bo_alias(layer->bo,destination))goto out;
-			bo=layer->bo;
-		}
+		gfx_bo*shared=compositor_layer_source(layer),*bo=shared?:&source[i];
+		if(queue&&(!shared||shared->cpu!=layer->buffer||
+			shared->width!=layer->info.width||shared->height!=layer->info.height||
+			shared->stride!=layer->info.stride||shared->format!=layer->info.format||
+			gfx_bo_alias(shared,destination)))goto out;
 		if(layer->info.state.solid&&!layer->info.state.corner_radius){
 			uint32_t argb=layer->info.state.solid_argb,opacity=layer->info.state.opacity;
 			/* The alpha of an opaque layer is ignored when its buffer is read, too. */

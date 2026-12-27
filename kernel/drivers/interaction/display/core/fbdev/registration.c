@@ -23,8 +23,12 @@
 #include<kernel/mm/fault.h>
 #include<kernel/soc/dma.h>
 #include<kernel/video/screen.h>
+#include<kernel/task/task-api.h>
+#include<kernel/interaction/display/gfx2d.h>
 #include "fbdev.h"
 #include<kernel/fs/devtmpfs.h>
+
+#define FBDEV_FREE_TRIES 100U
 
 static fbdev*framebuffers[FB_MAX];
 static spinlock fbdev_registry_lock=spinlock_initiator;
@@ -74,6 +78,30 @@ static bool fbdev_unregister_index(fbdev*fb){
 	}
 	spinlock_unlock_irqrestore(&fbdev_registry_lock,flags);
 	return removed;
+}
+
+/* A 2D engine lets go of what it has read a while after the layer is gone. */
+static void fbdev_free_memory(device*dma_dev,size_t size,void*allocation,dma_addr_t address,bool dma){
+	int r=EBUSY;
+	if(!dma){
+		vfree(allocation);
+		return;
+	}
+	for(unsigned i=0;r==EBUSY&&i<FBDEV_FREE_TRIES;i++){
+		if(i)task_msleep(10);
+		r=dma_free_coherent_checked(dma_dev,size,allocation,address);
+	}
+	if(r)dev_warn(dma_dev,"the memory of a framebuffer stays: %s",strerror(r));
+}
+
+/* With an engine that cannot read what is under the windows, the CPU would draw all of them wherever it shows. */
+static void fbdev_share_memory(fbdev*fb){
+	gfx_bo*bo=NULL;
+	int r=gfx_bo_import_dma(fb->dma_dev,fb->allocation,fb->allocation_dma,fb->map_size,
+		(uint32_t)fb->width,(uint32_t)fb->height,fb->stride,fb->format,&bo);
+	if(!r)r=display_layer_set_readable(fb->layer,fb,bo);
+	gfx_bo_put(bo);
+	if(r)dev_dbg(fb->display,"no 2D engine reads the framebuffer: %s",strerror(r));
 }
 
 static int fbdev_attach(device*display){
@@ -149,6 +177,7 @@ static int fbdev_attach(device*display){
 		);
 	}
 	if(r)goto fail_buffer;
+	if(hardware)fbdev_share_memory(fb);
 	if(unlikely(!(fb->screen=display_layer_get_owned_screen(fb->layer,fb)))){
 		r=ENODEV;
 		goto fail_layer;
@@ -171,10 +200,7 @@ fail_layer:
 	fb->screen=NULL;
 	(void)display_layer_destroy_owned(fb->layer,fb);
 fail_buffer:
-	if(fb->allocation){
-		if(hardware)dma_free_coherent(fb->dma_dev,map_size,fb->allocation,fb->allocation_dma);
-		else vfree(fb->allocation);
-	}
+	if(fb->allocation)fbdev_free_memory(fb->dma_dev,map_size,fb->allocation,fb->allocation_dma,hardware);
 fail_fb:
 	free(fb);
 fail_index:
@@ -251,10 +277,7 @@ static int fbdev_detach(device*display){
 	fb->allocation=NULL,fb->allocation_dma=0;
 	fb->size=fb->map_size=0;
 	mutex_unlock(&fb->lock);
-	if(allocation){
-		if(dma_allocation)dma_free_coherent(dma_dev,map_size,allocation,allocation_dma);
-		else vfree(allocation);
-	}
+	if(allocation)fbdev_free_memory(dma_dev,map_size,allocation,allocation_dma,dma_allocation);
 	removed=fbdev_unregister_index(fb);
 	(void)mutex_lock_uninterruptible(&fb->lock);
 	fb->display=NULL;

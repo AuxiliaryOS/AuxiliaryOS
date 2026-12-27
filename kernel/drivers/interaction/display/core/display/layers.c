@@ -9,6 +9,7 @@
 static void display_layer_free(display_layer*layer){
 	free(layer->overlay_under);
 	gfx_bo_put(layer->bo);
+	gfx_bo_put(layer->readable);
 	free(layer);
 }
 
@@ -349,6 +350,27 @@ screen*display_layer_get_owned_screen(display_layer*layer,const void*owner){
 
 screen*display_layer_get_screen(display_layer*layer){
 	return display_layer_get_owned_screen(layer,NULL);
+}
+
+int display_layer_set_readable(display_layer*layer,const void*owner,gfx_bo*bo){
+	display_device*display;
+	gfx_bo*old=bo;
+	uintn_t flags,screen_flags;
+	int r=0;
+	if(unlikely(!layer||!(display=layer->display)))RET(EINVAL);
+	gfx_bo_get(bo);
+	flags=spinlock_lock_irqsave(&display->layer_lock);
+	screen_flags=spinlock_lock_irqsave(&layer->screen.lock);
+	if(unlikely(!layer->registered))r=ENODEV;
+	else if(unlikely(!display_layer_owner_matches(layer,owner)))r=EPERM;
+	else if(bo&&(layer->bo||bo->cpu!=layer->screen.buffer||bo->size>layer->screen.buffer_size||
+		bo->width!=layer->screen.width||bo->height!=layer->screen.height||
+		bo->stride!=layer->screen.stride||bo->format!=layer->screen.format))r=EINVAL;
+	else old=layer->readable,layer->readable=bo;
+	spinlock_unlock_irqrestore(&layer->screen.lock,screen_flags);
+	spinlock_unlock_irqrestore(&display->layer_lock,flags);
+	gfx_bo_put(old);
+	return r;
 }
 
 int display_layer_get_info(display_layer*layer,display_layer_info*info){

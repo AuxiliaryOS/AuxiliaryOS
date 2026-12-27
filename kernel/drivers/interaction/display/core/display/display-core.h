@@ -41,6 +41,7 @@ struct display_layer{
 	atomic_t references;
 	display_layer_state state;
 	gfx_bo*bo;
+	gfx_bo*readable;
 	const void*owner;
 	void*scanout_buffer;
 	void*fallback_buffer;

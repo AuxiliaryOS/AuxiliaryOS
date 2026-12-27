@@ -206,6 +206,8 @@ struct display_layer_view{
 	display_layer_info info;
 	const void*buffer;
 	struct gfx_bo*bo;
+	/* The buffer as a 2D engine reads it, where bo is NULL: the output is not to scan it out. */
+	struct gfx_bo*readable;
 };
 struct display_layer_visibility{
 	display_layer*layer;
@@ -600,6 +602,12 @@ extern screen*display_layer_get_screen(display_layer*layer);
 extern screen*display_layer_get_owned_screen(
 	display_layer*layer,const void*owner
 );
+/*
+ * Lets a 2D engine read the plain memory a layer was created with, through bo, of
+ * which the layer takes a reference. The owner goes on writing there as it did. bo
+ * may be NULL. EINVAL if it is not that memory in that shape.
+ */
+extern int display_layer_set_readable(display_layer*layer,const void*owner,struct gfx_bo*bo);
 extern int display_layer_get_info(display_layer*layer,display_layer_info*info);
 extern int display_layer_geometry_normalize(
 	display_layer_geometry*geometry,size_t width,size_t height
