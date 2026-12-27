@@ -33,6 +33,10 @@ typedef struct bootmenu_ui{
 	/* Seconds before the selected entry boots; negative waits for a choice. */
 	int timeout;
 	const char*default_id;
+	/* Without --default, what the kernel command line asks for, and the entry that turned out to be it. */
+	bootmenu_wish wish;
+	char wish_id[BOOTMENU_ID_MAX];
+	bool wish_missed;
 	bootmenu_view_policy policy;
 	bootmenu_view_policy cli_policy;
 	char policy_order[BOOTMENU_TEXT_MAX*4U];

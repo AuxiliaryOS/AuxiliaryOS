@@ -38,6 +38,8 @@ void bootmenu_wire_write(ipcbus_writer*writer,uint64_t generation,const bootmenu
 		bootmenu_wire_string(writer,"badge",entry->badge);
 		bootmenu_wire_string(writer,"icon",entry->icon);
 		bootmenu_wire_string(writer,"version",entry->version);
+		if(entry->partuuid[0])bootmenu_wire_string(writer,"partuuid",entry->partuuid);
+		if(entry->image[0])bootmenu_wire_string(writer,"image",entry->image);
 		bootmenu_wire_bool(writer,"boot_number_valid",entry->boot_number_valid);
 		ipcbus_write_key(writer,"boot_number");
 		ipcbus_write_int(writer,(int64_t)entry->boot_number);
@@ -98,6 +100,9 @@ int bootmenu_wire_read(ipcbus_view value,uint64_t*generation,bootmenu_list*list)
 			free(parsed);
 			continue;
 		}
+		/* Only there for some, and an entry is as good without them. */
+		if(bootmenu_wire_copy(item,"partuuid",parsed->partuuid,sizeof(parsed->partuuid))<0)parsed->partuuid[0]=0;
+		if(bootmenu_wire_copy(item,"image",parsed->image,sizeof(parsed->image))<0)parsed->image[0]=0;
 		if(!parsed->id[0]){free(parsed);continue;}
 		if(ipcbus_view_bool(ipcbus_view_get(item,"boot_number_valid"),&flag)&&flag){
 			if(!ipcbus_view_int(ipcbus_view_get(item,"boot_number"),&number)||

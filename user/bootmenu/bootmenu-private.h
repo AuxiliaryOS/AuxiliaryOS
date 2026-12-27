@@ -26,6 +26,10 @@ struct lv_group_t;
 #define BOOTMENU_NAME_MAX 16U
 #define BOOTMENU_ICON_MAX 128U
 #define BOOTMENU_FILE_LIMIT (64U*1024U)
+/* What the kernel command line has the menu start by itself: see bootmenu_wish. */
+#define BOOTMENU_WISH_KEY "bootmenu.default="
+#define BOOTMENU_IMAGE_MAX 512U
+#define BOOTMENU_ANDROID_DATA "/android-data"
 
 /* The removable-media file name UEFI looks for on this architecture. */
 #if defined(__aarch64__)
@@ -63,6 +67,10 @@ typedef struct bootmenu_volume{
 	/* Where a disk image this volume is inside lives ("vda2 /vhd/pe.vhdx"), shown in place
 	 * of the device: vhdmap leaves it in BOOTMENU_VHDMAP_DIR under the mapped disk's name. */
 	char source[BOOTMENU_TEXT_MAX];
+	/* The partition's own GUID in small letters, empty without a GPT. */
+	char partuuid[37];
+	/* That disk image's path in the Android userdata, empty for one that lives elsewhere. */
+	char image[BOOTMENU_IMAGE_MAX];
 }bootmenu_volume;
 
 typedef enum bootmenu_action{
@@ -86,6 +94,9 @@ typedef struct bootmenu_entry{
 	char sort_key[64];
 	char machine_id[40];
 	char version[64];
+	/* Of the volume it was found on, for bootmenu_wish_find. */
+	char partuuid[37];
+	char image[BOOTMENU_IMAGE_MAX];
 	uint16_t boot_number;
 	bool boot_number_valid;
 	bool bad;
@@ -112,6 +123,23 @@ typedef struct bootmenu_view_policy{
 	bool next_once;
 	bool next_cli;
 }bootmenu_view_policy;
+
+/*
+ * The entry another OS wants selected, told by what stays the same from boot to boot: ids have device
+ * names in them. The start entry of Windows on that volume is meant, or else its UEFI default.
+ *   bootmenu.default=partuuid:<GUID of the partition with the boot files>
+ *   bootmenu.default=file:<path of a disk image in the Android userdata, %XX for what is not plain>
+ */
+typedef enum bootmenu_wish_kind{
+	BOOTMENU_WISH_NONE,
+	BOOTMENU_WISH_PARTUUID,
+	BOOTMENU_WISH_FILE,
+}bootmenu_wish_kind;
+
+typedef struct bootmenu_wish{
+	bootmenu_wish_kind kind;
+	char text[BOOTMENU_IMAGE_MAX];
+}bootmenu_wish;
 
 typedef struct bootmenu_backend{
 	const char*name;
@@ -155,6 +183,10 @@ extern void bootmenu_list_clear(bootmenu_list*list);
 extern const char*bootmenu_resolve_default(
 	const bootmenu_list*list,const char*requested,bool settled
 );
+/* From the kernel command line; ENOENT without one there, EINVAL for one that is not as above. */
+extern int bootmenu_wish_parse(const char*cmdline,bootmenu_wish*wish);
+/* The id of the entry it means; NULL while there is none, or more than one (then *many is set). */
+extern const char*bootmenu_wish_find(const bootmenu_wish*wish,const bootmenu_list*list,bool*many);
 extern int bootmenu_list_set_policy(bootmenu_list*list,const bootmenu_view_policy*policy);
 extern int bootmenu_entry_add_argument(bootmenu_entry*entry,const char*argument);
 extern int bootmenu_entry_add_words(bootmenu_entry*entry,const char*words);
@@ -182,6 +214,7 @@ extern void bootmenu_strip_boot_counter(char*name,bool*bad);
 /* vdiskNN, or a partition of it, which has its number after that; disk gets the former. */
 extern bool bootmenu_vdisk_name(const char*name,char disk[8]);
 extern int bootmenu_guid_parse(const char*text,uint8_t guid[16]);
+extern void bootmenu_guid_text(const uint8_t guid[16],char text[37]);
 extern int bootmenu_scan_volumes(bootmenu_volume**volumes,size_t*count);
 extern int bootmenu_scan_partitions(const char*type_guid,char(**names)[BOOTMENU_DEVICE_MAX],size_t*count);
 extern int bootmenu_volume_path(const bootmenu_volume*volume,const char*path,char*out,size_t size);

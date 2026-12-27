@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"bootmenu-ui.h"
+#include<aux-log.h>
 #include<gui/bus.h>
 #include<gui/i18n.h>
 #include<gui/shell-prefs.h>
@@ -31,7 +32,8 @@ static void bootmenu_usage(const char*name){
 		"      --resume         with --startup, show it again after it was interrupted\n"
 		"  -t, --timeout=SEC    seconds before the default entry boots with --startup\n"
 		"                       (default: %d, negative waits)\n"
-		"  -D, --default=ID     entry selected at first (default: %s)\n"
+		"  -D, --default=ID     entry selected at first (default: %s, or with --startup what\n"
+		"                       " BOOTMENU_WISH_KEY " on the kernel command line says)\n"
 		"                       EFI IDs use loader:device, such as windows:sda7\n"
 		"      --order=LIST     comma-separated entry IDs in display order\n"
 		"      --hidden=LIST    comma-separated entry IDs to leave out\n"
@@ -112,6 +114,20 @@ static int bootmenu_app_e2e(void){
 }
 #endif
 
+static void bootmenu_read_wish(bootmenu_wish*wish){
+	static char cmdline[4096];
+	size_t length=0;
+	ssize_t r=0;
+	int fd=open("/proc/cmdline",O_RDONLY|O_CLOEXEC);
+	if(fd<0)return;
+	while(length<sizeof(cmdline)-1U&&((r=read(fd,cmdline+length,sizeof(cmdline)-1U-length))>0||(r<0&&errno==EINTR)))
+		if(r>0)length+=(size_t)r;
+	close(fd);
+	cmdline[length]=0;
+	if(bootmenu_wish_parse(cmdline,wish)<0&&errno!=ENOENT)
+		aux_log(AUX_LOG_WARN,"bootmenu","%s on the command line is invalid; ignored",BOOTMENU_WISH_KEY);
+}
+
 static uint32_t bootmenu_app_extent(uint32_t wanted,uint32_t output,uint32_t dpi){
 	uint32_t margin=shell_prefs_scale(BOOTMENU_APP_MARGIN,dpi);
 	uint32_t room=output>margin*2U?output-margin*2U:output;
@@ -155,7 +171,7 @@ int main(int argc,char**argv){
 	gui_window_caps caps;
 	shell_prefs prefs;
 	uint32_t output_dpi=0;
-	bool startup=false,resume=false;
+	bool startup=false,resume=false,given=false;
 	unsigned display=0;
 	int option,r;
 	while((option=getopt_long(argc,argv,"d:st:D:lh",options,NULL))!=-1){
@@ -171,7 +187,7 @@ int main(int argc,char**argv){
 			case 't':
 				if(bootmenu_parse_int(optarg,-1,3600,&ui->timeout)<0)goto usage;
 				break;
-			case 'D':ui->default_id=optarg;break;
+			case 'D':ui->default_id=optarg,given=true;break;
 			case 'l':
 				free(ui);
 				return bootmenu_print();
@@ -211,6 +227,7 @@ int main(int argc,char**argv){
 			ui->policy_next_id,&merged);
 	}
 	if(!startup)ui->timeout=-1;
+	else if(!given)bootmenu_read_wish(&ui->wish);
 	setvbuf(stderr,NULL,_IONBF,0);
 	(void)textdomain("bootmenu");
 	shell_prefs_init(&prefs);

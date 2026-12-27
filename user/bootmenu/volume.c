@@ -77,6 +77,18 @@ static bool bootmenu_guid_equal(const uint8_t*guid,const char*text){
 	return bootmenu_guid_parse(text,expected)==0&&!memcmp(guid,expected,sizeof(expected));
 }
 
+/* The other way: a GUID as it is on the disk, in small letters. */
+void bootmenu_guid_text(const uint8_t guid[16],char text[37]){
+	static const uint8_t order[16]={3,2,1,0,5,4,7,6,8,9,10,11,12,13,14,15};
+	size_t at=0;
+	for(size_t index=0;index<16U;index++){
+		if(index==4U||index==6U||index==8U||index==10U)text[at++]='-';
+		text[at++]="0123456789abcdef"[guid[order[index]]>>4];
+		text[at++]="0123456789abcdef"[guid[order[index]]&15U];
+	}
+	text[at]=0;
+}
+
 static uint32_t bootmenu_le32(const uint8_t*bytes){
 	return (uint32_t)bytes[0]|(uint32_t)bytes[1]<<8|(uint32_t)bytes[2]<<16|(uint32_t)bytes[3]<<24;
 }
@@ -193,6 +205,16 @@ static void bootmenu_volume_source(bootmenu_volume*volume,const char*disk){
 	snprintf(path,sizeof(path),"%s/%s",BOOTMENU_VHDMAP_DIR,disk);
 	if(bootmenu_read_file(path,&data,&length)<0)return;
 	size_t line=strcspn(data,"\n");
+	/* "DEVICE PATH"; only one that is there in full can be compared */
+	const char*file=memchr(data,' ',line);
+	const size_t root=sizeof(BOOTMENU_ANDROID_DATA)-1U;
+	if(file++){
+		size_t rest=line-(size_t)(file-data);
+		if(rest>root&&!memcmp(file,BOOTMENU_ANDROID_DATA "/",root+1U)&&rest-root<sizeof(volume->image)){
+			memcpy(volume->image,file+root,rest-root);
+			volume->image[rest-root]=0;
+		}
+	}
 	if(line>=sizeof(volume->source))line=sizeof(volume->source)-1U;
 	memcpy(volume->source,data,line);
 	volume->source[line]=0;
@@ -202,7 +224,7 @@ static void bootmenu_volume_source(bootmenu_volume*volume,const char*disk){
 /* Marks the partition node of entry index and adds it when it holds FAT. */
 static int bootmenu_add_partition(
 	bootmenu_device_set*devices,bootmenu_volume_set*set,const char*disk,
-	unsigned index,const char*label,bootmenu_volume_role role
+	unsigned index,const char*label,bootmenu_volume_role role,const uint8_t*guid
 ){
 	char name[BOOTMENU_DEVICE_MAX];
 	ssize_t found;
@@ -212,6 +234,7 @@ static int bootmenu_add_partition(
 	if(!bootmenu_device_is_fat(name))return 0;
 	if(bootmenu_add_volume(set,name,label,role)<0)return -1;
 	bootmenu_volume_source(&set->volumes[set->count-1],disk);
+	if(guid)bootmenu_guid_text(guid,set->volumes[set->count-1].partuuid);
 	return 0;
 }
 
@@ -253,7 +276,7 @@ static int bootmenu_scan_gpt(
 		if(bootmenu_guid_equal(entry,bootmenu_esp_guid))role=BOOTMENU_VOLUME_ESP;
 		else if(bootmenu_guid_equal(entry,bootmenu_xbootldr_guid))role=BOOTMENU_VOLUME_XBOOTLDR;
 		bootmenu_utf16_label(entry+56,36U,label,sizeof(label));
-		if(bootmenu_add_partition(devices,set,disk,index,label,role)<0){
+		if(bootmenu_add_partition(devices,set,disk,index,label,role,entry+16)<0){
 			free(entries);
 			return -1;
 		}
@@ -283,7 +306,7 @@ static int bootmenu_scan_mbr(
 		uint8_t type=sector[446U+index*16U+4U];
 		if(!bootmenu_mbr_fat_type(type))continue;
 		if(bootmenu_add_partition(
-			devices,set,disk,index,NULL,type==0xef?BOOTMENU_VOLUME_ESP:BOOTMENU_VOLUME_OTHER
+			devices,set,disk,index,NULL,type==0xef?BOOTMENU_VOLUME_ESP:BOOTMENU_VOLUME_OTHER,NULL
 		)<0)return -1;
 	}
 	return 1;

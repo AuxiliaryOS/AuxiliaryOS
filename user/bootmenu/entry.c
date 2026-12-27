@@ -42,6 +42,101 @@ const char*bootmenu_resolve_default(
 	return BOOTMENU_ID_AUXILIARYOS;
 }
 
+static int bootmenu_hex_digit(char value){
+	if(value>='0'&&value<='9')return value-'0';
+	value=(char)tolower((unsigned char)value);
+	return value>='a'&&value<='f'?value-'a'+10:-1;
+}
+
+static bool bootmenu_wish_partuuid(const char*text,size_t length,char*out){
+	if(length!=36U)return false;
+	for(size_t at=0;at<length;at++){
+		bool dash=at==8U||at==13U||at==18U||at==23U;
+		if(dash?text[at]!='-':bootmenu_hex_digit(text[at])<0)return false;
+		out[at]=(char)tolower((unsigned char)text[at]);
+	}
+	out[length]=0;
+	return true;
+}
+
+/* Absolute and as vhdmap records it: no empty, "." or ".." part. It is only ever compared, never opened. */
+static bool bootmenu_wish_file(const char*text,size_t length,char*out,size_t size){
+	size_t used=0,part=0;
+	for(size_t at=0;at<length;at++){
+		int value=(unsigned char)text[at];
+		if(value=='%'){
+			int high,low;
+			if(length-at<3U||(high=bootmenu_hex_digit(text[at+1U]))<0||(low=bootmenu_hex_digit(text[at+2U]))<0)
+				return false;
+			value=high<<4|low;
+			at+=2U;
+		}
+		if(value<' '||value==0x7f||used+1U>=size)return false;
+		out[used++]=(char)value;
+	}
+	out[used]=0;
+	if(out[0]!='/')return false;
+	for(size_t at=1;at<=used;at++){
+		if(at<used&&out[at]!='/')continue;
+		size_t from=part+1U,count=at-from;
+		if(!count||(count==1U&&out[from]=='.')||(count==2U&&out[from]=='.'&&out[from+1U]=='.'))return false;
+		part=at;
+	}
+	return true;
+}
+
+int bootmenu_wish_parse(const char*cmdline,bootmenu_wish*wish){
+	static const char partuuid[]="partuuid:",file[]="file:";
+	const size_t key=sizeof(BOOTMENU_WISH_KEY)-1U;
+	if(!cmdline||!wish){errno=EINVAL;return -1;}
+	memset(wish,0,sizeof(*wish));
+	for(const char*at=cmdline;*at;){
+		size_t length;
+		while(*at&&isspace((unsigned char)*at))at++;
+		for(length=0;at[length]&&!isspace((unsigned char)at[length]);length++);
+		if(length>=key&&!memcmp(at,BOOTMENU_WISH_KEY,key)){
+			const char*value=at+key;
+			length-=key;
+			if(length>sizeof(partuuid)-1U&&!memcmp(value,partuuid,sizeof(partuuid)-1U)&&
+			   bootmenu_wish_partuuid(value+sizeof(partuuid)-1U,length-(sizeof(partuuid)-1U),wish->text))
+				wish->kind=BOOTMENU_WISH_PARTUUID;
+			else if(length>sizeof(file)-1U&&!memcmp(value,file,sizeof(file)-1U)&&
+			   bootmenu_wish_file(value+sizeof(file)-1U,length-(sizeof(file)-1U),wish->text,sizeof(wish->text)))
+				wish->kind=BOOTMENU_WISH_FILE;
+			else{
+				memset(wish,0,sizeof(*wish));
+				errno=EINVAL;
+				return -1;
+			}
+			return 0;
+		}
+		at+=length;
+	}
+	errno=ENOENT;
+	return -1;
+}
+
+const char*bootmenu_wish_find(const bootmenu_wish*wish,const bootmenu_list*list,bool*many){
+	static const char*const kinds[]={"windows:","uefi:"};
+	if(many)*many=false;
+	if(!wish||!list||wish->kind==BOOTMENU_WISH_NONE)return NULL;
+	for(size_t kind=0;kind<sizeof(kinds)/sizeof(*kinds);kind++){
+		const char*found=NULL;
+		for(size_t at=0;at<list->count;at++){
+			const bootmenu_entry*entry=&list->entries[at];
+			const char*own=wish->kind==BOOTMENU_WISH_PARTUUID?entry->partuuid:entry->image;
+			if(strncmp(entry->id,kinds[kind],strlen(kinds[kind]))||!own[0]||strcmp(own,wish->text))continue;
+			if(found){
+				if(many)*many=true;
+				return NULL;
+			}
+			found=entry->id;
+		}
+		if(found)return found;
+	}
+	return NULL;
+}
+
 int bootmenu_list_set_policy(bootmenu_list*list,const bootmenu_view_policy*policy){
 	const char*values[3];
 	if(!list||!policy){errno=EINVAL;return -1;}

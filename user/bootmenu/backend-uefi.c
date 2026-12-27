@@ -30,6 +30,8 @@ static int bootmenu_uefi_add(
 	strlcpy(entry->badge,badge,sizeof(entry->badge));
 	strlcpy(entry->icon,icon,sizeof(entry->icon));
 	entry->action=BOOTMENU_ACTION_EFI;
+	strlcpy(entry->partuuid,volume->partuuid,sizeof(entry->partuuid));
+	strlcpy(entry->image,volume->image,sizeof(entry->image));
 	snprintf(entry->id,sizeof(entry->id),"%s:%s",id,volume->device);
 	snprintf(entry->title,sizeof(entry->title),"%s",title);
 	/* a volume inside a disk image is named by the image, not the device it was mapped to */

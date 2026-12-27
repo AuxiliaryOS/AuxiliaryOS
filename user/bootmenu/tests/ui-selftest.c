@@ -211,6 +211,52 @@ static unsigned bootmenu_ui_test_refresh(bootmenu_ui*ui,const bootmenu_list*list
 	return 1;
 }
 
+/* What the command line asks for is selected as soon as it is there, but not after somebody chose. */
+static unsigned bootmenu_ui_test_wish(bootmenu_ui*ui){
+	static const char partuuid[]="0f3a11c2-9b1d-4d6e-8a77-00a0c93ec93b";
+	const char*before=ui->default_id;
+	bootmenu_list list={0};
+	bootmenu_entry*entry;
+	unsigned failures=0;
+	#define SELECTED(what) (ui->selected<ui->list.count&&!strcmp(ui->list.entries[ui->selected].id,what))
+	#define EXPECT(condition,message) do{if(!(condition)){printf("FAIL: %s\n",message);failures++;}}while(0)
+	ui->folder[0]=0,ui->boot_error[0]=0,ui->booting=false,ui->chosen=false,ui->countdown_armed=false;
+	ui->default_id=BOOTMENU_ID_AUXILIARYOS;
+	ui->wish=(bootmenu_wish){.kind=BOOTMENU_WISH_PARTUUID};
+	strlcpy(ui->wish.text,partuuid,sizeof(ui->wish.text));
+	bootmenu_ui_cancel_countdown(ui);
+	bootmenu_ui_start_countdown(ui,7);
+	if(!(entry=bootmenu_list_add(&list)))return 1;
+	strlcpy(entry->id,"windows:sda3",sizeof(entry->id));
+	entry->action=BOOTMENU_ACTION_EFI;
+	bootmenu_ui_test_publish(ui,&list);
+	EXPECT(SELECTED(BOOTMENU_ID_AUXILIARYOS)&&ui->countdown&&ui->remaining==7,
+		"AuxiliaryOS stays selected while the wished entry is not there");
+	if(!(entry=bootmenu_list_add(&list)))return failures+1U;
+	strlcpy(entry->id,"windows:sda17",sizeof(entry->id));
+	strlcpy(entry->partuuid,partuuid,sizeof(entry->partuuid));
+	entry->action=BOOTMENU_ACTION_EFI;
+	bootmenu_ui_test_publish(ui,&list);
+	EXPECT(SELECTED("windows:sda17")&&ui->countdown&&ui->remaining==7&&!ui->chosen,
+		"the wished entry is selected when it turns up, and the countdown goes on");
+	list.count=1;
+	bootmenu_ui_test_publish(ui,&list);
+	EXPECT(SELECTED(BOOTMENU_ID_AUXILIARYOS)&&ui->countdown,"without it AuxiliaryOS is selected again");
+	bootmenu_ui_mark(ui,1,true);
+	ui->chosen=true;
+	list.count=2;
+	bootmenu_ui_test_publish(ui,&list);
+	EXPECT(SELECTED("windows:sda3"),"what somebody chose stays selected when the wished entry turns up");
+	#undef EXPECT
+	#undef SELECTED
+	bootmenu_ui_cancel_countdown(ui);
+	ui->wish=(bootmenu_wish){0};
+	ui->default_id=before,ui->chosen=false;
+	bootmenu_list_clear(&list);
+	if(!failures)printf("bootmenu UI test G: the entry of the kernel command line is selected\n");
+	return failures;
+}
+
 static unsigned bootmenu_ui_test_refreshes(bootmenu_ui*ui){
 	static const char*const ids[]={"first","second","folder"};
 	bootmenu_list list={0};
@@ -551,6 +597,7 @@ unsigned bootmenu_ui_selftest(void){
 		else printf("FAIL: fallback overwrites the EFI boot error\n");
 		before=failures;
 		failures+=bootmenu_ui_test_refreshes(ui);
+		failures+=bootmenu_ui_test_wish(ui);
 		if(failures==before)printf("bootmenu UI test L: list refreshes keep the countdown\n");
 		bootmenu_list_clear(external);
 		bootmenu_ui_clear_cards(ui);

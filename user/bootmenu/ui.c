@@ -796,6 +796,20 @@ static void bootmenu_ui_on_entries(int bus,int sub,const ipcbus_message*message,
 			ui->policy_next_id,&merged);
 	}
 	if(list.next_id[0]&&!ui->policy.next_cli)ui->policy.next_once=true;
+	/* The disk it is on may turn up late, so every list is looked through until somebody chose. */
+	if(!ui->app&&!ui->chosen&&ui->wish.kind!=BOOTMENU_WISH_NONE){
+		bool many;
+		const char*wished=bootmenu_wish_find(&ui->wish,&list,&many);
+		if(wished){
+			strlcpy(ui->wish_id,wished,sizeof(ui->wish_id));
+			ui->default_id=ui->wish_id,ui->wish_missed=false;
+		}else{
+			if(ui->default_id==ui->wish_id)ui->default_id=BOOTMENU_ID_AUXILIARYOS;
+			if(!ui->wish_missed)aux_log(AUX_LOG_WARN,"bootmenu","%s entry for %s; using %s for now",
+				many?"more than one":"no",ui->wish.text,ui->default_id);
+			ui->wish_missed=true;
+		}
+	}
 	if(!ui->app&&!ui->chosen){
 		const char*requested=ui->default_id?:BOOTMENU_ID_AUXILIARYOS;
 		if(ui->policy.hidden&&bootmenu_ui_policy_has_id(ui->policy.hidden,requested)){

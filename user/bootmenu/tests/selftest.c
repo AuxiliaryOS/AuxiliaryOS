@@ -6,6 +6,7 @@
 #include"../boot-item-form.h"
 #include<gui/lvgl-window.h>
 #include<lvgl.h>
+#include<errno.h>
 #include<stdio.h>
 #include<string.h>
 
@@ -94,6 +95,84 @@ static void test_bls_ids_include_volume(void){
 		"BLS IDs include volume and entry kind without colliding with built-in IDs");
 }
 
+static bool wish_is(const char*cmdline,bootmenu_wish_kind kind,const char*text){
+	bootmenu_wish wish;
+	return bootmenu_wish_parse(cmdline,&wish)==0&&wish.kind==kind&&!strcmp(wish.text,text);
+}
+
+static bool wish_fails(const char*cmdline,int error){
+	bootmenu_wish wish={.kind=BOOTMENU_WISH_FILE};
+	return bootmenu_wish_parse(cmdline,&wish)<0&&errno==error&&wish.kind==BOOTMENU_WISH_NONE;
+}
+
+static bootmenu_entry*wish_entry(bootmenu_list*list,const char*id,const char*partuuid,const char*image){
+	bootmenu_entry*entry=bootmenu_list_add(list);
+	strlcpy(entry->id,id,sizeof(entry->id));
+	strlcpy(entry->partuuid,partuuid,sizeof(entry->partuuid));
+	strlcpy(entry->image,image,sizeof(entry->image));
+	return entry;
+}
+
+static void test_wish(void){
+	#define KEY BOOTMENU_WISH_KEY
+	#define GUID "0f3a11c2-9b1d-4d6e-8a77-00a0c93ec93b"
+	static const uint8_t disk_guid[16]={
+		0xc2,0x11,0x3a,0x0f,0x1d,0x9b,0x6e,0x4d,0x8a,0x77,0x00,0xa0,0xc9,0x3e,0xc9,0x3b,
+	};
+	static const char*const wrong[]={
+		KEY,KEY "file:",KEY "partuuid:",KEY "windows:sda7",KEY "file:auxos/a.vhdx",KEY "file:/a/../b",KEY "file:/..",
+		KEY "file:/a/./b",KEY "file://a",KEY "file:/a/",KEY "file:/",KEY "file:/a%2",KEY "file:/a%zz",KEY "file:/a%00b",
+		KEY "file:/a%0ab",KEY "file:/a/%2e%2e/b",KEY "partuuid:" GUID "0",KEY "partuuid:0f3a11c29b1d-4d6e-8a77-00a0c93ec93b0",
+		KEY "partuuid:0f3a11c2-9b1d-4d6e-8a77-00a0c93ec93g",
+	};
+	char text[37],line[BOOTMENU_IMAGE_MAX+64U];
+	bool refused=true,many;
+	bootmenu_wish wish;
+	bootmenu_list list={0};
+	const char*found;
+	bootmenu_guid_text(disk_guid,text);
+	check(!strcmp(text,GUID),"a GUID on the disk is written as people write it");
+	check(wish_is("a=b " KEY "partuuid:0F3A11C2-9B1D-4D6E-8A77-00A0C93EC93B quiet\n",BOOTMENU_WISH_PARTUUID,GUID),
+		"a partition is asked for by its GUID, in letters of either size");
+	check(wish_is(KEY "file:/auxos/disks/win%2011%25.vhdx",BOOTMENU_WISH_FILE,"/auxos/disks/win 11%.vhdx"),
+		"a disk image is asked for by its path");
+	check(wish_is(KEY "file:/%E7%A3%81%e7%9b%98.vhdx",BOOTMENU_WISH_FILE,"/\xe7\xa3\x81\xe7\x9b\x98.vhdx"),
+		"which may have any letters");
+	for(size_t at=0;at<sizeof(wrong)/sizeof(*wrong);at++)if(!wish_fails(wrong[at],EINVAL)){
+		refused=false;
+		printf("not refused: %s\n",wrong[at]);
+	}
+	check(refused,"anything else is refused");
+	check(wish_fails("quiet x" KEY "file:/a",ENOENT)&&wish_fails("",ENOENT),"without the parameter nothing is asked for");
+	strcpy(line,KEY "file:/");
+	memset(line+strlen(line),'a',BOOTMENU_IMAGE_MAX-1U);
+	line[sizeof(KEY "file:/")-1U+BOOTMENU_IMAGE_MAX-1U]=0;
+	check(wish_fails(line,EINVAL),"a path that is too long is refused, not cut");
+	line[sizeof(KEY "file:/")-1U+BOOTMENU_IMAGE_MAX-2U]=0;
+	check(bootmenu_wish_parse(line,&wish)==0,"the longest one is taken");
+
+	(void)bootmenu_wish_parse(KEY "partuuid:" GUID,&wish);
+	check(!bootmenu_wish_find(&wish,&list,&many)&&!many,"in an empty list there is none");
+	wish_entry(&list,"sda17:bls:arch",GUID,"");
+	wish_entry(&list,"windows:sda3","","");
+	check(!bootmenu_wish_find(&wish,&list,&many)&&!many,"entries of other kinds and volumes are not meant");
+	wish_entry(&list,"uefi:sda17",GUID,"");
+	check((found=bootmenu_wish_find(&wish,&list,&many))&&!strcmp(found,"uefi:sda17"),"the UEFI default of the volume is meant");
+	wish_entry(&list,"windows:sda17",GUID,"");
+	check((found=bootmenu_wish_find(&wish,&list,&many))&&!strcmp(found,"windows:sda17"),"but Windows on it goes first");
+	wish_entry(&list,"windows:sdb1",GUID,"");
+	check(!bootmenu_wish_find(&wish,&list,&many)&&many,"of two with the same GUID none is chosen");
+	(void)bootmenu_wish_parse(KEY "file:/auxos/disks/a.vhdx",&wish);
+	wish_entry(&list,"windows:dm-21","","/auxos/disks/a.vhdx.old");
+	wish_entry(&list,"windows:dm-31","","/auxos/disks/a.vhdx");
+	check((found=bootmenu_wish_find(&wish,&list,&many))&&!strcmp(found,"windows:dm-31"),"an image is told by its whole path");
+	wish.kind=BOOTMENU_WISH_NONE;
+	check(!bootmenu_wish_find(&wish,&list,&many),"and nothing is found when nothing is asked for");
+	bootmenu_list_clear(&list);
+	#undef GUID
+	#undef KEY
+}
+
 static void test_view_policy(void){
 	bootmenu_list list={0};
 	bootmenu_entry *entry;
@@ -166,6 +245,8 @@ static void test_wire_policy(void){
 	strlcpy(source.hidden,"disk2",sizeof(source.hidden));
 	strlcpy(source.next_id,"disk1",sizeof(source.next_id));
 	strlcpy(entry->id,"disk1",sizeof(entry->id));
+	strlcpy(entry->partuuid,"0f3a11c2-9b1d-4d6e-8a77-00a0c93ec93b",sizeof(entry->partuuid));
+	strlcpy(entry->image,"/auxos/disks/a.vhdx",sizeof(entry->image));
 	entry->boot_number=7;
 	entry->boot_number_valid=true;
 	ipcbus_writer_init(&writer,NULL,0);
@@ -173,7 +254,8 @@ static void test_wire_policy(void){
 	value=ipcbus_view_root(writer.buf,writer.len,NULL);
 	check(bootmenu_wire_read(value,&generation,&copy)==0&&generation==42&&
 		!strcmp(copy.order,source.order)&&!strcmp(copy.hidden,source.hidden)&&
-		!strcmp(copy.next_id,source.next_id)&&copy.entries[0].boot_number==7,
+		!strcmp(copy.next_id,source.next_id)&&copy.entries[0].boot_number==7&&
+		!strcmp(copy.entries[0].partuuid,entry->partuuid)&&!strcmp(copy.entries[0].image,entry->image),
 		"wire preserves the boot policy and boot number");
 	ipcbus_writer_fini(&writer);
 	bootmenu_list_clear(&copy);
@@ -651,6 +733,7 @@ int main(void){
 	test_boot_counter();
 	test_vdisk_names();
 	test_bls_ids_include_volume();
+	test_wish();
 	test_view_policy();
 	test_view_policy_duplicate_order();
 	test_wire_policy();
