@@ -84,6 +84,22 @@ static int qcom_adc_channels_selftest(void){
 			"accept gen3 lite, charger and SMB channels without a gen4 flag");
 		free(adc.channel),adc.channel=NULL,adc.channel_count=0;
 	}
+	if(fdt_setprop_u32(tree,child,"reg",0x2744))goto out;
+	check(qcom_adc_parse_channels(&adc)==ERANGE,"reject a channel on another bus for gen3");
+	free(adc.channel),adc.channel=NULL,adc.channel_count=0;
+	adc.variant=&adc5_gen4_variant;
+	r=qcom_adc_parse_channels(&adc);
+	channel=qcom_adc_find_channel(&adc,0x2744);
+	check(!r&&channel&&channel->sid==0x27U&&channel->channel==0x44U&&
+	      channel->raw_max==ADC5_GEN4_RATIO_MAX,
+	      "gen4 channels need no flag and keep the bus above the SID");
+	free(adc.channel),adc.channel=NULL,adc.channel_count=0;
+	if(fdt_setprop(tree,child,"qcom,adc5-gen3",NULL,0))goto out;
+	r=qcom_adc_parse_channels(&adc);
+	channel=qcom_adc_find_channel(&adc,0x2744);
+	check(!r&&channel&&channel->raw_max==ADC7_RATIO_MAX,
+	      "a gen3 channel behind a gen4 PMIC keeps the gen3 ratio");
+	free(adc.channel),adc.channel=NULL,adc.channel_count=0;
 	qcom_adc_variant scaling=adc5_gen3_variant;
 	qcom_adc_channel sample={.scale=QCOM_ADC_SCALE_DIE_TEMP_LITE};
 	int value;

@@ -541,6 +541,7 @@ int qcom_adc_probe(device*dev){
 	dev_info(
 		dev,
 		"Qualcomm PMIC ADC%s (%u configured channel%s, %s EOC)",
+		adc->variant->gen4?"5 gen4":
 		adc->variant->generation==QCOM_ADC5_GEN3?"5 gen3":
 		adc->variant->generation==QCOM_ADC7?"7":
 		adc->variant->generation==QCOM_ADC5_REV2?" rev2":"5",
@@ -569,6 +570,7 @@ static of_match qcom_adc_matches[]={
 	OF_MATCH("qcom,spmi-adc7",&adc7_variant),
 	OF_MATCH("qcom,spmi-adc-rev2",&adc5_rev2_variant),
 	OF_MATCH("qcom,spmi-adc5-gen3",&adc5_gen3_variant),
+	OF_MATCH("qcom,spmi-adc5-gen4",&adc5_gen4_variant),
 	OF_MATCH("qcom,qpnp-vadc-hc",&qpnp_vadc_hc_variant),
 	{NULL,NULL},
 };

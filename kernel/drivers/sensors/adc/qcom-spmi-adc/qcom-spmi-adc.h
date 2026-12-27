@@ -53,6 +53,8 @@
 #define ADC5_DATA_INVALID               0x8000U
 #define ADC5_MAX_CHANNEL                0xc0U
 #define ADC7_MAX_VIRTUAL_CHANNEL        0x1000U
+/* Bus index in bits 14:13 and SID in 12:8, as the SID register takes them in bits 6:0. */
+#define ADC5_GEN4_MAX_VIRTUAL_CHANNEL   0x8000U
 #define ADC5_MAX_CONFIGURED_CHANNELS    256U
 #define ADC5_POLL_RETRIES               100U
 #define ADC5_POLL_DELAY_MS              1U
@@ -79,6 +81,7 @@
 #define ADC5_GEN3_CONV_ERR_CLR_REQ      BIT(0)
 #define ADC5_GEN3_SID                   0x4fU
 #define ADC5_GEN3_SID_MASK              0x0fU
+#define ADC5_GEN4_SID_MASK              0x7fU
 #define ADC5_GEN3_PERPH_CH              0x50U
 #define ADC5_GEN3_CHAN_CONV_REQ         BIT(7)
 #define ADC5_GEN3_TIMER_SEL             0x51U
@@ -147,6 +150,8 @@ typedef struct qcom_adc_variant{
 	uint32_t settle1[16];
 	uint32_t settle2[16];
 	bool downstream_enums;
+	/* Channels are gen4 unless marked qcom,adc5-gen3, on up to four buses. */
+	bool gen4;
 }qcom_adc_variant;
 
 typedef struct qcom_adc_channel{
@@ -197,6 +202,7 @@ extern const qcom_adc_variant adc5_variant;
 extern const qcom_adc_variant adc7_variant;
 extern const qcom_adc_variant adc5_rev2_variant;
 extern const qcom_adc_variant adc5_gen3_variant;
+extern const qcom_adc_variant adc5_gen4_variant;
 extern const qcom_adc_variant qpnp_vadc_hc_variant;
 extern int qcom_adc_get_type(qcom_spmi_adc*adc,unsigned channel,enum sensor_type*type);
 extern int qcom_adc_read_sdam(qcom_spmi_adc*adc,unsigned sdam,unsigned offset,void*data,size_t length);

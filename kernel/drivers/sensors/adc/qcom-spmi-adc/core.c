@@ -43,6 +43,16 @@ const qcom_adc_variant adc5_gen3_variant={
 	.decimation={85,340,1360},
 	.settle2={15,100,200,300,400,500,600,700,1000,2000,4000,8000,16000,32000,64000,128000},
 };
+/* The registers of gen3. */
+const qcom_adc_variant adc5_gen4_variant={
+	.generation=QCOM_ADC5_GEN3,
+	.full_scale=ADC5_FULL_SCALE,
+	.full_scale_cur=ADC5_GEN3_CURRENT_FULL_SCALE,
+	.raw_max=ADC7_RATIO_MAX,
+	.decimation={85,340,1360},
+	.settle2={15,100,200,300,400,500,600,700,1000,2000,4000,8000,16000,32000,64000,128000},
+	.gen4=true,
+};
 const qcom_adc_variant qpnp_vadc_hc_variant={
 	.generation=QCOM_ADC5_REV2,
 	.full_scale=ADC5_REV2_FULL_SCALE,
@@ -148,7 +158,7 @@ static int qcom_adc_downstream_calibration(fdt tree,int node,uint8_t*calibration
 static int qcom_adc_channel_defaults(const qcom_adc_variant*variant,uint8_t channel,bool gen4,uint8_t*prescale,qcom_adc_scale*scale){
 	*prescale=0;
 	*scale=QCOM_ADC_SCALE_VOLTAGE;
-	/* Channels marked qcom,adc5-gen4 sit on a gen4 PMIC behind the gen3 arbiter (downstream gen4 table). */
+	/* Downstream gen4 table, also for a gen4 PMIC behind a gen3 one. */
 	if(variant->generation==QCOM_ADC5_GEN3&&gen4){
 		switch(channel){
 		case 0x00:case 0x01:case 0x02:return 0;
@@ -233,9 +243,11 @@ qcom_adc_channel*qcom_adc_find_channel(qcom_spmi_adc*adc,unsigned virtual_channe
 static int qcom_adc_parse_channel(qcom_spmi_adc*adc,fdt tree,int node,qcom_adc_channel*channel,const uint32_t*settle_table){
 	uint32_t virtual_channel,value,numerator,denominator;
 	int index,length;
+	bool gen4=adc->variant->gen4?!qcom_adc_property_present(tree,node,"qcom,adc5-gen3"):
+		qcom_adc_property_present(tree,node,"qcom,adc5-gen4");
 	if(fdt_getprop_u32(tree,node,"reg",0,&virtual_channel)<0)return EINVAL;
 	if(adc->variant->generation==QCOM_ADC7||adc->variant->generation==QCOM_ADC5_GEN3){
-		if(virtual_channel>=ADC7_MAX_VIRTUAL_CHANNEL)return ERANGE;
+		if(virtual_channel>=(adc->variant->gen4?ADC5_GEN4_MAX_VIRTUAL_CHANNEL:ADC7_MAX_VIRTUAL_CHANNEL))return ERANGE;
 		channel->sid=(uint8_t)(virtual_channel>>8);
 		channel->channel=(uint8_t)virtual_channel;
 	}else{
@@ -248,11 +260,9 @@ static int qcom_adc_parse_channel(qcom_spmi_adc*adc,fdt tree,int node,qcom_adc_c
 	channel->full_scale_cur=adc->variant->full_scale_cur;
 	channel->raw_max=adc->variant->raw_max;
 	if(qcom_adc_channel_defaults(
-		adc->variant,channel->channel,qcom_adc_property_present(tree,node,"qcom,adc5-gen4"),
-		&channel->prescale,&channel->scale
+		adc->variant,channel->channel,gen4,&channel->prescale,&channel->scale
 	)!=0)return EINVAL;
-	if(adc->variant->generation==QCOM_ADC5_GEN3&&
-		qcom_adc_property_present(tree,node,"qcom,adc5-gen4")){
+	if(adc->variant->generation==QCOM_ADC5_GEN3&&gen4){
 		channel->full_scale_cur=ADC5_GEN4_CURRENT_FULL_SCALE;
 		channel->raw_max=ADC5_GEN4_RATIO_MAX;
 	}
@@ -366,7 +376,7 @@ int qcom_adc_gen3_configure(qcom_spmi_adc*adc,qcom_adc_channel*channel){
 	int r;
 	if((r=qcom_adc_read(adc,ADC5_GEN3_SID,buffer,sizeof(buffer)))!=0)
 		return r;
-	buffer[0]=channel->sid&ADC5_GEN3_SID_MASK;
+	buffer[0]=channel->sid&(adc->variant->gen4?ADC5_GEN4_SID_MASK:ADC5_GEN3_SID_MASK);
 	buffer[1]=ADC5_GEN3_CHAN_CONV_REQ;
 	buffer[2]=ADC5_GEN3_TIME_IMMEDIATE;
 	buffer[3]=(uint8_t)((buffer[3]&

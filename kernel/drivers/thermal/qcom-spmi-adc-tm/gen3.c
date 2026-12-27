@@ -295,8 +295,12 @@ void*qcom_pmic_adc_tm_register(
 		errno=EINVAL;
 		return NULL;
 	}
-	unsigned slots=0;
-	for(unsigned i=0;i<count;i++)if(!channels[i].read_only)slots++;
+	unsigned slots=0,range=ADC_TM_GEN3_CHANNELS;
+	for(unsigned i=0;i<count;i++){
+		if(!channels[i].read_only)slots++;
+		/* A gen4 number also has the bus of the PMIC. */
+		if(channels[i].virtual_channel>=range)range=channels[i].virtual_channel+1U;
+	}
 	if(slots>ops->sdam_count*8U-1U){
 		errno=EINVAL;
 		return NULL;
@@ -323,7 +327,7 @@ void*qcom_pmic_adc_tm_register(
 		.ops=&qcom_pmic_adc_tm_thermal_ops,
 		.private=tm,
 		.channel_base=0,
-		.channels=ADC_TM_GEN3_CHANNELS,
+		.channels=range,
 	};
 	for(unsigned i=0;i<tm->ops->sdam_count;i++){
 		if(!tm->ops->irq_sdam[i])continue;
