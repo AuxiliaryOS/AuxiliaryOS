@@ -495,7 +495,7 @@ static void dma_dependencies(aml_bytes*device,acpi_dt_context*context,int node){
 	const uint32_t*dmas=fdt_getprop(context->fdt,node,"dmas",&length);
 	if(!dmas||length<=0||length%sizeof(uint32_t))return;
 	size_t words=(size_t)length/sizeof(uint32_t),count=0;
-	const char**paths=calloc(words,sizeof(*paths));
+	const char**paths=acpi_mem_zalloc(words,sizeof(*paths));
 	if(!paths)return;
 	bool valid=true;
 	for(size_t position=0;position<words;){
@@ -513,7 +513,7 @@ static void dma_dependencies(aml_bytes*device,acpi_dt_context*context,int node){
 		if(i==count)paths[count++]=path;
 	}
 	if(valid&&count)dsdt_add_dependencies(device,paths,count);
-	free(paths);
+	acpi_mem_free(paths);
 }
 
 static void serial_bus_string(aml_bytes*device,const void*fdt,int node){
@@ -523,7 +523,7 @@ static void serial_bus_string(aml_bytes*device,const void*fdt,int node){
 	if(!acpi_dt_collect_ops(&ops,&count)){
 		for(size_t i=0;i<count&&!named;i++)
 			if(ops[i]->dt_bus_name)named=ops[i]->dt_bus_name(device,fdt,node);
-		free(ops);
+		acpi_mem_free(ops);
 	}
 	if(!named)dsdt_add_tree_path(device,fdt,node);
 }

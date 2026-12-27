@@ -27,6 +27,7 @@
 #include<kernel/interaction/display/display-frame.h>
 #include<kernel/task/task.h>
 #include<kernel/firmware/acpi-dt.h>
+#include<kernel/firmware/acpi-memory.h>
 #include<kernel/tests/selftest.h>
 
 #define CHIPS 6U
@@ -465,7 +466,7 @@ static void ktz8866_acpi_cases(bias_fixture*f){
 		reg=ktz>=0?fdt_getprop(f->tree,ktz,"reg",&length):NULL;
 		check(reg&&length==(int)sizeof(*reg)&&fdt32_to_cpu(*reg)==0x11,
 			"a probe-only backlight match at 0x11 goes to the KTZ8866 description");
-		free(ctx->owners);
+		acpi_mem_free(ctx->owners);
 		ctx->owners=NULL;
 		ctx->owner_count=0;
 		acpi_dt_index_release();

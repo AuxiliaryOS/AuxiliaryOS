@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include<defines.h>
+#include<kernel/firmware/acpi-memory.h>
 #include<errno.h>
 #include<stdlib.h>
 #include<string.h>
@@ -47,13 +48,13 @@ static int append(acpi_resources*resources,const void*data,size_t size){
 
 acpi_resources*acpi_resources_create(size_t capacity){
 	if(capacity<2||capacity>ACPI_RESOURCE_CAPACITY_LIMIT)EPRET(EINVAL);
-	acpi_resources*resources=zalloc(sizeof(*resources)+capacity);
+	acpi_resources*resources=acpi_mem_zalloc(1,sizeof(*resources)+capacity);
 	if(resources)resources->capacity=capacity;
 	return resources;
 }
 
 void acpi_resources_destroy(acpi_resources*resources){
-	free(resources);
+	acpi_mem_free(resources);
 }
 
 int acpi_resources_memory32(acpi_resources*resources,uint32_t base,uint32_t size,bool writable){

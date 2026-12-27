@@ -135,7 +135,7 @@ static int add_table(acpi_description_builder*builder,acpi_dt_context*context,in
 	object.table.size=table.size;
 	acpi_object_token token;
 	error=acpi_description_add(builder,&object,&token);
-	free(table.data);
+	acpi_mem_free(table.data);
 	return error;
 }
 

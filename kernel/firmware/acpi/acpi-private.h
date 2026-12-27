@@ -9,6 +9,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<kernel/firmware/acpi.h>
+#include<kernel/firmware/acpi-memory.h>
 
 #define ACPI_ROOT_LIMIT 64U
 #define ACPI_NODE_LIMIT (ACPI_ROOT_LIMIT+8U)

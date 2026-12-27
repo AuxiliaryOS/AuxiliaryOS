@@ -55,7 +55,7 @@ int acpi_dt_topology_read(const void*fdt,acpi_dt_topology*topology){
 	if((cpus=of_path_offset(fdt,"/cpus"))<0)return ENOENT;
 	fdt_for_each_subnode(node,fdt,cpus)if(is_cpu(fdt,node))count++;
 	if(!count)return ENOENT;
-	if(!(topology->cores=calloc(count,sizeof(*topology->cores))))return ENOMEM;
+	if(!(topology->cores=acpi_mem_zalloc(count,sizeof(*topology->cores))))return ENOMEM;
 	fdt_for_each_subnode(node,fdt,cpus){
 		uint64_t mpidr;
 		if(!is_cpu(fdt,node))continue;
@@ -78,7 +78,7 @@ int acpi_dt_topology_read(const void*fdt,acpi_dt_topology*topology){
 }
 
 void acpi_dt_topology_free(acpi_dt_topology*topology){
-	free(topology->cores);
+	acpi_mem_free(topology->cores);
 	memset(topology,0,sizeof(*topology));
 }
 

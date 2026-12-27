@@ -2,6 +2,7 @@
 /* Append-only AML encoder, ACPI 6.5 section 20 and 6.4 resource descriptors. */
 
 #include<kernel/firmware/aml-bytes.h>
+#include<kernel/firmware/acpi-memory.h>
 #include<errno.h>
 #include<limits.h>
 #include<stdlib.h>
@@ -104,7 +105,7 @@ void aml_bytes_init(aml_bytes*bytes){
 }
 
 void aml_bytes_free(aml_bytes*bytes){
-	free(bytes->data);
+	acpi_mem_free(bytes->data);
 	aml_bytes_init(bytes);
 }
 
@@ -116,7 +117,7 @@ void aml_bytes_append(aml_bytes*bytes,const void*data,size_t size){
 	}
 	if(bytes->size+size>bytes->capacity){
 		size_t wanted=(bytes->size+size+AML_CHUNK-1)/AML_CHUNK*AML_CHUNK;
-		uint8_t*grown=realloc(bytes->data,wanted);
+		uint8_t*grown=acpi_mem_grow(bytes->data,bytes->capacity,wanted);
 		if(!grown){
 			bytes->error=ENOMEM;
 			return;
@@ -329,7 +330,7 @@ void aml_gen_package(aml_bytes*bytes,size_t count,const aml_bytes*elements){
 
 void aml_gen_name_unicode(aml_bytes*bytes,const char*path,const char*value){
 	size_t count=strlen(value)+1;
-	uint8_t*wide=calloc(count,2);
+	uint8_t*wide=acpi_mem_zalloc(count,2);
 	if(!wide){
 		if(!bytes->error)bytes->error=ENOMEM;
 		return;
@@ -337,7 +338,7 @@ void aml_gen_name_unicode(aml_bytes*bytes,const char*path,const char*value){
 	for(size_t i=0;i<count;i++)wide[i*2]=(uint8_t)value[i];
 	name_header(bytes,path);
 	aml_gen_buffer(bytes,wide,count*2);
-	free(wide);
+	acpi_mem_free(wide);
 }
 
 void aml_gen_resources(aml_bytes*bytes,const aml_bytes*resources){

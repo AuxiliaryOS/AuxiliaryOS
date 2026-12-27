@@ -10,7 +10,7 @@ void acpi_namespace_init(acpi_namespace*namespace){
 }
 
 void acpi_namespace_free(acpi_namespace*namespace){
-	free(namespace->entries);
+	acpi_mem_free(namespace->entries);
 	acpi_namespace_init(namespace);
 }
 
@@ -53,7 +53,9 @@ static int add(acpi_namespace*namespace,int node,const char*scope,const char*nam
 	}
 	if(namespace->count==namespace->capacity){
 		size_t capacity=namespace->capacity+NAMESPACE_GROW;
-		acpi_namespace_entry*entries=realloc(namespace->entries,capacity*sizeof(*entries));
+		acpi_namespace_entry*entries=acpi_mem_grow(
+			namespace->entries,namespace->capacity*sizeof(*entries),capacity*sizeof(*entries)
+		);
 		if(!entries)return ENOMEM;
 		namespace->entries=entries;
 		namespace->capacity=capacity;

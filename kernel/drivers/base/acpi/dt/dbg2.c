@@ -86,7 +86,7 @@ int acpi_dt_build_dbg2(acpi_dt_context*context,acpi_dt_table*table){
 		if(entry>UINT16_MAX)return E2BIG;
 		length+=entry;
 	}
-	uint8_t*bytes=calloc(1,length);
+	uint8_t*bytes=acpi_mem_zalloc(1,length);
 	if(!bytes)return ENOMEM;
 	put32(bytes,36+DBG2_TABLE_PAYLOAD);
 	put32(bytes+4,(uint32_t)ports->count);

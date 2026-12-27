@@ -34,7 +34,7 @@ int acpi_arm_add_madt(acpi_arm_generation*generation){
 		if(object->kind==ACPI_OBJECT_CPU&&!cpu_redistributor(generation,object->uid))per_cpu=false;
 	}
 	if(gic->gic.version!=ACPI_GIC_V2&&!per_cpu)size+=sizeof(acpi_arm_gicr);
-	uint8_t*payload=zalloc(size);
+	uint8_t*payload=acpi_mem_zalloc(1,size);
 	if(!payload)return ENOMEM;
 	/* GICCs first, then the distributor and MSI frames, as firmware lays them out. */
 	uint8_t*next=payload+8;
@@ -94,6 +94,6 @@ int acpi_arm_add_madt(acpi_arm_generation*generation){
 	acpi_table_token token;
 	error=acpi_set_add_table(generation->tables,"APIC",5,payload,size,&token);
 done:
-	free(payload);
+	acpi_mem_free(payload);
 	return error;
 }

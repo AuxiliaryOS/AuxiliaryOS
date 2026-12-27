@@ -37,12 +37,12 @@ static struct{
 #define DT_INDEX_MAX_ALIASES 4
 
 void acpi_dt_index_release(void){
-	if(index_cache.extended)for(size_t slot=0;slot<index_cache.count;slot++)free(index_cache.extended[slot]);
-	free(index_cache.node);
-	free(index_cache.parent);
-	free(index_cache.compatible);
-	free(index_cache.compatible_length);
-	free(index_cache.extended);
+	if(index_cache.extended)for(size_t slot=0;slot<index_cache.count;slot++)acpi_mem_free(index_cache.extended[slot]);
+	acpi_mem_free(index_cache.node);
+	acpi_mem_free(index_cache.parent);
+	acpi_mem_free(index_cache.compatible);
+	acpi_mem_free(index_cache.compatible_length);
+	acpi_mem_free(index_cache.extended);
 	memset(&index_cache,0,sizeof(index_cache));
 }
 
@@ -55,7 +55,7 @@ static void index_extend(const void*fdt,int node,size_t slot){
 	char*extended;
 	if(!count)return;
 	for(size_t i=0;i<count;i++)size+=strlen(upstream[i])+1;
-	if(!(extended=malloc(size)))return;
+	if(!(extended=acpi_mem_alloc(size)))return;
 	memcpy(extended,list,(size_t)length);
 	size=(size_t)length;
 	for(size_t i=0;i<count;i++){
@@ -73,11 +73,11 @@ int acpi_dt_index_build(const void*fdt){
 	size_t nodes=0;
 	acpi_dt_index_release();
 	for(int node=fdt_next_node(fdt,-1,NULL);node>=0;node=fdt_next_node(fdt,node,NULL))nodes++;
-	index_cache.node=calloc(nodes?nodes:1,sizeof(int));
-	index_cache.parent=calloc(nodes?nodes:1,sizeof(int));
-	index_cache.compatible=calloc(nodes?nodes:1,sizeof(char*));
-	index_cache.compatible_length=calloc(nodes?nodes:1,sizeof(int));
-	index_cache.extended=calloc(nodes?nodes:1,sizeof(char*));
+	index_cache.node=acpi_mem_zalloc(nodes?nodes:1,sizeof(int));
+	index_cache.parent=acpi_mem_zalloc(nodes?nodes:1,sizeof(int));
+	index_cache.compatible=acpi_mem_zalloc(nodes?nodes:1,sizeof(char*));
+	index_cache.compatible_length=acpi_mem_zalloc(nodes?nodes:1,sizeof(int));
+	index_cache.extended=acpi_mem_zalloc(nodes?nodes:1,sizeof(char*));
 	if(!index_cache.node||!index_cache.parent||!index_cache.compatible||!index_cache.compatible_length||!index_cache.extended){
 		acpi_dt_index_release();
 		return ENOMEM;

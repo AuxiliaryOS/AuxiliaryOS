@@ -74,14 +74,14 @@ int acpi_arm_add_dsdt(acpi_arm_generation*generation,acpi_table_token*token){
 	size_t size=0;
 	error=aml_tree_emit(tree,NULL,&size);
 	if(error!=ENOSPC)goto done;
-	if(!(bytes=malloc(size))){
+	if(!(bytes=acpi_mem_alloc(size))){
 		error=ENOMEM;
 		goto done;
 	}
 	if((error=aml_tree_emit(tree,bytes,&size)))goto done;
 	error=acpi_set_add_table(generation->tables,"DSDT",2,bytes,size,token);
 done:
-	free(bytes);
+	acpi_mem_free(bytes);
 	aml_tree_destroy(tree);
 	return error;
 }

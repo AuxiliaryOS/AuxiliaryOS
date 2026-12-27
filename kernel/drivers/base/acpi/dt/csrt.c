@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include<kernel/firmware/acpi-csrt.h>
+#include<kernel/firmware/acpi-memory.h>
 #include<stdlib.h>
 
 #define CSRT_WDOG_GROUP_REVISION 0
@@ -222,10 +223,10 @@ int acpi_dt_build_csrt(acpi_dt_context*context,acpi_dt_table*table){
 	const csrt_platform*platform=context->csrt;
 	if(!platform)return ENODEV;
 	size_t length=build(context,platform,NULL);
-	uint8_t*bytes=calloc(1,length);
+	uint8_t*bytes=acpi_mem_zalloc(1,length);
 	if(!bytes)return ENOMEM;
 	if(build(context,platform,bytes)!=length){
-		free(bytes);
+		acpi_mem_free(bytes);
 		return EIO;
 	}
 	memmove(bytes,bytes+CSRT_HEADER,length-CSRT_HEADER);

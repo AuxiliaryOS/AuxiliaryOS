@@ -30,7 +30,7 @@ int acpi_dt_collect_owners(acpi_dt_owner**result,size_t*count){
 	#else
 	size_t capacity=initdata_get_count();
 	#endif
-	acpi_dt_owner*owners=calloc(capacity?:1,sizeof(*owners));
+	acpi_dt_owner*owners=acpi_mem_zalloc(capacity?:1,sizeof(*owners));
 	if(!owners)return ENOMEM;
 	*count=0;
 	#ifdef ACPI_DT_HOST
@@ -72,11 +72,11 @@ int acpi_dt_collect_ops(const driver_acpi_ops***result,size_t*count){
 	int error=acpi_dt_collect_owners(&owners,&owner_count);
 	if(error)return error;
 	for(size_t i=0;i<owner_count;i++)capacity+=count_ops(owners[i].ops);
-	const driver_acpi_ops**ops=calloc(capacity?:1,sizeof(*ops));
-	if(!ops){free(owners);return ENOMEM;}
+	const driver_acpi_ops**ops=acpi_mem_zalloc(capacity?:1,sizeof(*ops));
+	if(!ops){acpi_mem_free(owners);return ENOMEM;}
 	*count=0;
 	for(size_t i=0;i<owner_count;i++)append_ops(ops,count,owners[i].ops);
-	free(owners);
+	acpi_mem_free(owners);
 	for(size_t i=1;i<*count;i++){
 		const driver_acpi_ops*entry=ops[i];
 		size_t j=i;
@@ -96,7 +96,7 @@ int acpi_dt_services_init(acpi_dt_services*services){
 	int error=acpi_dt_collect_ops(&ops,&count);
 	if(error)return error;
 	for(size_t i=0;i<count;i++)if(ops[i]->dt_services)ops[i]->dt_services(services);
-	free(ops);
+	acpi_mem_free(ops);
 	return 0;
 }
 
@@ -107,6 +107,6 @@ int acpi_dt_collect_objects(acpi_dt_context*context,acpi_description_builder*bui
 	if(error)return error;
 	for(size_t i=0;i<count&&!error;i++)
 		if(ops[i]->dt_objects)error=ops[i]->dt_objects(context,builder,kind);
-	free(ops);
+	acpi_mem_free(ops);
 	return error;
 }

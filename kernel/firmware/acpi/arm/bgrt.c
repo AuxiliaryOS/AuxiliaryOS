@@ -37,15 +37,15 @@ static void put32(uint8_t*at,uint32_t value){
 /* A bottom-up 24-bit BMP of the logo, side x side, rows padded to four bytes. */
 static uint8_t*bgrt_bitmap(uint32_t side,size_t*size){
 	size_t row=((size_t)side*3U+3U)&~(size_t)3U,pixels=row*side;
-	uint32_t*logo=malloc((size_t)side*side*sizeof(*logo));
-	uint8_t*bitmap=zalloc(ACPI_BMP_HEADER+pixels);
+	uint32_t*logo=acpi_mem_alloc((size_t)side*side*sizeof(*logo));
+	uint8_t*bitmap=acpi_mem_zalloc(1,ACPI_BMP_HEADER+pixels);
 	int r;
 	if(!logo||!bitmap){
-		free(logo),free(bitmap);
+		acpi_mem_free(logo),acpi_mem_free(bitmap);
 		return NULL;
 	}
 	if((r=bootlogo_render(logo,side,side,BOOTLOGO_BACKGROUND))!=0){
-		free(logo),free(bitmap);
+		acpi_mem_free(logo),acpi_mem_free(bitmap);
 		errno=r;
 		return NULL;
 	}
@@ -67,7 +67,7 @@ static uint8_t*bgrt_bitmap(uint32_t side,size_t*size){
 			line[x*3U+2U]=(uint8_t)(source[x]>>16);
 		}
 	}
-	free(logo);
+	acpi_mem_free(logo);
 	*size=ACPI_BMP_HEADER+pixels;
 	return bitmap;
 }
@@ -90,7 +90,7 @@ int acpi_arm_add_bgrt(acpi_arm_generation*generation){
 	payload.x=x,payload.y=y;
 	/* The status stays 0: by the time the next OS reads it, the logo is no longer what the screen shows. */
 	error=acpi_set_add_asset(generation->tables,bitmap,size,&image);
-	free(bitmap);
+	acpi_mem_free(bitmap);
 	if(!error)error=acpi_set_add_table(generation->tables,"BGRT",1,&payload,sizeof(payload),&table);
 	if(!error)error=acpi_set_link(generation->tables,table,ACPI_TABLE_LINK_BGRT_IMAGE,image);
 	return error;

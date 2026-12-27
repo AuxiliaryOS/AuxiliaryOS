@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"aml-private.h"
+#include<kernel/firmware/acpi-memory.h>
 
 static bool expression(aml_kind kind){
 	return kind==AML_INTEGER||kind==AML_STRING||kind==AML_BUFFER||kind==AML_PACKAGE||kind==AML_REFERENCE;
@@ -26,7 +27,7 @@ static aml_node*new_node(aml_tree*tree,aml_node*parent,aml_kind kind,const void*
 	if(tree->count==AML_NODE_LIMIT||size>SIZE_MAX-sizeof(aml_node))EPRET(E2BIG);
 	size_t allocation=sizeof(aml_node)+size;
 	if(allocation>tree->limit-tree->used)EPRET(E2BIG);
-	aml_node*node=zalloc(allocation);
+	aml_node*node=acpi_mem_zalloc(1,allocation);
 	if(!node)return NULL;
 	node->tree=tree;
 	node->kind=kind;
@@ -66,7 +67,7 @@ void aml_tree_destroy(aml_tree*tree){
 	aml_node*node=tree->allocated;
 	while(node){
 		aml_node*next=node->allocated_next;
-		free(node);
+		acpi_mem_free(node);
 		node=next;
 	}
 	free(tree);

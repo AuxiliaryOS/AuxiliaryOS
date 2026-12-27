@@ -50,7 +50,7 @@ acpi_snapshot*acpi_snapshot_capture(uint64_t root,acpi_source_read read,void*con
 		EPRET(error);
 	}
 	size_t size=graph.sizes[ACPI_REGION_RECLAIM]+graph.sizes[ACPI_REGION_NVS];
-	acpi_snapshot*snapshot=zalloc(sizeof(*snapshot)+size);
+	acpi_snapshot*snapshot=acpi_mem_zalloc(1,sizeof(*snapshot)+size);
 	acpi_graph*verified=NULL;
 	if(!snapshot)return NULL;
 	snapshot->refs=1;
@@ -61,20 +61,20 @@ acpi_snapshot*acpi_snapshot_capture(uint64_t root,acpi_source_read read,void*con
 		if((error=read(context,node->source,(void*)acpi_node_bytes(snapshot,node),node->length)))goto fail;
 	}
 	/* Never publish bytes that changed after their references were discovered. */
-	if(!(verified=malloc(sizeof(*verified)))){
+	if(!(verified=acpi_mem_alloc(sizeof(*verified)))){
 		error=ENOMEM;
 		goto fail;
 	}
 	error=acpi_graph_discover(verified,root,read_snapshot,snapshot);
 	if(!error&&!same_graph(&graph,verified))error=ESTALE;
-	free(verified);
+	acpi_mem_free(verified);
 	if(error){
 		log_warn("ACPI snapshot verification failed: %s",strerror(error));
 		goto fail;
 	}
 	return snapshot;
 fail:
-	free(snapshot);
+	acpi_mem_free(snapshot);
 	EPRET(error);
 }
 
@@ -84,7 +84,7 @@ acpi_snapshot*acpi_snapshot_ref(acpi_snapshot*snapshot){
 }
 
 void acpi_snapshot_unref(acpi_snapshot*snapshot){
-	if(snapshot&&!__atomic_sub_fetch(&snapshot->refs,1,__ATOMIC_ACQ_REL))free(snapshot);
+	if(snapshot&&!__atomic_sub_fetch(&snapshot->refs,1,__ATOMIC_ACQ_REL))acpi_mem_free(snapshot);
 }
 
 size_t acpi_snapshot_size(const acpi_snapshot*snapshot,acpi_region_kind kind){

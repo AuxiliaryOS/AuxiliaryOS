@@ -14,7 +14,7 @@ int acpi_dt_find_console(const void*fdt,acpi_dt_console*console){
 		error=ops[i]->dt_console(fdt,console);
 		if(error!=ENOENT)break;
 	}
-	free(ops);
+	acpi_mem_free(ops);
 	return error;
 }
 
@@ -97,8 +97,8 @@ void acpi_dt_context_destroy(acpi_dt_context*context){
 	aml_bytes_free(&context->system_init);
 	acpi_namespace_free(&context->namespace);
 	acpi_dt_topology_free(&context->topology);
-	free(context->claims);
-	free(context->resources);
+	acpi_mem_free(context->claims);
+	acpi_mem_free(context->resources);
 #ifdef CONFIG_VIDEO_QCOM_CAMSS_PEP
 	free(context->camera_plan);
 #endif
@@ -151,7 +151,9 @@ int acpi_dt_next_matching(acpi_dt_context*context,const driver_acpi_ops*ops,int 
 int acpi_dt_schedule_resource(acpi_dt_context*context,const acpi_dt_resource*resource){
 	if(resource->owner_node<0||resource->node<0||!resource->describe)return EINVAL;
 	for(size_t i=0;i<context->resource_count;i++)if(context->resources[i].node==resource->node)return 0;
-	acpi_dt_resource*resources=realloc(context->resources,(context->resource_count+1)*sizeof(*resources));
+	acpi_dt_resource*resources=acpi_mem_grow(
+		context->resources,context->resource_count*sizeof(*resources),(context->resource_count+1)*sizeof(*resources)
+	);
 	if(!resources)return context->devices.error=ENOMEM;
 	context->resources=resources;
 	resources[context->resource_count++]=*resource;
@@ -168,14 +170,14 @@ void acpi_dt_run_drivers(acpi_dt_context*context){
 		return;
 	}
 	if((error=acpi_dt_collect_owners(&owners,&owner_count))){
-		free(ops);
+		acpi_mem_free(ops);
 		context->devices.error=error;
 		return;
 	}
-	size_t*claimed=calloc(count?:1,sizeof(size_t));
+	size_t*claimed=acpi_mem_zalloc(count?:1,sizeof(size_t));
 	if(!claimed){
-		free(ops);
-		free(owners);
+		acpi_mem_free(ops);
+		acpi_mem_free(owners);
 		context->devices.error=ENOMEM;
 		return;
 	}
@@ -192,7 +194,9 @@ void acpi_dt_run_drivers(acpi_dt_context*context){
 		if(!acpi_dt_is_enabled(context->fdt,node))continue;
 		const driver_acpi_ops*driver=driver_for(context->fdt,node,owners,owner_count);
 		if(driver){
-			acpi_dt_claim*claims=realloc(context->claims,(context->claim_count+1)*sizeof(*claims));
+			acpi_dt_claim*claims=acpi_mem_grow(
+				context->claims,context->claim_count*sizeof(*claims),(context->claim_count+1)*sizeof(*claims)
+			);
 			if(!claims){context->devices.error=ENOMEM;break;}
 			context->claims=claims;
 			claims[context->claim_count++]=(acpi_dt_claim){node,driver};
@@ -208,9 +212,9 @@ void acpi_dt_run_drivers(acpi_dt_context*context){
 	}
 	for(size_t i=0;i<count;i++)
 		if(ops[i]->dt_end)ops[i]->dt_end(&context->devices,context,claimed[i]);
-	free(claimed);
-	free(ops);
-	free(owners);
+	acpi_mem_free(claimed);
+	acpi_mem_free(ops);
+	acpi_mem_free(owners);
 	context->owners=NULL;
 	context->owner_count=0;
 	if(context->system_init.size)aml_gen_method(&context->devices,"_INI",0,false,&context->system_init);

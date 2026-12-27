@@ -290,7 +290,7 @@ static void write_root_complex(const iort_layout*layout,const acpi_dt_pcie_bridg
 
 int acpi_dt_build_iort(acpi_dt_context*context,acpi_dt_table*table){
 	if(!context->smmus.count)return ENODEV;
-	iort_layout*layout=calloc(1,sizeof(*layout));
+	iort_layout*layout=acpi_mem_zalloc(1,sizeof(*layout));
 	if(!layout)return ENOMEM;
 	layout->fdt=context->fdt;
 	layout->smmus=&context->smmus;
@@ -313,9 +313,9 @@ int acpi_dt_build_iort(acpi_dt_context*context,acpi_dt_table*table){
 		layout->pcie_offset[i]=offset;
 		offset+=layout->pcie_length[i];
 	}
-	uint8_t*bytes=calloc(1,offset);
+	uint8_t*bytes=acpi_mem_zalloc(1,offset);
 	if(!bytes){
-		free(layout);
+		acpi_mem_free(layout);
 		return ENOMEM;
 	}
 	iort_table*iort=(iort_table*)bytes;
@@ -331,6 +331,6 @@ int acpi_dt_build_iort(acpi_dt_context*context,acpi_dt_table*table){
 	table->revision=0;
 	table->data=bytes;
 	table->size=offset-IORT_HEADER;
-	free(layout);
+	acpi_mem_free(layout);
 	return 0;
 }

@@ -2,6 +2,7 @@
 
 #include"description-private.h"
 #include<kernel/mm/memory.h>
+#include<kernel/firmware/acpi-memory.h>
 
 acpi_description_builder*acpi_description_create(const acpi_description_context*context){
 	if(!context||(unsigned)context->view>ACPI_RESOURCE_VIEW_GUEST||!context->generation||!context->major)EPRET(EINVAL);
@@ -36,7 +37,7 @@ static void release_payload(acpi_object_description*object,bool assigned){
 	size_t size;
 	const void**payload=assigned?payload_of(object,&size):NULL;
 	if(payload){
-		free((void*)*payload);
+		acpi_mem_free((void*)*payload);
 		__atomic_sub_fetch(&acpi_description_payloads,1,__ATOMIC_RELAXED);
 	}
 }
@@ -50,7 +51,7 @@ static int copy_payload(acpi_object_description*object){
 	size_t size;
 	const void**payload=payload_of(object,&size);
 	if(!payload)return 0;
-	void*copy=memdup(*payload,size);
+	void*copy=acpi_mem_dup(*payload,size);
 	if(!copy)return ENOMEM;
 	*payload=copy;
 	__atomic_add_fetch(&acpi_description_payloads,1,__ATOMIC_RELAXED);
@@ -68,7 +69,7 @@ void acpi_description_destroy(acpi_description_builder*builder){
 		acpi_description_journal*record=&builder->journal[i];
 		if(record->replaced)release_payload(&record->object,record->assigned);
 	}
-	free(builder->journal);
+	acpi_mem_free(builder->journal);
 	kvfree(builder->entries);
 	free(builder);
 }
@@ -136,7 +137,9 @@ static bool journal_reserve(acpi_description_builder*builder){
 	unsigned capacity=builder->journal_capacity?builder->journal_capacity*2:8;
 	if(capacity>ACPI_OBJECT_LIMIT)capacity=ACPI_OBJECT_LIMIT;
 	if(capacity<=builder->journal_capacity)return false;
-	acpi_description_journal*journal=realloc(builder->journal,capacity*sizeof(*journal));
+	acpi_description_journal*journal=acpi_mem_grow(
+		builder->journal,builder->journal_capacity*sizeof(*journal),capacity*sizeof(*journal)
+	);
 	if(!journal)return false;
 	builder->journal=journal;
 	builder->journal_capacity=capacity;

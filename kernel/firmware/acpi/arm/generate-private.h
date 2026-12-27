@@ -6,6 +6,7 @@
 #include"../description-private.h"
 #include"table-layouts.h"
 #include<kernel/firmware/acpi-generate.h>
+#include<kernel/firmware/acpi-memory.h>
 #include<kernel/firmware/acpi-set.h>
 #include<kernel/firmware/acpi-resource.h>
 #include<kernel/firmware/aml.h>

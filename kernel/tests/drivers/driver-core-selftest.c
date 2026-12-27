@@ -21,6 +21,7 @@
 #include<kernel/fs/filesystem.h>
 #include<kernel/mm/numa.h>
 #include<kernel/firmware/acpi-dt.h>
+#include<kernel/firmware/acpi-memory.h>
 #include<stdio.h>
 #include"../../drivers/base/bus-private.h"
 
@@ -177,7 +178,7 @@ static int driver_describe_only_selftest(void){
 	if(fdt_setprop_string(storage,node,"compatible","aux,selftest-shared-driver-suffix"))goto bad;
 	if(acpi_dt_next_matching(context,&real_driver_acpi,-1)>=0)goto bad;
 	if(fdt_setprop(storage,node,"compatible",compatible,sizeof(compatible)))goto bad;
-	free(context->owners);
+	acpi_mem_free(context->owners);
 	free(context);
 	context=NULL;
 	if(!(dev=device_create_by_driver(found)))goto bad;
@@ -189,7 +190,7 @@ static int driver_describe_only_selftest(void){
 	log_info("ACPI owner matching self-test: exact runtime match selected");
 	return 0;
 bad:
-	if(context){free(context->owners);free(context);}
+	if(context){acpi_mem_free(context->owners);free(context);}
 	driver_lifecycle_dispose(dev);
 	log_error("describe-only matching self-test: firmware driver shadowed a runtime match");
 	return EIO;

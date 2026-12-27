@@ -38,7 +38,7 @@ acpi_set_builder*acpi_set_create(const acpi_table_identity*identity){
 		!valid_ascii(identity->oem_table_id,sizeof(identity->oem_table_id))||
 		!valid_ascii(identity->creator_id,sizeof(identity->creator_id))
 	)EPRET(EINVAL);
-	acpi_set_builder*builder=zalloc(sizeof(*builder));
+	acpi_set_builder*builder=acpi_mem_zalloc(1,sizeof(*builder));
 	if(!builder)return NULL;
 	mutex_init(&builder->lock,"acpi-set");
 	builder->identity=*identity;
@@ -47,8 +47,8 @@ acpi_set_builder*acpi_set_create(const acpi_table_identity*identity){
 
 void acpi_set_destroy(acpi_set_builder*builder){
 	if(!builder)return;
-	for(unsigned i=0;i<builder->count;i++)free(builder->items[i].bytes);
-	free(builder);
+	for(unsigned i=0;i<builder->count;i++)acpi_mem_free(builder->items[i].bytes);
+	acpi_mem_free(builder);
 }
 
 static int add_item(acpi_set_builder*builder,void*bytes,size_t size,acpi_set_item_kind kind,bool root,acpi_table_token*token){
@@ -63,7 +63,7 @@ static int add_item(acpi_set_builder*builder,void*bytes,size_t size,acpi_set_ite
 		*token=index+1;
 	}
 	mutex_unlock(&builder->lock);
-	if(error)free(bytes);
+	if(error)acpi_mem_free(bytes);
 	return error;
 }
 
@@ -78,7 +78,7 @@ int acpi_set_add_table(
 	size_t length=sizeof(acpi_header)+size;
 	if(!memcmp(signature,"FACP",4)&&length<sizeof(acpi_fadt_links))return EINVAL;
 	if(!memcmp(signature,"BGRT",4)&&length<sizeof(acpi_bgrt))return EINVAL;
-	acpi_header*header=malloc(length);
+	acpi_header*header=acpi_mem_alloc(length);
 	if(!header)return ENOMEM;
 	acpi_set_header(header,&builder->identity,signature,revision,length);
 	if(size)memcpy(header+1,payload,size);
@@ -93,7 +93,7 @@ int acpi_set_add_facs(acpi_set_builder*builder,const void*data,size_t size,acpi_
 	uint32_t length;
 	memcpy(&length,(const uint8_t*)data+4,sizeof(length));
 	if(memcmp(data,"FACS",4)||length!=size)return EINVAL;
-	void*copy=memdup(data,size);
+	void*copy=acpi_mem_dup(data,size);
 	if(!copy)return ENOMEM;
 	return add_item(builder,copy,size,ACPI_SET_FACS,false,token);
 }
@@ -102,7 +102,7 @@ int acpi_set_add_asset(acpi_set_builder*builder,const void*data,size_t size,acpi
 	if(token)*token=ACPI_TABLE_TOKEN_NONE;
 	if(!builder||!data||!size||!token)return EINVAL;
 	if(size>ACPI_SOURCE_LIMIT)return E2BIG;
-	void*copy=memdup(data,size);
+	void*copy=acpi_mem_dup(data,size);
 	if(!copy)return ENOMEM;
 	return add_item(builder,copy,size,ACPI_SET_ASSET,false,token);
 }

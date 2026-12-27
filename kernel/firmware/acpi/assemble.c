@@ -60,7 +60,7 @@ acpi_snapshot*acpi_set_assemble_locked(acpi_set_builder*builder){
 		offsets[i]=size;
 		size+=builder->items[i].size;
 	}
-	acpi_assembly assembly={.bytes=zalloc(size),.size=size};
+	acpi_assembly assembly={.bytes=acpi_mem_zalloc(1,size),.size=size};
 	if(!assembly.bytes)return NULL;
 	acpi_rsdp*rsdp=(void*)assembly.bytes;
 	memcpy(rsdp->signature,"RSD PTR ",8);
@@ -98,7 +98,7 @@ acpi_snapshot*acpi_set_assemble_locked(acpi_set_builder*builder){
 	acpi_snapshot*snapshot=acpi_snapshot_capture(ACPI_ASSEMBLY_ORIGIN,read_assembly,&assembly);
 	if(snapshot)snapshot->provenance=ACPI_TABLE_GENERATED;
 	int saved_error=errno;
-	free(assembly.bytes);
+	acpi_mem_free(assembly.bytes);
 	errno=saved_error;
 	return snapshot;
 }

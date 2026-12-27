@@ -204,7 +204,7 @@ int acpi_dt_build_pptt(acpi_dt_context*context,acpi_dt_table*table){
 	if(l3!=PPTT_NO_NODE)resource_total++;
 	for(size_t c=0;c<topology->cluster_count;c++)if(clusters[c].shared&&clusters[c].l2!=PPTT_NO_NODE)resource_total++;
 	length+=cache_count*sizeof(pptt_cache)+resource_total*sizeof(uint32_t);
-	uint8_t*bytes=calloc(1,length);
+	uint8_t*bytes=acpi_mem_zalloc(1,length);
 	if(!bytes)return ENOMEM;
 	/* Caches go last: shared ones first, then each core's own. */
 	uint32_t cache_offset=(uint32_t)(length-cache_count*sizeof(pptt_cache));
