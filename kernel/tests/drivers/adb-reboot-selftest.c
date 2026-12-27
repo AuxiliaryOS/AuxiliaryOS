@@ -173,7 +173,7 @@ static int adb_closed_shell_test(void)
 		"shell,v2,raw:while :; do :; done",
 		"shell,v2,pty:while :; do :; done",
 		"exec:while :; do :; done",
-		"shell,raw:trap '' HUP; sleep 8",
+		"shell,raw:exec nohup sleep 8",
 	};
 	file *shell = NULL;
 	int r = 0;
