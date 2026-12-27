@@ -66,15 +66,15 @@ static int vhdx_test_make(file*folder,const char*name,const uint8_t**at,const ui
 		if(end-*at<14){r=EINVAL;break;}
 		memcpy(&offset,*at,8);memcpy(&length,*at+8,4);memcpy(&value,*at+12,2);
 		*at+=14;
+		if(offset>size||length>size-offset||(value>0xff&&(size_t)(end-*at)<length)){r=EINVAL;break;}
 		if(value>0xff){
-			if((size_t)(end-*at)<length){r=EINVAL;break;}
 			r=file_pwrite(fo,(off_t)offset,*at,length);
 			*at+=length;
 			continue;
 		}
 		memset(page,value,4096);
-		for(uint32_t done=0;!r&&done<length;done+=4096U)
-			r=file_pwrite(fo,(off_t)(offset+done),page,MIN(length-done,4096U));
+		for(uint64_t done=0;!r&&done<length;done+=4096U)
+			r=file_pwrite(fo,(off_t)(offset+done),page,(size_t)MIN(length-done,(uint64_t)4096U));
 	}
 	file_unref(fo);
 	return r;
@@ -106,15 +106,23 @@ static int vhdx_test_files(bool make){
 		if(make)r=vhdx_test_make(folder,name,&at,end,page);
 		else{
 			/* what is in it is passed over by its lengths */
-			uint32_t pieces;
-			memcpy(&pieces,at+8,4);
-			for(at+=12;pieces;pieces--){
+			uint32_t pieces=0;
+			if(end-at<12)r=EINVAL;
+			else{
+				memcpy(&pieces,at+8,4);
+				at+=12;
+			}
+			for(;!r&&pieces;pieces--){
 				uint32_t bytes;
 				uint16_t value;
+				if(end-at<14){r=EINVAL;break;}
 				memcpy(&bytes,at+8,4);memcpy(&value,at+12,2);
-				at+=14+(value>0xff?bytes:0);
+				at+=14;
+				if(value<=0xff)continue;
+				if((size_t)(end-at)<bytes)r=EINVAL;
+				else at+=bytes;
 			}
-			r=file_remove_name_kernel(folder,name);
+			if(!r)r=file_remove_name_kernel(folder,name);
 		}
 	}
 	if(fo)file_unref(fo);
