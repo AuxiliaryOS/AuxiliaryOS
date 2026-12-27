@@ -393,7 +393,7 @@ static mm_page_range*finish_compact_range(
 	const mm_page_range_request*request,uintn_t first,uint64_t deadline
 ){
 	int error;
-	while((error=mm_compact_migrate_range(first,request->pages))==EBUSY&&timer_read_milliseconds()<deadline)
+	while((error=mm_compact_migrate_range(first,request->pages,true))==EBUSY&&timer_read_milliseconds()<deadline)
 		task_msleep(1);
 	struct page_fault_report report={0};
 	uintn_t flags=spinlock_lock_irqsave(&page_lock);
@@ -424,7 +424,7 @@ static mm_page_range*range_alloc_compact(const mm_page_range_request*request){
 	if(range||errno==EINVAL)return range;
 	uintn_t first=request->minimum>>PAGE_SIZE_BITS;
 	uint64_t deadline=timer_read_milliseconds()+MM_COMPACT_EXACT_WAIT_MS;
-	if(!mm_page_compact_range_isolate(first,request->pages,MM_COMPACT_EXACT_WAIT_MS))EPRET(EBUSY);
+	if(!mm_page_compact_range_isolate(first,request->pages,MM_COMPACT_EXACT_WAIT_MS,true))EPRET(EBUSY);
 	return finish_compact_range(request,first,deadline);
 }
 

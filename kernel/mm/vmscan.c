@@ -99,6 +99,44 @@ static bool remove_mapping_locked(folio*f,struct filemap_owner_release*release){
 	return removed;
 }
 
+/* f is on the LRU, whose lock is held with flags and dropped here. Says whether f is given up. */
+static bool reclaim_folio_unlock(struct lruvec*lru,folio*f,uintn_t flags){
+	struct filemap_owner_release release={};
+	bool locked=folio_trylock(f),pinned=locked&&folio_try_get(f),removed;
+	if(!pinned){
+		if(locked)folio_unlock(f);
+		spinlock_unlock_irqrestore(&lru->lock,flags);
+		return false;
+	}
+	removed=remove_mapping_locked(f,&release);
+	spinlock_unlock_irqrestore(&lru->lock,flags);
+	folio_unlock(f);
+	filemap_owner_release(&release);
+	if(removed)folio_put(f);
+	folio_put(f);
+	return removed;
+}
+
+bool folio_looks_unused(const page*p){
+	const unsigned long busy=1UL<<FOLIO_LOCKED|1UL<<FOLIO_DIRTY|1UL<<FOLIO_WRITEBACK;
+	return __atomic_load_n(&p->lru_list,__ATOMIC_RELAXED)!=LRU_NONE&&
+		__atomic_load_n(&p->mapping,__ATOMIC_RELAXED)&&
+		!(__atomic_load_n(&p->folio_flags,__ATOMIC_RELAXED)&busy)&&
+		__atomic_load_n(&p->refcount,__ATOMIC_RELAXED)==1&&
+		!__atomic_load_n(&p->user_mappings,__ATOMIC_RELAXED);
+}
+
+bool folio_evict(page*p){
+	struct lruvec*lru=&mm_zones[p->nid].file_lru;
+	uintn_t flags=spinlock_lock_irqsave(&lru->lock);
+	/* On the list it is a file's: whatever takes it from there does so under the lock. */
+	if(!folio_looks_unused(p)){
+		spinlock_unlock_irqrestore(&lru->lock,flags);
+		return false;
+	}
+	return reclaim_folio_unlock(lru,p,flags);
+}
+
 static size_t shrink_folio_list(struct lruvec*lru,enum lru_list which,size_t target){
 	size_t reclaimed=0,remaining;
 	uintn_t flags=spinlock_lock_irqsave(&lru->lock);
@@ -109,22 +147,7 @@ static size_t shrink_folio_list(struct lruvec*lru,enum lru_list which,size_t tar
 		lru_add(lru,f,LRU_INACTIVE_FILE);
 		if(which==LRU_ACTIVE_FILE)
 			__atomic_fetch_and(&f->folio_flags,~(1UL<<FOLIO_REFERENCED),__ATOMIC_RELAXED);
-		bool locked=folio_trylock(f),pinned=locked&&folio_try_get(f);
-		if(!pinned){
-			if(locked)folio_unlock(f);
-			spinlock_unlock_irqrestore(&lru->lock,flags);
-		}else{
-			struct filemap_owner_release release={};
-			bool removed=remove_mapping_locked(f,&release);
-			spinlock_unlock_irqrestore(&lru->lock,flags);
-			folio_unlock(f);
-			filemap_owner_release(&release);
-			if(removed){
-				folio_put(f);
-				reclaimed++;
-			}
-			folio_put(f);
-		}
+		if(reclaim_folio_unlock(lru,f,flags))reclaimed++;
 		if(reclaimed==target)return reclaimed;
 		flags=spinlock_lock_irqsave(&lru->lock);
 	}

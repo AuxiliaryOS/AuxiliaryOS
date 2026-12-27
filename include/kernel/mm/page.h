@@ -283,10 +283,11 @@ extern size_t mm_direct_reclaim(size_t target,uint32_t alloc_flags);
 extern bool mm_page_compact_candidate(uintn_t start_pfn,unsigned order);
 extern bool mm_page_compact_range_candidate(uintn_t start_pfn,size_t pages);
 #define MM_COMPACT_EXACT_WAIT_MS 200U
-extern bool mm_page_compact_range_isolate(uintn_t start_pfn,size_t pages,uint64_t wait_ms);
+/* files: clean pages of files are no obstacle, for mm_compact_migrate_range() to give up. */
+extern bool mm_page_compact_range_isolate(uintn_t start_pfn,size_t pages,uint64_t wait_ms,bool files);
 /* Migrate eligible private user pages while the allocator excludes this run.
  * The caller keeps the isolation until claim/finish or abort completes. */
-extern int mm_compact_migrate_range(uintn_t start_pfn,size_t pages);
+extern int mm_compact_migrate_range(uintn_t start_pfn,size_t pages,bool files);
 extern void mm_page_compact_abort(void);
 extern page*mm_page_compact_finish(uintn_t start_pfn,unsigned order);
 

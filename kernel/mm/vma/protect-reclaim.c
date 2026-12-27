@@ -418,7 +418,7 @@ page*mm_compact_alloc(unsigned order,uint32_t alloc_flags){
 	end=mem_map_end_pfn-count;
 	for(;start<=end;start+=count){
 		if(!mm_page_compact_candidate(start,order))continue;
-		if(!mm_compact_migrate_range(start,count))out=mm_page_compact_finish(start,order);
+		if(!mm_compact_migrate_range(start,count,false))out=mm_page_compact_finish(start,order);
 		else mm_page_compact_abort();
 		if(out)return out;
 	}

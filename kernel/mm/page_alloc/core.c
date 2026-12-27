@@ -44,6 +44,7 @@
 #include<kernel/mm/oom.h>
 #include<kernel/task/cgroup.h>
 #include"page-allocator-private.h"
+#include"../filemap-private.h"
 
 page*mem_map=NULL;
 uintn_t mem_map_start_pfn=0;
@@ -593,12 +594,14 @@ typedef enum compact_range_state{
 	COMPACT_RANGE_FIXED,
 }compact_range_state;
 
-static compact_range_state compact_range_state_locked(uintn_t start_pfn,size_t count){
+static compact_range_state compact_range_state_locked(uintn_t start_pfn,size_t count,bool files){
 	for(uintn_t i=0;i<count;i++){
 		page*p=mm_pfn_to_page_any(start_pfn+i);
 		if(!p||!(p->properties&PAGE_PROP_MANAGED))return COMPACT_RANGE_FIXED;
 		if(page_is_free_locked(p))continue;
-		if(!has_bit(p->flags,PAGE_FLAG_HEAD)||p->order!=0||has_bit(p->flags,PAGE_FLAG_SLAB)||!page_owner_read(p,NULL,NULL))
+		/* A user's page is moved away, a clean one of a file given up. */
+		if(!has_bit(p->flags,PAGE_FLAG_HEAD)||p->order!=0||has_bit(p->flags,PAGE_FLAG_SLAB)||
+			!(page_owner_read(p,NULL,NULL)||(files&&folio_looks_unused(p))))
 			return COMPACT_RANGE_BUSY;
 	}
 	return COMPACT_RANGE_READY;
@@ -608,7 +611,7 @@ static bool compact_range_owned_locked(uintn_t start_pfn,size_t count){
 	return compact_active&&compact_start_pfn==start_pfn&&compact_end_pfn==start_pfn+count;
 }
 
-bool mm_page_compact_range_isolate(uintn_t start_pfn,size_t count,uint64_t wait_ms){
+bool mm_page_compact_range_isolate(uintn_t start_pfn,size_t count,uint64_t wait_ms,bool files){
 	if(!count||count>UINTN_MAX-start_pfn)return false;
 	uintn_t flags=spinlock_lock_irqsave(&page_lock);
 	if(compact_active){
@@ -619,7 +622,7 @@ bool mm_page_compact_range_isolate(uintn_t start_pfn,size_t count,uint64_t wait_
 	compact_start_pfn=start_pfn;
 	compact_end_pfn=start_pfn+count;
 	uint64_t deadline=wait_ms&&timer_is_initialized()?timer_read_milliseconds()+wait_ms:0;
-	compact_range_state state=compact_range_state_locked(start_pfn,count);
+	compact_range_state state=compact_range_state_locked(start_pfn,count,files);
 	while(state==COMPACT_RANGE_BUSY&&deadline&&timer_read_milliseconds()<deadline){
 		spinlock_unlock_irqrestore(&page_lock,flags);
 		task_msleep(1);
@@ -628,7 +631,7 @@ bool mm_page_compact_range_isolate(uintn_t start_pfn,size_t count,uint64_t wait_
 			spinlock_unlock_irqrestore(&page_lock,flags);
 			return false;
 		}
-		state=compact_range_state_locked(start_pfn,count);
+		state=compact_range_state_locked(start_pfn,count,files);
 	}
 	if(state!=COMPACT_RANGE_READY){
 		compact_active=false;
@@ -639,7 +642,7 @@ bool mm_page_compact_range_isolate(uintn_t start_pfn,size_t count,uint64_t wait_
 }
 
 bool mm_page_compact_range_candidate(uintn_t start_pfn,size_t count){
-	return mm_page_compact_range_isolate(start_pfn,count,0);
+	return mm_page_compact_range_isolate(start_pfn,count,0,true);
 }
 
 bool mm_page_compact_candidate(uintn_t start_pfn,unsigned order){
@@ -647,5 +650,6 @@ bool mm_page_compact_candidate(uintn_t start_pfn,unsigned order){
 	uintn_t count=UL(1)<<order;
 	if(unlikely(start_pfn&(count-1)))return false;
 	if(unlikely(start_pfn<mem_map_start_pfn||start_pfn>mem_map_end_pfn||count>mem_map_end_pfn-start_pfn))return false;
-	return mm_page_compact_range_candidate(start_pfn,count);
+	/* For any block of its order, which is not worth what files have in memory. */
+	return mm_page_compact_range_isolate(start_pfn,count,0,false);
 }

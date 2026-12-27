@@ -11,7 +11,9 @@
 #include<kernel/core/log.h>
 #include<kernel/tests/selftest.h>
 #include<mmu.h>
+#include<string.h>
 #include<errno.h>
+#include"../../mm/filemap-private.h"
 
 static unsigned passed,failed;
 
@@ -138,6 +140,47 @@ static void rejection_tests(void){
 	check(!mm_page_range_alloc_compact(NULL)&&errno==EINVAL,"compacting acquisition rejects a missing request");
 }
 
+static unsigned cached_reads;
+
+static int cached_fill(struct address_space*m,folio*f){
+	(void)m;
+	cached_reads++;
+	memset(page_to_virt(f),0x5a,PAGE_SIZE);
+	return 0;
+}
+
+/* What a file has in memory can be read again, unless it is not written yet or somebody has it. */
+static void cached_test(bool compact_any){
+	static const struct address_space_operations ops={.read_folio=cached_fill};
+	struct address_space m;
+	folio*f=NULL;
+	size_t bytes=0;
+	filemap_init(&m,&ops,PAGE_SIZE);
+	cached_reads=0;
+	if(!check(!filemap_read_folio(&m,NULL,0,PAGE_SIZE,&f,&bytes)&&f&&bytes==PAGE_SIZE,"read a page of a file"))goto out;
+	mm_page_range_request request=exact(page_to_phys(f),1);
+	if(compact_any)request.policy=MM_PAGE_RANGE_FIRST;
+	#define ACQUIRE() (compact_any?mm_pinned_alloc_range_compact_any(&request):mm_pinned_alloc_range_compact(&request))
+	check(!ACQUIRE()&&m.nrpages==1,"a file's page that somebody has stays");
+	filemap_folio_mark_dirty(f);
+	folio_put(f);
+	check(!ACQUIRE()&&m.nrpages==1&&*(uint8_t*)page_to_virt(f)==0x5a,"so does one that is not written yet");
+	filemap_folio_clear_dirty(f);
+	const bool block=mm_page_compact_range_isolate(request.minimum/PAGE_SIZE,1,0,false);
+	if(block)mm_page_compact_abort();
+	check(!block&&m.nrpages==1,"nor is a clean one in the way of any block of a size given up");
+	mm_pinned_region*region=ACQUIRE();
+	#undef ACQUIRE
+	f=NULL;
+	check(region&&mm_pinned_phys(region)==request.minimum&&!m.nrpages,"a clean one nobody has gives way");
+	check(!filemap_read_folio(&m,NULL,0,PAGE_SIZE,&f,&bytes)&&f&&cached_reads==2&&
+		page_to_phys(f)!=request.minimum&&*(uint8_t*)page_to_virt(f)==0x5a,"and is read again elsewhere");
+	if(f)folio_put(f);
+	mm_pinned_unref(region);
+out:
+	filemap_destroy(&m);
+}
+
 typedef struct delayed_free{
 	page*page;
 	uint64_t delay_ms;
@@ -246,6 +289,8 @@ static int selftest(void){
 	movable_test(false);
 	movable_test(true);
 	rejection_tests();
+	cached_test(false);
+	cached_test(true);
 	transient_test();
 	arbitrary_test();
 	compact_any_bounds_test();

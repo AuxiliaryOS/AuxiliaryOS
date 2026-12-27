@@ -27,6 +27,10 @@ extern bool filemap_detach_folio(struct address_space*m,folio*f);
 extern bool filemap_remove_folio_locked(struct address_space*m,folio*f,
 	struct filemap_owner_release*release);
 extern bool filemap_drop_folio(page*p,bool from_cache);
+/* Whether a page is one of a file that may be given up; what it says may be over at once. */
+extern bool folio_looks_unused(const page*p);
+/* Gives up a page of a file if it still is unused; it is free then. */
+extern bool folio_evict(page*p);
 extern void folio_add_lru(folio*f);
 extern void folio_add_lru_locked(folio*f);
 extern bool folio_del_lru(folio*f);
