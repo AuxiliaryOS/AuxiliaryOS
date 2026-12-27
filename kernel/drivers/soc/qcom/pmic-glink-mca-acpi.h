@@ -17,8 +17,8 @@ extern void battery_description_set_pack(const battery_description_pack*pack);
 extern size_t pmic_glink_mca_charge_properties(aml_bytes*properties,const void*fdt);
 /*
  * The same with the machine description's fixed PD supply, for a charger
- * without a supported pump. Nothing unless both the supply and the cell's
- * table can be used.
+ * without a supported pump. Nothing unless the supply, the cell's table and
+ * the sensors of the connector's protection, if the tree has one, can be used.
  */
 extern size_t pmic_glink_mca_fixed_pd_properties(aml_bytes*properties,const void*fdt,int node);
 

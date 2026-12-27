@@ -407,34 +407,38 @@ static const char*zone_channel(const void*fdt,const char*zone){
 	return NULL;
 }
 
-/* Every sensor the tree names, or none: half a connector is not watched. */
-static size_t add_connector(aml_bytes*properties,const void*fdt){
+/*
+ * Every sensor the tree names, or none: half a connector is not watched.
+ * Returns how many, 0 when the tree has no connector protection, negative
+ * when it has one whose sensors cannot be used.
+ */
+static int connector_sensors(const void*fdt,const char**names){
 	static const char*const keys[MCA_CONN_SENSORS]={"thermal-zone-name","thermal-zone-name2"};
-	const char*names[MCA_CONN_SENSORS];
-	size_t count=0;
-	int node=acpi_dt_find_compatible(fdt,MCA_ANTIBURN_COMPATIBLE);
-	if(node<0||!acpi_dt_is_enabled(fdt,node)){
-		acpi_dt_warn("no connector sensor; the charge pump stays off");
-		return 0;
-	}
+	int count=0,node=acpi_dt_find_compatible(fdt,MCA_ANTIBURN_COMPATIBLE);
+	if(node<0||!acpi_dt_is_enabled(fdt,node))return 0;
 	for(size_t i=0;i<MCA_CONN_SENSORS;i++){
 		const char*zone=fdt_stringlist_get(fdt,node,keys[i],0,NULL);
 		if(!zone)continue;
 		names[count]=zone_channel(fdt,zone);
 		if(!name_valid(names[count],MCA_CONN_NAME_MAX)){
-			acpi_dt_warn("no ADC channel for thermal zone %s; the charge pump stays off",zone);
-			return 0;
+			acpi_dt_warn("no ADC channel for the connector's thermal zone %s; fast charging stays off",zone);
+			return -FDT_ERR_NOTFOUND;
 		}
 		count++;
 	}
-	if(!count)return 0;
-	add_names(properties,MCA_CONN_PROPERTY,names,count);
-	return 1;
+	if(count)return count;
+	acpi_dt_warn("the connector's protection names no thermal zone; fast charging stays off");
+	return -FDT_ERR_NOTFOUND;
 }
 
 size_t pmic_glink_mca_charge_properties(aml_bytes*properties,const void*fdt){
+	const char*sensors[MCA_CONN_SENSORS]={0};
 	size_t count=add_cell(properties,fdt);
-	return count+add_connector(properties,fdt);
+	int watched=connector_sensors(fdt,sensors);
+	if(!watched)acpi_dt_warn("no connector sensor; the charge pump stays off");
+	if(watched<=0)return count;
+	add_names(properties,MCA_CONN_PROPERTY,sensors,(size_t)watched);
+	return count+1;
 }
 
 static void add_number(aml_bytes*properties,const char*name,uint32_t value){
@@ -457,6 +461,7 @@ static void add_string(aml_bytes*properties,const char*name,const char*value){
 
 size_t pmic_glink_mca_fixed_pd_properties(aml_bytes*properties,const void*fdt,int node){
 	const void*blob;
+	const char*sensors[MCA_CONN_SENSORS]={0};
 	uint32_t mv,ma;
 	int section=acpi_dt_described_section(fdt,node,"/pmic-glink",&blob);
 	if(section<0)return 0;
@@ -468,6 +473,9 @@ size_t pmic_glink_mca_fixed_pd_properties(aml_bytes*properties,const void*fdt,in
 		acpi_dt_warn("the described fixed PD supply cannot be used; charging stays at 5 V and 500 mA");
 		return 0;
 	}
+	/* The driver would draw this current without knowing how hot the connector is. */
+	int watched=connector_sensors(fdt,sensors);
+	if(watched<0)return 0;
 	size_t count=add_cell(properties,fdt);
 	if(!count){
 		acpi_dt_warn("no fixed PD supply without a charging table; charging stays at 5 V and 500 mA");
@@ -476,6 +484,8 @@ size_t pmic_glink_mca_fixed_pd_properties(aml_bytes*properties,const void*fdt,in
 	add_string(properties,MCA_PD_LAYOUT_PROPERTY,layout);
 	add_number(properties,MCA_PD_MV_PROPERTY,mv);
 	add_number(properties,MCA_PD_MA_PROPERTY,ma);
-	acpi_dt_info("fixed PD supply of %u mV, up to %u mA",mv,ma);
-	return count+3+add_connector(properties,fdt);
+	acpi_dt_info("fixed PD supply of %u mV, up to %u mA%s",mv,ma,watched?"":", without a connector temperature");
+	if(!watched)return count+3;
+	add_names(properties,MCA_CONN_PROPERTY,sensors,(size_t)watched);
+	return count+4;
 }

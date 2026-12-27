@@ -130,6 +130,8 @@ static const char steps_good[]="4150\0" "4800\0" "4000\0" "4470\0" "4000\0" "452
 static const char steps_rising[]="4150\0" "4000\0" "4000\0" "4470\0" "4800\0" "452";
 static const char cell_models[]="Cell-1#\0" "Cell-2#";
 
+/* The connector's protection: with both its zones, naming none, or not in the tree. */
+enum{CONN_ZONES,CONN_NO_ZONE,CONN_ABSENT};
 typedef struct charge_case{
 	const char*jeita,*tree_jeita;
 	size_t jeita_size;
@@ -138,6 +140,7 @@ typedef struct charge_case{
 	bool second_channel,two_cells;
 	const char*own;
 	size_t own_size;
+	int connector;
 }charge_case;
 
 static bool add_tables(void*tree,const char*jeita,const char*quick,const char*bands,const charge_case*c){
@@ -175,8 +178,10 @@ static bool add_charging(void*tree,const charge_case*c){
 	if((node=fdt_add_subnode(tree,0,"jeita"))<0||fdt_setprop_string(tree,node,"compatible","mca,buckchg_jeita"))return false;
 	if((node=fdt_add_subnode(tree,0,"quick"))<0||fdt_setprop_string(tree,node,"compatible","mca,quick_charger")||
 		!add_tables(tree,"/jeita","/quick",c->tree_jeita,c))return false;
-	if((node=fdt_add_subnode(tree,0,"antiburn"))<0||fdt_setprop_string(tree,node,"compatible","xiaomi,connector_antiburn")||
-		fdt_setprop_string(tree,node,"thermal-zone-name","conn")||fdt_setprop_string(tree,node,"thermal-zone-name2","conn2"))return false;
+	if(c->connector!=CONN_ABSENT&&((node=fdt_add_subnode(tree,0,"antiburn"))<0||
+		fdt_setprop_string(tree,node,"compatible","xiaomi,connector_antiburn")))return false;
+	if(c->connector==CONN_ZONES&&(fdt_setprop_string(tree,node,"thermal-zone-name","conn")||
+		fdt_setprop_string(tree,node,"thermal-zone-name2","conn2")))return false;
 	if((node=fdt_add_subnode(tree,0,"thermal-zones"))<0||!add_zone(tree,node,"conn",0x747)||
 		!add_zone(tree,fdt_path_offset(tree,"/thermal-zones"),"conn2",0x14b))return false;
 	if((node=fdt_add_subnode(tree,0,"adc"))<0||fdt_setprop_u32(tree,node,"phandle",1)||
@@ -240,7 +245,7 @@ static bool no_cell(const aml_bytes*scope){
 }
 
 static void check_charging(void){
-	static const charge_case good={jeita_good,jeita_good,sizeof(jeita_good),steps_good,"abc","southchip,sc8541",true,false,NULL,0};
+	static const charge_case good={jeita_good,jeita_good,sizeof(jeita_good),steps_good,"abc","southchip,sc8541",true,false,NULL,0,CONN_ZONES};
 	aml_bytes scope;
 	charge_case c=good;
 	bool built=generate_charging(&c,&scope);
@@ -384,7 +389,7 @@ static bool no_supply(const aml_bytes*scope){
 }
 
 static void check_supply(void){
-	static const charge_case other_pump={jeita_good,jeita_good,sizeof(jeita_good),steps_good,"abc","sc8585_master",true,false,NULL,0};
+	static const charge_case other_pump={jeita_good,jeita_good,sizeof(jeita_good),steps_good,"abc","sc8585_master",true,false,NULL,0,CONN_ZONES};
 	static const supply_case good={"xiaomi,mca-pmic-glink","pd-21014",5000,1600};
 	static const struct{supply_case supply;const char*what;}refused[]={
 		{{"test,other","pd-21014",5000,1600},"a supply described for another controller is not used"},
@@ -412,6 +417,25 @@ static void check_supply(void){
 	c.tree_jeita=jeita_gap;
 	built=generate_supply(&good,&c,&scope);
 	check(built&&has(&scope,"buck-only")&&no_supply(&scope)&&no_cell(&scope),"a described supply without a known table is not used");
+	aml_bytes_free(&scope);
+	c=other_pump;
+	c.connector=CONN_NO_ZONE;
+	built=generate_supply(&good,&c,&scope);
+	check(built&&has(&scope,"buck-only")&&no_supply(&scope)&&no_cell(&scope)&&!has(&scope,"qcom,mca-conn-sensors"),
+		"a described supply is not used when the connector's protection names no sensor");
+	aml_bytes_free(&scope);
+	c=other_pump;
+	c.second_channel=false;
+	built=generate_supply(&good,&c,&scope);
+	check(built&&has(&scope,"buck-only")&&no_supply(&scope)&&no_cell(&scope)&&!has(&scope,"qcom,mca-conn-sensors"),
+		"a described supply is not used with one connector sensor out of two");
+	aml_bytes_free(&scope);
+	c=other_pump;
+	c.connector=CONN_ABSENT;
+	built=generate_supply(&good,&c,&scope);
+	check(built&&has(&scope,"pd-21014")&&has_number(&scope,"qcom,mca-fixed-pd-ma",1600)&&
+		has_bands(&scope,bands_good,ARRAY_SIZE(bands_good))&&!has(&scope,"qcom,mca-conn-sensors"),
+		"a described supply goes out without sensors on a machine without connector protection");
 	aml_bytes_free(&scope);
 	c=other_pump;
 	c.pump="southchip,sc8541";
