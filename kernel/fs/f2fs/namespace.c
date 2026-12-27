@@ -2009,6 +2009,76 @@ static int ns_dir_count_entries(const f2fs_ns_store_ops*ops,uint32_t dir,
 	return r;
 }
 
+/* Add name to the first block with room for it, of those its hash allows. */
+static int ns_dir_block_insert(const f2fs_ns_store_ops*ops,uint32_t dir,
+	f2fs_ns_dir_info*info,const f2fs_ns_name*name,uint32_t ino,uint8_t type,
+	const fscrypt_inode_info*crypto,const fs_unicode_map*unicode,bool strict){
+	uint8_t*raw;
+	int r=ENOSPC;
+	if(!(raw=malloc(F2FS_NS_BLOCK_SIZE)))return ENOMEM;
+	for(unsigned level=0;level<63U;level++){
+		unsigned buckets=f2fs_ns_bucket_count(level,info->dir_level);
+		unsigned bucket=(uint32_t)name->hash%buckets;
+		unsigned first,blocks=f2fs_ns_bucket_blocks(level);
+		if((r=f2fs_ns_dir_block_index(level,info->dir_level,bucket,&first)))goto out;
+		for(unsigned index=0;index<blocks;index++){
+			uint64_t logical=(uint64_t)first+index;
+			f2fs_ns_dir_view view;
+			if(logical>UINT32_MAX/F2FS_NS_BLOCK_SIZE){r=EFBIG;goto out;}
+			if(logical<info->blocks){
+				r=ops->dir_read(ops->ctx,dir,(uint32_t)logical,raw,F2FS_NS_BLOCK_SIZE);
+				if(r)goto out;
+			}else memset(raw,0,F2FS_NS_BLOCK_SIZE);
+			if((r=f2fs_ns_dir_view_init(&view,raw,F2FS_NS_BLOCK_SIZE,false)))goto out;
+			r=f2fs_ns_dir_insert_prepared(&view,ino,type,name,crypto,unicode,strict,NULL);
+			if(r==ENOSPC)continue;
+			if(r)goto out;
+			if(logical>=info->blocks){
+				if(!ops->dir_resize){r=ENOTSUP;goto out;}
+				if((r=ops->dir_resize(ops->ctx,dir,
+					(logical+1U)*F2FS_NS_BLOCK_SIZE)))goto out;
+				info->blocks=(uint32_t)logical+1U;
+			}
+			if((r=ops->dir_write(ops->ctx,dir,(uint32_t)logical,raw,
+				F2FS_NS_BLOCK_SIZE)))goto out;
+			if(level+1U>info->dir_depth){
+				f2fs_ns_inode inode;
+				if(!ops->inode_get||!ops->inode_write){r=ENOTSUP;goto out;}
+				if((r=ops->inode_get(ops->ctx,dir,&inode)))goto out;
+				inode.dir_depth=(uint8_t)(level+1U);
+				if((r=ops->inode_write(ops->ctx,&inode)))goto out;
+				info->dir_depth=inode.dir_depth;
+			}
+			goto out;
+		}
+	}
+	r=ENOSPC;
+out:
+	memset(raw,0,F2FS_NS_BLOCK_SIZE);
+	free(raw);
+	return r;
+}
+
+/* The names of an inline directory, each to the bucket which a lookup takes it from. */
+static int ns_dir_spread_inline(const f2fs_ns_store_ops*ops,uint32_t dir,
+	f2fs_ns_dir_info*info,void*source,size_t bytes){
+	f2fs_ns_dir_view view;
+	f2fs_ns_entry entry;
+	f2fs_ns_name name;
+	uint16_t cursor=0;
+	int r=f2fs_ns_dir_view_init(&view,source,bytes,true);
+	if(r)return r;
+	while(!(r=f2fs_ns_dir_next(&view,&cursor,&entry))){
+		memset(&name,0,sizeof(name));
+		memcpy(name.bytes,entry.name,entry.name_length);
+		name.length=entry.name_length;
+		name.hash=entry.hash;
+		name.encrypted=true;
+		if((r=ns_dir_block_insert(ops,dir,info,&name,entry.ino,entry.type,NULL,NULL,false)))return r;
+	}
+	return r==ENOENT?0:r;
+}
+
 static int ns_dir_write_new(const f2fs_ns_store_ops*ops,uint32_t dir,
 	f2fs_ns_dir_info*info,const f2fs_ns_name*name,uint32_t ino,uint8_t type){
 	f2fs_inode_crypt_ref*ref=NULL;
@@ -2037,7 +2107,9 @@ static int ns_dir_write_new(const f2fs_ns_store_ops*ops,uint32_t dir,
 		{
 			uint8_t*block=calloc(1,F2FS_NS_BLOCK_SIZE);
 			if(!block){r=ENOMEM;goto out;}
-			r=f2fs_ns_dir_convert(raw,info->inline_bytes,block,F2FS_NS_BLOCK_SIZE);
+			/* With one bucket at the first level, that is the first block. */
+			if(!info->dir_level)r=f2fs_ns_dir_convert(raw,info->inline_bytes,block,F2FS_NS_BLOCK_SIZE);
+			else r=0;
 			if(!r)r=ops->dir_convert_inline(ops->ctx,dir,raw,info->inline_bytes,
 				block,F2FS_NS_BLOCK_SIZE);
 			memset(block,0,F2FS_NS_BLOCK_SIZE);
@@ -2048,53 +2120,13 @@ static int ns_dir_write_new(const f2fs_ns_store_ops*ops,uint32_t dir,
 			info->blocks=1;
 			info->dir_depth=1;
 			info->inline_bytes=0;
-			memset(raw,0,inline_bytes);
-			free(raw);
-			raw=NULL;
+			if(info->dir_level)r=ns_dir_spread_inline(ops,dir,info,raw,inline_bytes);
 		}
 		if(r)goto out;
 	}
-	if(!(raw=malloc(F2FS_NS_BLOCK_SIZE))){r=ENOMEM;goto out;}
-	for(unsigned level=0;level<63U;level++){
-		unsigned buckets=f2fs_ns_bucket_count(level,info->dir_level);
-		unsigned bucket=(uint32_t)name->hash%buckets;
-		unsigned first,blocks=f2fs_ns_bucket_blocks(level);
-		if((r=f2fs_ns_dir_block_index(level,info->dir_level,bucket,&first)))goto out;
-		for(unsigned index=0;index<blocks;index++){
-			uint64_t logical=(uint64_t)first+index;
-			f2fs_ns_dir_view view;
-			if(logical>UINT32_MAX/F2FS_NS_BLOCK_SIZE){r=EFBIG;goto out;}
-			if(logical<info->blocks){
-				r=ops->dir_read(ops->ctx,dir,(uint32_t)logical,raw,F2FS_NS_BLOCK_SIZE);
-				if(r)goto out;
-			}else memset(raw,0,F2FS_NS_BLOCK_SIZE);
-			if((r=f2fs_ns_dir_view_init(&view,raw,F2FS_NS_BLOCK_SIZE,false)))goto out;
-			r=f2fs_ns_dir_insert_prepared(&view,ino,type,name,
-				ref?ref->info:NULL,unicode,strict,NULL);
-			if(r==ENOSPC)continue;
-			if(r)goto out;
-			if(logical>=info->blocks){
-				if(!ops->dir_resize){r=ENOTSUP;goto out;}
-				if((r=ops->dir_resize(ops->ctx,dir,
-					(logical+1U)*F2FS_NS_BLOCK_SIZE)))goto out;
-				info->blocks=(uint32_t)logical+1U;
-			}
-			if((r=ops->dir_write(ops->ctx,dir,(uint32_t)logical,raw,
-				F2FS_NS_BLOCK_SIZE)))goto out;
-			if(level+1U>info->dir_depth){
-				f2fs_ns_inode inode;
-				if(!ops->inode_get||!ops->inode_write){r=ENOTSUP;goto out;}
-				if((r=ops->inode_get(ops->ctx,dir,&inode)))goto out;
-				inode.dir_depth=(uint8_t)(level+1U);
-				if((r=ops->inode_write(ops->ctx,&inode)))goto out;
-				info->dir_depth=inode.dir_depth;
-			}
-			goto out;
-		}
-	}
-	r=ENOSPC;
+	r=ns_dir_block_insert(ops,dir,info,name,ino,type,ref?ref->info:NULL,unicode,strict);
 out:
-	if(raw){memset(raw,0,info->inline_dir?info->inline_bytes:F2FS_NS_BLOCK_SIZE);free(raw);}
+	if(raw){memset(raw,0,inline_bytes);free(raw);}
 	if(ref)f2fs_inode_crypt_put(ref);
 	return r;
 }

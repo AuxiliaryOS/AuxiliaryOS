@@ -323,6 +323,19 @@ static void many_check(void){
 	progress("listed",count);
 }
 
+/* The first boot leaves a small directory, and the second one adds to it what does not fit in its inode. */
+static void level_change(void){
+	const unsigned few=4;
+	bool first=!mkdir("/mnt/level",0755);
+	if(!first&&errno!=EEXIST)fatal("mkdir","/mnt/level");
+	for(unsigned i=first?0:few;i<count;i++)put(at("level",LONG_NAME,i));
+}
+
+static void level_check(void){
+	for(unsigned i=0;i<count;i++)expect_file(at("level",LONG_NAME,i),word(LONG_NAME,i),1);
+	expect_entries("/mnt/level",count);
+}
+
 #define BIG_BLOCKS 1024U
 /* More of the big files than the small volume of this case holds at once. */
 #define ROUNDS 12U
@@ -479,6 +492,7 @@ static const struct test_case{
 	{"replace",replace_change,replace_check},
 	{"grow",grow_change,grow_check},
 	{"many",many_change,many_check},
+	{"level",level_change,level_check},
 	{"orphan",orphan_change,orphan_check},
 	{"tail",tail_change,tail_check},
 	{"compressed",packed_change,packed_check},

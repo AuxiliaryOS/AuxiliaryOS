@@ -28,13 +28,14 @@ CASES = {
     "replace": ("default", "android"),
     "grow": ("default", "android", "casefold"),
     "many": ("android",),
+    "level": ("default", "android"),
     "orphan": ("default", "android"),
     "tail": ("default", "android"),
     "compressed": ("compress",),
     "xattr": ("android",),
 }
 # Names a set, and the cases too slow to run unless asked for.
-COUNTS = {"grow": 70, "many": 1500}
+COUNTS = {"grow": 70, "many": 1500, "level": 200}
 ON_REQUEST = {"many"}
 SIZES = {"orphan": 64 << 20}
 # Cases whose image starts with a directory the host filled.
@@ -56,6 +57,18 @@ def fold_root(image):
     _, _, block = img.nat_lookup(img.root_ino)
     raw = bytearray(img.read(block * recovery.BLOCK, recovery.BLOCK))
     recovery.put32(raw, 80, recovery.le32(raw, 80) | 0x40000000)
+    recovery.refresh_inode_checksum(img, raw)
+    img.write(block * recovery.BLOCK, raw)
+
+
+def raise_level(image):
+    """Four buckets at the first level of the directory "level", whose names are still in its inode."""
+    img = recovery.F2fsImage(image)
+    block = img.nat_lookup(recovery.root_entries(img)["level"])[2]
+    raw = bytearray(img.read(block * recovery.BLOCK, recovery.BLOCK))
+    if not raw[3] & 0x04 or raw[347]:
+        raise RuntimeError("the directory is not an inline one of level 0")
+    raw[347] = 2
     recovery.refresh_inode_checksum(img, raw)
     img.write(block * recovery.BLOCK, raw)
 
@@ -170,6 +183,10 @@ def test(build, initramfs, work, case, profile):
         if profile == "casefold":
             fold_root(image)
             extra += " f2fsns_casefold"
+        if case == "level":
+            boot(build, initramfs, image, work / f"{label}-first.guest.log",
+                 f"f2fsns_case={case} f2fsns_count=4 f2fsns_mode=write")
+            raise_level(image)
         boot(build, initramfs, image, work / f"{label}-write.guest.log", extra + " f2fsns_mode=write")
         if "orphan_inodes" in recovery.fsck_clean(image, work / f"{label}.fsck.log"):
             raise RuntimeError("the unmounted volume still lists orphan inodes")
