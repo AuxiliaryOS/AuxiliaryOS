@@ -5,6 +5,7 @@
 #include<limits.h>
 #include<stdlib.h>
 #include<string.h>
+#include<kernel/mm/memory.h>
 
 static spinlock inventory_lock=spinlock_initiator;
 static input_endpoint*endpoints;
@@ -27,7 +28,7 @@ input_endpoint*input_endpoint_ref(input_endpoint*endpoint){
 }
 
 void input_endpoint_put(input_endpoint*endpoint){
-	if(endpoint&&__atomic_fetch_sub(&endpoint->references,1,__ATOMIC_ACQ_REL)==1)free(endpoint);
+	if(endpoint&&__atomic_fetch_sub(&endpoint->references,1,__ATOMIC_ACQ_REL)==1)kvfree(endpoint);
 }
 
 input_dev*input_endpoint_device(input_endpoint*endpoint){
@@ -52,7 +53,8 @@ bool input_endpoint_is_device(input_endpoint*endpoint,input_dev*dev){
 }
 
 input_endpoint*input_stream_prepare(void){
-	input_endpoint*endpoint=zalloc(sizeof(*endpoint));
+	/* Larger than a page, and there may be no two free ones side by side. */
+	input_endpoint*endpoint=kvzalloc(sizeof(*endpoint));
 	if(!endpoint)return NULL;
 	spinlock_init(&endpoint->lock);
 	/* Device publication owns one reference; registration retains one across callbacks. */
