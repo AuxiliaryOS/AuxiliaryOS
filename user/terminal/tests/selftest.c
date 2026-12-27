@@ -2,6 +2,7 @@
 
 #include"../ui.h"
 #include"../../gui/tests/window-fake.h"
+#include<gui/bus.h>
 #include<gui/i18n.h>
 #include<errno.h>
 #include<limits.h>
@@ -424,11 +425,14 @@ static int mock_poll(
 	void*opaque,struct pollfd*fds,nfds_t count,int timeout_ms
 ){
 	terminal_mock*state=opaque;
+	const int bus=gui_bus_current();
 	int ready=0;
 	(void)timeout_ms;
 	/* The fake window has no descriptor: its events wait in the client's queue, which the step reads. */
 	for(nfds_t index=0;index<count;index++){
 		fds[index].revents=0;
+		/* The bus is a real one, and is read only when that says there is something. */
+		if(bus>=0&&fds[index].fd==bus)(void)poll(&fds[index],1,0);
 		if(fds[index].fd==MOCK_PTY_FD){
 			if(state->pty_output_read<state->pty_output_length)fds[index].revents|=POLLIN;
 			if(state->pty_hup)fds[index].revents|=POLLHUP;
@@ -1759,6 +1763,17 @@ static bool session_open(terminal_session*session){
 		ipcbus_create_method(session->bus,aux_lv_rehome_path,"Home",session_home,session)>=0;
 }
 
+/* Tells what the session and the window have come to when that is not it. */
+static bool session_check(bool good,int step,const terminal_session*session,const char*name){
+	if(!good)printf("step=%d asks=%u told=%u homes=%u asked=%lld now=%lld home=%lld waiting=%d alive=%d lost=%d "
+		"closes=%u creates=%u spawns=%u path=%s at=%lld,%lld width=%u fails=%u\n",
+		step,session->asks,session->told,session->homes,(long long)session->asked,(long long)session->now,
+		(long long)session->home,session->waiting!=NULL,aux_lv_window_alive(ui.window),aux_lv_window_lost(ui.window),
+		mock.window.closes,mock.window.creates,mock.spawns,mock.window.path,
+		(long long)mock.window.info.x,(long long)mock.window.info.y,mock.window.info.width,mock.window.fail_count);
+	return named_check(good,name);
+}
+
 /* Has the output go, with the event the window's end comes with: what the step says that finds it. */
 static int test_lose_output(void){
 	output_is_gone=true;
@@ -1790,14 +1805,14 @@ static void test_other_output(void){
 	mock.pty_output_read=0,mock.pty_output_length=sizeof(late)-1U;
 	/* The question is out after this one, and nobody has read it yet. */
 	step=terminal_ui_step(&ui,0);
-	named_check(step==1&&!session.asks&&mock.pty_output_read==mock.pty_output_length&&
-		!strcmp(ui.app.title,"Renamed")&&!ui.app.write_error,"what its program says meanwhile is taken");
+	session_check(step==1&&!session.asks&&mock.pty_output_read==mock.pty_output_length&&
+		!strcmp(ui.app.title,"Renamed")&&!ui.app.write_error,step,&session,"what its program says meanwhile is taken");
 	for(unsigned i=0;i<200U&&step>0&&!session.told;i++){
 		(void)ipcbus_poll(session.bus,5);
 		step=test_step();
 	}
-	named_check(step==1&&aux_lv_window_alive(ui.window)&&session.asks==1&&session.told==1&&
-		session.asked==1001&&session.now==1002,"the session is asked once, and told of the new window");
+	session_check(step==1&&aux_lv_window_alive(ui.window)&&session.asks==1&&session.told==1&&
+		session.asked==1001&&session.now==1002,step,&session,"the session is asked once, and told of the new window");
 	for(unsigned i=0;i<TEST_SETTLE_STEPS&&step>0;i++)step=test_step();
 	named_check(!strcmp(mock.window.path,"/kernel/window/1")&&mock.window.info.x==30&&mock.window.info.y==40&&
 		mock.window.info.width==800&&(mock.window.info.flags&WINDOW_STATE_VISIBLE)&&ui.app.output==1&&
@@ -1808,8 +1823,8 @@ static void test_other_output(void){
 		(void)ipcbus_poll(session.bus,5);
 		step=test_step();
 	}
-	named_check(step==1&&session.homes==1&&session.home==1002&&session.waiting&&
-		aux_lv_window_alive(ui.window),"away from home it asks when it may go back, and is used meanwhile");
+	session_check(step==1&&session.homes==1&&session.home==1002&&session.waiting&&
+		aux_lv_window_alive(ui.window),step,&session,"away from home it asks when it may go back, and is used meanwhile");
 	/* Its own output is there again. */
 	session.display=0;
 	if(session.waiting)(void)ipcbus_reply(session.waiting,0,NULL);
@@ -1818,12 +1833,12 @@ static void test_other_output(void){
 		(void)ipcbus_poll(session.bus,5);
 		step=test_step();
 	}
-	named_check(step==1&&aux_lv_window_alive(ui.window)&&session.asks==2&&session.told==2&&
+	session_check(step==1&&aux_lv_window_alive(ui.window)&&session.asks==2&&session.told==2&&
 		session.asked==1002&&session.now==1003&&!strcmp(mock.window.path,"/kernel/window/0")&&
-		mock.window.closes==1&&mock.spawns==1&&ui.app.running,
+		mock.window.closes==1&&mock.spawns==1&&ui.app.running,step,&session,
 		"then it closes its window and has it at home, with the same program");
 	for(unsigned i=0;i<TEST_SETTLE_STEPS&&step>0;i++)step=test_step();
-	named_check(step==1&&session.asks==2&&session.homes==2,"at home it asks no more");
+	session_check(step==1&&session.asks==2&&session.homes==2,step,&session,"at home it asks no more");
 	session.display=1;
 	/* The next output has a place for it, but never shows it. */
 	aux_lv_rehome_retry_ms=1;
@@ -1833,7 +1848,7 @@ static void test_other_output(void){
 		(void)ipcbus_poll(session.bus,5);
 		step=test_step();
 	}
-	named_check(step==0&&session.asks==3&&session.told==3&&mock.window.fail_count==UINT_MAX-6U,
+	session_check(step==0&&session.asks==3&&session.told==3&&mock.window.fail_count==UINT_MAX-6U,step,&session,
 		"a window that is refused again and again is closed in the end");
 	(void)terminal_ui_close(&ui);
 	(void)ipcbus_destroy(session.bus);
@@ -1870,9 +1885,9 @@ static void test_no_way_home(void){
 		(void)ipcbus_poll(session.bus,5);
 		step=test_step();
 	}
-	named_check(step==1&&session.asks==2&&session.told==1&&aux_lv_window_alive(ui.window)&&
+	session_check(step==1&&session.asks==2&&session.told==1&&aux_lv_window_alive(ui.window)&&
 		!strcmp(mock.window.path,"/kernel/window/1")&&mock.window.info.x==30&&mock.window.info.width==800&&
-		mock.spawns==1&&ui.app.running,"a window that left for nowhere is where it was");
+		mock.spawns==1&&ui.app.running,step,&session,"a window that left for nowhere is where it was");
 	(void)terminal_ui_close(&ui);
 out:
 	if(session.bus>=0)(void)ipcbus_destroy(session.bus);
