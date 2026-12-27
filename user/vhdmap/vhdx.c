@@ -221,9 +221,8 @@ static int parse_metadata(int fd,uint64_t meta_off,uint32_t meta_len,vhdx_info*o
 			if(bs<VHDX_MIN_BLOCK_SIZE||bs>VHDX_MAX_BLOCK_SIZE||(bs&(bs-1U))){
 				r=EINVAL;goto fail;
 			}
-			if(pf&2U){r=ENOTSUP;goto fail;}
+			if(pf&2U){out->has_parent=true;r=ENOTSUP;goto fail;}
 			out->block_size=bs;
-			out->has_parent=false;
 			have_params=true;
 		}else if(!memcmp(e,guid_disk_size,16)){
 			if(have_size||ilen<8U){r=EINVAL;goto fail;}
@@ -250,7 +249,7 @@ static int parse_metadata(int fd,uint64_t meta_off,uint32_t meta_len,vhdx_info*o
 			if(ps!=512U&&ps!=4096U){r=EINVAL;goto fail;}
 			have_psec=true;
 		}else if(!memcmp(e,guid_parent_locator,16)){
-			r=ENOTSUP;goto fail;
+			out->has_parent=true;r=ENOTSUP;goto fail;
 		}else if(flags&4U){
 			r=ENOTSUP;goto fail;
 		}

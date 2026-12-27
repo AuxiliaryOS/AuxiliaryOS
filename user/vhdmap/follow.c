@@ -86,11 +86,11 @@ static bool apply_settings(follower*f){
 	return busy;
 }
 
-static bool scan_enabled(int bus){
+bool follow_enabled(int bus,unsigned which){
 	ipcbus_result reply={.timeout_ms=10000};
 	bool on=false;
 	if(ipcbus_read_property(bus,OBJECT,"Options",&reply)<0)return false;
-	ipcbus_view option=ipcbus_view_get(reply.value,names[FOLLOW_VHDX_SCAN]);
+	ipcbus_view option=ipcbus_view_get(reply.value,names[which]);
 	if(!option.at||!ipcbus_view_bool(ipcbus_view_get(option,"enabled"),&on))on=false;
 	ipcbus_result_release(bus,&reply);
 	return on;
@@ -154,7 +154,7 @@ int follow_run(void(*scan)(void)){
 		}
 		bool wanted=f.scan,look=f.look;
 		f.scan=f.look=false;
-		if(wanted||(look&&scan_enabled(f.bus)))scan();
+		if(wanted||(look&&follow_enabled(f.bus,FOLLOW_VHDX_SCAN)))scan();
 		struct pollfd ready={.fd=f.bus,.events=POLLIN};
 		if(poll(&ready,1,timeout)<0&&errno!=EINTR)break;
 		if(ipcbus_poll(f.bus,0)<0&&errno!=EINTR)break;

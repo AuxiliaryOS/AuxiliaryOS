@@ -13,6 +13,13 @@ writes it. Three things go beyond reading, and each is off by default:
 `next-os-write` needs `key-handoff` and is switched on separately. Switching `key-handoff` off takes
 it along, and it does not come back with the keys.
 
+A VHDX that differs from another one, which is what a snapshot leaves, is not mapped by its place on
+the storage: the kernel reads it and its parents as a read-only `vdisk`. The parents have to be plain
+files in the same folder. The next OS gives such a disk new blocks as it writes, and none of those
+could be on the list of `next-os-write`. So with that option on, vhdmap reports the disk and does not
+make it. Do not switch the option on after it was made: the next OS would start and then fail to
+write.
+
 ## Interface
 
 | Member | Kind | Access | Value |

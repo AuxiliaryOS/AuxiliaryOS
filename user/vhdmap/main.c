@@ -2,6 +2,7 @@
  *
  * Map VHDX files on mounted filesystems as partition-scanned device-mapper
  * disks using in-tree VHDX parsing, Linux FS_IOC_FIEMAP, and Linux /dev/mapper/control.
+ * One that differs from another disk has no fixed places, so the kernel reads it as a vdisk.
  */
 
 #include"follow.h"
@@ -10,6 +11,7 @@
 #include<errno.h>
 #include<fcntl.h>
 #include<getopt.h>
+#include<ipcbus.h>
 #include<linux/dm-ioctl.h>
 #include<linux/fiemap.h>
 #include<stdbool.h>
@@ -26,6 +28,7 @@
 
 #define SECTOR_SIZE 512ULL
 #define DM_CTL_PATH "/dev/mapper/control"
+#define VDISK_OBJECT "/kernel/storage/virtual-disk"
 #define SOURCE_DIR "/run/vhdmap"
 #define SCAN_LOCK "/run/vhdmap.lock"
 #define ANDROID_DATA "/android-data"
@@ -360,6 +363,59 @@ static void derive_label(const char*path,char*out,size_t out_size){
 	if(!out[0])snprintf(out,out_size,"vhdx");
 }
 
+/* Makes a read-only disk of the file and those it differs from, which the kernel looks for next to it. */
+static int create_vdisk(int bus,int fd,char*name,size_t size){
+	ipcbus_result reply={.timeout_ms=60000};
+	ipcbus_writer w;
+	const char*device;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"backing");ipcbus_write_fd(&w,fd);
+	ipcbus_write_key(&w,"format");ipcbus_write_string(&w,"vhdx");
+	ipcbus_write_key(&w,"read_only");ipcbus_write_bool(&w,true);
+	ipcbus_write_key(&w,"partscan");ipcbus_write_bool(&w,true);
+	ipcbus_write_map_end(&w);
+	int r=ipcbus_call_method_writer(bus,VDISK_OBJECT,"Create",&w,&reply)<0?errno:-reply.status;
+	if(!r){
+		if(!(device=ipcbus_view_string(ipcbus_view_get(reply.value,"device"),NULL)))r=EPROTO;
+		else snprintf(name,size,"%s",device);
+	}
+	ipcbus_result_release(bus,&reply);
+	ipcbus_writer_fini(&w);
+	return r;
+}
+
+static int map_differing(const char*path,int fd,const map_options*opt){
+	char name[64];
+	int r;
+	if(opt&&opt->dry){
+		printf("vhdmap: dry-run %s: it differs from another disk\n",path);
+		return 0;
+	}
+	int bus=ipcbus_create();
+	if(bus<0){
+		fprintf(stderr,"vhdmap: %s: ipcbus: %s\n",path,strerror(errno));
+		return 1;
+	}
+	/* The next OS may then write to the blocks that mapped disks have now, but this one gets new ones. */
+	if(follow_enabled(bus,FOLLOW_NEXT_OS_WRITE)){
+		fprintf(stderr,"vhdmap: %s: a disk with snapshots does not start with next-os-write on; "
+			"turn that off, or delete its snapshots\n",path);
+		(void)ipcbus_destroy(bus);
+		return 1;
+	}
+	r=create_vdisk(bus,fd,name,sizeof(name));
+	(void)ipcbus_destroy(bus);
+	if(r){
+		fprintf(stderr,"vhdmap: %s: vdisk create failed: %s\n",path,
+			r==ESTALE?"the disk it differs from was changed since":r==ENOENT?"the disk it differs from is not next to it":strerror(r));
+		return 1;
+	}
+	printf("created /dev/%s\n",name);
+	record_source(name,path);
+	return 0;
+}
+
 static int map_one_vhdx(const char*path,const char*label_arg,const map_options*opt){
 	int fd=open(path,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
 	if(fd<0){perror(path);return 1;}
@@ -370,6 +426,10 @@ static int map_one_vhdx(const char*path,const char*label_arg,const map_options*o
 	}
 	vhdx_info info;
 	int r=vhdx_open(fd,(uint64_t)st.st_size,&info);
+	if(r==ENOTSUP&&info.has_parent){
+		r=map_differing(path,fd,opt);
+		close(fd);return r;
+	}
 	if(r){
 		fprintf(stderr,"vhdmap: %s: invalid VHDX: %s\n",path,strerror(r));
 		close(fd);return 1;

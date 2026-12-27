@@ -14,6 +14,8 @@ enum{
 
 /* Apply the saved settings and call scan when the VHDX files are to be mapped; returns on failure only. */
 extern int follow_run(void(*scan)(void));
+/* Whether an option of the userdata object is on now; false without that object. */
+extern bool follow_enabled(int bus,unsigned option);
 /* What one setting means: anything but true is off. */
 extern bool follow_value(const ipcbus_value*value);
 /* Take the write back where its keys are missing; false if it did. */
