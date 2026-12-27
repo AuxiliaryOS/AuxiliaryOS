@@ -2000,7 +2000,7 @@ void test_memory_compaction(void){
 		goto out;
 	}
 	/* Keep the released PFN unavailable until its refcount is checked. */
-	if (!mm_page_compact_range_candidate(page_to_pfn(old), 1)) {
+	if (!mm_page_compact_range_candidate(page_to_pfn(old), 1, NULL)) {
 		check(false, "isolate the source page for migration");
 		goto out;
 	}

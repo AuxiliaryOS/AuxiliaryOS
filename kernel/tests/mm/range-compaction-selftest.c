@@ -188,7 +188,7 @@ static void cached_test(bool compact_any){
 	folio_put(f);
 	check(!ACQUIRE()&&m.nrpages==1&&*(uint8_t*)page_to_virt(f)==0x5a,"so does one that is not written yet");
 	filemap_folio_clear_dirty(f);
-	const bool block=mm_page_compact_range_isolate(request.minimum/PAGE_SIZE,1,0,false);
+	const bool block=mm_page_compact_range_isolate(request.minimum/PAGE_SIZE,1,0,false,NULL);
 	if(block)mm_page_compact_abort();
 	check(!block&&m.nrpages==1,"nor is a clean one in the way of any block of a size given up");
 	mm_pinned_region*region=ACQUIRE();
@@ -245,7 +245,7 @@ static void arbitrary_test(void){
 	uintn_t physical=page_to_phys(block)+3*PAGE_SIZE;
 	free_pages(block,4);
 	mm_page_range_request request=exact(physical,7);
-	if(check(mm_page_compact_range_candidate(physical/PAGE_SIZE,7),"isolate an unaligned seven-page physical interval")){
+	if(check(mm_page_compact_range_candidate(physical/PAGE_SIZE,7,NULL),"isolate an unaligned seven-page physical interval")){
 		check(!mm_page_range_alloc(&request),"ordinary range claims exclude an active compaction interval");
 		mm_page_compact_abort();
 	}
@@ -283,6 +283,11 @@ static void compact_any_bounds_test(void){
 	regions[outside_index]=NULL;
 	check(outside_phys>guard_phys&&outside_phys<(mem_map_end_pfn<<PAGE_SIZE_BITS),
 		"keep the out-of-bounds probe below the managed RAM end");
+	{
+		uintn_t blocked=0;
+		check(!mm_page_compact_range_candidate(guard_phys/PAGE_SIZE,16,&blocked)&&blocked==guard_phys/PAGE_SIZE+15,
+			"a refused run tells the last page in its way");
+	}
 	mm_page_range_request request={
 		.pages=1,
 		.minimum=outside_phys-2*PAGE_SIZE,

@@ -8,7 +8,7 @@
 #include<kernel/task/task-api.h>
 #include<kernel/time/timer.h>
 
-/* At 4 KiB page alignment, 2^18 candidate starts span 1 GiB. */
+/* Each window begins after what was in the way of the last: at 4 KiB pages these span 1 GiB at the least. */
 #define MM_COMPACT_ANY_MAX_WINDOWS (1U<<18)
 #define MM_COMPACT_ANY_MAX_ATTEMPTS 32U
 
@@ -424,7 +424,7 @@ static mm_page_range*range_alloc_compact(const mm_page_range_request*request){
 	if(range||errno==EINVAL)return range;
 	uintn_t first=request->minimum>>PAGE_SIZE_BITS;
 	uint64_t deadline=timer_read_milliseconds()+MM_COMPACT_EXACT_WAIT_MS;
-	if(!mm_page_compact_range_isolate(first,request->pages,MM_COMPACT_EXACT_WAIT_MS,true))EPRET(EBUSY);
+	if(!mm_page_compact_range_isolate(first,request->pages,MM_COMPACT_EXACT_WAIT_MS,true,NULL))EPRET(EBUSY);
 	return finish_compact_range(request,first,deadline);
 }
 
@@ -474,12 +474,11 @@ static mm_page_range*compact_any_scan(
 	while(first<end&&request->pages<=end-first&&
 		windows<MM_COMPACT_ANY_MAX_WINDOWS&&attempts<MM_COMPACT_ANY_MAX_ATTEMPTS){
 		windows++;
-		if(!mm_page_compact_range_candidate(first,request->pages)){
-			/* This is only the cheap eligibility probe. Advance by the
-			 * requested alignment so another candidate in the same window
-			 * can still be considered. */
-			if(first>UINTN_MAX-request->alignment_pages)break;
-			first+=request->alignment_pages;
+		uintn_t blocked=first;
+		if(!mm_page_compact_range_candidate(first,request->pages,&blocked)){
+			/* This is only the cheap eligibility probe: every run up to the
+			 * page in the way has it too, so go on right after that one. */
+			if(!aligned_first(blocked+1,request->alignment_pages,&first))break;
 			continue;
 		}
 		mm_page_range_request exact=*request;
