@@ -26,6 +26,7 @@
 #include<sys/reboot.h>
 #include<kernel/core/log.h>
 #include<kernel/core/spinlock.h>
+#include<kernel/mm/memory.h>
 
 #define LINUX_REBOOT_MAGIC1       0xfee1deadU
 #define LINUX_REBOOT_MAGIC2       672274793U
@@ -102,7 +103,7 @@ static int syslog_copy(uint64_t*cursor,uintn_t destination,size_t length){
 	size_t total=0,got;
 	int r,result;
 	if(!mm||(!destination&&length))return -EFAULT;
-	if(unlikely(!(line=malloc(LOG_LINE_MAX))))return -ENOMEM;
+	if(unlikely(!(line=kvmalloc(LOG_LINE_MAX))))return -ENOMEM;
 	while(total<length){
 		r=log_read_record(cursor,line,MIN((size_t)LOG_LINE_MAX,length-total),&got);
 		if(r==EAGAIN||(r==EINVAL&&total))break;
@@ -117,7 +118,7 @@ static int syslog_copy(uint64_t*cursor,uintn_t destination,size_t length){
 	}
 	result=(int)total;
 	out:
-	free(line);
+	kvfree(line);
 	return result;
 }
 
@@ -136,7 +137,7 @@ static int syslog_copy_recent(uintn_t destination,size_t length){
 	int r,result;
 	if(!mm||(!destination&&length))return -EFAULT;
 	if(!capacity)return 0;
-	if(unlikely(!(line=malloc(LOG_LINE_MAX))))return -ENOMEM;
+	if(unlikely(!(line=kvmalloc(LOG_LINE_MAX))))return -ENOMEM;
 	end=log_stored_bytes();
 	while(cursor<end){
 		r=log_read(&cursor,line,LOG_LINE_MAX,&got);
@@ -165,7 +166,7 @@ static int syslog_copy_recent(uintn_t destination,size_t length){
 	}
 	result=(int)total;
 	out:
-	free(line);
+	kvfree(line);
 	return result;
 }
 

@@ -9,6 +9,7 @@
 #include<kernel/task/restart.h>
 #include<kernel/ns/nsproxy.h>
 #include<kernel/ns/capable.h>
+#include<kernel/mm/memory.h>
 
 static int exec_role_validate(task *t, const exec_image *image)
 {
@@ -300,13 +301,13 @@ static int exec_prepare_ids(task*t,const exec_image*image,struct security_cred*n
 
 // next as the checks take it, asked of a copy of the task that has it already
 static int exec_next_cred(const task*t,const struct security_cred*next,perm_cred*cred){
-	task*after=malloc(sizeof(*after));
+	task*after=kvmalloc(sizeof(*after));
 	if(!after)return ENOMEM;
 	memcpy(after,t,sizeof(*after));
 	security_cred_install(after,next);
 	after->cred_security=next->security;
 	perm_cred_task(cred,after);
-	free(after);
+	kvfree(after);
 	return 0;
 }
 

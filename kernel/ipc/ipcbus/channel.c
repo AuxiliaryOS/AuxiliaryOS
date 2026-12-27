@@ -22,6 +22,7 @@
 #include<kernel/task/handoff.h>
 #include<kernel/sensors/sensor.h>
 #include<kernel/task/task-api.h>
+#include<kernel/mm/memory.h>
 
 #define SEND_STACK 16
 
@@ -787,7 +788,7 @@ static int prefix_check(const char*prefix,uint8_t mode,uint8_t kind,const perm_c
 	ipcbus_entry**entries=NULL;
 	(void)ipcbus_entry_collect(prefix,true,NULL,0,&total);
 	if(total){
-		entries=zalloc(sizeof(*entries)*total);
+		entries=kvzalloc(sizeof(*entries)*total);
 		if(!entries)return ENOMEM;
 		n=ipcbus_entry_collect(prefix,true,entries,total,&total);
 	}
@@ -807,11 +808,11 @@ static int prefix_check(const char*prefix,uint8_t mode,uint8_t kind,const perm_c
 		ipcbus_entry_put(entry);
 		if(!allowed){
 			for(size_t j=i+1;j<n;j++)ipcbus_entry_put(entries[j]);
-			free(entries);
+			kvfree(entries);
 			return EACCES;
 		}
 	}
-	free(entries);
+	kvfree(entries);
 	return 0;
 }
 

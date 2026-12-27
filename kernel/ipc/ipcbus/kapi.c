@@ -520,14 +520,14 @@ int ipcbus_kcall_reply_stage(ipcbus_kcall*call,const void*buf,size_t len,file*co
 	if(call->kreply){
 		/* A kernel caller: prepare into its own answer buffer. */
 		if(nfiles){
-			if(!(copy=malloc(len?len:1)))return ENOMEM;
+			if(!(copy=kvmalloc(len?len:1)))return ENOMEM;
 			memcpy(copy,buf,len);
 			if((r=ipcbus_prepare(copy,len,files,(uint16_t)nfiles,call->reply_files))){
-				free(copy);
+				kvfree(copy);
 				return r;
 			}
 			memcpy(call->kreply,copy,len);
-			free(copy);
+			kvfree(copy);
 			call->reply_nfiles=(uint16_t)nfiles;
 		}else if(len)memcpy(call->kreply,buf,len);
 		call->stage=IPCBUS_REPLY_STAGED;
@@ -540,15 +540,15 @@ int ipcbus_kcall_reply_stage(ipcbus_kcall*call,const void*buf,size_t len,file*co
 	 * leave the answer describing files it never installed. */
 	if(nfiles>call->fds_cap)return EMSGSIZE;
 	for(size_t i=0;i<nfiles;i++)if((r=security_file_receive(files[i])))return r;
-	if(!(copy=malloc(len?len:1)))return ENOMEM;
+	if(!(copy=kvmalloc(len?len:1)))return ENOMEM;
 	memcpy(copy,buf,len);
 	if((r=ipcbus_prepare(copy,len,files,(uint16_t)nfiles,call->reply_files))){
-		free(copy);
+		kvfree(copy);
 		return r;
 	}
 	if((r=mm_copy_to_user(call->mm,call->ureply,copy,len))){
 		ipcbus_files_put(call->reply_files,nfiles);
-		free(copy);
+		kvfree(copy);
 		return r;
 	}
 	call->nslots=ipcbus_files_reserve(nfiles,call->slots);
@@ -556,7 +556,7 @@ int ipcbus_kcall_reply_stage(ipcbus_kcall*call,const void*buf,size_t len,file*co
 		ipcbus_files_unreserve(call->slots,call->nslots);
 		call->nslots=0;
 		ipcbus_files_put(call->reply_files,nfiles);
-		free(copy);
+		kvfree(copy);
 		return EMFILE;
 	}
 	if((r=mm_copy_to_user(call->mm,call->ufds,call->slots,
@@ -564,7 +564,7 @@ int ipcbus_kcall_reply_stage(ipcbus_kcall*call,const void*buf,size_t len,file*co
 		ipcbus_files_unreserve(call->slots,call->nslots);
 		call->nslots=0;
 		ipcbus_files_put(call->reply_files,nfiles);
-		free(copy);
+		kvfree(copy);
 		return r;
 	}
 	call->staged=copy;
@@ -589,7 +589,7 @@ void ipcbus_kcall_reply_discard(ipcbus_kcall*call){
 	call->reply_nfiles=0;
 	call->staged_nfiles=0;
 	call->staged_len=0;
-	free(call->staged);
+	kvfree(call->staged);
 	call->staged=NULL;
 	call->stage=IPCBUS_REPLY_NONE;
 }
@@ -618,7 +618,7 @@ void ipcbus_kcall_reply_commit(ipcbus_kcall*call){
 	call->replied=true;
 	/* The caller now owns the installed numbers and files. */
 	call->stage=IPCBUS_REPLY_COMMITTED;
-	free(call->staged);
+	kvfree(call->staged);
 	call->staged=NULL;
 }
 
@@ -653,13 +653,13 @@ static int kcall_answer_kernel(ipcbus_kcall*call,const void*buf,size_t len,file*
 		memcpy(call->kreply,buf,len);
 		return 0;
 	}
-	if(!(copy=malloc(len)))return ENOMEM;
+	if(!(copy=kvmalloc(len)))return ENOMEM;
 	memcpy(copy,buf,len);
 	if(!(r=ipcbus_prepare(copy,len,files,nfiles,call->reply_files))){
 		call->reply_nfiles=nfiles;
 		memcpy(call->kreply,copy,len);
 	}
-	free(copy);
+	kvfree(copy);
 	return r;
 }
 
@@ -671,10 +671,10 @@ static int kcall_answer_inline(ipcbus_kcall*call,const void*buf,size_t len,file*
 	uint8_t*copy=NULL;
 	int r;
 	if(nfiles){
-		if(!(copy=malloc(len)))return ENOMEM;
+		if(!(copy=kvmalloc(len)))return ENOMEM;
 		memcpy(copy,buf,len);
 		if((r=ipcbus_prepare(copy,len,files,nfiles,call->reply_files))){
-			free(copy);
+			kvfree(copy);
 			return r;
 		}
 		call->reply_nfiles=nfiles;
@@ -686,7 +686,7 @@ static int kcall_answer_inline(ipcbus_kcall*call,const void*buf,size_t len,file*
 		// the caller's buffer took none of it, which the caller is told, as a bus method's is
 		call->reply_error=r;
 	}
-	free(copy);
+	kvfree(copy);
 	return r;
 }
 

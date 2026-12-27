@@ -36,6 +36,7 @@
 #include<kernel/net/socket.h>
 #include<kernel/security/subject.h>
 #include<kernel/ns/capable.h>
+#include<kernel/mm/memory.h>
 
 #define UNIX_BUFFER_SIZE (64U*1024U)
 #define UNIX_STREAM_CHUNK 4096U
@@ -346,7 +347,7 @@ void unix_packet_free(unix_packet*packet){
 				       packet->rights_owner);
 	free(packet->files);
 	free(packet->edges);
-	free(packet);
+	kvfree(packet);
 }
 
 static void unix_queue_splice(list_queue*to,list_queue*from){

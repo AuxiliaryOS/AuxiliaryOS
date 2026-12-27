@@ -1,5 +1,6 @@
 #include "unix-private.h"
 #include<kernel/task/perm.h>
+#include<kernel/mm/memory.h>
 
 void unix_endpoint_put(unix_endpoint*endpoint){
 	list*l;
@@ -409,7 +410,7 @@ unix_packet*unix_packet_new(
 ){
 	unix_packet*packet;
 	if(unlikely(length>SIZE_MAX-sizeof(*packet)))EPRET(EOVERFLOW);
-	packet=zalloc(sizeof(*packet)+length);
+	packet=kvzalloc(sizeof(*packet)+length);
 	if(unlikely(!packet))return NULL;
 	packet->length=length;
 	packet->files=files;

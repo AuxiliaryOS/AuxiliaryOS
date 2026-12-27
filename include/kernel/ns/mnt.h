@@ -29,7 +29,7 @@ struct mnt_namespace{
 /* Referenced current mount namespace; the caller drops it with ns_put(). */
 extern mnt_namespace*mnt_ns_current(void);
 extern struct file*mnt_ns_root(mnt_namespace*ns);
-/* Referenced snapshot of live mount namespaces; free() the array. */
+/* Referenced snapshot of live mount namespaces; kvfree() the array. */
 extern int mnt_ns_snapshot(mnt_namespace***out,size_t*count);
 
 /*

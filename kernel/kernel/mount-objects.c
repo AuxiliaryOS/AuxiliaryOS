@@ -426,7 +426,7 @@ static mount_ns_view*mount_ns_views_reap_locked(mnt_namespace**list,size_t count
 
 static void mount_ns_list_free(mnt_namespace**list,size_t count){
 	for(size_t i=0;i<count;i++)ns_put(&list[i]->ns);
-	free(list);
+	kvfree(list);
 }
 
 /*

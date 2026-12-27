@@ -24,6 +24,7 @@
 #include<kernel/fs/perm.h>
 #include<kernel/ns/file-cap.h>
 #include"syscall-file-private.h"
+#include<kernel/mm/memory.h>
 
 /*
  * What a path names, relative to dirfd, its final link followed unless
@@ -292,7 +293,7 @@ static intn_t set_xattr(file*fo,uintn_t uname,uintn_t value,uintn_t size,uintn_t
 	if(!r&&!type)r=general_xattr_permission(fo,name,true);
 	if(r)goto out;
 	if(size>XATTR_SIZE_MAX){r=E2BIG;goto out;}
-	if(size&&!(buf=malloc(size))){r=ENOMEM;goto out;}
+	if(size&&!(buf=kvmalloc(size))){r=ENOMEM;goto out;}
 	if(size&&mm_copy_from_user(mm,buf,value,size))r=EFAULT;
 	else if(!(r=security_inode_setxattr(fo,name,buf,size,flags))){
 		if(!type){
@@ -319,7 +320,7 @@ static intn_t set_xattr(file*fo,uintn_t uname,uintn_t value,uintn_t size,uintn_t
 		if(!r)security_inode_post_setxattr(fo,name);
 	}
 out:
-	free(buf);
+	kvfree(buf);
 	if(mount_write)file_mount_writer_put(fo);
 	return -r;
 }
@@ -339,14 +340,14 @@ static intn_t get_xattr(file*fo,uintn_t uname,uintn_t value,uintn_t size){
 		if(!security_name(name)&&(!drv||!drv->fs_getxattr))return -EOPNOTSUPP;
 	}
 	if((r=security_inode_getxattr(fo,name)))return -r;
-	if(cap&&!(buf=malloc(cap)))return -ENOMEM;
+	if(cap&&!(buf=kvmalloc(cap)))return -ENOMEM;
 	if(type)r=file_get_acl(fo,type,buf,cap,&len);
 	else {
 		r=security_inode_getsecurity(fo,name,buf,cap,&len);
 		if(r==EOPNOTSUPP)r=drv&&drv->fs_getxattr?drv->fs_getxattr(fo,name,buf,cap,&len):EOPNOTSUPP;
 	}
 	if(!r&&cap&&mm_copy_to_user(mm,value,buf,len))r=EFAULT;
-	free(buf);
+	kvfree(buf);
 	return r?-r:(intn_t)len;
 }
 
@@ -360,7 +361,7 @@ static intn_t list_xattr(file*fo,uintn_t list,uintn_t size){
 	int r=0;
 	if(!mm)return -EFAULT;
 	if((r=security_inode_listxattr(fo)))return -r;
-	buf=malloc(XATTR_SIZE_MAX);
+	buf=kvmalloc(XATTR_SIZE_MAX);
 	if(!buf)return -ENOMEM;
 	for(size_t i=0;i<ARRAY_SIZE(names);i++)if(has_acl(fo,types[i])){
 		size_t one=strlen(names[i])+1;
@@ -386,7 +387,7 @@ static intn_t list_xattr(file*fo,uintn_t list,uintn_t size){
 	len+=extra;
 	if(!r&&size&&len>size)r=ERANGE;
 	if(!r&&size&&len&&mm_copy_to_user(mm,list,buf,len))r=EFAULT;
-	free(buf);
+	kvfree(buf);
 	return r?-r:(intn_t)len;
 }
 

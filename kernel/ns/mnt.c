@@ -15,6 +15,7 @@
 #include<kernel/fs/mount-generation.h>
 #include<kernel/task/fs.h>
 #include"../task/task.h"
+#include<kernel/mm/memory.h>
 #undef TAG
 #define TAG "ns"
 
@@ -131,17 +132,23 @@ struct file*mnt_ns_root(mnt_namespace*ns){
 
 int mnt_ns_snapshot(mnt_namespace***out,size_t*count){
 	mnt_namespace**list_alloc=NULL;
-	size_t n=0,i=0;
+	size_t capacity=0,n,i=0;
 	list*l;
 	if(unlikely(!out||!count))RET(EINVAL);
 	*out=NULL,*count=0;
-	spinlock_lock(&all_lock);
-	if((l=list_first(all_namespaces)))do{
-		n++;
-	}while((l=list_next(l)));
-	if(n&&unlikely(!(list_alloc=malloc(n*sizeof(*list_alloc))))){
+	for(;;){
+		n=0;
+		spinlock_lock(&all_lock);
+		if((l=list_first(all_namespaces)))do{
+			n++;
+		}while((l=list_next(l)));
+		// the lock is held still, so what was counted is what is taken below
+		if(n<=capacity)break;
 		spinlock_unlock(&all_lock);
-		RET(ENOMEM);
+		kvfree(list_alloc);
+		// some to spare, so a few made meanwhile do not send it round again
+		capacity=n+n/4U+4U;
+		if(unlikely(!(list_alloc=kvmalloc(capacity*sizeof(*list_alloc)))))RET(ENOMEM);
 	}
 	if((l=list_first(all_namespaces)))do{
 		mnt_namespace*ns=container_of(l,mnt_namespace,all);

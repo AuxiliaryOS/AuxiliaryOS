@@ -6,6 +6,7 @@
 #include<kernel/mm/oom.h>
 #include<kernel/task/exec.h>
 #include<kernel/core/cmdline.h>
+#include<kernel/mm/memory.h>
 
 #ifdef CONFIG_MM_SELFTEST
 static completion*clone_mapping_entered;
@@ -57,11 +58,11 @@ static int clone_mapping_locks(mm_struct*src,file***owners_out,
 			if(a->backing&&a->backing->f_mapping)capacity++;
 		}
 		spinlock_unlock(&src->lock);
-		if(capacity&&(owners=malloc(capacity*sizeof(*owners)))==NULL)return ENOMEM;
+		if(capacity&&(owners=kvmalloc(capacity*sizeof(*owners)))==NULL)return ENOMEM;
 		spinlock_lock(&src->lock);
 		if(src->map_generation!=generation){
 			spinlock_unlock(&src->lock);
-			free(owners);
+			kvfree(owners);
 			continue;
 		}
 		bool overflow=false;
@@ -74,7 +75,7 @@ static int clone_mapping_locks(mm_struct*src,file***owners_out,
 		spinlock_unlock(&src->lock);
 		if(overflow){
 			for(size_t i=0;i<used;i++)file_unref(owners[i]);
-			free(owners);
+			kvfree(owners);
 			continue;
 		}
 		for(size_t i=1;i<used;i++){
@@ -104,7 +105,7 @@ static int clone_mapping_locks(mm_struct*src,file***owners_out,
 					file_unref(owners[j]);
 				}
 				for(size_t j=i;j<used;j++)file_unref(owners[j]);
-				free(owners);
+				kvfree(owners);
 				return error;
 			}
 		}
@@ -117,7 +118,7 @@ static int clone_mapping_locks(mm_struct*src,file***owners_out,
 				up_read(&owners[i]->f_mapping->invalidate_lock);
 				file_unref(owners[i]);
 			}
-			free(owners);
+			kvfree(owners);
 			continue;
 		}
 #ifdef CONFIG_MM_SELFTEST
@@ -139,7 +140,7 @@ static int clone_mapping_locks(mm_struct*src,file***owners_out,
 			up_read(&owners[i]->f_mapping->invalidate_lock);
 			file_unref(owners[i]);
 		}
-		free(owners);
+		kvfree(owners);
 	}
 }
 
@@ -149,7 +150,7 @@ static void clone_mapping_unlocks(file**owners,size_t count){
 		up_read(&owners[i]->f_mapping->invalidate_lock);
 		file_unref(owners[i]);
 	}
-	free(owners);
+	kvfree(owners);
 }
 
 static bool area_has_permissions(vm_area *a, uint32_t permissions)

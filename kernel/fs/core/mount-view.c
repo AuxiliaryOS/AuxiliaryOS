@@ -5,6 +5,7 @@
 #include<kernel/ns/mnt.h>
 #include<kernel/ns/nsproxy.h>
 #include<kernel/task/task-api.h>
+#include<kernel/mm/memory.h>
 
 static mnt_namespace*mount_ns_lookup(uint64_t id){
 	mnt_namespace**list=NULL;
@@ -16,7 +17,7 @@ static mnt_namespace*mount_ns_lookup(uint64_t id){
 		if(!found&&ns->ns.instance==id)found=ns;
 		else ns_put(&ns->ns);
 	}
-	free(list);
+	kvfree(list);
 	return found;
 }
 

@@ -12,6 +12,7 @@
 #include<kernel/core/iovec.h>
 #include<kernel/security/security.h>
 #include"syscall-file-private.h"
+#include<kernel/mm/memory.h>
 
 #define MAX_RW_COUNT ((size_t)INT_MAX&~(PAGE_SIZE-1))
 #define SYSCALL_IOV_MAX_BYTES ((size_t)INT32_MAX & ~(size_t)(PAGE_SIZE-1))
@@ -122,7 +123,7 @@ static intn_t vector_io(uintn_t fd,uintn_t vector,size_t count,off_t*pos,bool wr
 	if(count>1024)return -EINVAL;
 	if(!mm)return -EFAULT;
 	if(count>0&&count*sizeof(*iov)>UINTN_MAX-vector)return -EFAULT;
-	if(!(iov=malloc(MAX(count,1)*sizeof(*iov))))return -ENOMEM;
+	if(!(iov=kvmalloc(MAX(count,1)*sizeof(*iov))))return -ENOMEM;
 	r=syscall_file_import_iov(mm,vector,count,stack,ARRAY_SIZE(stack),
 		&imported,&total);
 	if(r){result=-r;goto done;}
@@ -159,8 +160,8 @@ static intn_t vector_io(uintn_t fd,uintn_t vector,size_t count,off_t*pos,bool wr
 	result=user_io(fo,&iter,pos);
 done:
 	if(fo)file_unref(fo);
-	if(imported&&imported!=stack)free(imported);
-	free(iov);
+	if(imported&&imported!=stack)kvfree(imported);
+	kvfree(iov);
 	return result;
 }
 
@@ -197,7 +198,7 @@ int syscall_file_import_iov(
 		*out=stack;
 		return 0;
 	}
-	if(count>stack_count&&!(iovecs=malloc(count*sizeof(*iovecs))))return ENOMEM;
+	if(count>stack_count&&!(iovecs=kvmalloc(count*sizeof(*iovecs))))return ENOMEM;
 	for(i=0;i<count;i++){
 		size_t at=i*sizeof(user_iov),len;
 		if(unlikely(vec>UINTN_MAX-at-sizeof(user_iov))||
@@ -229,7 +230,7 @@ int syscall_file_import_iov(
 		sum+=len;
 	}
 	if(r){
-		if(iovecs!=stack)free(iovecs);
+		if(iovecs!=stack)kvfree(iovecs);
 		return r;
 	}
 	*out=iovecs;

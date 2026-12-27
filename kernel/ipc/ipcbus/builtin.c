@@ -34,6 +34,7 @@
 #include"ipcbus-private.h"
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
+#include<kernel/mm/memory.h>
 
 #define BUS_PATH "/bus"
 #define KERNEL_PATH "/kernel/ipcbus"
@@ -234,10 +235,10 @@ static int list_names(ipcbus_kcall*call,void*priv){
 	 */
 	while((n=ipcbus_entry_collect_visible(prefix,true,found,cap,&total,&read,call->cred)),total>cap||total>IPCBUS_LIST_MAX){
 		while(n)ipcbus_entry_put(found[--n]);
-		free(found);
+		kvfree(found);
 		if(total>IPCBUS_LIST_MAX)return -E2BIG;
 		cap=total+16;
-		if(!(found=malloc(cap*sizeof(*found))))return -ENOMEM;
+		if(!(found=kvmalloc(cap*sizeof(*found))))return -ENOMEM;
 	}
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_array_begin(&w);
@@ -246,7 +247,7 @@ static int list_names(ipcbus_kcall*call,void*priv){
 		if(ipcbus_listed_write(&w,e,call,0))count++;
 		ipcbus_entry_put(e);
 	}
-	free(found);
+	kvfree(found);
 	ipcbus_write_array_end(&w);
 	if(!(r=ipcbus_writer_finish(&w,&data,&len)))r=ipcbus_kcall_reply(call,data,len);
 	ipcbus_writer_fini(&w);

@@ -1,6 +1,7 @@
 #include"signal-private.h"
 #include<kernel/task/tombstone.h>
 #include"signal-group.h"
+#include<kernel/mm/memory.h>
 #if defined(HAVE_cpu_context_aarch64)
 #include"frame-aarch64.h"
 #elif defined(HAVE_cpu_context_arm)
@@ -201,7 +202,7 @@ bool signal_deliver(cpu_context*ctx){
 	 * The frame is built in kernel memory and copied out in one go. Keep it
 	 * off the kernel stack: the AArch64 frame in particular is several KiB.
 	 */
-	f=zalloc(sizeof(struct rt_sigframe));
+	f=kvzalloc(sizeof(struct rt_sigframe));
 	if(unlikely(!f)){
 		log_error("cannot allocate a signal frame for %d",sig);
 		signal_terminate(sig);
@@ -222,11 +223,11 @@ bool signal_deliver(cpu_context*ctx){
 	memcpy(f->retcode,signal_sigtramp,sizeof(signal_sigtramp));
 #endif
 	// the frame goes below the interrupted stack pointer, ABI aligned
-	if(sp<sizeof(struct rt_sigframe)+256){free(f);signal_terminate(SIGSEGV);}
+	if(sp<sizeof(struct rt_sigframe)+256){kvfree(f);signal_terminate(SIGSEGV);}
 	frame_addr=round_down(sp-sizeof(struct rt_sigframe),SIGNAL_FRAME_ALIGNMENT);
 #if defined(HAVE_cpu_context_x86_64)
 	if(sp<VIRT_USER_START+128+sizeof(struct rt_sigframe)+16||sp>=VIRT_USER_END){
-		free(f);
+		kvfree(f);
 		signal_terminate(SIGSEGV);
 	}
 	frame_addr=round_down(sp-128-sizeof(struct rt_sigframe),16)-8;
@@ -234,11 +235,11 @@ bool signal_deliver(cpu_context*ctx){
 	f->uc.uc_mcontext.fpstate=frame_addr+offsetof(struct rt_sigframe,fpstate);
 #endif
 	if(alternate&&(frame_addr<s->alt_sp||frame_addr>s->alt_sp+s->alt_size-sizeof(*f))){
-		free(f);
+		kvfree(f);
 		signal_terminate(SIGSEGV);
 	}
 	if(unlikely(mm_copy_to_user(t->mm,frame_addr,f,sizeof(struct rt_sigframe))!=0)){
-		free(f);
+		kvfree(f);
 		/*
 		 * The stack is unusable, so there is nowhere to run a handler.
 		 * This is what SIGSEGV on an overflowed stack looks like.
@@ -246,7 +247,7 @@ bool signal_deliver(cpu_context*ctx){
 		log_warn("cannot place a signal frame at 0x%"FMT_HN,frame_addr);
 		signal_terminate(SIGSEGV);
 	}
-	free(f);
+	kvfree(f);
 	if(alternate&&(s->alt_flags&SS_AUTODISARM)){
 		s->alt_flags=SS_DISABLE;
 		s->alt_sp=s->alt_size=0;
@@ -285,23 +286,23 @@ intn_t signal_sys_rt_sigreturn(void){
 		log_warn("misaligned signal frame at 0x%"FMT_HN,sp);
 		signal_terminate(SIGSEGV);
 	}
-	f=zalloc(sizeof(struct rt_sigframe));
+	f=kvzalloc(sizeof(struct rt_sigframe));
 	if(unlikely(!f))return -ENOMEM;
 	if(unlikely(mm_copy_from_user(t->mm,f,sp,sizeof(struct rt_sigframe))!=0)){
-		free(f);
+		kvfree(f);
 		log_warn("cannot read the signal frame at 0x%"FMT_HN,sp);
 		signal_terminate(SIGSEGV);
 	}
 #if defined(HAVE_cpu_context_x86_64)||defined(HAVE_cpu_context_riscv)
 	if(!signal_frame_valid(f,sp)){
-		free(f);
+		kvfree(f);
 		signal_terminate(SIGSEGV);
 	}
 #if defined(HAVE_cpu_context_x86_64)
 	f->uc.uc_mcontext.fpstate=sp+offsetof(struct rt_sigframe,fpstate);
 #endif
 #endif
-	if(stack_valid(&f->uc.uc_stack)){free(f);signal_terminate(SIGSEGV);}
+	if(stack_valid(&f->uc.uc_stack)){kvfree(f);signal_terminate(SIGSEGV);}
 	signal_frame_restore(f,t->trap_ctx);
 	stack_apply(s,&f->uc.uc_stack);
 	uintn_t irq_flags=spinlock_lock_irqsave(&s->lock);
@@ -309,6 +310,6 @@ intn_t signal_sys_rt_sigreturn(void){
 	s->blocked=f->uc.uc_sigmask&~(sigmask(SIGKILL)|sigmask(SIGSTOP));
 	spinlock_unlock_irqrestore(&s->lock,irq_flags);
 	ret=signal_context_return_value(t->trap_ctx);
-	free(f);
+	kvfree(f);
 	return ret;
 }

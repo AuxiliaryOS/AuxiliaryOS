@@ -21,6 +21,7 @@
 #include<kernel/task/wait-event.h>
 #include<kernel/time/timer.h>
 #include<kernel/storage/block-registry.h>
+#include<kernel/mm/memory.h>
 
 typedef struct fs_driver_entry{
 	list list;
@@ -928,7 +929,7 @@ bool filesystem_mount_shows_file(file*at){
 		spinlock_unlock(&mount_lock);
 	}
 	for(size_t index=0;index<count;index++)ns_put(&namespaces[index]->ns);
-	free(namespaces);
+	kvfree(namespaces);
 	return found;
 }
 
@@ -1234,7 +1235,7 @@ void filesystem_mount_move_release(mount_move_plan*plan){
 		dentry_put(plan->rename.side[i].folder);
 	}
 	dentry_put(plan->rename.to);
-	free(plan->namespaces);
+	kvfree(plan->namespaces);
 	free(plan);
 }
 
@@ -1427,7 +1428,7 @@ bool filesystem_has_mount_below(file*fo){
 	}
 	spinlock_unlock(&mount_lock);
 	for(size_t index=0;index<count;index++)ns_put(&namespaces[index]->ns);
-	free(namespaces);
+	kvfree(namespaces);
 	return found;
 }
 
@@ -2013,7 +2014,7 @@ filesystem_mount_tree_snapshot*filesystem_mount_tree_snapshot_take(void){
 		snapshot=zalloc(sizeof(*snapshot));
 		if(unlikely(!snapshot))break;
 		if(capacity&&unlikely(!(snapshot->entries=
-			zalloc(capacity*sizeof(*snapshot->entries))))){
+			kvzalloc(capacity*sizeof(*snapshot->entries))))){
 			free(snapshot);
 			snapshot=NULL;
 			break;
@@ -2031,7 +2032,7 @@ filesystem_mount_tree_snapshot*filesystem_mount_tree_snapshot_take(void){
 			ns_put(&ns->ns);
 			return snapshot;
 		}
-		free(snapshot->entries);
+		kvfree(snapshot->entries);
 		free(snapshot);
 		snapshot=NULL;
 	}
@@ -2059,7 +2060,7 @@ void filesystem_mount_tree_snapshot_free(
 	filesystem_mount_tree_snapshot*snapshot
 ){
 	if(!snapshot)return;
-	free(snapshot->entries);
+	kvfree(snapshot->entries);
 	free(snapshot);
 }
 
@@ -2465,7 +2466,7 @@ void filesystem_mount_namespace_release(mnt_namespace*ns){
 	}
 	spinlock_unlock(&mount_lock);
 	for(size_t index=0;index<live_count;index++)ns_put(&live[index]->ns);
-	free(live);
+	kvfree(live);
 	for(node=mounts?list_first(mounts):NULL;node;node=next){
 		next=list_next(node);
 		entry=container_of(node,mount_entry,list);
@@ -3926,7 +3927,7 @@ static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root,bool 
 	locked=true;
 	/* A namespace copied while nothing was locked has the mount too: look again. */
 	for(size_t index=0;index<namespace_count;index++)ns_put(&namespaces[index]->ns);
-	free(namespaces);
+	kvfree(namespaces);
 	namespaces=NULL,namespace_count=0;
 	if((r=mnt_ns_snapshot(&namespaces,&namespace_count))!=0){
 		spinlock_lock(&mount_lock);
@@ -4023,7 +4024,7 @@ done:
 	if(namespaces){
 		for(size_t index=0;index<namespace_count;index++)
 			ns_put(&namespaces[index]->ns);
-		free(namespaces);
+		kvfree(namespaces);
 	}
 	if(locked)filesystem_mount_path_end();
 	if(pinned)filesystem_mount_path_remove_end(&guard);
@@ -4189,7 +4190,7 @@ int filesystem_umount2(file*at,unsigned flags){
 	}
 	/* A namespace copied meanwhile holds them too. */
 	for(size_t index=0;index<live_count;index++)ns_put(&live[index]->ns);
-	free(live);
+	kvfree(live);
 	live=NULL,live_count=0;
 	live_ok=mnt_ns_snapshot(&live,&live_count)==0;
 	spinlock_lock(&mount_lock);
@@ -4231,7 +4232,7 @@ done:
 	for(size_t index=0;index<sync_used;index++)filesystem_unref(sync_fs[index]);
 	kvfree(sync_fs);
 	for(size_t index=0;index<live_count;index++)ns_put(&live[index]->ns);
-	free(live);
+	kvfree(live);
 	kvfree(removed);
 	if(path_locked)filesystem_mount_path_end();
 	if(pinned)filesystem_mount_path_remove_end(&guard);

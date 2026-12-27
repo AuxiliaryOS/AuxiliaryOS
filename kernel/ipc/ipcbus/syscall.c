@@ -13,6 +13,7 @@
 #include<kernel/task/pidfd.h>
 #include<kernel/task/syscall.h>
 #include<kernel/ns/capable.h>
+#include<kernel/mm/memory.h>
 
 static mm_struct*current_mm(void){
 	task*t=task_current();
@@ -589,12 +590,12 @@ static int kernel_request(mm_struct*mm,const struct ipcbus_call_args*a,ipcbus_kc
 	ipcbus_value_check_info info={.nfds=a->nfds};
 	uint8_t*buf=(uint8_t*)stack;
 	int r;
-	if(a->len>KERNEL_REQUEST_STACK&&!(buf=malloc(a->len)))return ENOMEM;
+	if(a->len>KERNEL_REQUEST_STACK&&!(buf=kvmalloc(a->len)))return ENOMEM;
 	// an empty request, a NULL value, has nothing to read
 	if((a->len&&(r=mm_copy_from_user(mm,buf,(uintn_t)a->data,a->len)))||(r=ipcbus_value_check(buf,a->len,&info))||
 		(r=ipcbus_files_get(mm,(uintn_t)a->fds,a->nfds,files))){
 		if(kc->secret&&a->len)explicit_bzero(buf,a->len);
-		if(buf!=(uint8_t*)stack)free(buf);
+		if(buf!=(uint8_t*)stack)kvfree(buf);
 		return r;
 	}
 	kc->req=buf;
@@ -605,7 +606,7 @@ static int kernel_request(mm_struct*mm,const struct ipcbus_call_args*a,ipcbus_kc
 
 static void kernel_request_done(uint64_t*stack,ipcbus_kcall*kc){
 	if(kc->secret&&kc->req_len)explicit_bzero((void*)kc->req,kc->req_len);
-	if(kc->req!=(uint8_t*)stack)free((void*)kc->req);
+	if(kc->req!=(uint8_t*)stack)kvfree((void*)kc->req);
 	ipcbus_files_put(kc->files,kc->nfiles);
 }
 

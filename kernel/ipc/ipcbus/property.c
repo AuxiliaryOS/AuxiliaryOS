@@ -30,6 +30,7 @@
 #include<kernel/core/initdata.h>
 #include<kernel/core/sections.h>
 #include<kernel/ns/capable.h>
+#include<kernel/mm/memory.h>
 
 #define PROP_FLAGS (IPCBUS_PROP_READONLY|IPCBUS_PROP_REVIEW|IPCBUS_PROP_PERSISTENT|IPCBUS_PROP_SCOPED|IPCBUS_PROP_CAP_MASK)
 
@@ -94,7 +95,7 @@ void ipcbus_pvalue_put(ipcbus_pvalue*v){
 #endif
 	if(!v||__atomic_sub_fetch(&v->refs,1,__ATOMIC_ACQ_REL))return;
 	ipcbus_sender_put(&v->who);
-	free(v);
+	kvfree(v);
 	__atomic_sub_fetch(&ipcbus_alive_values,1,__ATOMIC_RELAXED);
 }
 
@@ -104,7 +105,7 @@ int ipcbus_pvalue_new(const ipcbus_src*src,const ipcbus_sender*who,ipcbus_pvalue
 	int r;
 	*out=NULL;
 	if(len>IPCBUS_PROPERTY_MAX)return EMSGSIZE;
-	if(!(v=malloc(sizeof(*v)+round_up(len,(size_t)8))))return ENOMEM;
+	if(!(v=kvmalloc(sizeof(*v)+round_up(len,(size_t)8))))return ENOMEM;
 	__atomic_add_fetch(&ipcbus_alive_values,1,__ATOMIC_RELAXED);
 	v->refs=1;
 	v->len=(uint32_t)len;
@@ -854,10 +855,10 @@ int ipcbus_property_read_path(const char*path,const perm_cred*cred,const ipcbus_
 	// more than a list has, seen only on a later look with room enough, is too many all the same
 	while((n=ipcbus_entry_collect_visible(path,false,found,cap,&total,read,cred)),total>cap||total>IPCBUS_LIST_MAX){
 		while(n)ipcbus_entry_put(found[--n]);
-		free(found);
+		kvfree(found);
 		if(total>IPCBUS_LIST_MAX)return E2BIG;
 		cap=total+16;
-		if(!(found=zalloc(cap*sizeof(*found)*3)))return ENOMEM;
+		if(!(found=kvzalloc(cap*sizeof(*found)*3)))return ENOMEM;
 	}
 	// the properties right at the path, the rest let go
 	for(size_t i=0;i<n;i++){
@@ -929,7 +930,7 @@ int ipcbus_property_read_path(const char*path,const perm_cred*cred,const ipcbus_
 		ipcbus_property_put(props[i]);
 		ipcbus_entry_put(found[i]);
 	}
-	free(found);
+	kvfree(found);
 	return r;
 }
 

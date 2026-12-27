@@ -6,6 +6,7 @@
  */
 
 #include"socket-private.h"
+#include<kernel/mm/memory.h>
 
 mm_struct*socket_syscall_mm(void){
 	task*current=task_current();
@@ -95,7 +96,7 @@ static int import_iovecs(
 		span>UINTN_MAX-(uintn_t)(header->msg_iovlen-1)*span||
 		vector>UINTN_MAX-(uintn_t)(header->msg_iovlen-1)*span-span
 	))RET(EFAULT);
-	if(unlikely(!(imported->iov=zalloc(
+	if(unlikely(!(imported->iov=kvzalloc(
 		header->msg_iovlen*sizeof(*imported->iov)
 	))))RET(ENOMEM);
 	for(i=0;i<header->msg_iovlen;i++){
@@ -164,7 +165,7 @@ int message_import(
 
 void message_release(imported_message*imported){
 	if(!imported)return;
-	free(imported->iov);
+	kvfree(imported->iov);
 	imported->iov=NULL;
 }
 
