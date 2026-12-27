@@ -16,7 +16,11 @@ struct device_snapshot{
 };
 
 device_snapshot*device_snapshot_take(void){
-	int error=device_observation_begin();
+	return device_snapshot_take_timeout(0);
+}
+
+device_snapshot*device_snapshot_take_timeout(uint64_t timeout_ms){
+	int error=device_observation_begin_timeout(timeout_ms);
 	if(error)EPRET(error);
 	device_snapshot*snapshot=zalloc(sizeof(*snapshot));
 	if(!snapshot){

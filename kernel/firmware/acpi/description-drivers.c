@@ -6,6 +6,8 @@
 #include<kernel/core/initdata.h>
 #include<kernel/core/log.h>
 
+#define ACPI_DESCRIPTION_DEVICES_MS 5000U
+
 static int compare_providers(const acpi_driver_description*left,const acpi_driver_description*right){
 	if(left->order!=right->order)return left->order<right->order?-1:1;
 	const char*first=left->driver_id?left->driver_id:"";
@@ -69,7 +71,8 @@ int acpi_description_collect_drivers(acpi_description_builder*builder){
 	if(unusable)return unusable;
 	const acpi_description_context*context=&builder->context;
 	if(context->view==ACPI_RESOURCE_VIEW_GUEST&&!context->device_allowed)return EPERM;
-	device_snapshot*snapshot=device_snapshot_take();
+	/* A device may come or go at any time, for one with the disk to boot from. */
+	device_snapshot*snapshot=device_snapshot_take_timeout(ACPI_DESCRIPTION_DEVICES_MS);
 	if(!snapshot)return errno?:EBUSY;
 	int error=0;
 	for(size_t i=0;i<device_snapshot_count(snapshot);i++){

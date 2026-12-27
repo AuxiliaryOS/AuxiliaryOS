@@ -184,6 +184,47 @@ static int removal_worker(void*context){
 	return 0;
 }
 
+typedef struct collect_probe{
+	device*dev;
+	int result;
+	bool done;
+}collect_probe;
+
+static int collect_worker(void*argument){
+	collect_probe*probe=argument;
+	acpi_description_context context={
+		.view=ACPI_RESOURCE_VIEW_GUEST,
+		.generation=8,
+		.major=6,
+		.minor=6,
+		.device_allowed=allow_fixture,
+		.policy=probe->dev,
+	};
+	acpi_description_builder*builder=acpi_description_create(&context);
+	probe->result=builder?acpi_description_collect_drivers(builder):ENOMEM;
+	if(!probe->result&&acpi_description_count(builder)!=1)probe->result=ENOENT;
+	if(builder)acpi_description_destroy(builder);
+	__atomic_store_n(&probe->done,true,__ATOMIC_RELEASE);
+	return 0;
+}
+
+/* Something else on the machine is probed while the tables are made. */
+static void collect_waits_for_probe(device*dev){
+	collect_probe probe={.dev=dev,.result=EINPROGRESS};
+	int error=device_handoff_mutation_begin();
+	acpi_generation_check(!error,"begin a device lifecycle change");
+	if(error)return;
+	device_snapshot*snapshot=device_snapshot_take();
+	acpi_generation_check(!snapshot&&errno==EBUSY,"a plain snapshot does not wait for a lifecycle change");
+	device_snapshot_release(snapshot);
+	task*worker=task_create_kernel_ex("acpi-collect",collect_worker,&probe,TASK_PRIORITY_DEFAULT,false);
+	if(worker&&task_start(worker)){task_free(worker);worker=NULL;}
+	task_msleep(50);
+	acpi_generation_check(worker&&!__atomic_load_n(&probe.done,__ATOMIC_ACQUIRE),"the description waits for a lifecycle change");
+	device_handoff_mutation_end();
+	acpi_generation_check(worker&&!task_join(worker,NULL)&&!probe.result,"the description goes on once the change has ended");
+}
+
 void acpi_observation_tests(void){
 	device*dev=device_create_by_driver(&fixture_driver);
 	acpi_generation_check(dev!=NULL,"create a device with a separate ACPI description callback");
@@ -451,6 +492,7 @@ void acpi_observation_tests(void){
 			acpi_generation_check(!device_unregister(other),"release the second description fixture");
 		}
 	}
+	collect_waits_for_probe(dev);
 	acpi_generation_check(!device_unregister(dev),"after all pins release the real unregister path runs");
 	acpi_generation_check(((observation_state*)dev->data)->removals==1,"run the removal callback once after its description completes");
 	if(dev->parent)return;
