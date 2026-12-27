@@ -15,6 +15,8 @@
 #define SOC0_DIRECTORY "/devices/soc0/"
 #define SOC0_FILES     7U
 
+/* The last layout that is known: what a vendor puts in a later one may differ. */
+#define SOCINFO_VERSION_KNOWN   23U
 #define SOCINFO_ID_OFFSET       4U
 #define SOCINFO_REVISION_OFFSET 8U
 #define SOCINFO_PLATFORM_OFFSET 52U
@@ -67,12 +69,16 @@ static void soc0_add(qcom_soc0*soc0,const char*name,const char*format,...){
 	soc0->attributes[soc0->count++]=&file->attribute;
 }
 
-/* A field is there from one version of the layout on, if the item is long enough. */
+/*
+ * A field is there from one version of the layout on, if the item is long
+ * enough. In a version not known yet, only those of the first one are.
+ */
 static bool soc0_field(const uint8_t*info,size_t size,uint32_t since,size_t offset,uint32_t*value){
 	uint32_t version;
 	if(size<offset+4U)return false;
 	version=smem_read_le32(info);
 	if(version>>16||version<since)return false;
+	if(version>SOCINFO_VERSION_KNOWN&&since>1U)return false;
 	*value=smem_read_le32(info+offset);
 	return true;
 }

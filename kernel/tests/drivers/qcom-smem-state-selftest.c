@@ -11,6 +11,7 @@
 #include<kernel/core/fdt.h>
 #include<kernel/core/irq.h>
 #include<kernel/core/log.h>
+#include<kernel/fs/filesystem.h>
 #include<kernel/tests/selftest.h>
 #include"../../drivers/soc/qcom/smem/qcom-smem.h"
 #include"../../drivers/soc/qcom/smp2p/qcom-smp2p.h"
@@ -25,6 +26,8 @@
 #define TEST_CACHED_ITEM      436U
 #define TEST_LAST_CACHED_ITEM 438U
 #define TEST_FDT_SIZE         4096U
+#define TEST_SOCINFO_OFFSET   9200U
+#define TEST_SOCINFO_SIZE     184U
 
 typedef struct smp2p_state_fixture{
 	qcom_smp2p smp2p;
@@ -224,6 +227,41 @@ static void reset_parsed_smem(
 	};
 }
 
+static bool soc0_there(void){
+	file*opened=NULL;
+	if(file_open(NULL,&opened,"/sys/devices/soc0/soc_id",FILE_READ))return false;
+	file_unref(opened);
+	return true;
+}
+
+/* The files of the chip as the driver makes them and takes them away. */
+static void soc0_cases(qcom_smem*smem,uint8_t*buffer){
+	static device soc0_dev;
+	smem_header*header=(smem_header*)buffer;
+	smem_global_entry*entry=&header->toc[SMEM_SOCINFO_ITEM];
+	if(soc0_there()){
+		log_info("this machine has a soc0 of its own, the driver's is not made");
+		return;
+	}
+	strlcpy(soc0_dev.id,"smem-soc0-test",sizeof(soc0_dev.id));
+	smem->dev=&soc0_dev;
+	smem_soc0_add(smem);
+	check(!smem->soc0&&!soc0_there(),"make no files of the chip without its item");
+	smem_soc0_remove(smem);
+	smem_write_le32(buffer+TEST_SOCINFO_OFFSET,23);
+	smem_write_le32(buffer+TEST_SOCINFO_OFFSET+4U,639);
+	smem_write_le32(entry->offset,TEST_SOCINFO_OFFSET);
+	smem_write_le32(entry->size,TEST_SOCINFO_SIZE);
+	smem_write_le32(entry->allocated,1);
+	smem_write_le32(header->free_offset,TEST_SOCINFO_OFFSET+TEST_SOCINFO_SIZE);
+	smem_write_le32(header->available,16384U-TEST_SOCINFO_OFFSET-TEST_SOCINFO_SIZE);
+	smem_soc0_add(smem);
+	check(smem->soc0&&soc0_there(),"make the files of the chip from its item");
+	smem_soc0_remove(smem);
+	check(!smem->soc0&&!soc0_there(),"take the files of the chip away with the driver");
+	smem->dev=NULL;
+}
+
 static int smem_cases(void){
 	uint8_t*buffer,*legacy,*damaged;
 	smem_region region,damaged_region,legacy_region;
@@ -364,6 +402,7 @@ static int smem_cases(void){
 	check(!pointer&&errno==ENXIO,"an unallocated legacy item is not a false success");
 	pointer=qcom_smem_get(QCOM_SMEM_HOST_ANY,512,&length);
 	check(!pointer&&errno==EINVAL,"an item beyond the published count is rejected");
+	soc0_cases(&legacy_smem,legacy);
 	restore_smem(old,old_error);
 out:
 	free(buffer);

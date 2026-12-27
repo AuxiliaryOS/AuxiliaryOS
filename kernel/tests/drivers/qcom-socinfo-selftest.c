@@ -9,6 +9,7 @@
 #include <kernel/soc/qcom/smem.h>
 #include <kernel/tests/selftest.h>
 #include <stdio.h>
+#include "../../security/mac/mac-private.h"
 
 static unsigned int passed, failed;
 
@@ -115,7 +116,8 @@ static bool soc0_is(const void *info, size_t size, const char *name, const char 
 static void test_soc0_layouts(void)
 {
 	uint8_t info[184];
-	bool versions = true, lengths = true;
+	static const uint32_t later[] = {24, 65535};
+	bool versions = true, lengths = true, first = true;
 
 	for (uint32_t version = 1; version <= 23; version++) {
 		fill_socinfo(info, version);
@@ -127,6 +129,13 @@ static void test_soc0_layouts(void)
 		}
 	}
 	check(versions, "give each file from the version on that has its field");
+	for (size_t version = 0; version < ARRAY_SIZE(later); version++) {
+		fill_socinfo(info, later[version]);
+		for (size_t i = 0; i < ARRAY_SIZE(soc0_files); i++)
+			first &= soc0_is(info, sizeof(info), soc0_files[i].name,
+					 soc0_files[i].version == 1 ? soc0_files[i].text : NULL);
+	}
+	check(first, "give only those of the first version for one that is not known yet");
 	fill_socinfo(info, 23);
 	for (size_t size = 8; size <= sizeof(info); size++)
 		for (size_t i = 0; i < ARRAY_SIZE(soc0_files); i++)
@@ -191,6 +200,37 @@ static void test_soc0_names(void)
 	      "give the greatest revision whole");
 }
 
+/* What the server of the DSPs' files may do with the files here, and no more. */
+static void test_soc0_access(void)
+{
+	uint32_t server, file_sid = 0, dir_sid = 0;
+	file *id = NULL, *dir = NULL;
+
+	if (!mac_active_serial())
+		return;
+	check(!file_open(NULL, &id, "/sys/devices/soc0/soc_id", FILE_READ) &&
+	      !file_open(NULL, &dir, "/sys/devices/soc0", FILE_PATH) &&
+	      !mac_file_sid(id, &file_sid) && !mac_file_sid(dir, &dir_sid),
+	      "find the labels of the chip ID and of its directory");
+	if (file_sid && dir_sid &&
+	    !mac_context_to_sid("system_u:system_r:dspfiles_t:s0", &server)) {
+		check(mac_allowed(server, dir_sid, "dir", "search") &&
+		      mac_allowed(server, file_sid, "file", "open") &&
+		      mac_allowed(server, file_sid, "file", "read"),
+		      "let the server of the DSPs' files read the chip ID");
+		check(!mac_allowed(server, dir_sid, "dir", "open") &&
+		      !mac_allowed(server, dir_sid, "dir", "read") &&
+		      !mac_allowed(server, file_sid, "file", "write"),
+		      "do not let it list the directory or write the chip ID");
+	} else {
+		check(false, "know the domain of the server of the DSPs' files");
+	}
+	if (dir)
+		file_unref(dir);
+	if (id)
+		file_unref(id);
+}
+
 static void test_soc0_sysfs(void)
 {
 	uint8_t info[184];
@@ -206,9 +246,11 @@ static void test_soc0_sysfs(void)
 	r = qcom_soc0_publish(soc0);
 	if (r == EEXIST) {
 		log_info("this machine has a soc0 of its own, its files are not replaced");
+		test_soc0_access();
 		goto done;
 	}
 	check(!r, "publish the files of a chip");
+	test_soc0_access();
 	for (size_t i = 0; i < ARRAY_SIZE(soc0_files); i++) {
 		char path[64], text[40] = {0};
 		size_t length = 0;
