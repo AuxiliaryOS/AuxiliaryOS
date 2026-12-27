@@ -802,10 +802,40 @@ int window_method_move(window_request*request){
 	return 0;
 }
 
+/*
+ * Takes over what fits of the old buffer. The 2D engine does that where the CPU
+ * has no cache to read through: it took 5 ms for each MB, with the device locked.
+ */
+static int window_staging_copy(const window_staging*from,window_staging*to){
+	size_t width=MIN(from->width,to->width),height=MIN(from->height,to->height);
+	if(from->format!=to->format)return 0;
+	if(from->bo&&to->bo&&from->bo->uncached&&to->bo->uncached){
+		gfx2d_op op={.src=from->bo,.dst=to->bo,.cmd={.op=GFX2D_COPY,
+			.from={0,0,(uint32_t)width,(uint32_t)height},
+			.to={0,0,(uint32_t)width,(uint32_t)height}}};
+		int r=gfx2d_accelerate_batch(&op,1);
+		if(!r)return 0;
+		if(r!=ENOTSUP&&r!=EBUSY){
+			static bool told;
+			size_t whole_width=to->width,whole_height=to->height;
+			color_format format=to->format;
+			if(!__atomic_exchange_n(&told,true,__ATOMIC_RELAXED))
+				log_debug("window buffers are copied without the 2D engine: %s",strerror(r));
+			/* It may not have stopped writing: its pages are its own until it has, and nobody else gets them. */
+			window_staging_free(to);
+			CHKRET(window_staging_alloc(whole_width,whole_height,format,0,true,to));
+		}
+	}
+	for(size_t row=0;row<height;row++)memcpy(
+		(uint8_t*)to->buffer+row*to->stride,
+		(const uint8_t*)from->buffer+row*from->stride,width*color_format_bytes(to->format)
+	);
+	return 0;
+}
+
 int window_client_resize(window_client*client,uint32_t width,uint32_t height,uint64_t cookie){
 	window_info info;
 	window_staging staging;
-	size_t bytes,copy_width,copy_height;
 	int r;
 	if(unlikely(!client))RET(EINVAL);
 	if(unlikely(!client->win))RET(ENODEV);
@@ -815,15 +845,10 @@ int window_client_resize(window_client*client,uint32_t width,uint32_t height,uin
 		return window_client_queue_configure(client,cookie,0);
 	}
 	if((r=window_client_window_info_retry(client->win,&info))!=0)return r;
-	bytes=color_format_bytes(info.config.format);
 	if((r=window_staging_alloc(width,height,info.config.format,0,
 		file_mapping_uncached(client->staging.memfd),&staging))!=0)return r;
-	copy_width=MIN(client->staging.width,staging.width),copy_height=MIN(client->staging.height,staging.height);
-	for(size_t row=0;row<copy_height;row++)memcpy(
-		(uint8_t*)staging.buffer+row*staging.stride,
-		(const uint8_t*)client->staging.buffer+row*client->staging.stride,copy_width*bytes
-	);
-	if((r=window_resize(client->win,width,height))!=0){
+	if((r=window_staging_copy(&client->staging,&staging))!=0||
+		(r=window_resize(client->win,width,height))!=0){
 		window_staging_free(&staging);
 		return r;
 	}

@@ -16,6 +16,7 @@
 #include<kernel/time/timer.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/interaction/display/display.h>
+#include<kernel/interaction/display/gfx2d.h>
 #include<kernel/firmware/table.h>
 #include<kernel/firmware/smbios.h>
 #include<kernel/video/window.h>
@@ -1448,6 +1449,82 @@ out:
 	lock_input_forget(t);
 }
 
+typedef struct resize_copy_engine{
+	unsigned batches;
+	int error;
+}resize_copy_engine;
+
+/* Only what is asked of it here, and nothing of the compositor's. */
+static int resize_copy_check(gfx2d_engine*engine,const gfx2d_op*op){
+	(void)engine;
+	return op->cmd.op==GFX2D_COPY&&op->src->uncached&&op->dst->uncached?0:ENOTSUP;
+}
+
+static int resize_copy_exec(gfx2d_engine*engine,const gfx2d_op*op,void*src,void*dst){
+	(void)engine,(void)src,(void)dst;
+	return gfx2d_cpu_exec(op);
+}
+
+static int resize_copy_batch(gfx2d_engine*engine,const gfx2d_binding*ops,size_t count){
+	resize_copy_engine*state=engine->private_data;
+	int r=state->error;
+	state->batches++;
+	/* One that fails halfway leaves anything behind. */
+	if(r==EIO)memset(ops[0].op->dst->cpu,0x5a,ops[0].op->dst->size);
+	for(size_t i=0;!r&&i<count;i++)r=gfx2d_cpu_exec(ops[i].op);
+	return r;
+}
+
+/* Whether the client's buffer is that large, white as far as told, and black beyond. */
+static bool resize_copied(const window_client*client,size_t width,size_t height,size_t white_width,size_t white_height){
+	const window_staging*staging=&client->staging;
+	size_t bytes=color_format_bytes(staging->format);
+	if(staging->width!=width||staging->height!=height)return false;
+	for(size_t y=0;y<height;y++)for(size_t x=0;x<width*bytes;x++)
+		if(((const uint8_t*)staging->buffer)[y*staging->stride+x]!=(x<white_width*bytes&&y<white_height?0xff:0))
+			return false;
+	return true;
+}
+
+/* A window made larger or smaller keeps what is in it, whoever copies that. */
+static void test_resize_copy(lock_input_fixture*t){
+	static const gfx2d_ops operations={
+		.check_op=resize_copy_check,.exec=resize_copy_exec,.batch=resize_copy_batch,
+	};
+	resize_copy_engine state={0};
+	gfx2d_engine engine={.name="resize-copy",.ops=&operations,.caps=GFX2D_CAP(GFX2D_COPY),
+		.formats=GFX2D_FORMATS,.private_data=&state};
+	window_client*client=t->app;
+	window_staging was=client->staging,next;
+	uint32_t width=(uint32_t)was.width,height=(uint32_t)was.height;
+	bool uncached;
+	int r=was.memfd?window_staging_alloc(width,height,was.format,0,true,&next):ENODEV;
+	named_check(!r,"a window has a buffer of its own that is not cached");
+	if(r)return;
+	client->staging=next;
+	window_staging_free(&was);
+	uncached=file_mapping_uncached(client->staging.memfd);
+	memset(client->staging.buffer,0xff,client->staging.buffer_size);
+	r=gfx2d_engine_register(&engine);
+	named_check(!r,"a 2D engine that copies is there");
+	if(r)return;
+	r=window_client_resize(client,width+2U,height+1U,0);
+	named_check(!r&&resize_copied(client,width+2U,height+1U,width,height)&&state.batches==(uncached?1U:0U),
+		"the engine copies what is in a window that grows, and the CPU does if that is cached");
+	state.error=EBUSY;
+	if(!r)r=window_client_resize(client,width,height+2U,0);
+	named_check(!r&&resize_copied(client,width,height+2U,width,height)&&state.batches==(uncached?2U:0U),
+		"the CPU does it for an engine that is busy");
+	state.error=EIO;
+	if(!r)r=window_client_resize(client,width+3U,height,0);
+	named_check(!r&&resize_copied(client,width+3U,height,width,height)&&state.batches==(uncached?3U:0U)&&
+		file_mapping_uncached(client->staging.memfd)==uncached,
+		"nothing of what an engine that failed has written is in the window");
+	gfx2d_engine_unregister(&engine);
+	if(!r)r=window_client_resize(client,width,height,0);
+	named_check(!r&&resize_copied(client,width,height,width,height),"without one the CPU does it");
+}
+
 /* Nothing behind the lock is seen, whatever becomes of the lock screen and of what is behind it. */
 static void test_lock_cover(lock_input_fixture*t){
 	int r;
@@ -1675,6 +1752,7 @@ static void test_lock_input(window_lifecycle_fixture*f,window_client*manager,win
 	r=window_seat_set_keyboard_focus(t.seat,t.app->win);
 	if(!r)r=lock_call(manager,window_method_manager_action,"setLocked",lock,false,NULL,NULL);
 	named_check(!r,"the output is unlocked again");
+	test_resize_copy(&t);
 	test_lock_cover(&t);
 	test_lock_console(f,&t);
 	test_lock_flush_error(f,&t);
