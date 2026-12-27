@@ -59,6 +59,7 @@ int desktop_shell_wallpaper_selftest_main(int argc,char**argv);
 int wallpaperd_selftest_main(int argc,char**argv);
 int devctl_selftest_main(int argc,char**argv);
 int dlopen_selftest_main(int argc,char**argv);
+int dspfiles_selftest_main(int argc,char**argv);
 int efi_bus_selftest_main(int argc,char**argv);
 int emulated_input_selftest_main(int argc,char**argv);
 int file_manager_selftest_main(int argc,char**argv);
@@ -221,6 +222,7 @@ static const multicall_applet applets[]={
 	{"wallpaperd-selftest",wallpaperd_selftest_main},
 	{"devctl-selftest",devctl_selftest_main},
 	{"dlopen-selftest",dlopen_selftest_main},
+	{"dspfiles-selftest",dspfiles_selftest_main},
 	{"efi-bus-selftest",efi_bus_selftest_main},
 	{"esysmgr-config-selftest",esysmgr_config_selftest_main},
 	{"emulated-input-selftest",emulated_input_selftest_main},

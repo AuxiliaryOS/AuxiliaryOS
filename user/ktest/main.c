@@ -20458,6 +20458,11 @@ static int cap_no_new_privs_probe(void)
 	       caps[1].permitted || caps[1].effective || caps[1].inheritable;
 }
 
+static void test_dspfiles(void){
+	extern int dspfiles_selftest_main(int argc,char**argv);
+	check(dspfiles_selftest_main(0,NULL)==0,"requests of a DSP for files are taken apart");
+}
+
 static void test_standby(void){
 	extern int standby_selftest_main(int argc,char**argv);
 	check(standby_selftest_main(0,NULL)==0,"background work obeys standby policy");
@@ -20753,6 +20758,7 @@ int main(int argc,char**argv){
 			{"procfs",test_procfs},{"dns-resolv-conf",test_dns_resolv_conf_only},
 				{"fd",test_fd},{"linux_devices",test_linux_devices},
 			{"standby",test_standby},
+			{"dspfiles",test_dspfiles},
 			{"battstats",test_battstats},
 #ifdef CONFIG_FUSE_FS
 			{"fuse",test_fuse},
