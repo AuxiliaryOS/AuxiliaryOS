@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #define TAG "efi-net-test"
+#include"../../uefi/providers/discovery.h"
 #include"../../uefi/providers/network/network-private.h"
 #include"../../uefi/providers/console/console-private.h"
 #include"../../uefi/execution/execution-private.h"
@@ -357,6 +358,8 @@ static bool test_parent_backing_alias(void){
 	efi_status blocked=EFI_NOT_READY,retained=EFI_NOT_READY;
 	efi_status freed=EFI_NOT_READY,final=EFI_NOT_READY;
 	if(!domain||efi_execution_tables_create(domain)||!wait_for_nics(domain))goto done;
+	/* It would publish the device again, in the very page that is given back. */
+	efi_provider_discovery_stop(domain);
 	state=efi_provider_state(domain,EFI_PROVIDER_NETWORK);
 	nic=state&&state->nics?
 		container_of(list_first(state->nics),efi_net_nic,node):NULL;
@@ -406,11 +409,6 @@ static bool test_parent_backing_alias(void){
 	alias_installed=false;
 	(void)efi_protocol_remove_handle(domain,child_handle);
 	freed=efi_protocol_remove_handle(domain,parent);
-	(void)efi_protocol_free_owned_guarded(domain,backing,1);
-	if(freed==EFI_SUCCESS){
-		efi_status free_status=efi_protocol_free_owned_guarded(domain,backing,1);
-		if(free_status!=EFI_SUCCESS&&free_status!=EFI_NOT_FOUND)freed=free_status;
-	}
 	final=efi_domain_protect_owned(
 		domain,backing,1,efi_bs_data,VM_READ|VM_WRITE
 	);
@@ -436,7 +434,11 @@ done:
 	}
 	if(token)(void)efi_domain_free_pool(domain,token);
 	if(domain){
-		if(!result)log_error("network parent backing alias test failed");
+		if(!result)log_error(
+			"network parent backing alias test failed: blocked %#llx retained %#llx alias %d "
+			"freed %#llx final %#llx",(unsigned long long)blocked,(unsigned long long)retained,
+			alias_valid,(unsigned long long)freed,(unsigned long long)final
+		);
 		destroy_domain(domain);
 	}
 	return result;
