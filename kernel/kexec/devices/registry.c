@@ -92,8 +92,10 @@ int device_observation_begin_timeout(uint64_t timeout_ms){
 		uint64_t now=timer_read_milliseconds();
 		if(now>=deadline)break;
 		observe_waiters++;
-		(void)sched_handoff_wait_uninterruptible(&observe_wait,&mutation_lock,&flags,deadline-now);
+		int waited=sched_handoff_wait_uninterruptible(&observe_wait,&mutation_lock,&flags,deadline-now);
 		observe_waiters--;
+		/* Before the scheduler or the timer runs there is no waiting. */
+		if(waited==ENOTSUP)break;
 	}
 	spinlock_unlock_irqrestore(&mutation_lock,flags);
 	return error;
