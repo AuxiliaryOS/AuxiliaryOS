@@ -270,7 +270,8 @@ typedef struct qcom_gcc_profile{
 /*
  * Another binding of a profile's hardware: the clock-names entry for each
  * input position, and the reset, clock and power domain each of its own
- * numbers means.
+ * numbers means. A subnode without registers of its own can provide one of
+ * the profile's clocks as its clock 0.
  */
 typedef struct qcom_gcc_binding{
 	const char*compatible;
@@ -283,6 +284,9 @@ typedef struct qcom_gcc_binding{
 	unsigned num_clock_ids;
 	const uint16_t*domain_ids;
 	unsigned num_domain_ids;
+	const char*subnode_compatible;
+	const char*subnode_clock_name;
+	uint16_t subnode_clock;
 }qcom_gcc_binding;
 
 #define QCOM_GDSC_OBSERVE_MAX_REGS 8U

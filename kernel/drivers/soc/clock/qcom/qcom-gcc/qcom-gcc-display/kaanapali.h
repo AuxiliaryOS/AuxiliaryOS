@@ -319,6 +319,9 @@ static const qcom_gcc_binding kaanapali_disp_bindings[]={
 		.num_input_names=ARRAY_SIZE(kaanapali_disp_downstream_inputs),
 		.clock_ids=kaanapali_disp_downstream_clocks,
 		.num_clock_ids=ARRAY_SIZE(kaanapali_disp_downstream_clocks),
+		.subnode_compatible="qcom,canoe-dispcc_mx",
+		.subnode_clock_name="disp_cc_mx_osc_clk",
+		.subnode_clock=82U,
 	},
 };
 

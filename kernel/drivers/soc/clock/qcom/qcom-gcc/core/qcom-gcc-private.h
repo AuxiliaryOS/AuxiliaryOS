@@ -130,6 +130,10 @@ struct qcom_gcc_data {
 	clk_hw **registered_hws;
 	unsigned registered_count;
 	clk_provider clock_provider;
+	/* The clock a subnode of the binding provides, and that provider. */
+	clk_fixed_factor subnode_clock;
+	clk_hw *subnode_hw;
+	clk_provider subnode_provider;
 	reset_controller reset;
 	qcom_gcc_domain *domains;
 	power_domain **domain_slots;
@@ -252,6 +256,7 @@ extern int qcom_gdsc_initialize(qcom_gcc_domain *gdsc);
 extern int qcom_gcc_configure_pll(qcom_gcc_data *data,const qcom_gcc_pll_config *config);
 extern int qcom_gcc_validate(qcom_gcc_data *data);
 extern int qcom_gcc_initialize(qcom_gcc_data *data);
+extern int qcom_gcc_subnode_publish(qcom_gcc_data *data);
 extern int qcom_gcc_release(qcom_gcc_data *data, bool provider_registered,bool reset_registered, bool domains_registered);
 extern int qcom_gcc_registration_unvote(qcom_gcc_data *data);
 extern int qcom_gcc_handoff_register(qcom_gcc_data *data);

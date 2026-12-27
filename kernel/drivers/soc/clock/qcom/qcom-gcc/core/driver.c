@@ -75,6 +75,30 @@ int qcom_gcc_registration_unvote(qcom_gcc_data*data){
 	return 0;
 }
 
+static int qcom_gcc_subnode_init(qcom_gcc_data*data){
+	const qcom_gcc_binding*binding=data->binding;
+	fdt tree=of_node_get_fdt(&data->dev->of);
+	int node;
+	if(!binding||!binding->subnode_compatible||!tree)return 0;
+	if(binding->subnode_clock>=data->profile->num_clocks||!data->hws[binding->subnode_clock])return EINVAL;
+	fdt_for_each_subnode(node,tree,data->dev->of.node)
+		if(fdt_is_enabled(tree,node)&&fdt_node_check_compatible(tree,node,binding->subnode_compatible)==0)break;
+	if(node<0)return 0;
+	data->subnode_hw=clk_fixed_factor_init(&data->subnode_clock,binding->subnode_clock_name,
+		data->hws[binding->subnode_clock],1U,1U,CLK_SET_RATE_PARENT);
+	if(!data->subnode_hw)return EINVAL;
+	data->subnode_provider=(clk_provider){
+		.dev=data->dev,
+		.of_fdt=tree,
+		.of_node=node,
+		.of_node_valid=true,
+		.clocks=&data->subnode_hw,
+		.num_clocks=1U,
+		.clock_cells=1U,
+	};
+	return clk_provider_boot_handoff(&data->subnode_provider);
+}
+
 static int qcom_gcc_probe(device*dev){
 	qcom_gcc_data*data;
 	const qcom_gcc_profile_group*group;
@@ -186,6 +210,9 @@ static int qcom_gcc_probe(device*dev){
 		r = clk_provider_boot_handoff(&data->clock_provider);
 		if (r)
 			goto fail;
+		r = qcom_gcc_subnode_init(data);
+		if (r)
+			goto fail;
 		/* Only profiles that opt in snapshot and retain the firmware state. */
 		if (profile->hold_boot_handoff &&
 		    (r = qcom_gcc_handoff_hold(data)) != 0)
@@ -228,6 +255,7 @@ static int qcom_gcc_probe(device*dev){
 		qcom_gcc_probe_trace(data,"clock provider",NULL);
 		if((r=clk_provider_register(&data->clock_provider))!=0)goto fail;
 		provider_registered=true;
+		if((r=qcom_gcc_subnode_publish(data))!=0)goto fail;
 	}
 	if(profile->num_resets){
 		data->reset=(reset_controller){

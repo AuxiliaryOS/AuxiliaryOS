@@ -1,8 +1,26 @@
 #define TAG "qcom-gcc-release"
 #include"qcom-gcc-private.h"
 
-static void qcom_gcc_republish(qcom_gcc_data*data,bool clocks,bool resets,bool domains){
+int qcom_gcc_subnode_publish(qcom_gcc_data*data){
+	int r;
+	if(!data->subnode_hw)return 0;
+	if((r=clk_hw_register(data->subnode_hw))!=0)return r;
+	if((r=clk_provider_register(&data->subnode_provider))!=0)
+		(void)clk_hw_unregister(data->subnode_hw);
+	return r;
+}
+
+static int qcom_gcc_subnode_unpublish(qcom_gcc_data*data){
+	int r;
+	if((r=clk_provider_unregister(&data->subnode_provider))!=0)return r;
+	if((r=clk_hw_unregister(data->subnode_hw))!=0)
+		(void)clk_provider_register(&data->subnode_provider);
+	return r;
+}
+
+static void qcom_gcc_republish(qcom_gcc_data*data,bool clocks,bool subnode,bool resets,bool domains){
 	if(clocks)(void)clk_provider_register(&data->clock_provider);
+	if(subnode)(void)qcom_gcc_subnode_publish(data);
 	if(resets)(void)reset_controller_register(&data->reset);
 	if(domains)(void)power_domain_provider_register(&data->domain_provider);
 }
@@ -18,7 +36,7 @@ static void qcom_gcc_drop_park_votes(qcom_gcc_data*data){
 }
 
 static int qcom_gcc_unpublish(qcom_gcc_data*data,bool clocks,bool resets,bool domains){
-	bool clocks_removed=false,resets_removed=false,domains_removed=false;
+	bool clocks_removed=false,subnode_removed=false,resets_removed=false,domains_removed=false;
 	int r;
 	if(domains){
 		if((r=power_domain_provider_unregister(&data->domain_provider)))return r;
@@ -28,12 +46,18 @@ static int qcom_gcc_unpublish(qcom_gcc_data*data,bool clocks,bool resets,bool do
 		if((r=reset_controller_unregister(&data->reset)))goto rollback;
 		resets_removed=true;
 	}
+	/* The subnode's clock is a child of a published clock, which keeps the main provider busy. */
+	if(data->subnode_provider.registered){
+		if((r=qcom_gcc_subnode_unpublish(data)))goto rollback;
+		subnode_removed=true;
+	}
 	if(clocks){
 		if((r=clk_provider_unregister(&data->clock_provider)))goto rollback;
 		clocks_removed=true;
 	}
 	qcom_gcc_drop_park_votes(data);
 	/* A clock firmware consumers still hold is boot protected and cannot unregister: drop the holds first. */
+	clk_provider_boot_handoff_abort(&data->subnode_provider);
 	clk_provider_boot_handoff_abort(&data->clock_provider);
 	if (data->registered_count) {
 		r = clk_hw_bulk_unregister(data->registered_hws, data->registered_count);
@@ -43,7 +67,7 @@ static int qcom_gcc_unpublish(qcom_gcc_data*data,bool clocks,bool resets,bool do
 	data->registered_count=0;
 	return 0;
 rollback:
-	qcom_gcc_republish(data,clocks_removed,resets_removed,domains_removed);
+	qcom_gcc_republish(data,clocks_removed,subnode_removed,resets_removed,domains_removed);
 	return r;
 }
 
