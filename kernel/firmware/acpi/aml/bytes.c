@@ -105,8 +105,59 @@ void aml_bytes_init(aml_bytes*bytes){
 }
 
 void aml_bytes_free(aml_bytes*bytes){
+	free(bytes->memory);
 	acpi_mem_free(bytes->data);
 	aml_bytes_init(bytes);
+}
+
+/* Keep the ranges as they are encoded, without interpreting opaque AML. */
+static void add_memory(aml_bytes*bytes,const struct aml_memory_range*ranges,size_t count){
+	size_t max=SIZE_MAX/sizeof(*ranges);
+
+	if(!count||bytes->memory_incomplete||bytes->error)
+		return;
+	if(count>max-bytes->memory_count)
+		goto incomplete;
+	size_t needed=bytes->memory_count+count;
+
+	if(needed>bytes->memory_capacity){
+		size_t capacity=needed<=max/2?2*needed:needed;
+		void*grown=realloc(bytes->memory,capacity*sizeof(*ranges));
+
+		if(!grown)
+			goto incomplete;
+		bytes->memory=grown;
+		bytes->memory_capacity=capacity;
+	}
+	memcpy(bytes->memory+bytes->memory_count,ranges,count*sizeof(*ranges));
+	bytes->memory_count=needed;
+	return;
+incomplete:
+	/* Required devices still work. Refuse any optional additions. */
+	bytes->memory_incomplete=true;
+}
+
+static void note_memory(aml_bytes*bytes,uint64_t base,uint64_t length,uint64_t translation){
+	if(!length||translation>UINT64_MAX-base||
+		length-1>UINT64_MAX-(base+translation)){
+		bytes->memory_incomplete=true;
+		return;
+	}
+	struct aml_memory_range range={base+translation,length};
+
+	add_memory(bytes,&range,1);
+}
+
+bool aml_memory_available(const aml_bytes*bytes,uint64_t base,uint64_t length){
+	if(!length||length-1>UINT64_MAX-base||bytes->error||bytes->memory_incomplete)
+		return false;
+	for(size_t i=0;i<bytes->memory_count;i++){
+		const struct aml_memory_range*r=&bytes->memory[i];
+
+		if(r->base<=base?base-r->base<r->length:r->base-base<length)
+			return false;
+	}
+	return true;
 }
 
 void aml_bytes_append(aml_bytes*bytes,const void*data,size_t size){
@@ -145,6 +196,8 @@ void aml_bytes_append_bytes(aml_bytes*bytes,const aml_bytes*source){
 		return;
 	}
 	aml_bytes_append(bytes,source->data,source->size);
+	bytes->memory_incomplete|=source->memory_incomplete;
+	add_memory(bytes,source->memory,source->memory_count);
 }
 
 /* Takes the first error of @source into @bytes; true when @source failed. */
@@ -348,7 +401,11 @@ void aml_gen_resources(aml_bytes*bytes,const aml_bytes*resources){
 	aml_bytes_append_bytes(&body,resources);
 	aml_bytes_append_byte(&body,AML_RD_END_TAG);
 	aml_bytes_append_byte(&body,0);
-	if(!failed(bytes,&body))aml_gen_buffer(bytes,body.data,body.size);
+	if(!failed(bytes,&body)){
+		aml_gen_buffer(bytes,body.data,body.size);
+		bytes->memory_incomplete|=body.memory_incomplete;
+		add_memory(bytes,body.memory,body.memory_count);
+	}
 	aml_bytes_free(&body);
 }
 
@@ -432,6 +489,7 @@ void aml_gen_uuid(aml_bytes*bytes,const char*uuid){
 }
 
 void aml_gen_rd_memory32_fixed(aml_bytes*bytes,bool writable,uint32_t base,uint32_t length){
+	note_memory(bytes,base,length,0);
 	aml_bytes_append_byte(bytes,AML_RD_MEMORY32_FIXED);
 	append_le(bytes,9,2);
 	aml_bytes_append_byte(bytes,writable?1:0);
@@ -454,6 +512,8 @@ void aml_gen_rd_qword_space(
 	uint64_t minimum,uint64_t maximum,uint64_t translation,uint64_t length
 ){
 	aml_bytes_append_byte(bytes,AML_RD_QWORD_SPACE);
+	if(type==AML_RD_SPACE_MEMORY)
+		note_memory(bytes,minimum,length,translation);
 	append_le(bytes,3+5*8,2);
 	aml_bytes_append_byte(bytes,type);
 	aml_bytes_append_byte(bytes,general);
@@ -470,6 +530,8 @@ void aml_gen_rd_word_space(
 	uint16_t minimum,uint16_t maximum,uint16_t translation,uint16_t length
 ){
 	aml_bytes_append_byte(bytes,AML_RD_WORD_SPACE);
+	if(type==AML_RD_SPACE_MEMORY)
+		note_memory(bytes,minimum,length,translation);
 	append_le(bytes,3+5*2,2);
 	aml_bytes_append_byte(bytes,type);
 	aml_bytes_append_byte(bytes,general);

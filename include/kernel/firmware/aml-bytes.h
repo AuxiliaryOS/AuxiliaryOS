@@ -7,6 +7,11 @@
 #include<stddef.h>
 #include<stdbool.h>
 
+struct aml_memory_range{
+	uint64_t base;
+	uint64_t length;
+};
+
 /*
  * Append-only AML encoder. A body is built first and then wrapped by its
  * parent (device, method, package), so lengths are always known when written.
@@ -18,6 +23,11 @@ typedef struct aml_bytes{
 	size_t size;
 	size_t capacity;
 	int error;
+	/* Memory descriptors carried into this body by its children. */
+	struct aml_memory_range*memory;
+	size_t memory_count;
+	size_t memory_capacity;
+	bool memory_incomplete;
 }aml_bytes;
 
 #define AML_MAX_ARGS 7
@@ -96,6 +106,7 @@ extern void aml_bytes_free(aml_bytes*bytes);
 extern void aml_bytes_append(aml_bytes*bytes,const void*data,size_t size);
 extern void aml_bytes_append_byte(aml_bytes*bytes,uint8_t value);
 extern void aml_bytes_append_bytes(aml_bytes*bytes,const aml_bytes*source);
+extern bool aml_memory_available(const aml_bytes*bytes,uint64_t base,uint64_t length);
 
 /* Data objects and names. Paths use '.' between segments; short segments
  * are padded with '_'. */
