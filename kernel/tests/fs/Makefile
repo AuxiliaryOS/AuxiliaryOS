@@ -21,6 +21,7 @@ target-kernel-tests-fs += $(if $(CONFIG_F2FS_FS),$(O)/kernel/tests/fs/f2fs-reado
 target-kernel-tests-fs += $(if $(CONFIG_F2FS_FS),$(O)/kernel/tests/fs/fiemap-selftest.c.o)
 target-flags-kernel-tests-fs-fiemap-selftest.c.o += -Os
 target-kernel-tests-fs += $(if $(CONFIG_F2FS_FS),$(O)/kernel/tests/fs/f2fs-relocate-selftest.c.o)
+target-kernel-tests-fs += $(if $(CONFIG_F2FS_FS),$(O)/kernel/tests/fs/f2fs-keyed-selftest.c.o)
 target-kernel-tests-fs += $(if $(CONFIG_F2FS_FS),$(O)/kernel/tests/fs/f2fs-shrink-selftest.c.o)
 target-kernel-tests-fs += $(if $(CONFIG_F2FS_FS),$(O)/kernel/tests/fs/f2fs-namespace-selftest.c.o)
 target-kernel-tests-fs += $(if $(CONFIG_F2FS_FS),$(O)/kernel/tests/fs/f2fs-crypt-selftest.c.o)

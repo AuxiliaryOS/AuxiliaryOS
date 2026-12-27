@@ -1181,6 +1181,7 @@ def patch_encrypted_fsync(image):
                     img.node_cp_version(), 0)
     refresh_inode_checksum(img, block)
     img.write(node * BLOCK, block)
+    return data0, data1
 
 
 def make_compact_checkpoint(image):
@@ -2118,14 +2119,33 @@ def test_compact(build, initramfs, work):
           f"({fsck_output.count('[Ok..]')} Ok checks)", flush=True)
 
 
-def test_encrypted(build, initramfs, work):
-    image = work / "encrypted.img"
+def run_selftest(build, image, name, log):
+    accel = os.environ.get("QEMU_ACCEL", "kvm")
+    output = run([os.environ.get("QEMU", "qemu-system-aarch64"),
+                  "-machine", "virt,virtualization=off", "-accel", accel,
+                  "-cpu", "host" if accel == "kvm" else "cortex-a72",
+                  "-m", "512", "-smp", "2", "-nographic", "-monitor", "none",
+                  "-no-reboot", "-nic", "none", "-kernel", str(build / "kernel.kern"),
+                  "-drive", f"if=none,id=fixture,file={image},format=raw",
+                  "-device", "virtio-blk-pci,drive=fixture",
+                  "-append", f"loglevel=6 driver_selftest={name} kernel_only_test"], log, timeout=240)
+    if "selftest summary: 1 passed, 0 failed" not in output:
+        raise RuntimeError(f"{name} failed, see {log}")
+
+
+def test_encrypted(build, initramfs, work, keyed=False):
+    """With keyed on a disk which has a key of its own, that the contents of the file do not go through."""
+    label = "encrypted-keyed" if keyed else "encrypted"
+    image = work / f"{label}.img"
     create_base_image(image, {"plain": bytes(8192)})
     old_blocks = inode_data_blocks(image)
-    patch_encrypted_fsync(image)
-    run_guest(build, initramfs, image, "encrypted",
-              guest_log_name(work, "encrypted"))
-    fsck_output = fsck_clean(image, work / "encrypted.fsck.log")
+    own = patch_encrypted_fsync(image)
+    if keyed:
+        F2fsImage(image).write(0, struct.pack("<16s2I", b"AUX-KEYED-F2FS", *own))
+        run_selftest(build, image, "f2fs-keyed-recovery", guest_log_name(work, label))
+    else:
+        run_guest(build, initramfs, image, "encrypted", guest_log_name(work, label))
+    fsck_output = fsck_clean(image, work / f"{label}.fsck.log")
     img = F2fsImage(image)
     _, ino, block = img.nat_lookup(4)
     if ino != 4 or not block:
@@ -2144,9 +2164,8 @@ def test_encrypted(build, initramfs, work):
             raise RuntimeError("encrypted raw data was not relocated verbatim")
     if old_blocks and blocks == old_blocks:
         raise RuntimeError("encrypted data blocks were not relocated")
-    print(f"PASS encrypted: raw relocation without key, fsck clean "
+    print(f"PASS {label}: raw relocation without key, fsck clean "
           f"({fsck_output.count('[Ok..]')} Ok checks)", flush=True)
-
 
 
 def test_truncate_keep_size_reserve(build, initramfs, work):
@@ -2352,7 +2371,7 @@ def main():
                                            "fsync-after-mark", "dind", "same-name",
                                            "old-version", "chain-cycle", "bad-orphan", "linked-orphan",
                                            "ro", "crash-recovery", "compact",
-                                           "encrypted", "fsync-rounds", "bad-crc",
+                                           "encrypted", "encrypted-keyed", "fsync-rounds", "bad-crc",
                                            "recovered-link-count",
                                            "reserved-write", "reserved-truncate",
                                            "reserved-replay-data", "reserved-replay-null",
@@ -2382,7 +2401,7 @@ def main():
                           "fsync-unmarked-dnode", "fsync-unmarked-inode",
                           "fsync-after-mark", "dind", "same-name", "old-version",
                           "chain-cycle", "bad-orphan", "linked-orphan", "ro", "crash-recovery",
-                          "compact", "encrypted", "fsync-rounds", "bad-crc",
+                          "compact", "encrypted", "encrypted-keyed", "fsync-rounds", "bad-crc",
                           "recovered-link-count", "reserve-hole", "unmarked-dent", "rename-links",
                           "reserved-write", "reserved-truncate", "reserved-replay-data",
                           "reserved-replay-null", "orphan-reserved-retry", "reused-free-nat",
@@ -2496,6 +2515,8 @@ def main():
             test_compact(build, initramfs, args.work)
         elif case == "encrypted":
             test_encrypted(build, initramfs, args.work)
+        elif case == "encrypted-keyed":
+            test_encrypted(build, initramfs, args.work, keyed=True)
         elif case == "truncate-keep-size-reserve":
             test_truncate_keep_size_reserve(build, initramfs, args.work)
         elif case == "bad-inode-chksum":
