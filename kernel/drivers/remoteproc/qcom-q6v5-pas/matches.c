@@ -7,6 +7,8 @@
 
 of_match qcom_pas_matches[]={
 	OF_MATCH("qcom,kaanapali-soccp-pas",&kaanapali_soccp_resource),
+	OF_MATCH("qcom,canoe-adsp-pas",&sm8550_adsp_resource),
+	OF_MATCH("qcom,canoe-cdsp-pas",&sm8550_cdsp_resource),
 	OF_MATCH("qcom,eliza-adsp-pas",&sm8550_adsp_resource),
 	OF_MATCH("qcom,eliza-cdsp-pas",&eliza_cdsp_resource),
 	OF_MATCH("qcom,milos-adsp-pas",&sm8550_adsp_resource),
