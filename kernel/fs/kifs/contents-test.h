@@ -21,6 +21,7 @@ KIFS_TEST_UNIT(unit_test_once_per_boot_link,test-once-per-boot-link,test-once-pe
 KIFS_TEST_UNIT(unit_test_directories,test-directories,test-directories)
 KIFS_TEST_UNIT(unit_test_directories_link,test-directories-link,test-directories-link)
 KIFS_TEST_UNIT(unit_test_directories_writable,test-directories-writable,test-directories-writable)
+KIFS_TEST_UNIT(unit_test_directories_vendor,test-directories-vendor,test-directories-vendor)
 KIFS_TEST_UNIT(unit_test_role_untrusted,test-role-untrusted,test-role-untrusted)
 KIFS_TEST_UNIT(unit_test_role_ipc_admin,test-role-ipc-admin,test-role-ipc-admin)
 KIFS_TEST_UNIT(unit_test_role_ipc_none,test-role-ipc-none,test-role-ipc-none)

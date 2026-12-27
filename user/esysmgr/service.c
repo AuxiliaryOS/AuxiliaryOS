@@ -21,7 +21,10 @@
  *                                           trusted units only
  *     directories: [{name:, path:}, ...]    given to start as descriptors,
  *                                           read only ones alone; trusted
- *                                           units only
+ *                                           units only. With from: vendor
+ *                                           the start fails if one is not on
+ *                                           Android's vendor partition of the
+ *                                           slot booted
  *     bus-activate: [/ipcbus/prefix]        started when a method under one
  *                                           is called and nobody serves it
  *     bus-prefix: [/ipcbus/prefix]          published by it, not started for
@@ -131,7 +134,12 @@ typedef struct svc_action{
 typedef struct svc_directory{
 	char name[32];
 	char*path;
+	// has to be on the vendor partition of the slot booted
+	bool vendor;
 }svc_directory;
+
+// the kernel makes it, of the storage booted from alone, and only for a slot that the bootloader names
+#define VENDOR_DEVICE "/dev/block/by-slot/vendor"
 
 // those of one start: how many could be opened, and all names with - for one that is not there
 typedef struct svc_opened{
@@ -464,8 +472,12 @@ static int parse_directories(unit*u,service*s,const cfg*c,char*error,size_t len)
 		const cfg*entry=c->items[i];
 		const char*name=entry->kind==CFG_MAP?cfg_str(cfg_get(entry,"name")):NULL;
 		const char*path=entry->kind==CFG_MAP?cfg_str(cfg_get(entry,"path")):NULL;
+		const cfg*from=entry->kind==CFG_MAP?cfg_get(entry,"from"):NULL;
 		svc_directory*dir=&s->directories[i];
-		if(!name||!path||entry->count!=2)FAIL("%s: a directory has a name and a path, no more",u->name);
+		if(!name||!path||entry->count!=(from?3:2))
+			FAIL("%s: a directory has a name and a path, and may have a from, no more",u->name);
+		if(from&&(!cfg_str(from)||strcmp(cfg_str(from),"vendor")))
+			FAIL("%s: directory %s can only be from vendor",u->name,name);
 		// not - in front, which stands for one that is not there
 		if(name[0]=='-'||!name[0]||name[strspn(name,"abcdefghijklmnopqrstuvwxyz0123456789-")]||
 			strlen(name)>=sizeof(dir->name))FAIL("%s: %s is no name for a directory",u->name,name);
@@ -473,6 +485,7 @@ static int parse_directories(unit*u,service*s,const cfg*c,char*error,size_t len)
 			FAIL("%s: two directories have the name %s",u->name,name);
 		if(!directory_path_valid(path))FAIL("%s: directory %s needs a plain absolute path",u->name,name);
 		strlcpy(dir->name,name,sizeof(dir->name));
+		dir->vendor=from!=NULL;
 		if(!(dir->path=strdup(path)))return ENOMEM;
 		s->directory_count++;
 	}
@@ -1246,10 +1259,12 @@ static int limit_root_caps(uint64_t bound)
 #define CHILD_ERRNO_MASK 0xffff
 // no errno: one that is there, but can be written to
 #define CHILD_WRITABLE CHILD_ERRNO_MASK
+// nor here: one that is not on the partition it has to be from
+#define CHILD_ELSEWHERE (CHILD_ERRNO_MASK-1)
 
 static int child_errno(int said){
 	int e=said&CHILD_ERRNO_MASK;
-	return e==CHILD_WRITABLE?EPERM:e;
+	return e==CHILD_WRITABLE||e==CHILD_ELSEWHERE?EPERM:e;
 }
 
 static void describe_failure(char*buf,size_t len,const service*s,int said,const svc_action*a){
@@ -1257,12 +1272,20 @@ static void describe_failure(char*buf,size_t len,const service*s,int said,const 
 	int e=said&CHILD_ERRNO_MASK;
 	if(number&&number<=s->directory_count)
 		snprintf(buf,len,"could not open directory %s: %s",s->directories[number-1].path,
-			e==CHILD_WRITABLE?"not mounted read only":strerror(e));
+			e==CHILD_WRITABLE?"not mounted read only":
+			e==CHILD_ELSEWHERE?"not on the vendor partition of the slot booted":strerror(e));
 	else snprintf(buf,len,"could not run %s: %s",a&&a->argv?a->argv[0]:"it",strerror(e));
 }
 
+// by the device it is on and not by its path, where anything may be mounted
+static bool on_vendor(int fd){
+	struct stat st,disk;
+	return !stat(VENDOR_DEVICE,&disk)&&S_ISBLK(disk.st_mode)&&!fstat(fd,&st)&&st.st_dev==disk.st_rdev;
+}
+
 // a directory from the root on, through no link, for reading; 0, or what the child says of it
-static int directory_open(const char*path,int*out){
+static int directory_open(const svc_directory*dir,int*out){
+	const char*path=dir->path;
 	struct statfs fs;
 	int at=open("/",O_PATH|O_DIRECTORY|O_CLOEXEC),next,e;
 	if(at<0)return errno;
@@ -1283,7 +1306,8 @@ static int directory_open(const char*path,int*out){
 	close(at);
 	if(fstatfs(next,&fs)<0)return errno;
 	*out=next;
-	return fs.f_flags&ST_RDONLY?0:CHILD_WRITABLE;
+	if(!(fs.f_flags&ST_RDONLY))return CHILD_WRITABLE;
+	return dir->vendor&&!on_vendor(next)?CHILD_ELSEWHERE:0;
 }
 
 /*
@@ -1297,7 +1321,7 @@ static int directories_open(const service*s,svc_opened*opened,int**fds,int*nfds)
 	if(!all)return ENOMEM;
 	if(sockets)memcpy(all,*fds,(size_t)sockets*sizeof(*all));
 	for(size_t i=0;i<s->directory_count;i++){
-		int e=directory_open(s->directories[i].path,&all[sockets+opened->count]);
+		int e=directory_open(&s->directories[i],&all[sockets+opened->count]);
 		if(e&&e!=ENOENT)return (int)(i+1)<<CHILD_DIRECTORY_SHIFT|e;
 		if(!e)opened->count++;
 		if(i)strlcat(opened->names,":",sizeof(opened->names));

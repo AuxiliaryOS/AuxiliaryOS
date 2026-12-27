@@ -1749,6 +1749,8 @@ static void test_directories(void){
 			"are at most 4","so is one with five"},
 		{"[{name: a}]","has a name and a path","or one without a path"},
 		{"[{name: a, path: /a, mode: rw}]","has a name and a path","or with more than that"},
+		{"[{name: a, path: /a, from: vendor, mode: rw}]","has a name and a path","also if it says where from"},
+		{"[{name: a, path: /a, from: system}]","can only be from vendor","it is from the vendor partition or from anywhere"},
 		{"[{name: \"-\", path: /a}]","is no name for a directory","the mark of one that is not there is no name"},
 		{"[{name: \"a:b\", path: /a}]","is no name for a directory","nor is one with what is between names"},
 		{"[{name: a, path: /a}, {name: a, path: /b}]","have the name a","two may not have the same"},
@@ -1770,6 +1772,9 @@ static void test_directories(void){
 	check(call("Start","test-directories-writable")<0&&
 		field_has("test-directories-writable","reason","not mounted read only"),"so does one that can be written to");
 	rmdir(writable);
+	check(call("Start","test-directories-vendor")<0&&
+		field_has("test-directories-vendor","reason","could not open directory /kifs/etc: not on the vendor partition"),
+		"and one that has to be on the vendor partition and is not");
 	for(size_t i=0;i<sizeof(refused)/sizeof(*refused);i++){
 		snprintf(text,sizeof(text),"name: test-directories-refused\ntype: service\nservice:\n  mode: once\n"
 			"  directories: %s\n  actions:\n    start: {execute: [/bin/true], user: root}\n",refused[i][0]);

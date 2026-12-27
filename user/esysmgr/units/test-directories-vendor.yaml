@@ -1,0 +1,12 @@
+name: test-directories-vendor
+type: service
+after: [base]
+service:
+  mode: once
+  directories:
+    - {name: gone, path: /kifs/etc/esysmgr/nothing/here, from: vendor}
+    - {name: etc, path: /kifs/etc, from: vendor}
+  actions:
+    start:
+      execute: [/bin/true]
+      user: root
