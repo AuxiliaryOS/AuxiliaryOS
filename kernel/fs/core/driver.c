@@ -2317,7 +2317,7 @@ static int filesystem_sync_mounted(const gendisk*disk,uint32_t stall_ms){
 		if(!e->mounting&&e->fs)count++;
 	}while((l=list_next(l)));
 	spinlock_unlock(&mount_lock);
-	if(count&&unlikely(!(mounted=malloc(count*sizeof(*mounted))))){
+	if(count&&unlikely(!(mounted=kvmalloc(count*sizeof(*mounted))))){
 		ns_put(&ns->ns);
 		RET(ENOMEM);
 	}
@@ -2337,7 +2337,7 @@ static int filesystem_sync_mounted(const gendisk*disk,uint32_t stall_ms){
 		}
 		filesystem_unref(mounted[i]);
 	}
-	free(mounted);
+	kvfree(mounted);
 	ns_put(&ns->ns);
 	return first;
 }
@@ -2375,17 +2375,17 @@ int filesystem_mount_namespace_clone(mnt_namespace*from,mnt_namespace*to){
 		spinlock_unlock(&mount_lock);
 		if(!count)return 0;
 		if(count>__atomic_load_n(&mount_max,__ATOMIC_RELAXED))RET(ENOSPC);
-		if(unlikely(!(copy=calloc(count,sizeof(*copy)))))RET(ENOMEM);
+		if(unlikely(!(copy=kvzalloc(count*sizeof(*copy)))))RET(ENOMEM);
 		for(i=0;i<count;i++)if(unlikely(!(copy[i]=mount_entry_new()))){
 			while(i)file_mount_put(copy[--i]);
-			free(copy),copy=NULL;
+			kvfree(copy),copy=NULL;
 			RET(ENOMEM);
 		}
 		spinlock_lock(&mount_lock);
 		if(unlikely(count!=mount_count_locked(from))){
 			spinlock_unlock(&mount_lock);
 			for(i=0;i<count;i++)file_mount_put(copy[i]);
-			free(copy),copy=NULL;
+			kvfree(copy),copy=NULL;
 			continue;
 		}
 		for(l=list_first(from->mounts);l;l=list_next(l)){
@@ -2393,7 +2393,7 @@ int filesystem_mount_namespace_clone(mnt_namespace*from,mnt_namespace*to){
 			if(src->mounting||src->unmounting){
 				spinlock_unlock(&mount_lock);
 				for(i=0;i<count;i++)file_mount_put(copy[i]);
-				free(copy);
+				kvfree(copy);
 				copy=NULL;
 				RET(EBUSY);
 			}
@@ -2434,7 +2434,7 @@ int filesystem_mount_namespace_clone(mnt_namespace*from,mnt_namespace*to){
 		for(l=list_first(from->mounts);l;l=list_next(l))
 			container_of(l,mount_entry,list)->copy=NULL;
 		spinlock_unlock(&mount_lock);
-		free(copy);
+		kvfree(copy);
 		return 0;
 	}
 	return EBUSY;
@@ -2529,7 +2529,7 @@ static __attribute__((noinline)) int bind_collect_descendants(
 	spinlock_unlock(&mount_lock);
 	if(unlikely(overflow))RET(ENAMETOOLONG);
 	if(!found)return 0;
-	if(unlikely(!(desc=zalloc(found*sizeof(*desc)))))RET(ENOMEM);
+	if(unlikely(!(desc=kvzalloc(found*sizeof(*desc)))))RET(ENOMEM);
 	spinlock_lock(&mount_lock);
 	if((l=list_first(ns->mounts)))do{
 		mount_entry*item=container_of(l,mount_entry,list);
@@ -2540,12 +2540,12 @@ static __attribute__((noinline)) int bind_collect_descendants(
 		if(mount_hidden_by_unbindable_locked(item,source))continue;
 		if(bind_descendant_target(source,target,item->path,entry.target)){
 			spinlock_unlock(&mount_lock);
-			free(desc);
+			kvfree(desc);
 			RET(EBUSY);
 		}
 		if(unlikely(used>=found)){
 			spinlock_unlock(&mount_lock);
-			free(desc);
+			kvfree(desc);
 			RET(EBUSY);
 		}
 		strlcpy(entry.source,item->path,sizeof(entry.source));
@@ -2970,7 +2970,7 @@ static int bind_mount_once(
 	notify_mount_change();
 	log_info("bound %s on %s",source_path,target_path);
 done:
-	if(desc)free(desc);
+	if(desc)kvfree(desc);
 	if(reserved)mount_unreserve(ns,reserved);
 	if(ns)ns_put(&ns->ns);
 	mount_path_leave(&guard,place);
@@ -3044,7 +3044,7 @@ static int filesystem_move_once(file*source,file*target,mount_place*place){
 	update_capacity=mount_count_locked(ns);
 	spinlock_unlock(&mount_lock);
 	if(update_capacity&&
-		unlikely(!(updates=zalloc(update_capacity*sizeof(*updates))))){
+		unlikely(!(updates=kvzalloc(update_capacity*sizeof(*updates))))){
 		r=ENOMEM;
 		goto done;
 	}
@@ -3177,7 +3177,7 @@ unlock:
 done:
 	mount_move_end(&mark);
 	mount_anchor_put(&anchor);
-	if(updates)free(updates);
+	if(updates)kvfree(updates);
 	if(root)file_unref(root);
 	if(alias)file_unref(alias);
 	if(old)file_unref(old);
@@ -4097,12 +4097,12 @@ int filesystem_umount2(file*at,unsigned flags){
 		spinlock_lock(&mount_lock);
 		removed_capacity=mount_count_locked(ns);
 		spinlock_unlock(&mount_lock);
-		if(removed_capacity&&unlikely(!(removed=zalloc(
+		if(removed_capacity&&unlikely(!(removed=kvzalloc(
 			removed_capacity*sizeof(*removed))))){
 			r=ENOMEM;
 			goto done;
 		}
-		if(removed_capacity&&unlikely(!(sync_fs=malloc(
+		if(removed_capacity&&unlikely(!(sync_fs=kvmalloc(
 			removed_capacity*sizeof(*sync_fs))))){
 			r=ENOMEM;
 			goto done;
@@ -4229,10 +4229,10 @@ int filesystem_umount2(file*at,unsigned flags){
 	r=0;
 done:
 	for(size_t index=0;index<sync_used;index++)filesystem_unref(sync_fs[index]);
-	free(sync_fs);
+	kvfree(sync_fs);
 	for(size_t index=0;index<live_count;index++)ns_put(&live[index]->ns);
 	free(live);
-	free(removed);
+	kvfree(removed);
 	if(path_locked)filesystem_mount_path_end();
 	if(pinned)filesystem_mount_path_remove_end(&guard);
 	ns_put(&ns->ns);
