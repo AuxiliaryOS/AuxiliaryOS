@@ -13,8 +13,6 @@
 #include<kernel/mm/memory.h>
 #include<kernel/firmware/efi-domain.h>
 
-#define EFI_MAP_CAPTURE_CHUNK_PAGES 512U
-
 typedef struct efi_map_page_snapshot{
 	efi_memory_type type;
 	mm_physical_use use;
@@ -23,10 +21,14 @@ typedef struct efi_map_page_snapshot{
 	bool kernel_executable;
 }efi_map_page_snapshot;
 
+/* A chunk is one page: there may be no two free ones side by side. */
+#define EFI_MAP_CAPTURE_CHUNK_PAGES ((4096U-sizeof(void*))/sizeof(efi_map_page_snapshot))
+
 typedef struct efi_map_capture_chunk{
 	struct efi_map_capture_chunk*next;
 	efi_map_page_snapshot pages[EFI_MAP_CAPTURE_CHUNK_PAGES];
 }efi_map_capture_chunk;
+static_assert(sizeof(efi_map_capture_chunk)<=4096U,"a chunk of the page map is one page");
 
 typedef struct efi_map_capture_cursor{
 	efi_map_capture_chunk*chunk;
