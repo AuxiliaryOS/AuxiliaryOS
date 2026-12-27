@@ -43,7 +43,7 @@ static void clock_name(char*name,const char*prefix,size_t index){
 }
 
 /* Controllers whose register map is known; any other is left alone. */
-static const acpi_clock_soc*const clock_socs[]={&acpi_clock_sm8750,&acpi_clock_eliza};
+static const acpi_clock_soc*const clock_socs[]={&acpi_clock_sm8750,&acpi_clock_eliza,&acpi_clock_kaanapali};
 
 static const acpi_clock_controller*clock_table_for(const void*fdt,int node){
 	for(size_t soc=0;soc<ARRAY_SIZE(clock_socs);soc++)

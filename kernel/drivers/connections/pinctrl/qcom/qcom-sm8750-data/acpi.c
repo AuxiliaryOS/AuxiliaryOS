@@ -71,6 +71,7 @@ static const acpi_pin_controller tlmm_sm8750={
 const acpi_pin_controller*const acpi_pin_controllers[]={
 	&tlmm_sm8750,
 	&acpi_pin_eliza,
+	&acpi_pin_kaanapali,
 };
 
 const size_t acpi_pin_controller_count=ARRAY_SIZE(acpi_pin_controllers);

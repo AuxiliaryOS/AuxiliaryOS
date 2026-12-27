@@ -48,6 +48,17 @@ static const downstream_alias aliases[]={
 	{.soc="qcom,kera",.compatible="qcom,sde-kms",.upstream="qcom,eliza-mdss"},
 	{.soc="qcom,kera",.compatible="qcom,kera-vidc-v2",.upstream="qcom,eliza-iris"},
 	{.soc="qcom,kera",.compatible="qcom,gen7-gmu",.upstream="qcom,adreno-gmu"},
+	{.soc="qcom,canoe",.compatible="qcom,canoe",.upstream="qcom,kaanapali"},
+	{.soc="qcom,canoe",.compatible="qcom,canoe-tlmm",.upstream="qcom,kaanapali-tlmm"},
+	{.soc="qcom,canoe",.compatible="qcom,canoe-llcc",.upstream="qcom,kaanapali-llcc"},
+	{.soc="qcom,canoe",.compatible="qcom,canoe-adsp-pas",.upstream="qcom,kaanapali-adsp-pas"},
+	{.soc="qcom,canoe",.compatible="qcom,canoe-cdsp-pas",.upstream="qcom,kaanapali-cdsp-pas"},
+	{.soc="qcom,canoe",.compatible="qcom,gpi-dma",.upstream="qcom,kaanapali-gpi-dma"},
+	{.soc="qcom,canoe",.compatible="qcom,gpi-dma",.upstream="qcom,sm6350-gpi-dma"},
+	{.soc="qcom,canoe",.compatible="qcom,cpucp-v2",.upstream="qcom,kaanapali-cpucp-mbox"},
+	{.soc="qcom,canoe",.compatible="qcom,sde-kms",.upstream="qcom,kaanapali-mdss"},
+	{.soc="qcom,canoe",.compatible="qcom,pci-msm",.upstream="qcom,kaanapali-pcie"},
+	{.soc="qcom,canoe",.compatible="qcom,pci-msm",.upstream="qcom,pcie-sm8550"},
 	{.compatible="qcom,bwmon4",.upstream="qcom,sdm845-bwmon"},
 	{.compatible="qcom,kgsl-3d0",.upstream="qcom,adreno"},
 	{.compatible="qcom,gen8-gmu",.upstream="qcom,adreno-gmu"},
@@ -147,6 +158,7 @@ static const struct{
 }reg_windows[]={
 	{.compatible="qcom,sun-tlmm",.index=0,.skip=0x100000},
 	{.compatible="qcom,kera-tlmm",.index=0,.skip=0x100000},
+	{.compatible="qcom,canoe-tlmm",.index=0,.skip=0x100000},
 	/* crypto-base is the crypto block; the engine's registers start 0x1a000 in. */
 	{.compatible="qcom,qcedev",.index=0,.skip=0x1a000},
 };

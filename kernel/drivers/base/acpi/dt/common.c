@@ -19,6 +19,7 @@ static const struct{
 	uint32_t block;
 }soc_hid_blocks[]={
 	{"qcom,eliza",0x400},
+	{"qcom,kaanapali",0x600},
 };
 
 static const struct{
@@ -31,6 +32,10 @@ static const struct{
 	{"qcom,eliza","QCOMF171","QCOMF4C1"},
 	{"qcom,eliza","QCOMF172","QCOMF4C2"},
 	{"qcom,eliza","QCOMF173","QCOMF4C3"},
+	{"qcom,kaanapali","QCOMF170","QCOMF6C0"},
+	{"qcom,kaanapali","QCOMF171","QCOMF6C1"},
+	{"qcom,kaanapali","QCOMF172","QCOMF6C2"},
+	{"qcom,kaanapali","QCOMF173","QCOMF6C3"},
 };
 
 dsdt_hid dsdt_soc_hid(const void*fdt,const char*hid){

@@ -14,6 +14,7 @@ static const dsdt_serial_bus_part spi_parts[]={
 	{"8250","QCOM250F",NULL},
 	{"8750","QCOMF186",NULL},
 	{"eliza","QCOMF486",NULL},
+	{"kaanapali","QCOMF686",NULL},
 };
 
 /* The _UID is the serial engine's position across the QUP blocks. */

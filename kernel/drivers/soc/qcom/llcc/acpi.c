@@ -22,7 +22,8 @@ static void llcc_services(acpi_dt_services*services){
 static void llcc_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t index){
 	aml_bytes device,resources;
 	if(!acpi_dt_is_compatible(context->fdt,node,"qcom,sm8750-llcc")&&
-	   !acpi_dt_is_compatible(context->fdt,node,"qcom,eliza-llcc"))return;
+	   !acpi_dt_is_compatible(context->fdt,node,"qcom,eliza-llcc")&&
+	   !acpi_dt_is_compatible(context->fdt,node,"qcom,kaanapali-llcc"))return;
 	if(index)return;
 	aml_bytes_init(&resources);
 	if(dsdt_add_dt_resources(&resources,context->fdt,node)){

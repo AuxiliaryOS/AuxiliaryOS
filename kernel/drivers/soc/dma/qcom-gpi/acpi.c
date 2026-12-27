@@ -9,13 +9,14 @@
 #define GPI_GSI_SIZE 0x50000U
 #define GPI_MAX_INTERFACES 12
 
-/* Parts whose QUP blocks 1 and 2 sit at the addresses gpi_block_number() knows. */
+/* Parts whose QUP blocks sit at the addresses gpi_block_number() knows. */
 static const struct{
 	const char*soc;
 	const char*compatible;
 }gpi_parts[]={
 	{"sm8750","qcom,sm8750-gpi-dma"},
 	{"eliza","qcom,eliza-gpi-dma"},
+	{"kaanapali","qcom,kaanapali-gpi-dma"},
 };
 
 static const char*gpi_part_compatible(const void*fdt){
@@ -36,6 +37,8 @@ bool gpi_block_number(const void*fdt,int node,size_t*block){
 	switch(base){
 		case 0x00a00000:*block=1;return true;
 		case 0x00800000:*block=2;return true;
+		case 0x01900000:*block=3;return true;
+		case 0x01a00000:*block=4;return true;
 		default:
 			acpi_dt_warn("unknown GPI block at 0x%llx",(unsigned long long)base);
 			return false;

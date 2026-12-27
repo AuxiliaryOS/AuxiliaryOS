@@ -34,5 +34,6 @@ typedef struct acpi_clock_soc{
 
 extern const acpi_clock_soc acpi_clock_sm8750;
 extern const acpi_clock_soc acpi_clock_eliza;
+extern const acpi_clock_soc acpi_clock_kaanapali;
 
 #endif
