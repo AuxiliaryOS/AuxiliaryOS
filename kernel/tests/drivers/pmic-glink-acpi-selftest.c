@@ -90,9 +90,9 @@ static bool generate(const char*glink,const char*pump,aml_bytes*scope){
 	low "\0" "45\0" "1\0" "2\0" ma "\0" "4480\0" "452\0" "null\0" \
 	high "\0" last "\0" "2\0" "2\0" "0\0" hot_mv "\0" "452\0" "null"
 #define JEITA_ENDS(low,high) JEITA_ROWS("-65535",low,high,"65535","5000","4060")
-#define QUICK_ROWS(ma) \
+#define QUICK_ROWS(ma,steps) \
 	"-65535\0" "0\0" "0\0" "1\0" "0\0" "4500\0" "4500\0" "null\0" "null\0" "null\0" "null\0" \
-	"0\0" "45\0" "0\0" "2\0" ma "\0" "4480\0" "4550\0" "normal\0" "fast\0" "null\0" "null"
+	"0\0" "45\0" "0\0" "2\0" ma "\0" "4480\0" "4550\0" steps "\0" "fast\0" "null\0" "null"
 static const char jeita_good[]=JEITA_ENDS("0","45"),jeita_gap[]=JEITA_ENDS("0","46");
 static const char jeita_cold[]=
 	"-65535\0" "-5\0" "0\0" "0\0" "0\0" "4500\0" "452\0" "null\0"
@@ -125,7 +125,11 @@ static const char jeita_steps[]=
 static const char jeita_falling[]=JEITA_FALLING("3000"),jeita_crossing[]=JEITA_FALLING("4500");
 static const char own_falling[]="4150\0" "4800\0" "4480\0" "3000";
 static const char own_steps[]="4000\0" "5000\0" "4480\0" "4500",own_many[]="4000\0" "5000\0" "4300\0" "4500\0" "4480\0" "3000";
-static const char quick_rows[]=QUICK_ROWS("9000"),quick_cells[]="0\0" "abc\0" "rows";
+/* The steps of both tables end at one voltage; one table gives a voltage twice; steps go on past the float voltage. */
+static const char own_same[]="4150\0" "4700\0" "4480\0" "3000",own_twice[]="4150\0" "4800\0" "4150\0" "3000";
+static const char own_above[]="4000\0" "4700\0" "4490\0" "4600\0" "4520\0" "3000";
+static const char quick_rows[]=QUICK_ROWS("9000","normal"),quick_cells[]="0\0" "abc\0" "rows";
+static const char quick_no_current[]=QUICK_ROWS("0","normal");
 static const char steps_good[]="4150\0" "4800\0" "4000\0" "4470\0" "4000\0" "452";
 static const char steps_rising[]="4150\0" "4000\0" "4000\0" "4470\0" "4800\0" "452";
 static const char cell_models[]="Cell-1#\0" "Cell-2#";
@@ -141,11 +145,13 @@ typedef struct charge_case{
 	const char*own;
 	size_t own_size;
 	int connector;
+	const char*quick;
+	size_t quick_size;
 }charge_case;
 
 static bool add_tables(void*tree,const char*jeita,const char*quick,const char*bands,const charge_case*c){
 	return !fdt_setprop(tree,fdt_path_offset(tree,quick),"batt_para",quick_cells,sizeof(quick_cells))&&
-		!fdt_setprop(tree,fdt_path_offset(tree,quick),"rows",quick_rows,sizeof(quick_rows))&&
+		!fdt_setprop(tree,fdt_path_offset(tree,quick),"rows",c->quick,(int)c->quick_size)&&
 		!fdt_setprop(tree,fdt_path_offset(tree,quick),"normal",c->steps,sizeof(steps_good))&&
 		!fdt_setprop(tree,fdt_path_offset(tree,jeita),"jeita_para",bands,(int)c->jeita_size)&&
 		(!c->own||!fdt_setprop(tree,fdt_path_offset(tree,jeita),"own",c->own,(int)c->own_size));
@@ -225,13 +231,76 @@ static const int32_t bands_falling[]={
 	50,200,2,2,4060,0,0,0,0,0,
 };
 
+static const int32_t bands_same[]={
+	-100,0,0,0,4470,0,0,0,0,0,
+	0,45,1,2,4470,4700,4150,3000,0,0,
+	45,200,2,2,4060,0,0,0,0,0,
+};
+static const int32_t bands_above[]={
+	-100,0,0,0,4470,0,0,0,0,0,
+	0,45,1,2,4470,4700,4000,4600,4150,4000,
+	45,200,2,2,4060,0,0,0,0,0,
+};
+
+typedef struct aml_cursor{
+	const uint8_t*at;
+	size_t left;
+}aml_cursor;
+
+static bool take(aml_cursor*c,size_t bytes,uint64_t*value){
+	if(c->left<bytes)return false;
+	*value=0;
+	for(size_t i=0;i<bytes;i++)*value|=(uint64_t)c->at[i]<<(8*i);
+	c->at+=bytes;
+	c->left-=bytes;
+	return true;
+}
+
+/* ZeroOp, OneOp, or a prefix with 1, 2, 4 or 8 bytes. */
+static bool take_integer(aml_cursor*c,uint64_t*value){
+	uint64_t op;
+	if(!take(c,1,&op))return false;
+	switch(op){
+		case 0x00:case 0x01:*value=op;return true;
+		case 0x0a:return take(c,1,value);
+		case 0x0b:return take(c,2,value);
+		case 0x0c:return take(c,4,value);
+		case 0x0e:return take(c,8,value);
+		default:return false;
+	}
+}
+
+/* Goes into a package: the cursor ends where the package does. */
+static bool take_package(aml_cursor*c,uint64_t*members){
+	uint64_t op,lead,rest;
+	if(!take(c,1,&op)||op!=0x12)return false;
+	size_t start=c->left;
+	if(!take(c,1,&lead)||!take(c,(size_t)(lead>>6),&rest))return false;
+	uint64_t length=lead>>6?(lead&0x0f)|rest<<4:lead&0x3f;
+	size_t used=start-c->left;
+	if(length<used||length-used>c->left)return false;
+	c->left=(size_t)length-used;
+	return take(c,1,members);
+}
+
+/* The property goes out once and holds these bands and nothing else, every field in its place. */
 static bool has_bands(const aml_bytes*scope,const int32_t*bands,size_t count){
-	aml_bytes values;
-	aml_bytes_init(&values);
-	for(size_t i=0;i<count;i++)aml_gen_integer(&values,(uint32_t)bands[i]);
-	bool found=contains(scope,values.data,values.size);
-	aml_bytes_free(&values);
-	return found;
+	static const char name[]="qcom,mca-charge-bands-v2";
+	aml_cursor c={0};
+	uint64_t members,value;
+	for(size_t i=0;scope->data&&i+sizeof(name)<=scope->size;i++){
+		if(memcmp(scope->data+i,name,sizeof(name)))continue;
+		if(c.at)return false;
+		c=(aml_cursor){scope->data+i+sizeof(name),scope->size-i-sizeof(name)};
+	}
+	if(!c.at||!take_package(&c,&members)||members!=count)return false;
+	for(size_t i=0;i<count;i++){
+		if(!take_integer(&c,&value))return false;
+		if(value==(uint32_t)bands[i])continue;
+		log_error("band %u field %u is %d, not %d",(unsigned)(i/10),(unsigned)(i%10),(int)(uint32_t)value,(int)bands[i]);
+		return false;
+	}
+	return !c.left;
 }
 
 /* The names end with their NUL here, so the ones with -v2 do not match. */
@@ -245,7 +314,8 @@ static bool no_cell(const aml_bytes*scope){
 }
 
 static void check_charging(void){
-	static const charge_case good={jeita_good,jeita_good,sizeof(jeita_good),steps_good,"abc","southchip,sc8541",true,false,NULL,0,CONN_ZONES};
+	static const charge_case good={jeita_good,jeita_good,sizeof(jeita_good),steps_good,"abc","southchip,sc8541",true,false,NULL,0,
+		CONN_ZONES,quick_rows,sizeof(quick_rows)};
 	aml_bytes scope;
 	charge_case c=good;
 	bool built=generate_charging(&c,&scope);
@@ -285,6 +355,28 @@ static void check_charging(void){
 	built=generate_charging(&c,&scope);
 	check(built&&no_cell(&scope),"a known table which takes more steps than the driver knows is dropped as a whole");
 	aml_bytes_free(&scope);
+	c.own=own_same;
+	c.own_size=sizeof(own_same);
+	built=generate_charging(&c,&scope);
+	check(built&&has_bands(&scope,bands_same,ARRAY_SIZE(bands_same)),"steps that both tables end at one voltage become one step");
+	aml_bytes_free(&scope);
+	c.own=own_twice;
+	c.own_size=sizeof(own_twice);
+	built=generate_charging(&c,&scope);
+	check(built&&no_cell(&scope),"a known table which gives one voltage twice is dropped as a whole");
+	aml_bytes_free(&scope);
+	c.own=own_above;
+	c.own_size=sizeof(own_above);
+	built=generate_charging(&c,&scope);
+	check(built&&has_bands(&scope,bands_above,ARRAY_SIZE(bands_above)),"steps past the float voltage are cut off there");
+	aml_bytes_free(&scope);
+	c=good;
+	c.quick=quick_no_current;
+	c.quick_size=sizeof(quick_no_current);
+	built=generate_charging(&c,&scope);
+	check(built&&has_bands(&scope,bands_good,ARRAY_SIZE(bands_good)),"a quick charging row without a current still limits by the steps it names");
+	aml_bytes_free(&scope);
+	c=good;
 	c.jeita=c.tree_jeita=jeita_falling;
 	c.jeita_size=sizeof(jeita_falling);
 	c.own=own_falling;
@@ -389,7 +481,8 @@ static bool no_supply(const aml_bytes*scope){
 }
 
 static void check_supply(void){
-	static const charge_case other_pump={jeita_good,jeita_good,sizeof(jeita_good),steps_good,"abc","sc8585_master",true,false,NULL,0,CONN_ZONES};
+	static const charge_case other_pump={jeita_good,jeita_good,sizeof(jeita_good),steps_good,"abc","sc8585_master",true,false,NULL,0,
+		CONN_ZONES,quick_rows,sizeof(quick_rows)};
 	static const supply_case good={"xiaomi,mca-pmic-glink","pd-21014",5000,1600};
 	static const struct{supply_case supply;const char*what;}refused[]={
 		{{"test,other","pd-21014",5000,1600},"a supply described for another controller is not used"},

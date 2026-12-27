@@ -36,6 +36,11 @@ All limits come from the device tree, none from the description:
 A row's step tables are the ones that column 8 of `jeita_para` and column 8 of
 `batt_para_*` name. Where both name one, their steps are merged.
 
+A `batt_para_*` row whose column 5 is 0 sets no current limit of its own. If it
+names no step table it is left out; if it names one, that table and the row's
+column 6 still limit the band. What the vendor's driver does with such a row is
+not known, so the lower limit is taken.
+
 No band's float voltage exceeds that of the band with the highest current, the
 one at room temperature. This is stricter than the vendor's tables, which float a
 cold cell higher; the values in the device tree are left as they are.

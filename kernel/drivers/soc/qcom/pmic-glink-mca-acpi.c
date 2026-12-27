@@ -172,7 +172,11 @@ static bool bands_read_jeita(const void*fdt,int node,mca_bands*bands){
 	return true;
 }
 
-/* Quick charging's own limits narrow the band of the same range; its fast tables are left out. */
+/*
+ * Quick charging's own limits narrow the band of the same range; its fast
+ * tables are left out. A row without a current sets no current limit itself,
+ * but the step table it names still does.
+ */
 static bool bands_limit_quick(const void*fdt,int node,const char*name,mca_bands*bands){
 	int rows=table_rows(fdt,node,name,QUICK_COLUMNS);
 	int32_t v[6];
@@ -180,13 +184,14 @@ static bool bands_limit_quick(const void*fdt,int node,const char*name,mca_bands*
 	for(int i=0;i<rows;i++){
 		mca_band*band=NULL;
 		if(!table_numbers(fdt,node,name,i*QUICK_COLUMNS,v,ARRAY_SIZE(v)))return false;
-		if(v[4]<0)return false;
-		if(!v[4])continue;
+		const char*steps=table_steps(fdt,node,name,i*QUICK_COLUMNS+7);
+		if(v[4]<0||!steps)return false;
+		bool stepped=strcmp(steps,MCA_NO_TABLE)!=0;
+		if(!v[4]&&!stepped)continue;
 		for(size_t at=0;at<bands->count&&!band;at++)
 			if(bands->band[at].low==v[0]&&bands->band[at].high==v[1])band=&bands->band[at];
-		if(!band||!band_limit(band,v[5],v[4]))return false;
-		const char*steps=table_steps(fdt,node,name,i*QUICK_COLUMNS+7);
-		if(!steps||(strcmp(steps,MCA_NO_TABLE)&&!band_add_steps(fdt,node,steps,3,band)))return false;
+		if(!band||!band_limit(band,v[5],v[4]?v[4]:INT32_MAX))return false;
+		if(stepped&&!band_add_steps(fdt,node,steps,3,band))return false;
 	}
 	return true;
 }
