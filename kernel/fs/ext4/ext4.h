@@ -441,6 +441,7 @@ typedef enum ext_release_point{
 	EXT_FAULT_NONE,
 	EXT_FAULT_ORPHAN,
 	EXT_FAULT_QUOTA,
+	EXT_FAULT_PARENT,
 }ext_release_point;
 #ifdef CONFIG_SELFTEST
 extern ext_release_point ext_test_release_fault;

@@ -1202,6 +1202,39 @@ static int ext_create_owner(ext_node*node,const file_perm*perm){
 	return ext_inode_sync(node);
 }
 
+static int ext_dir_parent_sync(ext_node*dir){
+#ifdef CONFIG_SELFTEST
+	if(unlikely(ext_test_release_fault==EXT_FAULT_PARENT)){
+		ext_test_release_fault=EXT_FAULT_NONE;
+		RET(ENOMEM);
+	}
+#endif
+	return ext_inode_sync(dir);
+}
+
+/*
+ * Write dir, which has a new name for node. If that fails, node is given up;
+ * but where no journal takes the name back it is on the disk by now, and a
+ * later file would get the inode it leads to. It goes first, or node stays.
+ */
+static int ext_dir_name_added(ext_node*dir,ext_node*node,const char*name){
+	ext_dirloc loc;
+	uint16_t links=dir->links;
+	int r;
+	ext_inode_times_touch(dir,true,true);
+	if(likely(!(r=ext_dir_parent_sync(dir))))return 0;
+	if(!dir->sb->journal_active){
+		// taking the name out of an indexed directory writes the inode as well
+		if(ext_node_is_dir(node))ext_dir_link_dec(dir);
+		if(ext_dir_find(dir,name,&loc)||ext_dir_delete(dir,&loc)){
+			dir->links=links;
+			return r;
+		}
+	}
+	node->links=0,node->unlinked=true;
+	return r;
+}
+
 int ext_symlink_cb(file*parent,file**out,const char*name,const char*target,const file_perm*perm){
 	ext_super*sb=ext_file_super(parent);
 	ext_node*dir=ext_file_node(parent),*node=NULL;
@@ -1250,8 +1283,7 @@ int ext_symlink_cb(file*parent,file**out,const char*name,const char*target,const
 		ext_symlink_store(node,target,strlen(target));
 	if(unlikely(r!=0))goto rollback;
 	if(unlikely((r=ext_dir_add(dir,name,node->ino,EXT_FT_SYMLINK,NULL))!=0))goto rollback;
-	ext_inode_times_touch(dir,true,true);
-	if(unlikely((r=ext_inode_sync(dir))!=0))goto rollback;
+	if(unlikely((r=ext_dir_name_added(dir,node,name))!=0))goto done;
 	ext_attach(fo,node),*out=fo,fo=NULL,r=0;
 	goto done;
 rollback:
@@ -1427,8 +1459,7 @@ int ext_create_cb(file*parent,file**out,const char*name,file_flag flag,const fil
 	if(directory&&unlikely((r=init_new_directory(node,dir->ino))!=0))goto rollback;
 	if(unlikely((r=ext_dir_add(dir,name,node->ino,ext_node_file_type(node),NULL))!=0))goto rollback;
 	if(directory)ext_dir_link_inc(dir);
-	ext_inode_times_touch(dir,true,true);
-	if(unlikely((r=ext_inode_sync(dir))!=0))goto rollback;
+	if(unlikely((r=ext_dir_name_added(dir,node,name))!=0))goto done;
 	ext_attach(fo,node),*out=fo,fo=NULL,r=0;
 	goto done;
 rollback:

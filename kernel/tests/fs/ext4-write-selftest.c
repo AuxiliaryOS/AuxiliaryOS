@@ -1268,6 +1268,37 @@ static int ext4_journal_selftest(void){
 		free(snap);
 	}
 	{
+		/* Without a journal nothing takes back a name whose directory could not be written after it. */
+		static const char*const names[]={"lost-file","lost-dir","lost-link"};
+		uint8_t*super=test->data+1024;
+		memcpy(test->data,test->pristine,(size_t)BLOCKS*BLOCK);
+		ext_put_le32(super+92,ext_get_le32(super+92)&~EXT_COMPAT_HAS_JOURNAL);
+		ext_put_le32(super+224,0);
+		fs=NULL,root=NULL,created=NULL;
+		reset_events(test);
+		r=mount_test_disk(test,&fs,&root);
+		ext_super*sb=fs?fs->userdata:NULL;
+		check(!r&&sb&&!sb->journal_active&&!sb->read_only,"mount without a journal for writing");
+		for(unsigned i=0;!r&&i<ARRAY_SIZE(names);i++){
+			file*gone=NULL;
+			uint32_t inodes=sb->free_inodes;
+			ext_test_release_fault=EXT_FAULT_PARENT;
+			int error=i==0?file_create(root,&created,names[i],FILE_RW,0600):
+				i==1?file_mkdir(root,&created,names[i],0700):
+				file_symlink(root,&created,names[i],"target");
+			check(error==ENOMEM&&!created&&ext_test_release_fault==EXT_FAULT_NONE,
+				"a create whose directory cannot be written fails");
+			ext_test_release_fault=EXT_FAULT_NONE;
+			dcache_invalidate(fs);
+			check(file_open(root,&gone,names[i],FILE_READ|FILE_NOFOLLOW)==ENOENT&&!gone,
+				"the name of a failed create is gone");
+			check(sb->free_inodes==inodes&&!sb->read_only,"the inode of a failed create is free again");
+			if(gone)file_unref(gone);
+			if(created)file_unref(created),created=NULL;
+		}
+		check(!unmount_test_disk(&fs,&root)&&!fs,"unmount without a journal");
+	}
+	{
 		uint32_t victim_ino=0;
 		memcpy(test->data,test->pristine,(size_t)BLOCKS*BLOCK);
 		fs=NULL,root=NULL,created=NULL;
