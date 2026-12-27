@@ -19,7 +19,11 @@
 #define LOW_SPARE_PAGES (SIZE_64MB/PAGE_SIZE)
 
 static bool wanted,typed;
-// MiB of memory, from the top, only movable allocations may have
+/*
+ * MiB of memory, from the top, which no other allocation than a movable one may
+ * have. Physical ranges may: large runs for the EFI images and the kexec of the
+ * next system are what it is kept for, and those come back whole.
+ */
 static uint64_t movable_min;
 // pfns below this are low memory to keep some of; 0: none is
 static uintn_t low_end_pfn;

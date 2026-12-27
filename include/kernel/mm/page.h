@@ -76,7 +76,7 @@ typedef bool(*page_memory_reclaim_fn)(struct page*page,bool from_cache);
 #define PAGE_PROP_HOTPLUG BIT(0) // dynamically added memory
 #define PAGE_PROP_MANAGED BIT(1) // explicitly admitted to the buddy allocator
 #define PAGE_PROP_MOVABLE BIT(2) // in a pageblock kept to movable allocations first
-#define PAGE_PROP_MOVABLE_ONLY BIT(3) // reserved by movable_min=: no other allocation, no claim
+#define PAGE_PROP_MOVABLE_ONLY BIT(3) // reserved by movable_min=: for movable pages and whole physical ranges
 
 /* A slab page has at most 256 objects (the 16-byte cache class). */
 #define PAGE_SLAB_BITMAP_WORDS 4
