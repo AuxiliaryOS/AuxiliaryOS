@@ -1744,15 +1744,20 @@ static void test_vendor_directory(void){
 	const char*unit="test-directories-mounted",*at="/run/test-directories-mounted",*whole="/run/test-directories-disk";
 	const char*link="/dev/block/by-slot/vendor",*folder="/run/test-directories-disk/test-folder";
 	const unsigned long flags=MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC,again=MS_REMOUNT|MS_BIND;
-	bool ready;
-	if(access("/dev/vda",F_OK)<0)return;
+	struct stat there;
+	bool made_whole,made_at,mounted=false,made_folder=false,linked=false;
+	/* One that has a vendor partition keeps it. */
+	if(access("/dev/vda",F_OK)<0||!lstat(link,&there))return;
 	mkdir("/dev/block",0755);
 	mkdir("/dev/block/by-slot",0755);
-	mkdir(whole,0755);
-	mkdir(at,0755);
-	ready=!mount("/dev/vda",whole,"ext4",0,"rw")&&(!mkdir(folder,0755)||errno==EEXIST)&&!symlink("/dev/vda",link);
-	check(ready,"a disk is there under the name of the vendor partition");
-	if(ready){
+	/* Only what is made here is taken away again. */
+	made_whole=!mkdir(whole,0755);
+	made_at=!mkdir(at,0755);
+	if(made_whole&&made_at)mounted=!mount("/dev/vda",whole,"ext4",0,"rw");
+	if(mounted)made_folder=!mkdir(folder,0755);
+	if(made_folder)linked=!symlink("/dev/vda",link);
+	check(linked,"a disk is there under the name of the vendor partition");
+	if(linked){
 		check(!mount(whole,at,NULL,MS_BIND,NULL)&&!mount(NULL,at,NULL,again|flags,NULL)&&
 			!call("Start",unit)&&reaches(unit,"started",3000)&&field_is(unit,"result","success"),
 			"a service gets a directory of the vendor partition");
@@ -1762,12 +1767,14 @@ static void test_vendor_directory(void){
 			call("Start",unit)<0&&field_has(unit,"reason","only a folder of the vendor partition is mounted there"),
 			"nor if a folder of it is mounted in the place of the whole");
 	}
-	umount(at);
-	rmdir(folder);
-	unlink(link);
-	check(!umount(whole),"and the manager keeps nothing of it");
-	rmdir(at);
-	rmdir(whole);
+	if(linked){
+		umount(at);
+		unlink(link);
+	}
+	if(made_folder)rmdir(folder);
+	if(mounted)check(!umount(whole),"and the manager keeps nothing of it");
+	if(made_at)rmdir(at);
+	if(made_whole)rmdir(whole);
 }
 
 static void test_directories(void){
