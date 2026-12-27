@@ -30,6 +30,7 @@ kifs-test-units := test-firmware-access test-battstats test-link-abi role-probe 
 	test-role-admin test-role-userns \
 	test-once-per-boot test-once-per-boot-link \
 	test-directories test-directories-link test-directories-writable test-directories-vendor \
+	test-directories-mounted \
 	test-role-admin-drop test-role-untrusted test-role-pending-admin-drop \
 	test-role-accessibility test-role-accessibility-other \
 	test-role-service-egid test-role-accessibility-egid \

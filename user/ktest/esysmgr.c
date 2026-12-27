@@ -1739,6 +1739,37 @@ static void test_once_per_boot(void){
 	check(!call("DaemonReload",NULL),"and the units are loaded without it");
 }
 
+/* A disk of the test, named as the vendor partition is, and mounted in ways right and wrong. */
+static void test_vendor_directory(void){
+	const char*unit="test-directories-mounted",*at="/run/test-directories-mounted",*whole="/run/test-directories-disk";
+	const char*link="/dev/block/by-slot/vendor",*folder="/run/test-directories-disk/test-folder";
+	const unsigned long flags=MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC,again=MS_REMOUNT|MS_BIND;
+	bool ready;
+	if(access("/dev/vda",F_OK)<0)return;
+	mkdir("/dev/block",0755);
+	mkdir("/dev/block/by-slot",0755);
+	mkdir(whole,0755);
+	mkdir(at,0755);
+	ready=!mount("/dev/vda",whole,"ext4",0,"rw")&&(!mkdir(folder,0755)||errno==EEXIST)&&!symlink("/dev/vda",link);
+	check(ready,"a disk is there under the name of the vendor partition");
+	if(ready){
+		check(!mount(whole,at,NULL,MS_BIND,NULL)&&!mount(NULL,at,NULL,again|flags,NULL)&&
+			!call("Start",unit)&&reaches(unit,"started",3000)&&field_is(unit,"result","success"),
+			"a service gets a directory of the vendor partition");
+		check(!mount(NULL,at,NULL,again|(flags&~(unsigned long)MS_NOEXEC),NULL)&&call("Start",unit)<0&&
+			field_has(unit,"reason","not mounted nosuid, nodev and noexec"),"but not if programs could be run there");
+		check(!umount(at)&&!mount(folder,at,NULL,MS_BIND,NULL)&&!mount(NULL,at,NULL,again|flags,NULL)&&
+			call("Start",unit)<0&&field_has(unit,"reason","only a folder of the vendor partition is mounted there"),
+			"nor if a folder of it is mounted in the place of the whole");
+	}
+	umount(at);
+	rmdir(folder);
+	unlink(link);
+	check(!umount(whole),"and the manager keeps nothing of it");
+	rmdir(at);
+	rmdir(whole);
+}
+
 static void test_directories(void){
 	const char*unit="/etc/esysmgr/units/test-directories-refused.yaml";
 	const char*link="/run/test-directories-link",*writable="/run/test-directories-writable";
@@ -4196,6 +4227,7 @@ void test_esysmgr(void){
 	test_once();
 	test_once_per_boot();
 	test_directories();
+	test_vendor_directory();
 	test_ready();
 	test_ready_watch_failure();
 	test_requires();

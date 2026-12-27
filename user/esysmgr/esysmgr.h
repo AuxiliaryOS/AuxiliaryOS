@@ -84,6 +84,8 @@ extern char*read_config(const char*path,size_t*len);
 extern char*mount_field(char**at);
 // whether something is mounted on path, and what and of which type, when asked, for the one on top
 extern bool mounted_at(const char*path,char*source,size_t slen,char*fstype,size_t flen);
+// whether the file system on dev, which path is on, is mounted there from its root on, and no folder of it alone
+extern bool mounted_from_root(const char*path,dev_t dev);
 extern int write_text(const char*path,const char*text);
 // the names in a folder, sorted; NULL with errno for one that is not there, ENOENT or ENOTDIR, or could not be read
 extern char**list_dir(const char*path);

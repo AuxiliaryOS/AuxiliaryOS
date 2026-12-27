@@ -24,7 +24,9 @@
  *                                           units only. With from: vendor
  *                                           the start fails if one is not on
  *                                           Android's vendor partition of the
- *                                           slot booted
+ *                                           slot booted, or that is not
+ *                                           mounted there from its root on with
+ *                                           nosuid, nodev and noexec
  *     bus-activate: [/ipcbus/prefix]        started when a method under one
  *                                           is called and nobody serves it
  *     bus-prefix: [/ipcbus/prefix]          published by it, not started for
@@ -1261,10 +1263,14 @@ static int limit_root_caps(uint64_t bound)
 #define CHILD_WRITABLE CHILD_ERRNO_MASK
 // nor here: one that is not on the partition it has to be from
 #define CHILD_ELSEWHERE (CHILD_ERRNO_MASK-1)
+// one that is, by a mount without all of nosuid, nodev and noexec
+#define CHILD_LOOSE (CHILD_ERRNO_MASK-2)
+// and by a mount of a folder of it
+#define CHILD_PART (CHILD_ERRNO_MASK-3)
 
 static int child_errno(int said){
 	int e=said&CHILD_ERRNO_MASK;
-	return e==CHILD_WRITABLE||e==CHILD_ELSEWHERE?EPERM:e;
+	return e>=CHILD_PART?EPERM:e;
 }
 
 static void describe_failure(char*buf,size_t len,const service*s,int said,const svc_action*a){
@@ -1273,7 +1279,9 @@ static void describe_failure(char*buf,size_t len,const service*s,int said,const 
 	if(number&&number<=s->directory_count)
 		snprintf(buf,len,"could not open directory %s: %s",s->directories[number-1].path,
 			e==CHILD_WRITABLE?"not mounted read only":
-			e==CHILD_ELSEWHERE?"not on the vendor partition of the slot booted":strerror(e));
+			e==CHILD_ELSEWHERE?"not on the vendor partition of the slot booted":
+			e==CHILD_LOOSE?"not mounted nosuid, nodev and noexec":
+			e==CHILD_PART?"only a folder of the vendor partition is mounted there":strerror(e));
 	else snprintf(buf,len,"could not run %s: %s",a&&a->argv?a->argv[0]:"it",strerror(e));
 }
 
@@ -1281,6 +1289,16 @@ static void describe_failure(char*buf,size_t len,const service*s,int said,const 
 static bool on_vendor(int fd){
 	struct stat st,disk;
 	return !stat(VENDOR_DEVICE,&disk)&&S_ISBLK(disk.st_mode)&&!fstat(fd,&st)&&st.st_dev==disk.st_rdev;
+}
+
+// nor what a folder of it bound there makes of the path, or a mount that lets more be done than reading
+static int vendor_check(int fd,const char*path,uint64_t flags){
+	const uint64_t wanted=ST_RDONLY|ST_NOSUID|ST_NODEV|ST_NOEXEC;
+	struct stat st;
+	if(!on_vendor(fd))return CHILD_ELSEWHERE;
+	if((flags&wanted)!=wanted)return CHILD_LOOSE;
+	if(fstat(fd,&st)<0)return errno;
+	return mounted_from_root(path,st.st_dev)?0:CHILD_PART;
 }
 
 // a directory from the root on, through no link, for reading; 0, or what the child says of it
@@ -1307,7 +1325,7 @@ static int directory_open(const svc_directory*dir,int*out){
 	if(fstatfs(next,&fs)<0)return errno;
 	*out=next;
 	if(!(fs.f_flags&ST_RDONLY))return CHILD_WRITABLE;
-	return dir->vendor&&!on_vendor(next)?CHILD_ELSEWHERE:0;
+	return dir->vendor?vendor_check(next,dir->path,(uint64_t)fs.f_flags):0;
 }
 
 /*

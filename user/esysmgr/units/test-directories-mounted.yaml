@@ -1,0 +1,11 @@
+name: test-directories-mounted
+type: service
+after: [base]
+service:
+  mode: once
+  directories:
+    - {name: vendor, path: /run/test-directories-mounted, from: vendor}
+  actions:
+    start:
+      execute: [/bin/true]
+      user: root

@@ -154,6 +154,28 @@ bool mounted_at(const char*path,char*source,size_t slen,char*fstype,size_t flen)
 	return found;
 }
 
+bool mounted_from_root(const char*path,dev_t dev){
+	char*text=read_text("/proc/self/mountinfo",NULL),*line,*save=NULL,device[32];
+	bool found=false,part=false;
+	snprintf(device,sizeof(device),"%u:%u",major(dev),minor(dev));
+	for(line=text?strtok_r(text,"\n",&save):NULL;line&&!part;line=strtok_r(NULL,"\n",&save)){
+		char*on,*root,*target;
+		size_t n;
+		(void)mount_field(&line);
+		(void)mount_field(&line);
+		on=mount_field(&line);
+		root=mount_field(&line);
+		target=mount_field(&line);
+		n=strcmp(target,"/")?strlen(target):0;
+		if(strcmp(on,device)||strncmp(path,target,n)||(path[n]&&path[n]!='/'))continue;
+		// whichever of several is the one seen there, none may be of a part
+		if(strcmp(root,"/"))part=true;
+		found=true;
+	}
+	free(text);
+	return found&&!part;
+}
+
 // all of fd, which it closes, up to max bytes: EFBIG past that
 static char*read_all(int fd,size_t*len,size_t max){
 	size_t cap=4096,used=0;
