@@ -449,6 +449,24 @@ static int ct_init_enc_inode(uint8_t*raw,uint32_t ino,uint8_t inline_flags,
 	return ct_encrypt_inode(raw,key_id);
 }
 
+/* The inline entries of the root: ".", "..", and with files the plain names "enc" and "bad". */
+static int ct_root_entries(uint8_t*root,bool files){
+	static const struct{const char*name;uint32_t ino;uint8_t type;}entries[]={
+		{".",3U,2U},{"..",3U,2U},{"enc",4U,1U},{"bad",5U,1U},
+	};
+	f2fs_ns_dir_view view;
+	f2fs_ns_name name;
+	uint8_t*base=root+F2FS_INODE_ADDR_OFFSET+4U;
+	size_t bytes=(F2FS_DEF_ADDRS_PER_INODE-F2FS_DEFAULT_INLINE_XATTR_ADDRS-1U)*4U;
+	memzero(base,bytes);
+	int r=f2fs_ns_dir_view_init(&view,base,bytes,true);
+	for(size_t i=0;!r&&i<(files?ARRAY_SIZE(entries):2U);i++){
+		r=f2fs_ns_prepare_name((const uint8_t*)entries[i].name,strlen(entries[i].name),&name);
+		if(!r)r=f2fs_ns_dir_insert(&view,entries[i].ino,entries[i].type,&name,NULL);
+	}
+	return r;
+}
+
 static int ct_disk_init(f2fs_ct_disk*g,const uint8_t key_id[FSCRYPT_KEY_IDENTIFIER_SIZE]){
 	memzero(g,sizeof(*g));
 	spinlock_init(&g->lock);
@@ -506,23 +524,9 @@ static int ct_disk_init(f2fs_ct_disk*g,const uint8_t key_id[FSCRYPT_KEY_IDENTIFI
 	ct_le64(g->root+24,1U);
 	ct_le32(g->root+F2FS_NODE_FOOTER_OFFSET,3U);
 	ct_le32(g->root+F2FS_NODE_FOOTER_OFFSET+4U,3U);
-	{
-		f2fs_ns_dir_view view;
-		f2fs_ns_name name;
-		uint8_t*base=g->root+F2FS_INODE_ADDR_OFFSET+4U;
-		size_t bytes=(F2FS_DEF_ADDRS_PER_INODE-F2FS_DEFAULT_INLINE_XATTR_ADDRS-1U)*4U;
-		int r=f2fs_ns_dir_view_init(&view,base,bytes,true);
-		if(!r)r=f2fs_ns_prepare_name((const uint8_t*)".",1U,&name);
-		if(!r)r=f2fs_ns_dir_insert(&view,3U,2U,&name,NULL);
-		if(!r)r=f2fs_ns_prepare_name((const uint8_t*)"..",2U,&name);
-		if(!r)r=f2fs_ns_dir_insert(&view,3U,2U,&name,NULL);
-		if(!r)r=f2fs_ns_prepare_name((const uint8_t*)"enc",3U,&name);
-		if(!r)r=f2fs_ns_dir_insert(&view,4U,1U,&name,NULL);
-		if(!r)r=f2fs_ns_prepare_name((const uint8_t*)"bad",3U,&name);
-		if(!r)r=f2fs_ns_dir_insert(&view,5U,1U,&name,NULL);
-		if(r)return r;
-	}
-	int r=ct_init_enc_inode(g->enc_inode,4U,F2FS_INLINE_XATTR,key_id);
+	int r=ct_root_entries(g->root,true);
+	if(r)return r;
+	r=ct_init_enc_inode(g->enc_inode,4U,F2FS_INLINE_XATTR,key_id);
 	if(r)return r;
 	r=ct_init_enc_inode(g->bad_inode,5U,F2FS_INLINE_XATTR|F2FS_INLINE_DATA,key_id);
 	if(r)return r;
@@ -1285,12 +1289,11 @@ out:
 	#undef check
 }
 
-/* The name readdir shows for an inode; the plain names already in the root are none. */
+/* The name readdir shows for an inode, if every name before it can be shown. */
 static bool ct_shown_name(file*root,uint64_t ino,char name[FILE_NAME_MAX]){
 	file_dirent_info info;
-	int r;
-	for(size_t index=0;(r=file_readdir_info(root,index,name,FILE_NAME_MAX,&info))!=ENOENT&&index<16U;index++)
-		if(!r&&info.ino==ino)return true;
+	for(size_t index=0;!file_readdir_info(root,index,name,FILE_NAME_MAX,&info);index++)
+		if(info.ino==ino)return true;
 	return false;
 }
 
@@ -1304,7 +1307,8 @@ static void ct_test_casefold_encrypted(const uint8_t sw_key[64],
 	size_t at=0;
 	int r;
 	if(!g){check(false,"allocate a disk");goto out;}
-	if((r=ct_disk_init(g,key_id))||(r=ct_encrypt_inode(g->root,key_id))){
+	if((r=ct_disk_init(g,key_id))||(r=ct_root_entries(g->root,false))||
+		(r=ct_encrypt_inode(g->root,key_id))){
 		check(false,"initialize a disk");
 		goto out;
 	}
@@ -1334,7 +1338,7 @@ static void ct_test_casefold_encrypted(const uint8_t sw_key[64],
 		check(false,"open a file by its name without the key");
 		goto out;
 	}
-	check(!strcmp(coded->dentry->name,name)&&file_lookup(root,&gone,other,FILE_PATH),
+	check(!strcmp(coded->dentry->name,name)&&file_lookup(root,&gone,other,FILE_PATH)==ENOENT,
 		"without the key the case of a name counts");
 	check(file_remove_at(coded,root,other)==ENOENT&&file_rename_at(coded,root,other,root,"baz",0)==ENOENT&&
 		dentry_named(coded->dentry,root->dentry,name),
