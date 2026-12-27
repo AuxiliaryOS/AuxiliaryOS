@@ -173,7 +173,8 @@ static uint32_t mca_negotiate_voltage(qcom_pmic_glink_mca*mca,uint32_t*current_m
 			best_current=mca_get_le32(&pdos[i].max_current);
 		}
 	}
-	if(!best_voltage)return 0;
+	/* 5 V is there without a request; mca_port_current() covers it. */
+	if(best_voltage<=MCA_VSAFE5V_MV)return 0;
 	if(mca_read_u32(mca,MCA_PROP_TYPEC_VERIFY_PROCESS,&in_progress)||in_progress)return 0;
 	if(mca_write_u32(mca,MCA_PROP_TYPEC_FIXED_VOL_REQ,best_voltage))return 0;
 	/* Only a requested contract may lift the input limit in mca_monitor(). */
@@ -182,6 +183,47 @@ static uint32_t mca_negotiate_voltage(qcom_pmic_glink_mca*mca,uint32_t*current_m
 	mca->source_volt_mv=best_voltage;
 	dev_debug(mca->dev,"requested %u mV, MCA source offers %u mA",best_voltage,best_current);
 	return best_voltage;
+}
+
+/*
+ * Only charging ports allow current without a grant; any other port follows
+ * the host, like Linux SDP: one unit load until configured, input suspended
+ * below it.
+ */
+uint32_t mca_type_input_current(uint32_t type,unsigned grant){
+	if(type==MCA_USB_TYPE_CDP||type==MCA_USB_TYPE_DCP)return MCA_BC12_INPUT_CURRENT_MA;
+	if(type>=MCA_USB_TYPE_HVDCP_FIRST&&type<=MCA_USB_TYPE_HVDCP_LAST)return MCA_BC12_INPUT_CURRENT_MA;
+	if(!grant)return MCA_UNIT_LOAD_INPUT_CURRENT_MA;
+	if(grant<MCA_UNIT_LOAD_INPUT_CURRENT_MA)return 0;
+	return MIN(grant,MCA_SDP_MAX_INPUT_CURRENT_MA);
+}
+
+/* The current a PD source offers at 5 V, zero if it cannot be read. */
+static uint32_t mca_pd_base_current(qcom_pmic_glink_mca*mca){
+	mca_pdo pdos[MCA_PDO_COUNT];
+	if(mca_xfer(mca,MCA_OPCODE_READ,MCA_PROP_TYPEC_PDO,pdos,sizeof(pdos)))return 0;
+	for(size_t i=0;i<ARRAY_SIZE(pdos);i++)
+		if(mca_get_le32(&pdos[i].min_volt)==MCA_VSAFE5V_MV&&mca_get_le32(&pdos[i].max_volt)==MCA_VSAFE5V_MV)
+			return mca_get_le32(&pdos[i].max_current);
+	return 0;
+}
+
+/*
+ * What the port allows at 5 V. A PD source's offer, or 1.5 A and 3 A
+ * advertised on CC, take precedence over the grant of the USB host.
+ */
+static uint32_t mca_port_current(qcom_pmic_glink_mca*mca){
+	uint32_t type,mode,offered=0;
+	if(mca_read_u32(mca,MCA_PROP_USB_REAL_TYPE,&type))type=MCA_USB_TYPE_UNKNOWN;
+	uintn_t flags=spinlock_lock_irqsave(&mca->state_lock);
+	unsigned grant=mca->usb_grant_ma;
+	spinlock_unlock_irqrestore(&mca->state_lock,flags);
+	if(type>=MCA_USB_TYPE_PD_FIRST&&type<=MCA_USB_TYPE_PD_LAST)offered=mca_pd_base_current(mca);
+	else if(!mca_read_u32(mca,MCA_PROP_TYPEC_MODE,&mode)&&
+		(mode==MCA_TYPEC_MODE_SOURCE_1A5||mode==MCA_TYPEC_MODE_SOURCE_3A))
+		offered=MCA_BC12_INPUT_CURRENT_MA;
+	if(offered)return MIN(offered,MCA_BC12_INPUT_CURRENT_MA);
+	return mca_type_input_current(type,grant);
 }
 
 static const mca_charge_band*mca_find_band(int temperature){
@@ -230,6 +272,11 @@ void mca_monitor(qcom_pmic_glink_mca*mca){
 		MCA_POWER_LIMIT_MW/(MCA_BUDGET_REF_VOLT_MV/1000U)
 	);
 	input_ma=mca->source_current_ma;
+	if(!input_ma){
+		/* A PD source may list its offer late. An unchanged port keeps a limit set through sysfs. */
+		uint32_t port_ma=mca_port_current(mca);
+		if(port_ma&&port_ma!=mca->port_current_ma)input_ma=mca->port_current_ma=port_ma;
+	}
 	if(!mca_read_u32(mca,MCA_PROP_USB_VOLTAGE_NOW,&vbus_uv)&&vbus_uv>1000U)
 		input_ma=MIN(
 			input_ma,
@@ -258,19 +305,6 @@ static int mca_register_power_supply(qcom_pmic_glink_mca*mca){
 	return 0;
 }
 
-/*
- * The real type uses the power_supply_usb_type numbering. Only BC1.2 ports
- * allow current without a grant; any other port follows the host, like Linux
- * SDP: one unit load until configured, input suspended below it.
- */
-uint32_t mca_type_input_current(uint32_t type,unsigned grant){
-	if(type==POWER_SUPPLY_USB_TYPE_DCP)return MCA_BC12_INPUT_CURRENT_MA;
-	if(type==POWER_SUPPLY_USB_TYPE_CDP)return MCA_BC12_INPUT_CURRENT_MA;
-	if(!grant)return MCA_UNIT_LOAD_INPUT_CURRENT_MA;
-	if(grant<MCA_UNIT_LOAD_INPUT_CURRENT_MA)return 0;
-	return MIN(grant,MCA_SDP_MAX_INPUT_CURRENT_MA);
-}
-
 bool mca_setup(qcom_pmic_glink_mca*mca){
 	uint32_t online,type,voltage,status,input_current=mca->input_current_ma;
 	int r;
@@ -289,12 +323,7 @@ bool mca_setup(qcom_pmic_glink_mca*mca){
 	/* A port that changed type must not keep the last PD contract. */
 	mca->source_current_ma=0;
 	mca->source_volt_mv=0;
-	if(mca_read_u32(mca,MCA_PROP_USB_REAL_TYPE,&type))
-		type=POWER_SUPPLY_USB_TYPE_UNKNOWN;
-	uintn_t flags=spinlock_lock_irqsave(&mca->state_lock);
-	unsigned grant=mca->usb_grant_ma;
-	spinlock_unlock_irqrestore(&mca->state_lock,flags);
-	input_current=mca_type_input_current(type,grant);
+	mca->port_current_ma=input_current=mca_port_current(mca);
 	if(mca_write_u8(mca,MCA_PROP_BUCK_INPUT_SUSPEND,!input_current))return false;
 	mca->input_current_ma=input_current;
 	if(!input_current){

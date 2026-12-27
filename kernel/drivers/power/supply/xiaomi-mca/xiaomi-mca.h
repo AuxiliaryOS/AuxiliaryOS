@@ -51,8 +51,9 @@
 #define MCA_REQUEST_TIMEOUT_MS       500U
 #define MCA_MONITOR_INTERVAL_MS      10000U
 #define MCA_DEFAULT_INPUT_CURRENT_MA 500U
-/* BC1.2 allows 1.5 A from dedicated and charging downstream ports. */
+/* BC1.2 allows 1.5 A from dedicated and charging downstream ports; also the most drawn at 5 V. */
 #define MCA_BC12_INPUT_CURRENT_MA    1500U
+#define MCA_VSAFE5V_MV               5000U
 /* USB 2.0 7.2.1: one unit load before the host configures the device. */
 #define MCA_UNIT_LOAD_INPUT_CURRENT_MA 100U
 /* A configured USB 3 standard port may grant up to 900 mA. */
@@ -64,7 +65,19 @@
 #define MCA_NOTIF_TYPEC_CHANGE        5U
 #define MCA_CHGR_STATUS_DISABLED      7U
 #define MCA_PROPERTY_COUNT            4U
+/* Values of MCA_PROP_USB_REAL_TYPE; the vendor's own order, not power_supply_usb_type. */
+#define MCA_USB_TYPE_UNKNOWN          0U
+#define MCA_USB_TYPE_SDP              1U
+#define MCA_USB_TYPE_CDP              2U
+#define MCA_USB_TYPE_DCP              3U
+#define MCA_USB_TYPE_HVDCP_FIRST      5U
+#define MCA_USB_TYPE_HVDCP_LAST       8U
+#define MCA_USB_TYPE_C                9U
+#define MCA_USB_TYPE_PD_FIRST         10U
+#define MCA_USB_TYPE_PD_LAST          12U
 #define MCA_TYPEC_MODE_SOURCE_FIRST   1U
+#define MCA_TYPEC_MODE_SOURCE_1A5     2U
+#define MCA_TYPEC_MODE_SOURCE_3A      3U
 #define MCA_TYPEC_MODE_SOURCE_LAST    4U
 #define MCA_REVERSE_BOOST_REQUEST     0x20000U
 #define MCA_REVERSE_BOOST_SRC_HBOOST  1U
@@ -132,6 +145,8 @@ struct qcom_pmic_glink_mca{
 	uint32_t pending_opcode;
 	uint32_t firmware_code;
 	uint32_t input_current_ma;
+	/* What the port last allowed without a requested contract. */
+	uint32_t port_current_ma;
 	/* The bus current the USB host granted, under state_lock. */
 	unsigned usb_grant_ma;
 	/* Selftests answer MCA properties here instead of GLINK. */

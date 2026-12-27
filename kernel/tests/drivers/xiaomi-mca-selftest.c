@@ -13,6 +13,7 @@ static struct{
 	uint32_t type;
 	/* A PD source: the highest fixed PDO, and whether its check is still running. */
 	uint32_t max_volt_mv,pdo_mv,pdo_ma,verifying;
+	uint32_t typec_mode;
 	int input_suspend;
 	int input_limit;
 	unsigned limit_writes;
@@ -50,6 +51,7 @@ static int fake_xfer(qcom_pmic_glink_mca*mca,uint32_t opcode,uint32_t property,v
 		case MCA_PROP_USB_VOLTAGE_NOW:fake_put(value,length,5000000);break;
 		case MCA_PROP_TYPEC_MAX_VOLT_SUPPORT:fake_put(value,length,fake.max_volt_mv);break;
 		case MCA_PROP_TYPEC_VERIFY_PROCESS:fake_put(value,length,fake.verifying);break;
+		case MCA_PROP_TYPEC_MODE:fake_put(value,length,fake.typec_mode);break;
 		case MCA_PROP_BUCK_PACK_VBAT:fake_put(value,length,3800);break;
 		case MCA_PROP_BUCK_PACK_TBAT:fake_put(value,length,25);break;
 		case MCA_PROP_TYPEC_PDO:{
@@ -107,41 +109,65 @@ static void setup_follows_grant(void){
 	(void)mca_setup(&mca);
 	check(mca.psy!=NULL,"setup registers the MCA supply");
 	if(!mca.psy)return;
-	check(setup_with(&mca,POWER_SUPPLY_USB_TYPE_SDP,0)==(int)MCA_UNIT_LOAD_INPUT_CURRENT_MA,
+	check(setup_with(&mca,MCA_USB_TYPE_SDP,0)==(int)MCA_UNIT_LOAD_INPUT_CURRENT_MA,
 		"an unconfigured standard port draws one unit load");
-	check(setup_with(&mca,POWER_SUPPLY_USB_TYPE_SDP,USB_GADGET_SUSPEND_POWER_MA)==-1,
+	check(setup_with(&mca,MCA_USB_TYPE_SDP,USB_GADGET_SUSPEND_POWER_MA)==-1,
 		"a suspended standard port suspends the charger input");
-	check(setup_with(&mca,POWER_SUPPLY_USB_TYPE_SDP,500)==500,
+	check(setup_with(&mca,MCA_USB_TYPE_SDP,500)==500,
 		"a configured standard port follows the granted current");
-	check(setup_with(&mca,POWER_SUPPLY_USB_TYPE_SDP,2000)==(int)MCA_SDP_MAX_INPUT_CURRENT_MA,
+	check(setup_with(&mca,MCA_USB_TYPE_SDP,2000)==(int)MCA_SDP_MAX_INPUT_CURRENT_MA,
 		"a standard port never exceeds the USB 3 maximum");
-	check(setup_with(&mca,POWER_SUPPLY_USB_TYPE_UNKNOWN,USB_GADGET_SUSPEND_POWER_MA)==-1,
+	check(setup_with(&mca,MCA_USB_TYPE_UNKNOWN,USB_GADGET_SUSPEND_POWER_MA)==-1,
 		"an undetected port follows the grant like a standard port");
-	check(setup_with(&mca,POWER_SUPPLY_USB_TYPE_DCP,0)==(int)MCA_BC12_INPUT_CURRENT_MA,
+	check(setup_with(&mca,MCA_USB_TYPE_DCP,0)==(int)MCA_BC12_INPUT_CURRENT_MA,
 		"a dedicated port keeps its BC1.2 current without a grant");
-	check(setup_with(&mca,POWER_SUPPLY_USB_TYPE_CDP,USB_GADGET_SUSPEND_POWER_MA)==(int)MCA_BC12_INPUT_CURRENT_MA,
+	check(setup_with(&mca,MCA_USB_TYPE_CDP,USB_GADGET_SUSPEND_POWER_MA)==(int)MCA_BC12_INPUT_CURRENT_MA,
 		"a charging downstream port keeps its BC1.2 current while suspended");
 	fake.limit_writes=0;
-	check(setup_with(&mca,POWER_SUPPLY_USB_TYPE_SDP,USB_GADGET_SUSPEND_POWER_MA)==-1&&
+	check(setup_with(&mca,MCA_USB_TYPE_SDP,USB_GADGET_SUSPEND_POWER_MA)==-1&&
 		!fake.limit_writes&&!mca.charging,
 		"a suspended port writes no input limit and stops charging");
 	fake.max_volt_mv=9000;
 	fake.pdo_mv=9000;
 	fake.pdo_ma=2000;
 	fake.verifying=1;
-	check(setup_with(&mca,POWER_SUPPLY_USB_TYPE_PD,0)==(int)MCA_UNIT_LOAD_INPUT_CURRENT_MA,
+	check(setup_with(&mca,MCA_USB_TYPE_PD_FIRST,0)==(int)MCA_UNIT_LOAD_INPUT_CURRENT_MA,
 		"a PD source still being verified keeps the unit load");
 	mca_monitor(&mca);
 	check(fake.input_limit==(int)MCA_UNIT_LOAD_INPUT_CURRENT_MA,
 		"the monitor does not raise the input to an unrequested PDO");
 	fake.verifying=0;
-	check(setup_with(&mca,POWER_SUPPLY_USB_TYPE_PD,0)==2000,
+	check(setup_with(&mca,MCA_USB_TYPE_PD_FIRST,0)==2000,
 		"a requested PD contract sets the input limit");
 	fake.max_volt_mv=0;
-	check(setup_with(&mca,POWER_SUPPLY_USB_TYPE_SDP,100)==100,
+	check(setup_with(&mca,MCA_USB_TYPE_SDP,100)==100,
 		"a port that turns standard follows its grant again");
 	mca_monitor(&mca);
 	check(fake.input_limit==100,"the monitor does not restore the previous PD contract");
+	fake.typec_mode=MCA_TYPEC_MODE_SOURCE_FIRST;
+	check(setup_with(&mca,MCA_USB_TYPE_SDP,500)==500,"a default Type-C port follows the host");
+	fake.typec_mode=MCA_TYPEC_MODE_SOURCE_1A5;
+	check(setup_with(&mca,MCA_USB_TYPE_SDP,500)==1500,"1.5 A advertised on CC replaces the grant");
+	fake.typec_mode=MCA_TYPEC_MODE_SOURCE_3A;
+	check(setup_with(&mca,MCA_USB_TYPE_C,0)==1500,"3 A advertised on CC gives the 5 V maximum");
+	check(setup_with(&mca,MCA_USB_TYPE_SDP,USB_GADGET_SUSPEND_POWER_MA)==1500,
+		"a current advertised on CC outlives USB suspend");
+	/* A computer's PD port: 5 V 3 A only, its CC level belongs to the contract. */
+	fake.pdo_mv=0;
+	fake.max_volt_mv=5000;
+	check(setup_with(&mca,MCA_USB_TYPE_PD_FIRST,500)==500,"a PD source that lists nothing yet follows the host");
+	fake.input_limit=-1;
+	mca_monitor(&mca);
+	check(fake.input_limit==-1,"the monitor leaves an unchanged port alone");
+	fake.pdo_mv=5000;
+	fake.pdo_ma=3000;
+	mca_monitor(&mca);
+	check(fake.input_limit==1500,"the monitor takes up a PD offer that is listed late");
+	check(setup_with(&mca,MCA_USB_TYPE_PD_FIRST,100)==1500,"a 5 V 3 A PD source is not held at the grant");
+	fake.pdo_ma=900;
+	check(setup_with(&mca,MCA_USB_TYPE_PD_LAST,100)==900,"a PD source is not drawn beyond its offer");
+	fake.pdo_mv=0;
+	fake.typec_mode=0;
 	unsigned saved=power_supply_usb_grant_get();
 	fake.input_limit=-1;
 	power_supply_usb_grant("xiaomi-mca-test",USB_GADGET_SUSPEND_POWER_MA);
@@ -154,15 +180,17 @@ static void setup_follows_grant(void){
 
 static int xiaomi_mca_selftest(void){
 	passed=failed=0;
-	check(mca_type_input_current(POWER_SUPPLY_USB_TYPE_DCP,0)==MCA_BC12_INPUT_CURRENT_MA,
+	check(mca_type_input_current(MCA_USB_TYPE_DCP,0)==MCA_BC12_INPUT_CURRENT_MA,
 		"a dedicated port draws its BC1.2 current");
-	check(mca_type_input_current(POWER_SUPPLY_USB_TYPE_CDP,0)==MCA_BC12_INPUT_CURRENT_MA,
+	check(mca_type_input_current(MCA_USB_TYPE_CDP,0)==MCA_BC12_INPUT_CURRENT_MA,
 		"a charging downstream port draws its BC1.2 current");
-	check(mca_type_input_current(POWER_SUPPLY_USB_TYPE_SDP,100)==100,
+	check(mca_type_input_current(MCA_USB_TYPE_HVDCP_LAST,0)==MCA_BC12_INPUT_CURRENT_MA,
+		"a high-voltage dedicated port draws its BC1.2 current");
+	check(mca_type_input_current(MCA_USB_TYPE_SDP,100)==100,
 		"a standard port never exceeds a 100 mA grant");
-	check(mca_type_input_current(POWER_SUPPLY_USB_TYPE_SDP,0)==MCA_UNIT_LOAD_INPUT_CURRENT_MA,
+	check(mca_type_input_current(MCA_USB_TYPE_SDP,0)==MCA_UNIT_LOAD_INPUT_CURRENT_MA,
 		"a standard port without a configuration draws one unit load");
-	check(!mca_type_input_current(POWER_SUPPLY_USB_TYPE_SDP,USB_GADGET_SUSPEND_POWER_MA),
+	check(!mca_type_input_current(MCA_USB_TYPE_SDP,USB_GADGET_SUSPEND_POWER_MA),
 		"a suspended standard port draws nothing");
 	setup_follows_grant();
 	log_info("Xiaomi MCA self test done: %u passed, %u failed",passed,failed);
