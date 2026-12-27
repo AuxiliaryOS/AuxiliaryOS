@@ -32,6 +32,7 @@ static const struct{
 	{"qcom,eliza","QCOMF171","QCOMF4C1"},
 	{"qcom,eliza","QCOMF172","QCOMF4C2"},
 	{"qcom,eliza","QCOMF173","QCOMF4C3"},
+	{"qcom,kaanapali","QCOM0E0C","QCOMF6D0"},
 	{"qcom,kaanapali","QCOMF170","QCOMF6C0"},
 	{"qcom,kaanapali","QCOMF171","QCOMF6C1"},
 	{"qcom,kaanapali","QCOMF172","QCOMF6C2"},
