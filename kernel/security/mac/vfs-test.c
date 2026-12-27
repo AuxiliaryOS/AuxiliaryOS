@@ -569,12 +569,13 @@ int mac_vfs_test(bool enforcing)
 	if(mac_context_to_sid("system_u:system_r:test_vfs_source_t:s0",&verdict.subject))return EINVAL;
 	bool valid=link_test(&verdict);
 	valid&=exchange_test(&verdict);
-	valid&=moved_source_test(&verdict);
 	valid&=replace_test(&verdict);
 	valid&=mount_test(&verdict);
 	valid&=renamed_mount_point_test(&verdict);
 	valid&=renamed_pivot_test(&verdict);
 	valid&=stale_mount_test();
 	valid&=label_test();
+	// the log takes five denials a second of one domain, and those above are looked for there
+	valid&=moved_source_test(&verdict);
 	return valid?0:EIO;
 }
