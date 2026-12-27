@@ -159,6 +159,23 @@ static void block_test_nvme_identity(void){
 		"format an NVMe EUI64 as a udev eui identifier");
 }
 
+static void block_test_nvme_write_cache(void){
+	static nvme_id_namespace_independent told;
+	memzero(&told,sizeof(told));
+	check(nvme_namespace_write_cache(true,NULL)&&!nvme_namespace_write_cache(false,NULL),
+		"an NVMe namespace that says nothing has the write cache of its controller");
+	told.features=(uint8_t)~0x20U;
+	check(nvme_namespace_write_cache(true,&told)&&!nvme_namespace_write_cache(false,&told),
+		"other features of an NVMe namespace say nothing about its write cache");
+	told.features=0x20U;
+	check(!nvme_namespace_write_cache(true,&told)&&!nvme_namespace_write_cache(false,&told),
+		"an NVMe namespace without a write cache is not flushed");
+	check(!nvme_has_independent_identify(0,0x10400U)&&nvme_has_independent_identify(0,0x20000U)&&
+		nvme_has_independent_identify(1ULL<<60,0x10400U)&&
+		!nvme_has_independent_identify(1ULL<<59,0x10400U),
+		"ask only NVMe controllers that know the independent identify");
+}
+
 typedef struct block_nvme_wait_sim{
 	unsigned disable_waits;
 	int enable_result;
@@ -5936,6 +5953,7 @@ static void block_selftest(void){
 		}
 	}
 	block_test_nvme_identity();
+	block_test_nvme_write_cache();
 	block_test_nvme_stop_ownership();
 	block_test_nvme_start_failure();
 	block_test_nvme_dev_numbers();

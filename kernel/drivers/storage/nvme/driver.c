@@ -147,13 +147,14 @@ static int nvme_identify_namespace(nvme_controller*c,uint32_t id){
 	return 0;
 }
 
-static int nvme_identify_namespace_descriptors(nvme_controller*c,uint32_t id){
+/* Into data_buffer, so with controller_lock held. */
+static int nvme_identify_namespace_data(nvme_controller*c,uint32_t id,uint32_t cns){
 	nvme_command command={0};
 	nvme_completion completion={0};
 	if(!c->data_buffer)return ENOMEM;
 	command.opcode=NVME_ADMIN_IDENTIFY;
 	command.nsid=nvme_le32(id);
-	command.admin.cdw10=nvme_le32(NVME_IDENTIFY_NAMESPACE_DESCRIPTORS);
+	command.admin.cdw10=nvme_le32(cns);
 	command.prp1=nvme_le64(c->data_dma);
 	memset(c->data_buffer,0,NVME_PAGE_SIZE);
 	dma_sync_single_for_device(c->dma_device,c->data_dma,NVME_PAGE_SIZE,DMA_FROM_DEVICE);
@@ -169,10 +170,23 @@ int nvme_namespace_read_identity(nvme_namespace*n,const nvme_id_namespace*identi
 	int r;
 	if(!c||!identify||!identity)return EINVAL;
 	if((r=mutex_lock_uninterruptible(&c->controller_lock))!=0)return r;
-	r=nvme_identify_namespace_descriptors(c,n->id);
+	r=nvme_identify_namespace_data(c,n->id,NVME_IDENTIFY_NAMESPACE_DESCRIPTORS);
 	nvme_namespace_identity(identity,identify,r?NULL:c->data_buffer,r?0:NVME_PAGE_SIZE);
 	mutex_unlock(&c->controller_lock);
 	return r;
+}
+
+/* The controller tells of a cache of any namespace, and a namespace that it is without. */
+static bool nvme_namespace_reads_write_cache(nvme_controller*c,uint32_t id){
+	bool cached;
+	if(!c->write_cache||
+		!nvme_has_independent_identify(c->capabilities,mmio_read32(c->bar+NVME_REG_VS)))
+		return c->write_cache;
+	if(mutex_lock_uninterruptible(&c->controller_lock)!=0)return true;
+	int r=nvme_identify_namespace_data(c,id,NVME_IDENTIFY_NAMESPACE_INDEPENDENT);
+	cached=nvme_namespace_write_cache(true,r?NULL:c->data_buffer);
+	mutex_unlock(&c->controller_lock);
+	return cached;
 }
 
 static int nvme_register_namespace(nvme_controller*c,uint32_t id){
@@ -214,7 +228,7 @@ static int nvme_register_namespace(nvme_controller*c,uint32_t id){
 	n->disk.logical_block_size=block_size;
 	n->disk.read_only=!!(identify->namespace_attributes&BIT(0));
 	/* A volatile cache comes with FUA; without one a write is on the medium anyway. */
-	n->disk.write_caching=n->queue.limits.fua_supported=c->write_cache;
+	n->disk.write_caching=n->queue.limits.fua_supported=nvme_namespace_reads_write_cache(c,id);
 	n->disk.queue=&n->queue;
 	n->disk.ops=&nvme_block_ops;
 	n->disk.private=n;

@@ -57,6 +57,7 @@ extern "C"{
 #define NVME_IDENTIFY_CONTROLLER 0x01U
 #define NVME_IDENTIFY_NAMESPACE 0x00U
 #define NVME_IDENTIFY_NAMESPACE_DESCRIPTORS 0x03U
+#define NVME_IDENTIFY_NAMESPACE_INDEPENDENT 0x08U
 #define NVME_PAGE_SIZE 4096U
 #define NVME_ADMIN_DEPTH 32U
 #define NVME_IO_DEPTH 64U
@@ -71,6 +72,7 @@ typedef struct nvme_completion nvme_completion;
 typedef struct nvme_lbaf nvme_lbaf;
 typedef struct nvme_id_controller nvme_id_controller;
 typedef struct nvme_id_namespace nvme_id_namespace;
+typedef struct nvme_id_namespace_independent nvme_id_namespace_independent;
 typedef struct nvme_queue nvme_queue;
 typedef struct nvme_namespace nvme_namespace;
 typedef struct nvme_controller nvme_controller;
@@ -191,10 +193,30 @@ struct nvme_id_namespace{
 	uint8_t reserved_384[3712];
 }cdecl_attr_packed;
 
+/* What holds for a namespace of any command set. */
+struct nvme_id_namespace_independent{
+	/* Bit 5: this namespace has no volatile write cache. */
+	uint8_t features;
+	uint8_t other[4095];
+}cdecl_attr_packed;
+
 static_assert(sizeof(nvme_command)==64,"NVMe command size mismatch");
 static_assert(sizeof(nvme_completion)==16,"NVMe completion size mismatch");
 static_assert(sizeof(nvme_id_controller)==4096,"NVMe controller identify size mismatch");
 static_assert(sizeof(nvme_id_namespace)==4096,"NVMe namespace identify size mismatch");
+static_assert(sizeof(nvme_id_namespace_independent)==4096,"NVMe independent identify size mismatch");
+
+/* As Linux nvme_scan_ns(): controllers ready independent of media, and all since 2.0. */
+static inline bool nvme_has_independent_identify(uint64_t capabilities,uint32_t version){
+	return ((capabilities>>60)&1U)||version>=0x20000U;
+}
+
+/* told: NULL if the namespace says nothing of its own, then it is as its controller. */
+static inline bool nvme_namespace_write_cache(
+	bool controller,const nvme_id_namespace_independent*told
+){
+	return controller&&!(told&&(told->features&0x20U));
+}
 
 struct nvme_queue{
 	nvme_controller*controller;
