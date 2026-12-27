@@ -787,8 +787,10 @@ static void smd_edge_names_case(const smd_mock_edge*mocks){
 		check(channel->rpdev->edge&&of_node_full_name(channel->rpdev->edge,names[made],sizeof(names[made]))>=0,
 			"a channel leads to the node of its edge");
 	}
+	/* The tree has the node that was added last first. */
+	const int first=!strcmp(names[0],"/smd/first")?0:1;
 	if(made==2)check(channels[0].rpdev->parent==channels[1].rpdev->parent&&
-		!strcmp(names[0],"/smd/first")&&!strcmp(names[1],"/smd/second"),
+		!strcmp(names[first],"/smd/first")&&!strcmp(names[1-first],"/smd/second"),
 		"two edges below one device have names of their own");
 	while(made--)check(!qcom_smd_device_destroy(container_of(channels[made].rpdev,qcom_smd_device,rpdev)),
 		"remove the device of a channel");
