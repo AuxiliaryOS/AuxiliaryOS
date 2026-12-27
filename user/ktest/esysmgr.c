@@ -3564,8 +3564,11 @@ static void test_live_wallpaper_service(void){
 			ipcbus_result_release(client,&result);
 			ipcbus_destroy(client);
 		}
-		check(reaches("live-wallpaperd","running",5000)&&
-			main_pid("live-wallpaperd")>0&&main_pid("live-wallpaperd")!=before,
+		// the call fails as soon as the renderer dies, and it stays "running" until esysmgr has seen that
+		pid_t after=main_pid("live-wallpaperd");
+		for(uint64_t end=now_ms()+5000;(after<=0||after==before)&&now_ms()<end;after=main_pid("live-wallpaperd"))
+			sleep_ms(10);
+		check(after>0&&after!=before&&reaches("live-wallpaperd","running",5000),
 			"a blocked renderer is killed and restarted by esysmgr");
 		client=ipcbus_create();
 		check(client>=0&&live_render_once(client,701,true)==0,
