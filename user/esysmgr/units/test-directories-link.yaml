@@ -1,0 +1,11 @@
+name: test-directories-link
+type: service
+after: [base]
+service:
+  mode: once
+  directories:
+    - {name: units, path: /run/test-directories-link/units}
+  actions:
+    start:
+      execute: [/bin/true]
+      user: root

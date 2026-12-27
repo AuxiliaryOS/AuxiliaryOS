@@ -1,0 +1,14 @@
+name: test-directories
+type: service
+after: [base]
+service:
+  mode: once
+  directories:
+    - {name: units, path: /kifs/etc/esysmgr/units}
+    - {name: gone, path: /kifs/etc/esysmgr/nothing/here}
+    - {name: etc, path: /kifs/etc}
+  actions:
+    start:
+      command: /kifs/bin/ktests ktest --esysmgr-directories
+      user: "1000"
+      group: "1000"

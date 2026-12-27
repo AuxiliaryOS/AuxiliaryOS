@@ -157,15 +157,17 @@ A key for services, of trusted units only, as `security.domain` is:
       - {name: config, path: /mnt/vendor/etc/sensors/config}
       - {name: sensors, path: /mnt/vendor/etc/sensors}
 
-- Four at most; a name is `[a-z0-9-]{1,31}`, used once in a unit.
-- esysmgr opens the path itself before the service's process gets its user,
-  from `/`, each component with `O_PATH|O_DIRECTORY|O_NOFOLLOW`, then the last
-  one anew for reading. `fstatfs` has to say that it is mounted read only, or
-  the start fails.
+- Four at most; a name is `[a-z0-9][a-z0-9-]{0,30}`, used once in a unit.
+- The service's process opens the path itself after `fork`, as root, before it
+  gets its user and execs: from `/`, each component with
+  `O_PATH|O_DIRECTORY|O_NOFOLLOW`, then the last one anew for reading.
+  `fstatfs` has to say that it is mounted read only, or the start fails, which
+  is told as any other failure to exec. The manager touches none of these file
+  systems, as it would stop with a storage that does.
 - They follow the listening sockets, `ESYSMGR_DIR_FDS=n` with
   `ESYSMGR_DIR_FD_START`, and `ESYSMGR_DIR_NAMES=config:sensors` in the order
   of the unit; one that does not exist is `-` there and has no descriptor.
-  They are `CLOEXEC` in esysmgr and lose it only in this child after `fork`.
+  They are opened `CLOEXEC` and lose it only in their final places.
 - Nothing else is inherited: 0 to 2, the sockets, the startup and heartbeat
   descriptors as today.
 

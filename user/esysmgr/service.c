@@ -19,6 +19,9 @@
  *     once-per-boot: bool                   a second start in a boot fails,
  *                                           however the first one ended;
  *                                           trusted units only
+ *     directories: [{name:, path:}, ...]    given to start as descriptors,
+ *                                           read only ones alone; trusted
+ *                                           units only
  *     bus-activate: [/ipcbus/prefix]        started when a method under one
  *                                           is called and nobody serves it
  *     bus-prefix: [/ipcbus/prefix]          published by it, not started for
@@ -59,6 +62,7 @@
 #include<sys/prctl.h>
 #include<sys/resource.h>
 #include<sys/stat.h>
+#include<sys/statfs.h>
 #include<sys/wait.h>
 #include<ipcbus.h>
 #include<ipcbus-value.h>
@@ -120,6 +124,20 @@ typedef struct svc_action{
 }svc_action;
 
 #define LIMITS_MAX 16
+#define DIRECTORIES_MAX 4
+#define DIRECTORY_PART_MAX 255
+
+// a directory that a service gets as a descriptor, under a name
+typedef struct svc_directory{
+	char name[32];
+	char*path;
+}svc_directory;
+
+// those of one start: how many could be opened, and all names with - for one that is not there
+typedef struct svc_opened{
+	int count;
+	char names[DIRECTORIES_MAX*sizeof(((svc_directory*)0)->name)];
+}svc_opened;
 
 typedef struct delegated_role{
 	char*name;
@@ -170,6 +188,8 @@ typedef struct service{
 	bool session_scopes;
 	// one start is all it gets until the machine is started anew
 	bool once_per_boot;
+	svc_directory directories[DIRECTORIES_MAX];
+	size_t directory_count;
 	char**bus_own;
 	bool bus_lease;
 	bool lease_managed;
@@ -278,6 +298,7 @@ static void service_free(unit*u){
 	if(s->main_exec_fd>=0)close(s->main_exec_fd);
 	free(s->told);
 	for(int i=0;i<ST_COUNT;i++)action_free(s->actions[i]);
+	for(size_t i=0;i<s->directory_count;i++)free(s->directories[i].path);
 	free(s->console_path);
 	strv_free(s->environ);
 	free(s->workdir);
@@ -422,6 +443,39 @@ static int parse_capabilities(unit*u,uint64_t*mask,const cfg*c,char*error,
 		*mask|=1ULL<<capability_names[j].number;
 	}
 	strv_free(names);
+	return 0;
+}
+
+// from the root, each part a name, so that it is walked as it is written
+static bool directory_path_valid(const char*path){
+	if(!path||path[0]!='/'||strlen(path)>=PATH_MAX)return false;
+	do{
+		size_t n=strcspn(++path,"/");
+		if(!n||n>DIRECTORY_PART_MAX||(n==1&&path[0]=='.')||(n==2&&path[0]=='.'&&path[1]=='.'))return false;
+		path+=n;
+	}while(*path);
+	return true;
+}
+
+static int parse_directories(unit*u,service*s,const cfg*c,char*error,size_t len){
+	if(c->kind!=CFG_LIST||!c->count||s->directory_count)FAIL("%s: directories is a nonempty list",u->name);
+	if(c->count>DIRECTORIES_MAX)FAIL("%s: directories are at most %d",u->name,DIRECTORIES_MAX);
+	for(size_t i=0;i<c->count;i++){
+		const cfg*entry=c->items[i];
+		const char*name=entry->kind==CFG_MAP?cfg_str(cfg_get(entry,"name")):NULL;
+		const char*path=entry->kind==CFG_MAP?cfg_str(cfg_get(entry,"path")):NULL;
+		svc_directory*dir=&s->directories[i];
+		if(!name||!path||entry->count!=2)FAIL("%s: a directory has a name and a path, no more",u->name);
+		// not - in front, which stands for one that is not there
+		if(name[0]=='-'||!name[0]||name[strspn(name,"abcdefghijklmnopqrstuvwxyz0123456789-")]||
+			strlen(name)>=sizeof(dir->name))FAIL("%s: %s is no name for a directory",u->name,name);
+		for(size_t j=0;j<i;j++)if(!strcmp(s->directories[j].name,name))
+			FAIL("%s: two directories have the name %s",u->name,name);
+		if(!directory_path_valid(path))FAIL("%s: directory %s needs a plain absolute path",u->name,name);
+		strlcpy(dir->name,name,sizeof(dir->name));
+		if(!(dir->path=strdup(path)))return ENOMEM;
+		s->directory_count++;
+	}
 	return 0;
 }
 
@@ -699,6 +753,8 @@ static int service_parse(unit*u,const cfg*c,char*error,size_t len){
 			if(!(s->bus_own=cfg_strings(v))||!s->bus_own[0])FAIL("%s: bus-own is a nonempty path list",u->name);
 		}else if(!strcmp(key,"once-per-boot")){
 			if(!cfg_bool(v,&s->once_per_boot))FAIL("%s: once-per-boot is true or false",u->name);
+		}else if(!strcmp(key,"directories")){
+			if((r=parse_directories(u,s,v,error,len)))return r;
 		}else if(!strcmp(key,"bus-lease")){
 			if(!cfg_bool(v,&s->bus_lease))FAIL("%s: bus-lease is true or false",u->name);
 		} else if (!strcmp(key, "lease-idle")) {
@@ -808,6 +864,8 @@ static int service_parse(unit*u,const cfg*c,char*error,size_t len){
 		if(s->actions[ST_RESTART])FAIL("%s: once-per-boot allows no restart action",u->name);
 		if(!service_role_path_valid(u->source,u->name))FAIL("%s: once-per-boot needs a trusted unit",u->name);
 	}
+	if(s->directory_count&&!service_role_path_valid(u->source,u->name))
+		FAIL("%s: directories needs a trusted unit",u->name);
 	if(s->console==CON_PATH&&!s->console_path&&!(s->console_path=strdup("/dev/console")))return ENOMEM;
 	return 0;
 }
@@ -1035,7 +1093,7 @@ bool service_stopping(const char*path){
 
 // the environment a process of u starts with
 static char**environment(unit*u,service*s,const char*home,const char*user,int nfds,
-	int startup_fd,int watchdog_fd){
+	const svc_opened*opened,int startup_fd,int watchdog_fd){
 	char entry[64];
 	char**env=calloc(1,sizeof(char*));
 	for(size_t i=0;env&&base_environ&&base_environ[i];i++)
@@ -1045,13 +1103,20 @@ static char**environment(unit*u,service*s,const char*home,const char*user,int nf
 	if(env)env=strv_add_pair(env,"ESYSMGR_UNIT",u->name);
 	if(env&&home)env=strv_add_pair(env,"HOME",home);
 	if(env&&user)env=strv_add_pair(env,"USER",user);
-	int sockets=nfds-(s->bus_own&&nfds?1:0);
+	int others=nfds-opened->count,sockets=others-(s->bus_own&&others?1:0);
 	if(env&&sockets){
 		snprintf(entry,sizeof(entry),"ESYSMGR_LISTEN_FDS=%d",sockets);
 		env=strv_add(env,entry);
 		if(env)env=strv_add(env,"ESYSMGR_LISTEN_FD_START=3");
 	}
-	if(env&&nfds&&s->bus_own){
+	if(env&&opened->names[0]){
+		snprintf(entry,sizeof(entry),"ESYSMGR_DIR_FDS=%d",opened->count);
+		env=strv_add(env,entry);
+		snprintf(entry,sizeof(entry),"ESYSMGR_DIR_FD_START=%d",3+sockets);
+		if(env)env=strv_add(env,entry);
+		if(env)env=strv_add_pair(env,"ESYSMGR_DIR_NAMES",opened->names);
+	}
+	if(env&&others&&s->bus_own){
 		snprintf(entry,sizeof(entry),"ESYSMGR_BUS_FD=%d",3+nfds-1);
 		env=strv_add(env,entry);
 	}
@@ -1173,9 +1238,81 @@ static int limit_root_caps(uint64_t bound)
 	return capset(&header, caps) < 0 ? errno : 0;
 }
 
-// in the child: become what the action says and run it; on failure the errno goes to err
+/*
+ * What a child says when it could not exec is an errno, and which of its
+ * directories it is about above that, if it is about one.
+ */
+#define CHILD_DIRECTORY_SHIFT 16
+#define CHILD_ERRNO_MASK 0xffff
+// no errno: one that is there, but can be written to
+#define CHILD_WRITABLE CHILD_ERRNO_MASK
+
+static int child_errno(int said){
+	int e=said&CHILD_ERRNO_MASK;
+	return e==CHILD_WRITABLE?EPERM:e;
+}
+
+static void describe_failure(char*buf,size_t len,const service*s,int said,const svc_action*a){
+	size_t number=(size_t)said>>CHILD_DIRECTORY_SHIFT;
+	int e=said&CHILD_ERRNO_MASK;
+	if(number&&number<=s->directory_count)
+		snprintf(buf,len,"could not open directory %s: %s",s->directories[number-1].path,
+			e==CHILD_WRITABLE?"not mounted read only":strerror(e));
+	else snprintf(buf,len,"could not run %s: %s",a&&a->argv?a->argv[0]:"it",strerror(e));
+}
+
+// a directory from the root on, through no link, for reading; 0, or what the child says of it
+static int directory_open(const char*path,int*out){
+	struct statfs fs;
+	int at=open("/",O_PATH|O_DIRECTORY|O_CLOEXEC),next,e;
+	if(at<0)return errno;
+	do{
+		char name[DIRECTORY_PART_MAX+1];
+		size_t n=strcspn(++path,"/");
+		memcpy(name,path,n);
+		name[n]=0;
+		next=openat(at,name,O_PATH|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+		e=next<0?errno:0;
+		close(at);
+		if(e)return e;
+		at=next;
+		path+=n;
+	}while(*path);
+	next=openat(at,".",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+	if(next<0)return errno;
+	close(at);
+	if(fstatfs(next,&fs)<0)return errno;
+	*out=next;
+	return fs.f_flags&ST_RDONLY?0:CHILD_WRITABLE;
+}
+
+/*
+ * In the child, still as root: its directories, which come after the sockets
+ * and before the place of its bus. Never in the manager, which would wait for
+ * the storage with everything else. One that is not there is no failure.
+ */
+static int directories_open(const service*s,svc_opened*opened,int**fds,int*nfds){
+	int bus=s->bus_own&&*nfds?1:0,sockets=*nfds-bus;
+	int*all=malloc((size_t)(*nfds+DIRECTORIES_MAX)*sizeof(*all));
+	if(!all)return ENOMEM;
+	if(sockets)memcpy(all,*fds,(size_t)sockets*sizeof(*all));
+	for(size_t i=0;i<s->directory_count;i++){
+		int e=directory_open(s->directories[i].path,&all[sockets+opened->count]);
+		if(e&&e!=ENOENT)return (int)(i+1)<<CHILD_DIRECTORY_SHIFT|e;
+		if(!e)opened->count++;
+		if(i)strlcat(opened->names,":",sizeof(opened->names));
+		strlcat(opened->names,e?"-":s->directories[i].name,sizeof(opened->names));
+	}
+	if(bus)all[sockets+opened->count]=(*fds)[sockets];
+	*fds=all;
+	*nfds+=opened->count;
+	return 0;
+}
+
+// in the child: become what the action says and run it; on failure what it says goes to err
 static void child_run(unit*u,service*s,svc_action*a,int err,int*fds,int nfds,
 	int startup_fd,int watchdog_fd){
+	svc_opened opened={0};
 	char procs[600],*home=NULL;
 	char**env;
 	const char*user=a->user;
@@ -1207,6 +1344,7 @@ static void child_run(unit*u,service*s,svc_action*a,int err,int*fds,int nfds,
 		e=EPERM;
 		goto fail;
 	}
+	if(a==s->actions[ST_START]&&s->directory_count&&(e=directories_open(s,&opened,&fds,&nfds)))goto fail;
 	/*
 	 * The descriptors it is given, at 3 and on, the startup pipe after
 	 * them: what is to be kept moves above all of those places first, so
@@ -1336,7 +1474,7 @@ static void child_run(unit*u,service*s,svc_action*a,int err,int*fds,int nfds,
 		if(dup2(recipient,slot)<0){e=errno;goto fail;}
 		close(recipient);
 	}
-	if(!(env=environment(u,s,home,user,nfds,startup_fd,watchdog_fd))){
+	if(!(env=environment(u,s,home,user,nfds,&opened,startup_fd,watchdog_fd))){
 		e=ENOMEM;
 		goto fail;
 	}
@@ -2033,7 +2171,7 @@ static int spawn(unit*u,int stage,bool main){
 	int*fds=NULL,nfds=0,conn=-1,e=0;
 	int output[2]={-1,-1};
 	pid_t pid=-1;
-	bool exec_failed=false;
+	int exec_failed=0;
 	if(main&&(e=socket_handover(u,&fds,&nfds,&conn))){
 		unit_set_reason(u,"cannot gather its sockets: %s",strerror(e));
 		return e;
@@ -2108,8 +2246,8 @@ static int spawn(unit*u,int stage,bool main){
 			close(err[0]);
 			if(outcome&&stage<=ST_START_POST){
 				// it could not exec: what it says is told at once
-				exec_failed=true;
-				e=outcome;
+				exec_failed=outcome;
+				e=child_errno(outcome);
 			}
 		}
 	}else close(err[0]);
@@ -2123,8 +2261,9 @@ static int spawn(unit*u,int stage,bool main){
 		if(heartbeat[1]>=0)close(heartbeat[1]);
 		if(exec_failed){
 			// what it could not run is why it is not up
-			if(stage==ST_START)unit_set_reason(u,"it could not run %s: %s",a->argv[0],strerror(e));
-			else unit_set_reason(u,"%s could not run %s: %s",stage_names[stage],a->argv[0],strerror(e));
+			char how[160];
+			describe_failure(how,sizeof(how),s,exec_failed,a);
+			unit_set_reason(u,"%s %s",stage==ST_START?"it":stage_names[stage],how);
 		}else{
 			unit_set_reason(u,"%s: %s: %s",stage_names[stage],a->argv[0],strerror(e));
 		}
@@ -2333,7 +2472,9 @@ static void on_exec(void *ctx, uint32_t events)
 		return;
 	if (error) {
 		s->main_exec_error = error;
-		unit_set_reason(u, "start: %s: %s", s->actions[ST_START]->argv[0], strerror(error));
+		char how[160];
+		describe_failure(how, sizeof(how), s, error, s->actions[ST_START]);
+		unit_set_reason(u, "it %s", how);
 		fail_start(u);
 	} else
 		start_done(u);
@@ -2694,8 +2835,8 @@ static int exec_error(int*fd,int*said){
 }
 
 // how it ended, or that it never ran, and why
-static void describe_end(char*buf,size_t len,int status,int exec_e,const svc_action*a){
-	if(exec_e)snprintf(buf,len,"could not run %s: %s",a&&a->argv?a->argv[0]:"it",strerror(exec_e));
+static void describe_end(char*buf,size_t len,const service*s,int status,int exec_e,const svc_action*a){
+	if(exec_e)describe_failure(buf,len,s,exec_e,a);
 	else describe_status(buf,len,status);
 }
 
@@ -2714,7 +2855,7 @@ static void main_exited(unit*u,int status,int exec_e){
 	s->main_status=status;
 	/* Their groups are below the unit's own, which stopping signals: end them with their session. */
 	if(!strcmp(u->name,"desktop-session"))delegated_stop_all();
-	describe_end(how,sizeof(how),status,exec_e,a);
+	describe_end(how,sizeof(how),s,status,exec_e,a);
 	if(s->stopping){
 		if(!ok&&!s->outcome)s->outcome=RES_FAILED;
 		stop_continue(u);
@@ -2767,7 +2908,7 @@ static void stage_exited(unit*u,int status,int exec_e){
 	bool ok=a&&exit_ok(a,status);
 	char how[160];
 	s->stage_pid=0;
-	describe_end(how,sizeof(how),status,exec_e,a);
+	describe_end(how,sizeof(how),s,status,exec_e,a);
 	if(stage==ST_RELOAD||stage==ST_RESTART){
 		s->stage=ST_NONE;
 		if(!ok)mgr_log(LOG_WARN,"%s: %s %s",u->name,stage_names[stage],how);

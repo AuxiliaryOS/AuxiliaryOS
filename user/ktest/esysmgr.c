@@ -1739,6 +1739,47 @@ static void test_once_per_boot(void){
 	check(!call("DaemonReload",NULL),"and the units are loaded without it");
 }
 
+static void test_directories(void){
+	const char*unit="/etc/esysmgr/units/test-directories-refused.yaml";
+	const char*link="/run/test-directories-link",*writable="/run/test-directories-writable";
+	/* The directories of the unit, and why it is not loaded with them. */
+	static const char*const refused[][3]={
+		{"[]","is a nonempty list","a service with an empty list of directories is refused"},
+		{"[{name: a, path: /a}, {name: b, path: /b}, {name: c, path: /c}, {name: d, path: /d}, {name: e, path: /e}]",
+			"are at most 4","so is one with five"},
+		{"[{name: a}]","has a name and a path","or one without a path"},
+		{"[{name: a, path: /a, mode: rw}]","has a name and a path","or with more than that"},
+		{"[{name: \"-\", path: /a}]","is no name for a directory","the mark of one that is not there is no name"},
+		{"[{name: \"a:b\", path: /a}]","is no name for a directory","nor is one with what is between names"},
+		{"[{name: a, path: /a}, {name: a, path: /b}]","have the name a","two may not have the same"},
+		{"[{name: a, path: a}]","needs a plain absolute path","a path starts at the root"},
+		{"[{name: a, path: /a/../b}]","needs a plain absolute path","and does not go back"},
+		{"[{name: a, path: /a//b}]","needs a plain absolute path","or have empty parts"},
+		{"[{name: a, path: /}]","needs a plain absolute path","or be the root"},
+		{"[{name: a, path: /kifs/etc}]","needs a trusted unit","and a file that can be written does not get that key"},
+	};
+	char text[512],error[256];
+	check(!call("Start","test-directories")&&reaches("test-directories","started",3000)&&
+		field_is("test-directories","result","success"),"a service gets those of its directories that are there");
+	unlink(link);
+	check(!symlink("/kifs/etc/esysmgr",link)&&call("Start","test-directories-link")<0&&
+		field_has("test-directories-link","reason","could not open directory /run/test-directories-link/units: "),
+		"one with a link in its path makes the start fail");
+	unlink(link);
+	mkdir(writable,0755);
+	check(call("Start","test-directories-writable")<0&&
+		field_has("test-directories-writable","reason","not mounted read only"),"so does one that can be written to");
+	rmdir(writable);
+	for(size_t i=0;i<sizeof(refused)/sizeof(*refused);i++){
+		snprintf(text,sizeof(text),"name: test-directories-refused\ntype: service\nservice:\n  mode: once\n"
+			"  directories: %s\n  actions:\n    start: {execute: [/bin/true], user: root}\n",refused[i][0]);
+		check(!write_file(unit,text)&&call_error("DaemonReload",NULL,error,sizeof(error))==-EINVAL&&
+			strstr(error,refused[i][1])&&call("Start","test-directories-refused")==-ENOENT,refused[i][2]);
+	}
+	unlink(unit);
+	check(!call("DaemonReload",NULL),"and the units are loaded without it");
+}
+
 static void test_ready(void){
 	uint64_t start=now_ms();
 	char status[32];
@@ -3976,6 +4017,7 @@ void test_esysmgr(void){
 	test_restart_limit();
 	test_once();
 	test_once_per_boot();
+	test_directories();
 	test_ready();
 	test_ready_watch_failure();
 	test_requires();
@@ -4058,6 +4100,24 @@ int esysmgr_listeners(void){
 		if(fcntl(fd,F_GETFD)!=0)return 3;
 	}
 	for(int fd=3+33;fd<512;fd++)if(fcntl(fd,F_GETFD)>=0)return 4;
+	return 0;
+}
+
+// test-directories: two of its three, for reading, and nothing of the manager's after them
+int esysmgr_directories(void){
+	const char*n=getenv("ESYSMGR_DIR_FDS"),*start=getenv("ESYSMGR_DIR_FD_START"),*names=getenv("ESYSMGR_DIR_NAMES");
+	struct stat st;
+	int fd;
+	if(!getuid()||getenv("ESYSMGR_LISTEN_FDS"))return 1;
+	if(!n||atoi(n)!=2||!start||atoi(start)!=3||!names||strcmp(names,"units:-:etc"))return 2;
+	for(fd=3;fd<3+2;fd++){
+		if(fstat(fd,&st)<0||!S_ISDIR(st.st_mode))return 3;
+		if(fcntl(fd,F_GETFD)!=0||(fcntl(fd,F_GETFL)&O_ACCMODE)!=O_RDONLY)return 4;
+	}
+	if(fstatat(3,"test-directories.yaml",&st,0)<0||!S_ISREG(st.st_mode))return 5;
+	if(fstatat(4,"esysmgr/units/test-directories.yaml",&st,0)<0||!S_ISREG(st.st_mode))return 6;
+	if((fd=openat(3,"test-new",O_WRONLY|O_CREAT,0600))>=0)return 7;
+	for(fd=3+2;fd<512;fd++)if(fcntl(fd,F_GETFD)>=0)return 8;
 	return 0;
 }
 

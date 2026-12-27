@@ -1,0 +1,11 @@
+name: test-directories-writable
+type: service
+after: [base]
+service:
+  mode: once
+  directories:
+    - {name: run, path: /run/test-directories-writable}
+  actions:
+    start:
+      execute: [/bin/true]
+      user: root

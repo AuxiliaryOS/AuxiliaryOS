@@ -67,6 +67,21 @@ memory, so a new boot has a new try. Only units of the system image may use it,
 with `restart: none` and without a `restart` action; others are refused when
 they are loaded.
 
+`service.directories` is for a service that may open no files itself. It lists
+at most four maps of a `name` and an absolute `path`, in units of the system
+image only. The process of the `start` action opens each one from the root on
+without following a link, before it gets its user and becomes the program,
+which has them for reading. The manager itself never waits for that storage.
+The program finds them by its environment:
+
+- `ESYSMGR_DIR_FDS` is how many there are, and `ESYSMGR_DIR_FD_START` the first
+  descriptor. They come right after the listening sockets.
+- `ESYSMGR_DIR_NAMES` has all names in the order of the unit, with colons
+  between them. One that does not exist is `-` there and has no descriptor.
+
+A directory that is not mounted read only, or a path with a link in it, makes
+the start fail.
+
 Foreground and daemon services may opt in to connection leases with
 `service.lease-idle`, a duration in seconds, and a `bus-own` entry naming an
 `/apps/<package>` path. Each client

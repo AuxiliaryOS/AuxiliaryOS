@@ -398,6 +398,7 @@ extern int esysmgr_whoami(void);
 extern int esysmgr_service_whoami(void);
 extern int esysmgr_whoami_child(int argc,char**argv);
 extern int esysmgr_listeners(void);
+extern int esysmgr_directories(void);
 extern int esysmgr_serve(void);
 extern int esysmgr_watchdog(void);
 extern int esysmgr_watchdog_close(void);
@@ -20628,6 +20629,7 @@ int main(int argc,char**argv){
 	if (argc == 2 && !strcmp(argv[1], "--cap-no-new-privs-probe"))
 		return cap_no_new_privs_probe();
 	if(argc==2&&!strcmp(argv[1],"--esysmgr-listeners"))return esysmgr_listeners();
+	if(argc==2&&!strcmp(argv[1],"--esysmgr-directories"))return esysmgr_directories();
 	if(argc==2&&!strcmp(argv[1],"--esysmgr-serve"))return esysmgr_serve();
 	if(argc==2&&!strcmp(argv[1],"--esysmgr-watchdog"))return esysmgr_watchdog();
 	if(argc==2&&!strcmp(argv[1],"--esysmgr-watchdog-close"))
