@@ -457,7 +457,7 @@ void test_window_compositor(void){
 	window_compositor*compositor=NULL,*duplicate=NULL;
 	window*bottom=NULL,*top=NULL,*duplicate_window=NULL;
 	window_info info;
-	display_test_state test={
+	static display_test_state test={
 		.modes={{
 			.id=0,
 			.width=4,
@@ -979,7 +979,7 @@ void test_window_desktops(void){
 	window_desktop*first_window_desktop=NULL,*second_window_desktop=NULL;
 	window_desktop_info desktop_info;
 	window_info info;
-	display_test_state test={
+	static display_test_state test={
 		.modes={{
 			.id=0,
 			.width=4,
