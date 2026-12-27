@@ -1,7 +1,7 @@
 # With vhdmap.scan=1 on the kernel command line, map the VHDX files on decrypted Android
-# userdata (/android-data: its root and the directories right below it) as partitioned dm
-# disks before the boot menu looks, waiting for the mount that CE unlock makes. Without
-# the switch, or on a boot without the FBE probe, vhdmap returns at once.
+# userdata (/android-data: its root, the directories right below it, and auxos/disks) as
+# partitioned dm disks before the boot menu looks, waiting for the mount that CE unlock
+# makes. Without the switch, or on a boot without the FBE probe, vhdmap returns at once.
 name: vhdmap
 type: service
 description: Map VHDX files on Android userdata as disks for the boot menu

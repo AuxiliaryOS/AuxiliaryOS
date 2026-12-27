@@ -31,6 +31,8 @@
 #define ANDROID_DATA "/android-data"
 #define USERDATA_VIEW "/dev/userdata-view"
 #define BOOT_SWITCH "vhdmap.scan=1"
+/* On Android userdata this is /data/auxos/disks. */
+#define DISKS_DIR "auxos/disks"
 #define FBE_SWITCH "qcom_qtee.query=keymint-ro-fbe"
 #define SCAN_DEFAULT_DEPTH 2U
 #define MAX_DM_TARGETS 4096U
@@ -451,6 +453,17 @@ static void scan_dir_tree(const char*dir,unsigned depth,const map_options*opt,
 	close(fd);
 }
 
+/* A volume: depth levels of it, and the folder that the AuxOS app keeps disks in. */
+static void scan_volume(const char*dir,unsigned depth,const map_options*opt,
+	unsigned*mapped,unsigned*failed){
+	char disks[512];
+	scan_dir_tree(dir,depth,opt,mapped,failed);
+	if(depth>=2)return;/* that was among them */
+	int n=snprintf(disks,sizeof(disks),"%s%s" DISKS_DIR,dir,
+		dir[0]&&dir[strlen(dir)-1]=='/'?"":"/");
+	if(n>0&&(size_t)n<sizeof(disks))scan_dir_tree(disks,0,opt,mapped,failed);
+}
+
 static bool mount_has_ro(const char*opts){
 	const char*p=opts;
 	while(p&&*p){
@@ -480,7 +493,7 @@ static bool wait_mount_ready(const char*dir,unsigned seconds){
 static int scan_mounts_locked(const char*dir,unsigned depth,const map_options*opt){
 	unsigned mapped=0,failed=0;
 	if(dir&&dir[0]&&strcmp(dir,"/")){
-		scan_dir_tree(dir,depth,opt,&mapped,&failed);
+		scan_volume(dir,depth,opt,&mapped,&failed);
 		printf("vhdmap: %u mapped, %u failed\n",mapped,failed);
 		return failed?1:0;
 	}
@@ -492,7 +505,7 @@ static int scan_mounts_locked(const char*dir,unsigned depth,const map_options*op
 		if(sscanf(line,"%127s %255s %63s %127s",src,mnt,fstype,opts)!=4)continue;
 		if(strcmp(fstype,"f2fs")&&strcmp(fstype,"android_data"))continue;
 		if(!mount_has_ro(opts))continue;
-		scan_dir_tree(mnt,depth,opt,&mapped,&failed);
+		scan_volume(mnt,depth,opt,&mapped,&failed);
 	}
 	fclose(fp);
 	printf("vhdmap: %u mapped, %u failed\n",mapped,failed);
@@ -540,7 +553,7 @@ static bool cmdline_has(const char*word){
 static void usage(void){
 	puts("Usage: vhdmap [OPTION]... FILE");
 	puts("       vhdmap --scan[=DIR] [--depth N] [OPTION]...");
-	puts("  -s, --scan[=DIR]  scan read-only f2fs mounts or DIR for *.vhdx");
+	puts("  -s, --scan[=DIR]  scan read-only f2fs mounts or DIR for *.vhdx, and auxos/disks there");
 	puts("  -d, --depth N     directory levels below DIR to scan (default 2)");
 	puts("  -W, --wait N      wait up to N seconds for DIR mount on FBE boots");
 	puts("  -n, --dry-run     parse VHDX and FIEMAP without creating dm device");
