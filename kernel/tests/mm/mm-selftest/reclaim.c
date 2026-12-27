@@ -1427,7 +1427,9 @@ void test_file_mapping_fork_invalidation(void){
 				file_mapping_truncate_worker,&race,TASK_PRIORITY_DEFAULT,false);
 			if(truncate_worker&&task_start(truncate_worker)==0){
 				bool waiting=false;
-				for(unsigned i=0;i<128&&!waiting;i++){
+				/* Its CPU may be away for long where the machine is a guest. */
+				uint64_t deadline=timer_read_milliseconds()+1000;
+				while(!waiting&&timer_read_milliseconds()<deadline){
 					waiting=(truncate_worker->state==TASK_SLEEP||
 						truncate_worker->state==TASK_UNINTERRUPT)&&
 						!truncate_worker->oncpu;
