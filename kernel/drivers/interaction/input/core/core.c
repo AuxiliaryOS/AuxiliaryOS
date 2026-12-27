@@ -15,6 +15,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<libfdt.h>
+#include<kernel/mm/memory.h>
 #include<kernel/core/fdt.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/log.h>
@@ -343,12 +344,12 @@ int input_register_device(input_dev*dev){
 	uintn_t flags,event_flags;
 	int r;
 	if(unlikely(!dev||!dev->name||!dev->name[0]))RET(EINVAL);
-	if(unlikely(!(events=zalloc(sizeof(*events)*INPUT_EVENT_QUEUE_LEN))))RET(ENOMEM);
+	if(unlikely(!(events=kvzalloc(sizeof(*events)*INPUT_EVENT_QUEUE_LEN))))RET(ENOMEM);
 	flags=spinlock_lock_irqsave(&input_lock);
 	for(it=input_devices;it;it=it->next)if(it==dev)break;
 	if(it||dev->registered){
 		spinlock_unlock_irqrestore(&input_lock,flags);
-		free(events);
+		kvfree(events);
 		RET(EEXIST);
 	}
 	spinlock_unlock_irqrestore(&input_lock,flags);
@@ -388,12 +389,12 @@ int input_register_device(input_dev*dev){
 	}
 	dev->ime_roles=input_ime_derive_roles(dev);
 	if((r=input_keymap_prepare(dev))!=0){
-		free(events);
+		kvfree(events);
 		input_keymap_release(dev);
 		return r;
 	}
 	if(!(endpoint=input_stream_prepare())){
-		free(events);
+		kvfree(events);
 		dev->events=NULL;
 		input_keymap_release(dev);
 		return ENOMEM;
@@ -478,7 +479,7 @@ int input_unregister_device(input_dev*dev){
 	dev->events=NULL;
 	dev->event_head=dev->event_count=0;
 	spinlock_unlock_irqrestore(&dev->event_lock,event_flags);
-	free(events);
+	kvfree(events);
 	input_ff_destroy(dev);
 	input_keymap_release(dev);
 	/* Disconnected handlers are done with it; the node may name another panel next time. */

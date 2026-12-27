@@ -57,7 +57,7 @@ void efi_domain_unref(efi_domain*domain){
 	free(domain->debug_table);
 	free(domain->map_cache);
 	kvfree(domain->records);
-	free(domain);
+	kvfree(domain);
 }
 
 // with cred, a private Runtime of who has it
@@ -72,7 +72,7 @@ static efi_domain*create_domain(unsigned reserve_order,efi_execution_level execu
 	if(handoff==EFI_HANDOFF_VM?reserve_order>AUX_EFI_VM_RAM_ORDER_MAX:reserve_order>=MAX_ORDER)EPRET(EINVAL);
 	int prepared=handoff==EFI_HANDOFF_VM?0:efi_map_capture_prepare();
 	if(prepared)EPRET(prepared);
-	if(!(domain=zalloc(sizeof(*domain))))return NULL;
+	if(!(domain=kvzalloc(sizeof(*domain))))return NULL;
 	domain->refs=1;
 	domain->runtime_phase=EFI_DOMAIN_BOOT_SERVICES;
 	domain->execution=selected;
