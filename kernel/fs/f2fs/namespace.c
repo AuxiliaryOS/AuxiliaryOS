@@ -27,7 +27,9 @@
 #define NS_INODE_XATTR_NID 76U
 #define NS_INODE_FLAGS 80U
 #define NS_INODE_PARENT 84U
-#define NS_INODE_DIR_LEVEL 348U
+#define NS_INODE_NAME 92U
+/* The byte after the name; the cached extent starts with the next one. */
+#define NS_INODE_DIR_LEVEL (NS_INODE_NAME+F2FS_NAME_MAX)
 #define NS_INODE_EXTRA_SIZE 360U
 #define NS_INODE_INLINE_XATTR_SIZE 362U
 #define NS_INLINE_DATA_OFFSET F2FS_INODE_ADDR_OFFSET
