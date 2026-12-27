@@ -6005,9 +6005,13 @@ static void test_tablet_busy_leaves(wm_state*state,wm_action_mock*mock){
 	check(wm_test_show_window(state,12)==0&&state->hide_count==1&&state->hides[0].place&&
 		!wm_hide_pending(state,busy),"shown again, it is not hidden, but as small as it was");
 	mock->transient_failures=2;
+	for(uint64_t until=wm_now_ms()+5000U;state->hide_count&&wm_now_ms()<until;){
+		mock->count=0;
+		if(wm_state_step(state,0)<0)break;
+	}
+	check(!state->hide_count&&!mock->transient_failures&&(wm_test_windows[1].flags&WINDOW_STATE_VISIBLE)&&
+		wm_mock_action_since(mock,0,WM_TEST_RESIZE,12,0),"until it can be put back, and is laid out");
 	tablet_rests(state,mock);
-	check(!state->hide_count&&!mock->transient_failures&&(wm_test_windows[1].flags&WINDOW_STATE_VISIBLE),
-		"until it can be put back");
 
 	/* Another error is none to wait for. */
 	check(tablet_moves(state,11,false),"the other one goes");

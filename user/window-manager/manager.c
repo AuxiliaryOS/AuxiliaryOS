@@ -80,6 +80,7 @@ static int wm_apply_mobile_inset(
 );
 static bool wm_transitions_enabled(const wm_state*state);
 static void wm_transition_finish(wm_state*state,bool force);
+static int wm_hide_index(wm_state*state,wm_window_ref target);
 static bool wm_hide_forget(wm_state*state,wm_window_ref target);
 static void wm_hide_retry(wm_state*state,bool changed);
 static void wm_transition_start_open(wm_state*state,const gui_window_manager_window*window);
@@ -2336,9 +2337,7 @@ static bool wm_window_presized_for_ime(const wm_state *state,
 	       window->height == target->height - ime_h;
 }
 
-static int wm_apply_mobile_inset(
-	wm_state*state,const gui_window_manager_window*window
-){
+static int wm_mobile_inset(wm_state*state,const gui_window_manager_window*window){
 	wm_gesture_extra*extra=state?state->gesture_extra:NULL;
 	wm_frame_geometry target;
 	wm_window_ref ref;
@@ -2392,6 +2391,14 @@ static int wm_apply_mobile_inset(
 	if((window->x!=target.x||window->y!=target.y)&&
 		wm_manager_move_ref(state,ref,target.x,target.y)<0)return -1;
 	return 0;
+}
+
+static int wm_apply_mobile_inset(
+	wm_state*state,const gui_window_manager_window*window
+){
+	/* Too busy to leave the screen or to go to its place: that is done once it can be, and nothing fails for it. */
+	if(state&&window&&state->hide_count&&wm_hide_index(state,(wm_window_ref){window->id,window->birth})>=0)return 0;
+	return wm_mobile_inset(state,window);
 }
 
 static int wm_show_desktop_target(
@@ -3366,7 +3373,8 @@ static int wm_hide_index(wm_state*state,wm_window_ref target){
 		gui_window_manager_window window;
 		if(state->hides[index].target.id!=target.id)continue;
 		if(!target.birth){
-			if(wm_manager_query_ref(state,target,&window)<0)return -1;
+			/* One that is too busy to be looked at is there still. */
+			if(wm_manager_query_ref(state,target,&window)<0)return errno==EBUSY||errno==EAGAIN?(int)index:-1;
 			target.birth=window.birth;
 		}
 		if(state->hides[index].target.birth==target.birth)return (int)index;
@@ -3400,10 +3408,14 @@ static int wm_hide_place(wm_state*state,const struct wm_hide_due*due,unsigned sp
 	gui_window_manager_window window;
 	wm_frame_geometry rest;
 	int64_t x=due->x,y=due->y;
-	if(wm_manager_query_ref(state,due->target,&window)==0&&(window.flags&WINDOW_STATE_VISIBLE)&&
-		wm_safe_area_window_geometry(state,&window,wm_is_fullscreen(state,due->target),&rest)==0)
+	bool seen=wm_manager_query_ref(state,due->target,&window)==0&&(window.flags&WINDOW_STATE_VISIBLE);
+	if(seen&&wm_safe_area_window_geometry(state,&window,wm_is_fullscreen(state,due->target),&rest)==0)
 		x=rest.x,y=rest.y;
-	return wm_manager_transform_ref(state,due->target,x,y,0,0,255U,0,false,spins);
+	if(wm_manager_transform_ref(state,due->target,x,y,0,0,255U,0,false,spins)<0)return -1;
+	/* It was not laid out all the while. */
+	if(!seen||wm_should_decorate(state,&window))return 0;
+	if(wm_manager_query_ref(state,due->target,&window)<0)return -1;
+	return wm_mobile_inset(state,&window);
 }
 
 /* It is to be seen again. Says whether it was on its way out. */
@@ -3414,7 +3426,8 @@ static bool wm_hide_forget(wm_state*state,wm_window_ref target){
 	struct wm_hide_due*due=&state->hides[index];
 	leaving=!due->place;
 	due->place=true;
-	if(wm_hide_place(state,due,60U)==0||(errno!=EBUSY&&errno!=EAGAIN))wm_hide_drop(state,(size_t)index);
+	/* Waited for once: whoever asks again finds it only just tried. */
+	if(wm_hide_place(state,due,leaving?60U:0U)==0||(errno!=EBUSY&&errno!=EAGAIN))wm_hide_drop(state,(size_t)index);
 	else wm_hide_restart(due);
 	return leaving;
 }
@@ -6632,6 +6645,8 @@ static int wm_show_window(wm_state*state,const wm_show_request*request){
 	gui_window_manager_window window;
 	bool admitted;
 	if(wm_system_request_locked(state,id)){errno=EBUSY;return -1;}
+	/* Whatever fails below, it is not to be hidden any more. */
+	(void)wm_hide_forget(state,(wm_window_ref){id,0});
 	if(!wm_find_frame(state,id)){
 		if(gui_window_client_manager_window(
 			&state->manager,WINDOW_QUERY_BY_ID,0,id,0,&window
