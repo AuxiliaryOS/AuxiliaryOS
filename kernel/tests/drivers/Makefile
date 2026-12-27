@@ -220,6 +220,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/spmi-haptics-selftest.c
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-hv-haptics-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/spmi-arb-ownership-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-spmi-arb-selftest.c.o
+target-kernel-tests-drivers += $(if $(CONFIG_SPMI_QCOM),$(O)/kernel/tests/drivers/qcom-spmi-acpi-selftest.c.o)
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-pmic-enumeration-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-pmic-gpio-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-spmi-mpp-selftest.c.o
