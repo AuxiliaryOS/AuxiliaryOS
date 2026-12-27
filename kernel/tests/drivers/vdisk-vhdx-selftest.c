@@ -51,6 +51,79 @@ static int vhdx_test_open(const char*name,vdisk_image**out){
 	return r;
 }
 
+static int vhdx_test_make(file*folder,const char*name,const uint8_t**at,const uint8_t*end,uint8_t*page){
+	file*fo=NULL;
+	uint64_t size,offset;
+	uint32_t pieces,length;
+	uint16_t value;
+	int r;
+	if(end-*at<12)return EINVAL;
+	memcpy(&size,*at,8);memcpy(&pieces,*at+8,4);
+	*at+=12;
+	if((r=file_create(folder,&fo,name,FILE_RW,0600)))return r;
+	r=file_truncate(fo,size);
+	while(!r&&pieces--){
+		if(end-*at<14){r=EINVAL;break;}
+		memcpy(&offset,*at,8);memcpy(&length,*at+8,4);memcpy(&value,*at+12,2);
+		*at+=14;
+		if(value>0xff){
+			if((size_t)(end-*at)<length){r=EINVAL;break;}
+			r=file_pwrite(fo,(off_t)offset,*at,length);
+			*at+=length;
+			continue;
+		}
+		memset(page,value,4096);
+		for(uint32_t done=0;!r&&done<length;done+=4096U)
+			r=file_pwrite(fo,(off_t)(offset+done),page,MIN(length-done,4096U));
+	}
+	file_unref(fo);
+	return r;
+}
+
+/* Makes the files of vhdx.pack, or removes them. The generator says how they are packed. */
+static int vhdx_test_files(bool make){
+	char name[FILE_NAME_MAX];
+	uint8_t*data=NULL,*page=malloc(4096);
+	const uint8_t*at,*end;
+	uint64_t size=0;
+	uint16_t length;
+	file*fo=NULL,*folder=NULL;
+	int r=page?file_open(NULL,&folder,"/vdisk-fixtures/vhdx",FILE_READ|FILE_DIR):ENOMEM;
+	if(!r)r=vhdx_test_file("vhdx.pack",FILE_READ,&fo);
+	if(!r)r=file_get_size64(fo,&size);
+	if(!r&&!(data=kvmalloc((size_t)size)))r=ENOMEM;
+	if(!r)r=file_pread(fo,0,data,(size_t)size);
+	at=data;
+	end=data?data+size:NULL;
+	while(!r&&at<end){
+		if(end-at<2){r=EINVAL;break;}
+		memcpy(&length,at,2);
+		at+=2;
+		if(length>=sizeof(name)||(size_t)(end-at)<length){r=EINVAL;break;}
+		memcpy(name,at,length);
+		name[length]=0;
+		at+=length;
+		if(make)r=vhdx_test_make(folder,name,&at,end,page);
+		else{
+			/* what is in it is passed over by its lengths */
+			uint32_t pieces;
+			memcpy(&pieces,at+8,4);
+			for(at+=12;pieces;pieces--){
+				uint32_t bytes;
+				uint16_t value;
+				memcpy(&bytes,at+8,4);memcpy(&value,at+12,2);
+				at+=14+(value>0xff?bytes:0);
+			}
+			r=file_remove_name_kernel(folder,name);
+		}
+	}
+	if(fo)file_unref(fo);
+	if(folder)file_unref(folder);
+	kvfree(data);
+	free(page);
+	return r;
+}
+
 /* The whole disk in pieces of any size, so that they begin and end within sectors. */
 static int vhdx_test_hash(vdisk_image*image,char out[65]){
 	crypto_hash*hash=crypto_hash_create(CRYPTO_ALGORITHM_SHA256);
@@ -248,7 +321,7 @@ void vdisk_vhdx_selftest(unsigned*passed,unsigned*failed){
 	file*fo;
 	unsigned number=0;
 	int r;
-	if(!(r=vhdx_test_file("vhdx.txt",FILE_READ,&fo))){
+	if(!(r=vhdx_test_files(true))&&!(r=vhdx_test_file("vhdx.txt",FILE_READ,&fo))){
 		if(!(r=file_get_size64(fo,&size))&&!(text=kvzalloc((size_t)size+1U)))r=ENOMEM;
 		if(!r)r=file_pread(fo,0,text,(size_t)size);
 		file_unref(fo);
@@ -279,4 +352,8 @@ void vdisk_vhdx_selftest(unsigned*passed,unsigned*failed){
 	}
 	kvfree(text);
 	(*(vhdx_test_device()?passed:failed))++;
+	if((r=vhdx_test_files(false))){
+		log_error("FAIL: VHDX fixtures: remove: %d",r);
+		(*failed)++;
+	}
 }

@@ -6,6 +6,11 @@ vhdx.txt says what to do with them:
   good FILE SIZE SECTOR DEPTH SHA256
   bad ERRNO OPEN PATCHED OFFSET:HEX...   opening OPEN fails while PATCHED has these bytes
   fuzz FILE COUNT                        any bytes changed, never a crash or a leak
+
+The files are in vhdx.pack, since they are far larger than what is in them. For each:
+  u16 length of the name, name, u64 size, u32 pieces
+and for each piece, with nothing but zeros between them:
+  u64 offset, u32 length, u16 value for all of it, or 256 and the bytes follow
 """
 
 import hashlib
@@ -18,6 +23,7 @@ import uuid
 from pathlib import Path
 
 MIB = 1 << 20
+PAGE = 4096
 NOT_PRESENT, UNDEFINED, ZERO, UNMAPPED, PRESENT, PARTLY = 0, 1, 2, 3, 6, 7
 META, BAT = 2 * MIB, 3 * MIB
 REGION_BAT = uuid.UUID("2dc27766-f623-4200-9d64-115e9bfd4a08").bytes_le
@@ -53,7 +59,35 @@ def seal(data):
 
 
 def noise(size, seed):
-    return random.Random(seed).randbytes(size)
+    """A few pages at the ends and between have no pattern, each other one has a value of its own."""
+    rng = random.Random(seed)
+    data = bytearray()
+    for page in range((size + PAGE - 1) // PAGE):
+        if page in (0, 1, 25, 127, 128, 254, 255):
+            data += rng.randbytes(PAGE)
+        else:
+            data += bytes([1 + (seed * 37 + page * 3) % 255]) * PAGE
+    return bytes(data[:size])
+
+
+def pack(name, data):
+    pieces = []
+    for at in range(0, len(data), PAGE):
+        page = bytes(data[at:at + PAGE])
+        value = page[0] if page == page[:1] * len(page) else 256
+        if value == 0:
+            continue
+        last = pieces[-1] if pieces else None
+        if last and last[2] == value and last[0] + last[1] == at:
+            last[1] += len(page)
+            last[3].append(page)
+        else:
+            pieces.append([at, len(page), value, [page]])
+    name = name.encode()
+    out = struct.pack("<H", len(name)) + name + struct.pack("<QI", len(data), len(pieces))
+    for at, length, value, pages in pieces:
+        out += struct.pack("<QIH", at, length, value) + (b"".join(pages) if value == 256 else b"")
+    return out
 
 
 class Vhdx:
@@ -169,10 +203,10 @@ def main():
     if out.exists():
         shutil.rmtree(out)
     out.mkdir(parents=True)
-    lines = []
+    lines, packed = [], []
 
     def good(name, disk, depth=0):
-        (out / name).write_bytes(disk.data)
+        packed.append(pack(name, disk.data))
         lines.append(f"good {name} {disk.size} {disk.sector} {depth} {hashlib.sha256(disk.content).hexdigest()}")
 
     def bad(errno, opened, patched, *patches):
@@ -304,6 +338,7 @@ def main():
     bad("EUCLEAN", child, "below4k.avhdx", (b.item[2], u32(512)))
     lines.append("fuzz single.vhdx 100")
     lines.append("fuzz top4k.vhdx 200")
+    (out / "vhdx.pack").write_bytes(b"".join(packed))
     (out / "vhdx.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
