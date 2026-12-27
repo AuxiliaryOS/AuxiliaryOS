@@ -136,29 +136,25 @@ task*oom_select_from(task**tasks,size_t count,task*requester){
 	return best;
 }
 
-/*
- * The best of all tasks, however many, or of those in root, with a reference.
- * The first look that finds fewer than it could is the last, whatever starts
- * meanwhile.
- */
+/* The best of all tasks, however many, or of those in root, with a reference. */
 static task*oom_select_all(cgroup*root,task*requester){
-	/* The best so far comes first, and is looked at again: it may have gone. */
+	/* The best so far comes first, and is looked at again: it may have gone, or left root. */
 	task*tasks[OOM_TASK_BATCH+1],*best=NULL;
-	uint64_t last=0;
+	task_walk walk={0};
 	size_t n;
 	do{
-		size_t count=1;
-		n=task_snapshot_next(tasks+1,OOM_TASK_BATCH,&last);
-		for(size_t i=1;i<=n;i++){
+		size_t count=0,found=best?1:0;
+		tasks[0]=best;
+		n=task_snapshot_next(tasks+found,OOM_TASK_BATCH,&walk);
+		for(size_t i=0;i<found+n;i++){
 			if(root&&!cgroup_task_in(tasks[i],root))task_put(tasks[i]);
 			else tasks[count++]=tasks[i];
 		}
-		tasks[0]=best;
 		/* The task reference protects the object; sched_lock protects its mm. */
 		sched_lock_acquire();
 		best=oom_select_from(tasks,count,requester);
 		sched_lock_release();
-		for(size_t i=0;i<count;i++)if(tasks[i]&&tasks[i]!=best)task_put(tasks[i]);
+		for(size_t i=0;i<count;i++)if(tasks[i]!=best)task_put(tasks[i]);
 	}while(n==OOM_TASK_BATCH);
 	return best;
 }
@@ -205,12 +201,12 @@ static size_t oom_mark_shared_victims(
 	mm_struct*mm,task**victims,size_t capacity
 ){
 	task*snapshot[OOM_TASK_BATCH];
-	uint64_t last=0;
+	task_walk walk={0};
 	size_t i,n,want,count=0;
 	if(!mm||!victims||!capacity)return 0;
 	do{
 		want=MIN(capacity-count,ARRAYLEN(snapshot));
-		n=task_snapshot_next(snapshot,want,&last);
+		n=task_snapshot_next(snapshot,want,&walk);
 		sched_lock_acquire();
 		for(i=0;i<n;i++){
 			task*t=snapshot[i];

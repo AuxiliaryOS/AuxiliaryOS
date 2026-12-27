@@ -155,9 +155,9 @@ static size_t reclaim_tasks(
 ){
 	task*tasks[64];
 	size_t n,reclaimed=0;
-	uint64_t last=0;
+	task_walk walk={0};
 	while(reclaimed<target&&!reclaim_interrupted(error)&&
-		(n=task_snapshot_next(tasks,ARRAYLEN(tasks),&last)))
+		(n=task_snapshot_next(tasks,ARRAYLEN(tasks),&walk)))
 		for(size_t i=0;i<n;i++){
 			int missed=0;
 			mm_struct*mm=NULL;

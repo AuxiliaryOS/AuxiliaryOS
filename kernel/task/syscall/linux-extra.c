@@ -346,7 +346,7 @@ static intn_t sys_sysinfo(
 	struct linux_sysinfo out={0};
 	task*tasks[32];
 	mm_struct*mm=current_mm();
-	uint64_t last=0;
+	task_walk walk={0};
 	size_t count=0,n;
 	(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!mm||!info)return -EFAULT;
@@ -355,7 +355,7 @@ static intn_t sys_sysinfo(
 	out.freeram=(uint64_t)mm_page_free_count()*PAGE_SIZE;
 	out.totalhigh=0,out.freehigh=0,out.mem_unit=1;
 	do{
-		n=task_snapshot_next(tasks,ARRAY_SIZE(tasks),&last);
+		n=task_snapshot_next(tasks,ARRAY_SIZE(tasks),&walk);
 		for(size_t i=0;i<n;i++)task_put(tasks[i]);
 		count+=n;
 	}while(n==ARRAY_SIZE(tasks));

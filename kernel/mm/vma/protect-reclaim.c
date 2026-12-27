@@ -383,10 +383,10 @@ static size_t vma_shrinker_scan(void*private,size_t target){
 	(void)private;
 	for(phase=0;phase<2&&reclaimed<target;phase++){
 		uint32_t mode=phase==0?MM_RECLAIM_FILE:MM_RECLAIM_SWAP;
-		uint64_t last=0;
+		task_walk walk={0};
 		/* All tasks, however many, until there is enough. */
 		do{
-			n=task_snapshot_next(tasks,ARRAYLEN(tasks),&last);
+			n=task_snapshot_next(tasks,ARRAYLEN(tasks),&walk);
 			for(i=0;i<n;i++){
 				if(reclaimed<target&&(mm=task_mm_reclaim_begin(tasks[i]))){
 					reclaimed+=mm_reclaim_address_space(mm,target-reclaimed,mode);

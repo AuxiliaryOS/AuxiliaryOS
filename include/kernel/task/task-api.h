@@ -96,8 +96,12 @@ extern int task_maps_snapshot_mm(
 extern void task_maps_rows_free(task_map_record*rows);
 extern unsigned task_maps_rows_outstanding(void);
 extern size_t task_snapshot_get(task**out,size_t cap);
-/* The tasks started after *last, 0 at first, in turn: none left once it returns 0. */
-extern size_t task_snapshot_next(task**out,size_t cap,uint64_t*last);
+/* How far a walk over all tasks is, all 0 at first. It ends at the newest task its first step found. */
+typedef struct task_walk{
+	uint64_t last,end;
+}task_walk;
+/* The next tasks of a walk, with references: fewer than cap, or 0, once none are left. */
+extern size_t task_snapshot_next(task**out,size_t cap,task_walk*walk);
 extern int task_pid_snapshot(
 	pid_t*out,size_t cap,size_t*written,size_t*total
 );

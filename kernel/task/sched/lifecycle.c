@@ -1578,16 +1578,18 @@ task*task_find_get(pid_t pid){
 	return found;
 }
 
-size_t task_snapshot_next(task**out,size_t cap,uint64_t*last){
+size_t task_snapshot_next(task**out,size_t cap,task_walk*walk){
 	list*l;
 	size_t n=0;
-	if(unlikely(!out||cap==0||!last))return 0;
+	if(unlikely(!out||cap==0||!walk))return 0;
 	sched_lock_acquire();
+	/* They are in the order they started. Without an end, a fork bomb could keep a walk going. */
+	if(!walk->end&&(l=list_last(sched_tasks)))walk->end=container_of(l,task,all)->start_seq;
 	if((l=list_first(sched_tasks)))do{
 		container_val(t,l,task,all);
-		if(n>=cap)break;
-		if(t->start_seq<=*last||!task_get(t))continue;
-		*last=t->start_seq;
+		if(n>=cap||t->start_seq>walk->end)break;
+		if(t->start_seq<=walk->last||!task_get(t))continue;
+		walk->last=t->start_seq;
 		out[n++]=t;
 	}while((l=list_next(l)));
 	sched_lock_release();

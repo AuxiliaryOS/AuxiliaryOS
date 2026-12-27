@@ -41,14 +41,11 @@ int mm_compact_migrate_range(uintn_t start,size_t pages,bool files){
 	task*tasks[32];
 	mm_struct*pins[128]={0};
 	size_t pin_count=0,n;
-	uint64_t last=0;
+	task_walk walk={0};
 	int error=0;
-	/*
-	 * All tasks, however many: an owner that is not found keeps its pages where they are.
-	 * The first look that finds fewer than it could is the last, whatever starts meanwhile.
-	 */
+	/* All tasks, however many: an owner that is not found keeps its pages where they are. */
 	do{
-		n=task_snapshot_next(tasks,ARRAY_SIZE(tasks),&last);
+		n=task_snapshot_next(tasks,ARRAY_SIZE(tasks),&walk);
 		for(size_t j=0;j<n;j++){
 			mm_struct*mm=error?NULL:tasks[j]->mm;
 			if(mm&&range_uses_mm(start,pages,mm)){

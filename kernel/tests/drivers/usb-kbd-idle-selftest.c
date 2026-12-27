@@ -74,11 +74,11 @@ static int scan_xhci_warns(const log_state *before, struct kbd_warn_scan *out)
 static task *find_task_by_name(const char *name, task_info_snapshot *info)
 {
 	task *batch[32];
-	uint64_t last = 0;
+	task_walk walk = {0};
 	task *found = NULL;
 	size_t n;
 
-	while ((n = task_snapshot_next(batch, ARRAY_SIZE(batch), &last)) > 0) {
+	while ((n = task_snapshot_next(batch, ARRAY_SIZE(batch), &walk)) > 0) {
 		for (size_t i = 0; i < n; i++) {
 			if (!found && task_info_get_task(batch[i], info) == 0 &&
 			    strcmp(info->name, name) == 0 &&
