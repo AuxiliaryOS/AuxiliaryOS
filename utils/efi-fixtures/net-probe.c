@@ -368,7 +368,96 @@ static bool ip6_value_unchanged(efi_ip6_config_protocol*config,efi_ip6_config_da
 		(status==EFI_NOT_FOUND||!memcmp(scratch,saved,size));
 }
 
+typedef struct ip6_selector_test{
+	efi_ip6_config_protocol*config;
+	efi_ip6_config_data_type type;
+	const char*name;
+	void*scratch,*saved;
+	uintn_t capacity;
+	efi_event first,second,unused;
+}ip6_selector_test;
+
+typedef enum ip6_look{IP6_SAME,IP6_MOVED,IP6_TAKEN}ip6_look;
+
+/* What a refused SetData left: the value as saved, one from the network, or what was proposed or none. */
+static ip6_look ip6_value_look(const ip6_selector_test*t,const uint8_t*proposed,uintn_t proposed_size,
+	uintn_t size,efi_status status){
+	uintn_t actual=t->capacity;
+	memset(t->scratch,0xa5,t->capacity);
+	efi_status now=t->config->get_data(t->config,t->type,&actual,t->scratch);
+	bool held=status==EFI_SUCCESS&&size,holds=now==EFI_SUCCESS&&actual&&actual<=t->capacity;
+	if(now==status&&actual==size&&(status!=EFI_SUCCESS||!memcmp(t->scratch,t->saved,size)))return IP6_SAME;
+	if(holds&&!memcmp(t->scratch,proposed,actual<proposed_size?actual:proposed_size))return IP6_TAKEN;
+	return held&&!holds?IP6_TAKEN:IP6_MOVED;
+}
+
+/*
+ * The network may finish an address check or hear a router meanwhile. *moved
+ * says that a value or an event did not stay as it was, and where that was
+ * seen. Each attempt proposes something else: what one before had written
+ * would look unchanged to the next.
+ */
+static bool test_ip6_selector(const ip6_selector_test*t,unsigned attempt,const char**moved){
+	const uint8_t mark=(uint8_t)(attempt+1U);
+	uint8_t proposed[32]={
+		[0]=0x20,[1]=1,[2]=0x0d,[3]=(uint8_t)(0xb8U-attempt),[15]=mark,
+		[16]=0x20,[17]=1,[18]=0x0d,[19]=(uint8_t)(0xb8U-attempt),[31]=(uint8_t)(0x80U|mark),
+	};
+	const struct{
+		uintn_t size;
+		void*data;
+	}writes[]={{sizeof(proposed),proposed},{0,NULL},{1,NULL},{UINTN_MAX,(void*)UINTN_MAX}};
+	efi_ip6_config_protocol*config=t->config;
+	uintn_t size=t->capacity;
+	bool ok=true;
+
+	*moved=NULL;
+	(void)bs->check_event(t->first);
+	(void)bs->check_event(t->second);
+	memset(t->scratch,0xa5,t->capacity);
+	efi_status status=config->get_data(config,t->type,&size,t->scratch);
+	if(!require((status==EFI_SUCCESS&&size<=t->capacity)||
+		(status==EFI_NOT_FOUND&&size==t->capacity),"read a valid Ip6Config snapshot"))return false;
+	/* Reuse scratch so inline pointers compare at the same address. */
+	if(status==EFI_SUCCESS)memcpy(t->saved,t->scratch,size);
+	for(unsigned i=0;i<ARRAY_SIZE(writes);i++){
+		if(!require(config->set_data(config,t->type,writes[i].size,writes[i].data)==EFI_WRITE_PROTECTED,
+			"Ip6Config denies SetData before checking the buffer")){
+			say(t->name);
+			ok=false;
+		}
+		ip6_look look=ip6_value_look(t,proposed,sizeof(proposed),size,status);
+		if(!require(look!=IP6_TAKEN,"Ip6Config SetData that is denied writes and clears nothing")){
+			say(t->name);
+			return false;
+		}
+		/* The others are for the next attempt, from what is there then. */
+		if(look==IP6_MOVED){
+			*moved="Ip6Config value is unchanged after SetData";
+			return ok;
+		}
+	}
+	ok&=require(config->register_data_notify(config,t->type,t->first)==EFI_SUCCESS&&
+		config->register_data_notify(config,t->type,t->first)==EFI_ACCESS_DENIED&&
+		config->register_data_notify(config,t->type,t->second)==EFI_SUCCESS,
+		"Ip6Config registers multiple events and rejects duplicates");
+	if(bs->check_event(t->first)!=EFI_NOT_READY||bs->check_event(t->second)!=EFI_NOT_READY||
+		!ip6_value_unchanged(config,t->type,t->scratch,t->capacity,t->saved,size,status))
+		*moved="Ip6Config registering an event neither signals it nor changes the value";
+	ok&=require(config->unregister_data_notify(config,t->type,t->first)==EFI_SUCCESS&&
+		config->unregister_data_notify(config,t->type,t->first)==EFI_NOT_FOUND&&
+		config->unregister_data_notify(config,t->type,t->second)==EFI_SUCCESS&&
+		config->unregister_data_notify(config,t->type,t->unused)==EFI_NOT_FOUND,
+		"Ip6Config unregister removes exactly the registered event");
+	if(!*moved&&(bs->check_event(t->first)!=EFI_NOT_READY||bs->check_event(t->second)!=EFI_NOT_READY||
+		!ip6_value_unchanged(config,t->type,t->scratch,t->capacity,t->saved,size,status)))
+		*moved="Ip6Config unregistering an event neither signals it nor changes the value";
+	return ok;
+}
+
 static bool test_ip6_read_only(efi_ip6_config_protocol*config){
+	/* The network changes its own values a few times at most, a wrong call every time. */
+	enum{ATTEMPTS=16};
 	static const char*const names[]={
 		"interface","alternative interface ID","policy","DAD count",
 		"manual address","gateway","DNS server",
@@ -388,40 +477,22 @@ static bool test_ip6_read_only(efi_ip6_config_protocol*config){
 		!create_event(&unused,"create an unregistered Ip6Config event"))goto done;
 	ok=true;
 	for(unsigned i=0;i<ARRAY_SIZE(names);i++){
-		efi_ip6_config_data_type type=(efi_ip6_config_data_type)i;
-		memset(scratch,0xa5,capacity);
-		uintn_t size=capacity;
-		efi_status status=config->get_data(config,type,&size,scratch);
-		if(!require((status==EFI_SUCCESS&&size<=capacity)||
-			(status==EFI_NOT_FOUND&&size==capacity),"read a valid Ip6Config snapshot")){
-			ok=false;
-			continue;
+		const ip6_selector_test selector={
+			.config=config,.type=(efi_ip6_config_data_type)i,.name=names[i],
+			.scratch=scratch,.saved=saved,.capacity=capacity,
+			.first=first,.second=second,.unused=unused,
+		};
+		const char*moved=NULL;
+		bool good=false;
+		for(unsigned attempt=0;attempt<ATTEMPTS;attempt++){
+			good=test_ip6_selector(&selector,attempt,&moved);
+			if(!good||!moved)break;
 		}
-		/* Reuse scratch so inline pointers compare at the same address. */
-		if(status==EFI_SUCCESS)memcpy(saved,scratch,size);
-		if(!require(config->set_data(config,type,sizeof(proposed),proposed)==EFI_WRITE_PROTECTED&&
-			config->set_data(config,type,0,NULL)==EFI_WRITE_PROTECTED&&
-			config->set_data(config,type,1,NULL)==EFI_WRITE_PROTECTED&&
-			config->set_data(config,type,UINTN_MAX,(void*)UINTN_MAX)==EFI_WRITE_PROTECTED,
-			"Ip6Config denies SetData before checking the buffer")){
+		if(moved&&!require(false,moved)){
 			say(names[i]);
-			ok=false;
+			good=false;
 		}
-		ok&=require(ip6_value_unchanged(config,type,scratch,capacity,saved,size,status),
-			"Ip6Config value is unchanged after SetData");
-		ok&=require(config->register_data_notify(config,type,first)==EFI_SUCCESS&&
-			config->register_data_notify(config,type,first)==EFI_ACCESS_DENIED&&
-			config->register_data_notify(config,type,second)==EFI_SUCCESS&&
-			bs->check_event(first)==EFI_NOT_READY&&bs->check_event(second)==EFI_NOT_READY&&
-			ip6_value_unchanged(config,type,scratch,capacity,saved,size,status),
-			"Ip6Config registers multiple events and rejects duplicates");
-		ok&=require(config->unregister_data_notify(config,type,first)==EFI_SUCCESS&&
-			config->unregister_data_notify(config,type,first)==EFI_NOT_FOUND&&
-			config->unregister_data_notify(config,type,second)==EFI_SUCCESS&&
-			config->unregister_data_notify(config,type,unused)==EFI_NOT_FOUND&&
-			bs->check_event(first)==EFI_NOT_READY&&bs->check_event(second)==EFI_NOT_READY&&
-			ip6_value_unchanged(config,type,scratch,capacity,saved,size,status),
-			"Ip6Config unregister removes exactly the registered event");
+		ok&=good;
 	}
 	ok&=require(config->register_data_notify(config,efi_ip6_config_maximum,first)==EFI_UNSUPPORTED&&
 		config->unregister_data_notify(config,efi_ip6_config_maximum,first)==EFI_NOT_FOUND&&
