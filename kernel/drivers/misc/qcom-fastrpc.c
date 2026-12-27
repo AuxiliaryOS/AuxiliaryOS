@@ -2029,8 +2029,9 @@ static int fastrpc_response_callback(rpmsg_device *rpdev,
 		context->remote_result = remote_result;
 		context->completed = true;
 		complete(&context->done);
+		/* It is queued for when the time of grace is over: do not wait for that. */
 		if (context->timed_out)
-			schedule_delayed_work(&context->reaper, 0);
+			mod_delayed_work(system_wq, &context->reaper, 0);
 	}
 out:
 	spinlock_unlock_irqrestore(&channel->lock, flags);
