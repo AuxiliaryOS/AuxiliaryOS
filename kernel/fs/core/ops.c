@@ -306,7 +306,7 @@ int file_remove_at(file*fo,file*folder,const char*name){
 	int r;
 	if(unlikely(!fo||!name))RET(EINVAL);
 	// the path, and the same once it is guarded
-	if(unlikely(!(path=malloc(2*FILE_PATH_MAX))))RET(ENOMEM);
+	if(unlikely(!(path=kvmalloc(2*FILE_PATH_MAX))))RET(ENOMEM);
 again:
 	if(fo->url_view){r=EROFS;goto out;}
 	if(file_is_extent_pinned(fo)){r=ETXTBSY;goto out;}
@@ -353,7 +353,7 @@ again:
 unguard:
 	filesystem_mount_path_remove_end(&guard);
 out:
-	free(path);
+	kvfree(path);
 	return r;
 }
 
@@ -574,9 +574,9 @@ again:
 	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
 	if(unlikely(file_mount_flags(fo)&MS_RDONLY))RET(EROFS);
 	if(unlikely(!drv->fs_rename||!drv->fs_open))RET(ENOTSUP);
-	if(unlikely(!(paths=malloc(6*FILE_PATH_MAX))))RET(ENOMEM);
+	if(unlikely(!(paths=kvmalloc(6*FILE_PATH_MAX))))RET(ENOMEM);
 	if((r=rename_lock(fo->fs))){
-		free(paths);
+		kvfree(paths);
 		return r;
 	}
 	ended=filesystem_mount_remove_ended();
@@ -651,7 +651,7 @@ done:
 	mutex_unlock(&fo->fs->rename_mutex);
 	drop_all(&drop);
 	if(target)file_unref(target),target=NULL;
-	free(paths),paths=NULL;
+	kvfree(paths),paths=NULL;
 	if(removing&&(r=filesystem_mount_remove_wait(ended)))return r;
 	// the target may be another file now, which nothing was checked for
 	if(removing||changed){

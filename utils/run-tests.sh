@@ -5979,7 +5979,10 @@ if group_selected dentry;then
 fi
 
 if group_selected tmpfs;then
-	run_case "tmpfs" 1 yes "loglevel=6 poweroff_after_test kernel_only_test driver_selftest=tmpfs-lifetime,tmpfs-offset,tmpfs-link,tmpfs-sparse"
+	run_case "tmpfs" 1 yes "loglevel=6 poweroff_after_test kernel_only_test driver_selftest=tmpfs-lifetime,tmpfs-offset,tmpfs-link,tmpfs-sparse,fragmented-paths"
+	expect_in "tmpfs" "$LOGDIR/tmpfs.log" \
+		'fragmented paths self test done: [1-9][0-9]* passed, 0 failed' \
+		"names are moved and removed with no two free pages side by side"
 	expect_in "tmpfs" "$LOGDIR/tmpfs.log" \
 		'tmpfs lifetime self test done: [1-9][0-9]* lookups, [1-9][0-9]* mounts, 0 failures' \
 		"concurrent tmpfs inode references are safe"

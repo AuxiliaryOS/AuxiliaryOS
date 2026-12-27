@@ -7,6 +7,7 @@
 #include <kernel/core/log.h>
 #include <kernel/fs/dentry.h>
 #include <kernel/fs/filesystem.h>
+#include <kernel/mm/memory.h>
 #include <kernel/task/perm.h>
 #include "mac-private.h"
 
@@ -382,7 +383,8 @@ static int name_check(struct file *file,struct file *folder,const char *name,con
 	bool tree=folder&&source->type==FILE_FOLDER&&(mac_get_mode()==2||mac_policy_locked());
 	if(!labelled&&!tree)return 0;
 	// the name as it is, the new one, and two more to walk what is below a folder
-	char *keys=malloc((tree?6:folder?4:2)*FILE_PATH_MAX);
+	// more than a page, and it may be asked for where no two free pages adjoin
+	char *keys=kvmalloc((tree?6:folder?4:2)*FILE_PATH_MAX);
 	if(!keys)return ENOMEM;
 	char *key=keys,*node=keys+FILE_PATH_MAX,*next=keys+2*FILE_PATH_MAX,*next_node=keys+3*FILE_PATH_MAX;
 	const uint32_t subject=mac_task_sid(task_current());
@@ -415,7 +417,7 @@ static int name_check(struct file *file,struct file *folder,const char *name,con
 	uint32_t sid=path_sid(source,next,next_node);
 	if(labelled&&sid!=old)error=mac_check(subject,sid,mac_file_class(source),permission);
 done:
-	free(keys);
+	kvfree(keys);
 	return error;
 }
 
