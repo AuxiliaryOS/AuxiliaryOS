@@ -15,6 +15,7 @@
 #include<sys/mman.h>
 #include<sys/mount.h>
 #include<sys/prctl.h>
+#include<sys/resource.h>
 #include<sys/stat.h>
 #include<sys/statfs.h>
 #include<sys/uio.h>
@@ -23,6 +24,10 @@
 extern void ktest_check(bool ok,const char*what);
 #define check ktest_check
 #define TARGET "/tmp/fuse-peer"
+#define ZIP_TARGET "/tmp/fuse-peer-zip"
+#define ENTRY_SIZE 262144U
+static uint8_t*zip_image;
+static size_t zip_size;
 typedef struct peer_stats{
 	unsigned init,opens,releases,flushes,lookups,forgets,accesses,interrupts,written,dirs,bad;
 	unsigned getattr,reads,statfs,read_flags,write_flags;
@@ -127,7 +132,13 @@ static void process(wire_peer*p,const fuse_in_header*in){
 			if(read->fh!=42||read->size>4096)p->count.bad++;
 			char*data=calloc(1,read->size?:1);
 			if(p->policy==15)for(unsigned i=0;i<read->size;i++)data[i]='a'+(read->offset+i)%26;
-			reply(p,in->unique,0,data,read->size);free(data);break;
+			size_t length=read->size;
+			if(p->policy==17){
+				length=read->offset<zip_size?zip_size-read->offset:0;
+				if(length>read->size)length=read->size;
+				if(length)memcpy(data,zip_image+read->offset,length);
+			}
+			reply(p,in->unique,0,data,length);free(data);break;
 		}
 		case FUSE_READDIR:
 			if(((const fuse_read_in*)body)->size>4096)p->count.bad++;
@@ -194,7 +205,7 @@ static void peer_loop(int command,int eventfd,int stats,bool allow,bool held,uin
 	wire_peer p={.fd=-1,.event=eventfd,.stats=stats,.run=true,.mode=S_IFREG|0444,
 		.created=(policy<6||policy>10)&&hold!=FUSE_CREATE,.held_init=held,
 		.hold=hold,.policy=policy,.strict=hold!=0&&policy!=14};
-	p.size=8192;if(policy>=3){p.mode=S_IFREG|06777;p.uid=p.gid=1001;}
+	p.size=policy==17?zip_size:8192;if(policy>=3){p.mode=S_IFREG|06777;p.uid=p.gid=1001;}
 	if(policy==13)p.mode=S_IFREG|0600;
 	uint8_t*input=malloc(65536);p.pending=calloc(1,65536);bool stopped=false;
 	p.fd=open("/dev/fuse",O_RDWR|O_NONBLOCK);
@@ -217,6 +228,7 @@ static void peer_loop(int command,int eventfd,int stats,bool allow,bool held,uin
 			}
 			else if(c=='h'){p.hold=FUSE_GETATTR;notice(&p,'A');}
 			else if(c=='w'){p.hold=FUSE_WRITE;notice(&p,'A');}
+			else if(c=='R'){p.hold=FUSE_READ;notice(&p,'A');}
 			else if(c=='s'){
 				struct pollfd pending={.fd=p.fd,.events=POLLIN};
 				while(poll(&pending,1,0)==1){ssize_t size=read(p.fd,input,65536);if(size<=0)break;process(&p,(void*)input);}
@@ -855,6 +867,124 @@ static void position_interrupt(void){
 	check(child_ok(seeker)&&shared->handled==1,"lseek succeeds after WRITE, and the handler has run");
 	munmap(shared,sizeof(*shared));close(fd);stop(&p);
 }
+static volatile unsigned*fault_signals;
+static void count_signal(int sig){(void)sig;(*fault_signals)++;}
+static void put_le(uint8_t*at,uint64_t value,unsigned bytes){
+	for(unsigned i=0;i<bytes;i++)at[i]=(uint8_t)(value>>(8*i));
+}
+/* A zip with one stored entry "f" of ENTRY_SIZE letters. */
+static bool make_zip(void){
+	zip_size=30+1+ENTRY_SIZE+46+1+22;
+	if(!(zip_image=calloc(1,zip_size)))return false;
+	uint8_t*data=zip_image+31,*central=data+ENTRY_SIZE,*end=central+47;
+	uint32_t crc=~0U;
+	for(unsigned i=0;i<ENTRY_SIZE;i++){
+		crc^=data[i]='a'+i%26;
+		for(unsigned bit=0;bit<8;bit++)crc=(crc>>1)^(0xedb88320U&-(crc&1U));
+	}
+	put_le(zip_image,0x04034b50,4);put_le(zip_image+4,10,2);put_le(zip_image+14,~crc,4);
+	put_le(zip_image+18,ENTRY_SIZE,4);put_le(zip_image+22,ENTRY_SIZE,4);put_le(zip_image+26,1,2);
+	zip_image[30]='f';
+	put_le(central,0x02014b50,4);put_le(central+4,10,2);put_le(central+6,10,2);put_le(central+16,~crc,4);
+	put_le(central+20,ENTRY_SIZE,4);put_le(central+24,ENTRY_SIZE,4);put_le(central+28,1,2);
+	central[46]='f';
+	put_le(end,0x06054b50,4);put_le(end+8,1,2);put_le(end+10,1,2);put_le(end+12,47,4);
+	put_le(end+16,31+ENTRY_SIZE,4);
+	return true;
+}
+/*
+ * Fault on a file whose filesystem lock another task holds, having its own
+ * read kept by the daemon: by loading from the mapping, and inside write().
+ */
+static pid_t fault_waiter(const char*map,int out,bool direct){
+	int go[2];
+	if(pipe(go))return -1;
+	pid_t child=fork();
+	if(!child){
+		struct sigaction action={.sa_handler=count_signal};
+		sigset_t blocked;
+		close(go[0]);
+		sigemptyset(&action.sa_mask);sigaction(SIGUSR1,&action,NULL);
+		sigemptyset(&blocked);sigaddset(&blocked,SIGUSR2);sigprocmask(SIG_BLOCK,&blocked,NULL);
+		write(go[1],"W",1);
+		if(direct)_exit(*(volatile const char*)map=='a'?0:2);
+		ssize_t size=write(out,map,4096);
+		_exit(size==4096?0:size<0&&errno==EFAULT?3:4);
+	}
+	close(go[1]);char c;
+	if(child>0&&(!ready(go[0])||read(go[0],&c,1)!=1))check(false,"fault waiter reaches its access");
+	close(go[0]);return child;
+}
+static uint64_t children_cpu_us(void){
+	struct rusage usage={0};
+	getrusage(RUSAGE_CHILDREN,&usage);
+	return (uint64_t)(usage.ru_utime.tv_sec+usage.ru_stime.tv_sec)*1000000U+
+		(uint64_t)(usage.ru_utime.tv_usec+usage.ru_stime.tv_usec);
+}
+static bool ended(pid_t child,int*status,uint64_t*cpu_us){
+	uint64_t before=children_cpu_us();
+	for(unsigned i=0;i<500;i++){
+		if(waitpid(child,status,WNOHANG)==child){
+			if(cpu_us)*cpu_us=children_cpu_us()-before;
+			return true;
+		}
+		usleep(10000);
+	}
+	return false;
+}
+static void signalled_faults(bool fatal){
+	if(!make_zip()){check(false,"build the zip for interrupted faults");return;}
+	peer p=start(false,false,0,17);check(p.pid>0,"start a zip backing peer");if(p.pid<0)return;
+	mkdir(ZIP_TARGET,0755);
+	bool mounted=!mount("zip://[" TARGET "/file]/",ZIP_TARGET,"zip",0,NULL);
+	if(!mounted)printf("mount %s: %s\n",TARGET "/file",strerror(errno));
+	check(mounted,"mount the zip served by the peer");
+	int fd=open(ZIP_TARGET "/f",O_RDONLY),out[2]={-1,-1};
+	char*map=fd<0?MAP_FAILED:mmap(NULL,4096,PROT_READ,MAP_PRIVATE,fd,0);
+	fault_signals=mmap(NULL,4096,PROT_READ|PROT_WRITE,MAP_SHARED|MAP_ANONYMOUS,-1,0);
+	check(map!=MAP_FAILED&&fault_signals!=MAP_FAILED&&!pipe(out),"map a zip entry for interrupted faults");
+	if(map==MAP_FAILED||fault_signals==MAP_FAILED){
+		if(mounted)umount(ZIP_TARGET);
+		stop(&p);return;
+	}
+	command(&p,'R');check(event(&p,'A'),"hold the next READ");
+	pid_t holder=fork();
+	if(!holder){char c=0;_exit(pread(fd,&c,1,ENTRY_SIZE/2)==1&&c=='a'+(ENTRY_SIZE/2)%26?0:2);}
+	check(event(&p,'H'),"a read holds the filesystem lock while the daemon keeps its READ");
+	pid_t waiter[2]={fault_waiter(map,out[1],true),fault_waiter(map,out[1],false)};
+	int status[2]={0};
+	if(fatal){
+		usleep(100000);
+		for(unsigned i=0;i<2;i++){
+			kill(waiter[i],SIGKILL);
+			check(ended(waiter[i],&status[i],NULL)&&WIFSIGNALED(status[i])&&WTERMSIG(status[i])==SIGKILL,
+				i?"SIGKILL ends a write() waiting on a held filesystem lock":"SIGKILL ends a fault waiting on a held filesystem lock");
+		}
+	}else{
+		for(unsigned n=0;n<50;n++){
+			for(unsigned i=0;i<2;i++){kill(waiter[i],SIGUSR1);kill(waiter[i],SIGUSR2);}
+			usleep(10000);
+		}
+		check(!waitpid(waiter[0],&status[0],WNOHANG),"a signalled fault keeps waiting for the held lock");
+		check(!waitpid(waiter[1],&status[1],WNOHANG),"a signalled write() keeps waiting for the held lock");
+	}
+	command(&p,'p');
+	check(ended(holder,&status[0],NULL)&&WIFEXITED(status[0])&&!WEXITSTATUS(status[0]),"the read holding the lock completes");
+	for(unsigned i=0;!fatal&&i<2;i++){
+		uint64_t cpu=0;
+		bool done=ended(waiter[i],&status[i],&cpu);
+		if(!done){kill(waiter[i],SIGKILL);waitpid(waiter[i],&status[i],0);}
+		else printf("interrupted %s: status 0x%x, cpu %llu us\n",i?"write":"fault",status[i],(unsigned long long)cpu);
+		check(done&&WIFEXITED(status[i])&&!WEXITSTATUS(status[i]),
+			i?"write() from the locked mapping completes despite signals":"a faulting load completes despite signals");
+		check(done&&cpu<200000,i?"a signalled write() does not spin":"a signalled fault does not spin");
+	}
+	if(!fatal)check(*fault_signals>=2,"the handled signals reach their handlers");
+	munmap(map,4096);munmap((void*)fault_signals,4096);
+	close(out[0]);close(out[1]);close(fd);
+	check(!umount(ZIP_TARGET),"unmount the zip");
+	rmdir(ZIP_TARGET);free(zip_image);stop(&p);
+}
 void test_fuse_regressions(void){
 	signal(SIGPIPE,SIG_IGN);
 	pid_t unit=fork();
@@ -865,5 +995,6 @@ void test_fuse_regressions(void){
 	ignored_signal();unsent_signal(false);unsent_signal(true);
 	flush_interrupt();unsent_flush();release_background();attribute_aliases();
 	write_privileges();dynamic_flags();mappings();malformed_replies();
-	writer_serialization();stat_interrupt();position_interrupt();enumeration_without_lookup();unmount_without_destroy();rmdir(TARGET);
+	writer_serialization();stat_interrupt();position_interrupt();enumeration_without_lookup();unmount_without_destroy();
+	signalled_faults(false);signalled_faults(true);rmdir(TARGET);
 }
