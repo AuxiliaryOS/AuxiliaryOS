@@ -193,6 +193,12 @@ static unsigned alloc_node_order(const mm_alloc_request_t*request,int*node_order
 	return count;
 }
 
+/* Whether what a request would have of the block at p is in memory movable_min= keeps. */
+static bool reserved_for_movable(const page*p,size_t need){
+	for(size_t i=0;i<need;i+=PAGEBLOCK_PAGES)if(p[i].properties&PAGE_PROP_MOVABLE_ONLY)return true;
+	return false;
+}
+
 /* The first block on one free list, at floor or above, this request may have. */
 static page*usable_block(
 	const mm_alloc_request_t*request,mm_zone*zone,unsigned order,unsigned kind,unsigned pass,uintn_t floor
@@ -207,6 +213,7 @@ static page*usable_block(
 		}else if(hotplug)continue;
 		if(page_to_pfn(p)>request->max_pfn-need)continue;
 		if(block_overlaps_compaction(p,order))continue;
+		if(!(request->flags&(MM_ALLOC_MOVABLE|MM_ALLOC_GROUP_MOVABLE))&&reserved_for_movable(p,need))continue;
 		return p;
 	}
 	return NULL;
@@ -375,6 +382,7 @@ page*mm_page_compact_finish(uintn_t start_pfn,unsigned order,uint32_t alloc_flag
 	if(unlikely(order==0||order>=MAX_ORDER))return NULL;
 	flags=spinlock_lock_irqsave(&page_lock);
 	if(!compact_active||compact_start_pfn!=start_pfn||compact_end_pfn!=start_pfn+(UL(1)<<order))goto fail;
+	// what movable_min= keeps is never for a request that cannot be moved
 	if(!mm_compact_window_allowed(start_pfn,UL(1)<<order,alloc_flags))goto fail;
 	for(unsigned nid=0;nid<mm_zone_count&&!zone;nid++)
 		for(cur=order;cur<MAX_ORDER;cur++)

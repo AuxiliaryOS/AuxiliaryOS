@@ -48,6 +48,8 @@ static void compacted(uint32_t flags,bool movable,const char*what){
 		return;
 	}
 	bool right=movable_block(p)==movable;
+	for(size_t i=0;i<(UL(1)<<HALF_ORDER);i++)
+		if(!movable&&(p[i].properties&PAGE_PROP_MOVABLE_ONLY))right=false;
 	check(right,what);
 	free_pages(p,HALF_ORDER);
 }
@@ -75,6 +77,12 @@ static void held_for(unsigned order){
 #endif
 
 void test_pageblock(void){
+	uint64_t pages=mm_page_total_count(),most=pages/PAGEBLOCK_PAGES/2U;
+	uint64_t each=PAGEBLOCK_PAGES*PAGE_SIZE/SIZE_1MB;
+	check(!mm_movable_reserve_want(0,pages),"no reservation asked for is none");
+	check(mm_movable_reserve_want(each+1,pages)==MIN(UINT64_C(2),most),"a reservation is rounded up to pageblocks");
+	check(mm_movable_reserve_want(UINT64_MAX/SIZE_1MB,pages)==most&&mm_movable_reserve_want(UINT64_MAX,pages)==most,
+		"a reservation larger than memory is cut to half of it, not wrapped");
 #ifdef CONFIG_FULL_SELFTEST
 	const unsigned orders[]={3,PAGEBLOCK_ORDER-1,PAGEBLOCK_ORDER,PAGEBLOCK_ORDER+2,MAX_ORDER-1};
 	for(unsigned i=0;i<ARRAY_SIZE(orders);i++)held_for(orders[i]);
@@ -86,7 +94,7 @@ void test_pageblock(void){
 	claimed_kind(MM_ALLOC_DEFAULT,false,"half a pageblock which cannot move is in an unmovable pageblock");
 	claimed_kind(MM_ALLOC_DEFAULT|MM_ALLOC_MOVABLE,true,"half a movable pageblock is in a movable one");
 	merged_blocks();
-	compacted(MM_ALLOC_RECLAIM,false,"compaction claims for an unmovable request");
+	compacted(MM_ALLOC_RECLAIM,false,"compaction claims for an unmovable request, never what is reserved");
 	compacted(MM_ALLOC_RECLAIM|MM_ALLOC_MOVABLE,true,"compaction claims for a movable request");
 	uintn_t low=mm_low_memory_end();
 	if(!low){

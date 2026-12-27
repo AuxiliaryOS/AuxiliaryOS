@@ -19,6 +19,8 @@
 #define LOW_SPARE_PAGES (SIZE_64MB/PAGE_SIZE)
 
 static bool wanted,typed;
+// MiB of memory, from the top, only movable allocations may have
+static uint64_t movable_min;
 // pfns below this are low memory to keep some of; 0: none is
 static uintn_t low_end_pfn;
 static size_t low_free;
@@ -29,6 +31,15 @@ REGISTER_EARLY_CMDLINE(pageblock){
 	.type=cmd_cb_bool,
 	.target.ptr=&wanted,
 	.val_len=sizeof(wanted),
+};
+
+REGISTER_EARLY_CMDLINE(movable_min){
+	.key="movable_min=",
+	.type=cmd_cb_unsigned,
+	.target.ptr=&movable_min,
+	.val_len=sizeof(movable_min),
+	.min.uint64=0,
+	.max.uint64=UINT64_MAX/SIZE_1MB,
 };
 
 void mm_pageblock_init(size_t pages){
@@ -79,8 +90,8 @@ void mm_pageblock_claim(page*p,unsigned list){
 	__atomic_store_n(&claims,claims+1U,__ATOMIC_RELAXED);
 	for(uintn_t pfn=base;pfn<base+PAGEBLOCK_PAGES;){
 		page*q=mm_pfn_to_page_any(pfn);
-		/* Hotplugged memory stays movable. */
-		if(!q||!(q->properties&PAGE_PROP_MANAGED)||(q->properties&PAGE_PROP_HOTPLUG)){
+		/* Hotplugged memory stays movable, and so does what is reserved. */
+		if(!q||!(q->properties&PAGE_PROP_MANAGED)||(q->properties&(PAGE_PROP_HOTPLUG|PAGE_PROP_MOVABLE_ONLY))){
 			pfn++;
 			continue;
 		}
@@ -100,9 +111,17 @@ void mm_pageblock_claim(page*p,unsigned list){
 	}
 }
 
+/* Whether any pageblock of the pages from start is kept by movable_min=. */
+static bool window_reserved(uintn_t start,size_t pages){
+	for(size_t i=0;i<pages;i+=PAGEBLOCK_PAGES){
+		page*p=mm_pfn_to_page_any(start+i);
+		if(p&&(p->properties&PAGE_PROP_MOVABLE_ONLY))return true;
+	}
+	return false;
+}
+
 bool mm_compact_window_allowed(uintn_t start,size_t pages,uint32_t flags){
-	(void)pages;
-	if(!(flags&(MM_ALLOC_MOVABLE|MM_ALLOC_GROUP_MOVABLE)))return true;
+	if(!(flags&(MM_ALLOC_MOVABLE|MM_ALLOC_GROUP_MOVABLE)))return !window_reserved(start,pages);
 	// low memory goes to movable requests only while enough is left
 	return start>=low_end_pfn||mm_low_memory_spare();
 }
@@ -110,6 +129,45 @@ bool mm_compact_window_allowed(uintn_t start,size_t pages,uint32_t flags){
 uintn_t mm_low_memory_end(void){
 	return low_end_pfn;
 }
+
+/* At most half of the pages: the kernel has to live in the rest. */
+uint64_t mm_movable_reserve_want(uint64_t mib,uint64_t pages){
+	uint64_t each=PAGEBLOCK_PAGES*PAGE_SIZE/SIZE_1MB;
+	uint64_t want=mib/each+(mib%each!=0);
+	return MIN(want,pages/PAGEBLOCK_PAGES/2U);
+}
+
+/* page_lock held: reserve the pageblock at base if all of it is free. */
+static bool reserve_pageblock(uintn_t base){
+	for(uintn_t pfn=base;pfn<base+PAGEBLOCK_PAGES;pfn++){
+		page*p=mm_pfn_to_page_any(pfn);
+		if(!p||!(p->properties&PAGE_PROP_MANAGED)||(p->properties&PAGE_PROP_HOTPLUG)||!page_is_free_locked(p))return false;
+	}
+	mm_pageblock_claim(mm_pfn_to_page_any(base),FREE_MOVABLE);
+	for(uintn_t pfn=base;pfn<base+PAGEBLOCK_PAGES;pfn++)mm_pfn_to_page_any(pfn)->properties|=PAGE_PROP_MOVABLE_ONLY;
+	return true;
+}
+
+/* After all boot memory is in, and before much of the top of it is in use. */
+static void movable_reserve_init(void){
+	if(!movable_min)return;
+	if(!typed){
+		log_warn("movable_min= needs pageblocks, which are off here");
+		return;
+	}
+	uint64_t each=PAGEBLOCK_PAGES*PAGE_SIZE/SIZE_1MB;
+	uint64_t want=mm_movable_reserve_want(movable_min,mm_page_total_count()),have=0;
+	uintn_t base=round_down(mem_map_end_pfn-1,PAGEBLOCK_PAGES);
+	for(;have<want&&base>=mem_map_start_pfn&&base<mem_map_end_pfn;base-=PAGEBLOCK_PAGES){
+		uintn_t flags=spinlock_lock_irqsave(&page_lock);
+		if(reserve_pageblock(base))have++;
+		spinlock_unlock_irqrestore(&page_lock,flags);
+	}
+	if(have*each<movable_min)log_warn("movable_min=%llu: only %llu MiB could be kept for movable allocations",
+		(unsigned long long)movable_min,(unsigned long long)(have*each));
+	else log_info("kept %llu MiB for movable allocations",(unsigned long long)(have*each));
+}
+REGISTER_PROBE_INIT(movable_reserve_init);
 
 /* One pageblock a hold of the lock: interrupts stay off no longer than that. */
 void mm_pageblock_info(struct mm_pageblock_info*out){

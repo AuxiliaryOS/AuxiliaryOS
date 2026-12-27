@@ -144,8 +144,9 @@ extern unsigned mm_page_list(const page*p);
 extern unsigned mm_alloc_list(uint32_t flags);
 // whether movable memory below 4 GiB may still be taken by who does not need it
 extern bool mm_low_memory_spare(void);
-// the pfn below which memory is such, or 0
+// the pfn below which memory is such, or 0; and what movable_min= comes to
 extern uintn_t mm_low_memory_end(void);
+extern uint64_t mm_movable_reserve_want(uint64_t mib,uint64_t pages);
 extern void mm_free_list_add(mm_zone*zone,page*p,unsigned order);
 extern void mm_free_list_remove(mm_zone*zone,page*p,unsigned order);
 // keep the pageblock of p to what list says from now on, its free blocks with it
@@ -153,7 +154,7 @@ extern void mm_pageblock_claim(page*p,unsigned list);
 // the same for one page of a pageblock that is taken whole: none of it is on a list
 static inline void mm_page_keep(page*p,unsigned list){
 	uint32_t props=p->properties;
-	if(props&PAGE_PROP_HOTPLUG)return;
+	if(props&(PAGE_PROP_HOTPLUG|PAGE_PROP_MOVABLE_ONLY))return;
 	props=list==FREE_UNMOVABLE?props&~PAGE_PROP_MOVABLE:props|PAGE_PROP_MOVABLE;
 	__atomic_store_n(&p->properties,props,__ATOMIC_RELAXED);
 }
