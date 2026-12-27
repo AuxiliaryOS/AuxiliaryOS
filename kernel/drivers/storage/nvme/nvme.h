@@ -52,6 +52,8 @@ extern "C"{
 #define NVME_NVM_FLUSH 0x00U
 #define NVME_NVM_WRITE 0x01U
 #define NVME_NVM_READ 0x02U
+/* Bit 14 of the control word of a write: on the medium when it completes. */
+#define NVME_RW_FUA BIT(14)
 #define NVME_IDENTIFY_CONTROLLER 0x01U
 #define NVME_IDENTIFY_NAMESPACE 0x00U
 #define NVME_IDENTIFY_NAMESPACE_DESCRIPTORS 0x03U
@@ -144,7 +146,10 @@ struct nvme_id_controller{
 	uint16_t max_command;
 	uint32_t namespace_count;
 	uint16_t optional_commands;
-	uint8_t reserved_522[3574];
+	uint8_t reserved_522[3];
+	/* Bit 0: there is a volatile write cache. */
+	uint8_t volatile_write_cache;
+	uint8_t reserved_526[3570];
 }cdecl_attr_packed;
 
 struct nvme_id_namespace{
@@ -247,6 +252,7 @@ struct nvme_controller{
 	unsigned namespace_count;
 	uint32_t namespace_total;
 	uint32_t max_transfer;
+	bool write_cache;
 	char serial[21];
 	char model[41];
 	char firmware[9];

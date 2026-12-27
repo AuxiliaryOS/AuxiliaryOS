@@ -213,6 +213,8 @@ static int nvme_register_namespace(nvme_controller*c,uint32_t id){
 	n->disk.capacity=sectors;
 	n->disk.logical_block_size=block_size;
 	n->disk.read_only=!!(identify->namespace_attributes&BIT(0));
+	/* A volatile cache comes with FUA; without one a write is on the medium anyway. */
+	n->disk.write_caching=n->queue.limits.fua_supported=c->write_cache;
 	n->disk.queue=&n->queue;
 	n->disk.ops=&nvme_block_ops;
 	n->disk.private=n;

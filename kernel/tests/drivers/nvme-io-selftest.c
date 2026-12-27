@@ -48,6 +48,13 @@ static int nvme_io_selftest(void){
 	for(unsigned i=0;!r&&i<NVME_IO_TEST_LOOPS;i++)
 		r=roundtrip(disk,4096U+i,data,BLOCK_SECTOR_SIZE,i);
 	if(!r)r=blk_flush(disk);
+	/* A flush, then a write with FUA if there is a cache, and never one flush more for it. */
+	if(!r&&blk_write_caching(disk)!=disk->queue->limits.fua_supported)r=EPROTO;
+	memset(data,0x5a,BLOCK_SECTOR_SIZE);
+	if(!r)r=blk_write_flags(disk,8192U,data,BLOCK_SECTOR_SIZE,REQ_PREFLUSH|REQ_FUA);
+	memset(data,0,BLOCK_SECTOR_SIZE);
+	if(!r)r=blk_read(disk,8192U,data,BLOCK_SECTOR_SIZE);
+	for(unsigned i=0;!r&&i<BLOCK_SECTOR_SIZE;i++)if(data[i]!=0x5aU)r=EILSEQ;
 	if(r){
 		failed++;
 		log_error("FAIL: NVMe write and read back: %s",strerror(r));

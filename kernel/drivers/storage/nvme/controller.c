@@ -382,6 +382,7 @@ static int nvme_identify_controller(nvme_controller*c){
 	while(length&&(identify->firmware[length-1]==' '||!identify->firmware[length-1]))length--;
 	memcpy(c->firmware,identify->firmware,length),c->firmware[length]=0;
 	c->namespace_total=nvme_le32(identify->namespace_count);
+	c->write_cache=!!(identify->volatile_write_cache&BIT(0));
 	c->max_transfer=NVME_BOUNCE_SIZE;
 	if(identify->mdts&&identify->mdts<16U){
 		uint64_t bytes=(uint64_t)NVME_PAGE_SIZE<<identify->mdts;
