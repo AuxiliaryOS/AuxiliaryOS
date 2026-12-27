@@ -3656,6 +3656,21 @@ static void reopened_dialog_poll(reopened_dialog*test,unsigned turns,int timeout
 		if(aux_lv_window_poll(test->window,timeout_ms)<0)break;
 }
 
+/* The fake does not wait by itself, however long it is given. */
+static int reopened_dialog_sleep(window_fake*fake,int timeout_ms){
+	(void)fake;
+	(void)poll(NULL,0,timeout_ms<0||timeout_ms>20?20:timeout_ms);
+	return 0;
+}
+
+/* Until the dialog is given up, which takes its time, and more on a busy machine. */
+static void reopened_dialog_poll_end(reopened_dialog*test){
+	mock.wait_hook=reopened_dialog_sleep;
+	while(!test->cancelled&&test_now_ms()-test->started<test->limit_ms+30000U)
+		if(aux_lv_window_poll(test->window,20)<0)break;
+	mock.wait_hook=NULL;
+}
+
 /* Whether the dialog is there still; on a machine that stood still for all its time it need not be. */
 static bool reopened_dialog_there(const reopened_dialog*test){
 	check(!test->cancelled||test_now_ms()-test->started>=test->limit_ms,"a dialog is not given up before its time");
@@ -3690,7 +3705,7 @@ static __attribute__((noinline)) void test_reopened_dialog_waits(void){
 	if(reopened_dialog_start(&test,false,NULL,EAGAIN,100000)){
 		reopened_dialog_poll(&test,300,0);
 		(void)reopened_dialog_there(&test);
-		reopened_dialog_poll(&test,1000,20);
+		reopened_dialog_poll_end(&test);
 		check(test.cancelled==1&&aux_lv_window_alive(test.window)&&aux_lv_window_poll(test.window,0)==0,
 			"a dialog that never gets a frame out is cancelled, and the window goes on without it");
 	}
