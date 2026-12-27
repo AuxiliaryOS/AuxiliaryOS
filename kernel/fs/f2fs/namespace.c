@@ -35,6 +35,7 @@
 #define NS_INLINE_DATA_OFFSET F2FS_INODE_ADDR_OFFSET
 #define NS_XATTR_VALID_SIZE F2FS_NODE_FOOTER_OFFSET
 #define NS_XATTR_NODE_OFFSET (UINT32_MAX>>3)
+#define NS_FADVISE_LOST_PARENT 0x02U
 #define NS_FADVISE_ENCRYPTED 0x04U
 #define NS_XATTR_CONTEXT_NAME "c"
 
@@ -905,6 +906,7 @@ static int ns_inode_get_hook(void*ctx,uint32_t ino,f2fs_ns_inode*inode){
 	inode->dir_depth=(uint8_t)ns_le32(raw+NS_INODE_DEPTH);
 	inode->dir_level=raw[NS_INODE_DIR_LEVEL];
 	inode->encrypted=context_present;
+	inode->lost_parent=(raw[NS_INODE_ADVISE]&NS_FADVISE_LOST_PARENT)!=0;
 	inode->times.access=(int64_t)optical_le64(raw+NS_INODE_ATIME);
 	inode->times.change=(int64_t)optical_le64(raw+NS_INODE_CTIME);
 	inode->times.modify=(int64_t)optical_le64(raw+NS_INODE_MTIME);
@@ -1081,6 +1083,8 @@ static int ns_inode_write_hook(void*ctx,const f2fs_ns_inode*inode){
 	raw[NS_INODE_INLINE]=inode->inline_flags;
 	if(inode->encrypted)raw[NS_INODE_ADVISE]|=NS_FADVISE_ENCRYPTED;
 	else raw[NS_INODE_ADVISE]&=(uint8_t)~NS_FADVISE_ENCRYPTED;
+	if(inode->lost_parent)raw[NS_INODE_ADVISE]|=NS_FADVISE_LOST_PARENT;
+	else raw[NS_INODE_ADVISE]&=(uint8_t)~NS_FADVISE_LOST_PARENT;
 	ns_put_le32(raw+NS_INODE_FLAGS,inode->flags);
 	ns_put_le32(raw+NS_INODE_LINKS,inode->links);
 	ns_put_le64(raw+NS_INODE_SIZE,inode->size);
@@ -2638,6 +2642,8 @@ int f2fs_ns_rename_expected_target(const f2fs_ns_store_ops*ops,
 	}
 	ns_touch(&old_dir,false,true,true);
 	if(new_parent!=old_parent)ns_touch(&new_dir,false,true,true);
+	/* A fsync of Linux would bring back the name in the inode after a crash. */
+	if(!S_ISDIR(source.mode))source.lost_parent=true;
 	ns_touch(&source,false,false,true);
 	if((r=ops->inode_write(ops->ctx,&source)))goto fail;
 	if((r=ops->inode_write(ops->ctx,&old_dir)))goto fail;

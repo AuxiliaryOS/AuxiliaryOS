@@ -83,6 +83,8 @@ struct f2fs_ns_inode{
 	uint8_t dir_level;
 	uint8_t dir_depth;
 	bool encrypted;
+	/* Its parent and name in the inode are not to be relied on, as after a rename. */
+	bool lost_parent;
 	file_times times;
 };
 

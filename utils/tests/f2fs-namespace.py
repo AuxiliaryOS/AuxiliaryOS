@@ -61,6 +61,23 @@ def fold_root(image):
     img.write(block * recovery.BLOCK, raw)
 
 
+def inodes(img):
+    """All but the root."""
+    for ino in range(img.root_ino + 1, 1024):
+        _, owner, block = img.nat_lookup(ino)
+        if owner == ino and block:
+            yield ino, img.read(block * recovery.BLOCK, recovery.BLOCK)
+
+
+def check_renamed(image):
+    """Two files that were renamed, and one that was not."""
+    img = recovery.F2fsImage(image)
+    parent = recovery.root_entries(img)["d"]
+    lost = [bool(raw[2] & 0x02) for _, raw in inodes(img) if recovery.le32(raw, 84) == parent]
+    if sorted(lost) != [False, True, True]:
+        raise RuntimeError(f"renamed files are not marked as such: {lost}")
+
+
 def raise_level(image):
     """Four buckets at the first level of the directory "level", whose names are still in its inode."""
     img = recovery.F2fsImage(image)
@@ -190,6 +207,8 @@ def test(build, initramfs, work, case, profile):
         boot(build, initramfs, image, work / f"{label}-write.guest.log", extra + " f2fsns_mode=write")
         if "orphan_inodes" in recovery.fsck_clean(image, work / f"{label}.fsck.log"):
             raise RuntimeError("the unmounted volume still lists orphan inodes")
+        if case == "inline":
+            check_renamed(image)
         boot(build, initramfs, image, work / f"{label}-verify.guest.log", extra + " f2fsns_mode=verify")
     except Exception as error:
         print(f"FAIL {label}: {error}", flush=True)
