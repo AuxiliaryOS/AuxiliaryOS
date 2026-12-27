@@ -497,6 +497,8 @@ int vdisk_device_create(file*backing,const char*format,bool read_only,
 	dev->disk.logical_block_size=image->logical_block_size;
 	dev->disk.physical_block_size=image->logical_block_size;
 	dev->disk.read_only=image->read_only;
+	/* A flush goes down to the file, which has the page cache of its filesystem. */
+	dev->disk.write_caching=!image->read_only;
 	dev->disk.queue=&dev->queue;
 	dev->disk.ops=&vdisk_block_ops;
 	dev->disk.private=dev;

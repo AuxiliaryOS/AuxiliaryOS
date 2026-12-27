@@ -471,6 +471,7 @@ static void vdisk_test_good(const vdisk_test_image*image,const char*format,
 	vdisk_check(writebuf&&blk_write(disk,0,writebuf,BLOCK_SECTOR_SIZE)==EROFS,
 		"P2 read-only write %s",image->rel);
 	vdisk_check(blk_flush(disk)==0,"P2 flush %s",image->rel);
+	vdisk_check(!blk_write_caching(disk),"P2 nothing to flush read-only %s",image->rel);
 	size_t reply_len=0;
 	r=vdisk_root_call("Flush",reply.instance,reply.generation,true,&reply_len);
 	vdisk_check(r==0,"P1 ipcbus flush %s",image->rel);
