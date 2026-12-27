@@ -101,11 +101,9 @@ struct usb_dcd_config_params {
 	uint16_t bU2DevExitLat;
 };
 
-/*
- * The current every configuration declares. e14dd2c886 caps it below the USB
- * 2.0/3.x maxima until those enumerate behind 100 mA hub ports everywhere.
- */
-#define USB_GADGET_CONFIG_POWER_MA 100U
+/* The current a configuration declares: the port maximum, in whole bMaxPower units. */
+#define USB_GADGET_CONFIG_POWER_MA 500U
+#define USB_GADGET_CONFIG_POWER_SS_MA 896U
 /* The USB 2.0 suspend limit. */
 #define USB_GADGET_SUSPEND_POWER_MA 2U
 

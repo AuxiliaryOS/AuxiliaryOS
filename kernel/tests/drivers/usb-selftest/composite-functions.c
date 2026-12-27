@@ -303,15 +303,17 @@ static void composite_test_power_budget(void){
 	for(unsigned i=0;i<ARRAY_SIZE(speeds);i++){
 		gadget.speed=speeds[i];
 		unsigned unit=speeds[i]>=USB_SPEED_SUPER?8U:2U;
+		unsigned port=speeds[i]>=USB_SPEED_SUPER?900U:500U;
 		check(!usb_composite_copy_descriptor(&state,USB_DT_CONFIG,0,0,&descriptor,
 			sizeof(descriptor),&length)&&length==sizeof(descriptor)&&
-			descriptor.bmAttributes==USB_CONFIG_ATT_ONE&&descriptor.bMaxPower&&
-			descriptor.bMaxPower*unit<=100U,
-			"fit a bus-powered configuration within a 100 mA hub port budget");
+			descriptor.bmAttributes==USB_CONFIG_ATT_ONE&&
+			descriptor.bMaxPower*unit==usb_gadget_config_power(&gadget)&&
+			descriptor.bMaxPower*unit<=port,
+			"declare the current the charger is granted, within the port maximum");
 		if(speeds[i]>=USB_SPEED_SUPER)continue;
 		check(!usb_composite_copy_descriptor(&state,USB_DT_OTHER_SPEED_CONFIG,0,0,&descriptor,
-			sizeof(descriptor),&length)&&descriptor.bMaxPower&&descriptor.bMaxPower*2U<=100U,
-			"keep the other-speed configuration within the same hub port budget");
+			sizeof(descriptor),&length)&&descriptor.bMaxPower*2U==500U,
+			"declare the USB 2.0 port maximum at the other speed too");
 	}
 	state.gadget=NULL;
 }

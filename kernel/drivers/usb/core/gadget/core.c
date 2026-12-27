@@ -486,8 +486,7 @@ int usb_gadget_vbus_draw(usb_gadget*gadget,unsigned milliamps){
 }
 
 unsigned usb_gadget_config_power(const usb_gadget*gadget){
-	(void)gadget;
-	return USB_GADGET_CONFIG_POWER_MA;
+	return gadget->speed>=USB_SPEED_SUPER?USB_GADGET_CONFIG_POWER_SS_MA:USB_GADGET_CONFIG_POWER_MA;
 }
 
 /* Like Linux composite: the bus current follows configuration and suspend. */

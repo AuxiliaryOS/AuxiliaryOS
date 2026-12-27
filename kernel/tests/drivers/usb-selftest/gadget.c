@@ -306,7 +306,7 @@ void test_gadget_framework(void){
 	};
 	check(
 		usb_gadget_dispatch_setup(&state.gadget,&request,response,sizeof(response),&response_length,&internal)==0&&
-		state.drawn==USB_GADGET_CONFIG_POWER_MA,
+		state.drawn==USB_GADGET_CONFIG_POWER_SS_MA,
 		"draw the declared current when a SuperSpeed configuration completes at once"
 	);
 	state.gadget.speed=USB_SPEED_UNKNOWN;
