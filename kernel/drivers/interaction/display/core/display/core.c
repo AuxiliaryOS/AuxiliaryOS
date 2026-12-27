@@ -184,20 +184,21 @@ void display_allow_turn_hold(display_device*display,bool allow){
 
 /* The output has just turned, and was of the given logical size. Nothing is composed until its locks are left. */
 static void display_turn_hold_locked(display_device*display,uint64_t width,uint64_t height){
-	uint64_t now=timer_read_milliseconds(),left=DISPLAY_TURN_HOLD_MS;
+	uint64_t now=timer_read_milliseconds(),due;
 	uint64_t now_width,now_height;
 	uintn_t flags=spinlock_lock_irqsave(&display_redraw_lock);
 	/* Switched off after this look, the output lets go of the turn again: that takes this lock too. */
 	if(!display->turn_hold_allowed||display->covered||display->cover_black||display->fenced_redraw_stopped||
 		!display_frame_lit(display->dev))goto out;
 	if(!display->turn_held)display->turn_held_ms=now;
-	left=MIN(left,display->turn_held_ms+DISPLAY_TURN_HOLD_MAX_MS-MIN(now,display->turn_held_ms+DISPLAY_TURN_HOLD_MAX_MS));
+	/* A turn may come when the last moment has passed, and turn_work has not run yet. */
+	due=MIN(now+DISPLAY_TURN_HOLD_MS,display->turn_held_ms+DISPLAY_TURN_HOLD_MAX_MS);
 	display_logical_dims(display,&now_width,&now_height);
 	display->turn_width=now_width==width&&now_height==height?0:width;
 	display->turn_height=display->turn_width?height:0;
-	display->turn_due_ms=now+left;
+	display->turn_due_ms=due;
 	__atomic_store_n(&display->turn_held,true,__ATOMIC_RELEASE);
-	(void)mod_delayed_work(system_wq,&display->turn_work,left);
+	(void)mod_delayed_work(system_wq,&display->turn_work,due>now?due-now:0);
 out:
 	spinlock_unlock_irqrestore(&display_redraw_lock,flags);
 }
