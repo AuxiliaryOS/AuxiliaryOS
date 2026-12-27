@@ -17,12 +17,19 @@ static void check(bool good,const char*message){
 	}
 }
 
-static int add_channel(void*tree,int parent,const char*name,uint32_t reg,bool gen4){
+static int add_channel(void*tree,int parent,const char*name,uint32_t reg){
 	int node=parent<0?parent:fdt_add_subnode(tree,parent,name);
 	if(node<0)return node;
 	if(fdt_setprop_u32(tree,node,"reg",reg))return -1;
 	if(fdt_setprop_string(tree,node,"label",name))return -1;
-	if(fdt_setprop(tree,node,"qcom,ratiometric",NULL,0))return -1;
+	return 0;
+}
+
+static int add_thermistor(void*tree,int parent,const char*name,uint32_t reg,bool gen4){
+	int node;
+	if(add_channel(tree,parent,name,reg))return -1;
+	node=fdt_subnode_offset(tree,parent,name);
+	if(node<0||fdt_setprop(tree,node,"qcom,ratiometric",NULL,0))return -1;
 	if(gen4&&fdt_setprop(tree,node,"qcom,adc5-gen4",NULL,0))return -1;
 	return 0;
 }
@@ -61,13 +68,13 @@ static int qcom_adc_acpi_selftest(void){
 	int adc;
 	passed=failed=0;
 	if(fdt_create_empty_tree(tree,sizeof(tree))||
-	   add_channel(tree,0,"gen4_therm",0x74b,true)||
-	   add_channel(tree,0,"gen3_therm",0x46,false)||
+	   add_thermistor(tree,0,"gen4_therm",0x74b,true)||
+	   add_thermistor(tree,0,"gen3_therm",0x46,false)||
 	   (adc=fdt_add_subnode(tree,0,"adc"))<0||
 	   fdt_setprop_string(tree,adc,"compatible","qcom,spmi-adc5-gen4")||
-	   add_channel(tree,fdt_path_offset(tree,"/adc"),"therm",0x2744,false)||
-	   add_channel(tree,fdt_path_offset(tree,"/adc"),"usb_in",0x2711,false)||
-	   add_channel(tree,fdt_path_offset(tree,"/adc"),"iin",0x2717,false)){
+	   add_thermistor(tree,fdt_path_offset(tree,"/adc"),"therm",0x2744,false)||
+	   add_channel(tree,fdt_path_offset(tree,"/adc"),"usb_in",0x2711)||
+	   add_channel(tree,fdt_path_offset(tree,"/adc"),"iin",0x2717)){
 		log_error("cannot build the device tree");
 		return EIO;
 	}
