@@ -142,6 +142,8 @@ static volatile bool splash_test_release_waiting;
 static volatile bool splash_test_reference_sample;
 static volatile uint64_t splash_test_reference_wait_count;
 static volatile uint64_t splash_test_reference_wake_count;
+// the thread that turns the logo has not returned yet
+static bool splash_test_turning;
 static bootlogo_test_remove_gate*splash_test_remove_gate;
 static void bootlogo_test_remove_gate_wait(display_device*display);
 static display_client bootlogo_client;
@@ -1155,6 +1157,28 @@ static int bootlogo_test_release_worker(void*argument){
 	return 0;
 }
 
+static int bootlogo_test_main(void*unused){
+	int r=bootlogo_thread(unused);
+	__atomic_store_n(&splash_test_turning,false,__ATOMIC_RELEASE);
+	return r;
+}
+
+/*
+ * With no interface the logo is still turned when this is tested. Its thread
+ * would find the release of a test and wait for it too, with a reference more.
+ */
+static bool bootlogo_test_stop_turning(void){
+	uint64_t deadline=timer_read_milliseconds()+BOOTLOGO_RELEASE_BUDGET_MS*2U;
+	splash_lock_take();
+	splash_finish_locked(false);
+	splash_lock_drop();
+	while(__atomic_load_n(&splash_test_turning,__ATOMIC_ACQUIRE)){
+		if(timer_read_milliseconds()>=deadline)return false;
+		task_msleep(1);
+	}
+	return true;
+}
+
 int bootlogo_test_handoff(device*dev,unsigned mode){
 	display_device*display=display_from_device(dev);
 	display_layer*layer=NULL;
@@ -1179,6 +1203,10 @@ int bootlogo_test_handoff(device*dev,unsigned mode){
 	bool busy=false,composing=false,worker_started=false,layer_alive=false;
 	bool test_client_registered=false;
 	if(!dev||!display)return EINVAL;
+	if(!bootlogo_test_stop_turning()){
+		log_error("the thread that turns the logo does not end");
+		return ETIMEDOUT;
+	}
 	if(mode==5){
 		splash_test_reference_sample=true;
 		splash_test_reference_wait_count=0;
@@ -1388,8 +1416,16 @@ static void bootlogo_initialize(void){
 	if(!bootlogo_enabled)return;
 	if((r=display_client_register(&bootlogo_client))!=0)
 		log_warn("cannot follow displays: %s",strerror(r));
+#ifdef CONFIG_FULL_SELFTEST
+	splash_test_turning=true;
+	thread=task_create_kernel_ex("bootlogo",bootlogo_test_main,NULL,TASK_PRIORITY_DEFAULT,true);
+#else
 	thread=task_create_kernel_ex("bootlogo",bootlogo_thread,NULL,TASK_PRIORITY_DEFAULT,true);
+#endif
 	if(!thread||(r=task_start(thread))!=0){
+#ifdef CONFIG_FULL_SELFTEST
+		splash_test_turning=false;
+#endif
 		log_warn("cannot turn the logo: %s",thread?strerror(r):strerr);
 		return;
 	}
