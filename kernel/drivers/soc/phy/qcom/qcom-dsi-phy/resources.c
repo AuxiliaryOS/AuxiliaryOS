@@ -35,6 +35,7 @@ int dsi_phy_parse_tuning(qcom_dsi_phy*d){
 int dsi_phy_map_resources(qcom_dsi_phy*d){
 	device_mem*base=dsi_phy_named_resource(d->dev,"dsi_phy",0);
 	device_mem*lane=NULL,*pll=NULL,*reg=NULL;
+	uint32_t index;
 	if(!base||base->length>SIZE_MAX)return ENODEV;
 	if(d->variant->has_lane_resource)lane=dsi_phy_named_resource(d->dev,"dsi_phy_lane",1);
 	pll=dsi_phy_named_resource(d->dev,"dsi_pll",d->variant->has_lane_resource?2:1);
@@ -65,7 +66,9 @@ int dsi_phy_map_resources(qcom_dsi_phy*d){
 	}
 	d->reg_base=reg?(uint8_t*)(uintptr_t)reg->base:NULL;
 	d->reg_length=reg?(size_t)reg->length:0;
-	d->id=(unsigned)((base->base>>(d->variant->id_shift?:13U))&1U);
+	/* Downstream nodes carry their index; the register stride differs between SoCs of one PHY version. */
+	if(of_read_u32(&d->dev->of,"cell-index",&index)==0&&index<=1U)d->id=index;
+	else d->id=(unsigned)((base->base>>(d->variant->id_shift?:13U))&1U);
 	switch(d->variant->generation){
 	case QCOM_DSI_PHY_7NM:
 		if(d->base_length<0x1b0||d->lane_length<0x280||d->pll_length<0x264)return ERANGE;
