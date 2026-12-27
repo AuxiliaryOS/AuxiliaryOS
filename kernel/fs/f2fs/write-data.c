@@ -238,6 +238,24 @@ int f2fs_tx_write_raw_data(f2fs_tx*tx,uint32_t ino,uint32_t logical,
 	return tx->error;
 }
 
+/* From the block at source, encrypted with the key of the file: neither it nor its copy goes through the key of the disk. */
+int f2fs_tx_copy_raw_data(f2fs_tx*tx,uint32_t ino,uint32_t logical,
+	uint32_t source,uint8_t*page){
+	uint32_t address;
+	int r;
+	if(!tx||!page)return EINVAL;
+	if(tx->error)return tx->error;
+	if(source<tx->v->main_blkaddr||source>=tx->v->block_count)return tx->error=EIO;
+	if((r=blk_read_raw(tx->super->disk,
+		(uint64_t)source*(F2FS_BLOCK_SIZE/BLOCK_SECTOR_SIZE),page,F2FS_BLOCK_SIZE))||
+		(r=f2fs_tx_write_raw_data(tx,ino,logical,page))||
+		(r=f2fs_tx_data_block(tx,ino,logical,&address)))return tx->error=r;
+	f2fs_write_page*copy=f2fs_tx_page(tx,F2FS_TX_DATA,address,false);
+	if(!copy)return tx->error=EUCLEAN;
+	copy->raw_view=true;
+	return 0;
+}
+
 int f2fs_tx_punch_raw_data(f2fs_tx*tx,uint32_t ino,uint32_t logical){
 	if(!tx)return EINVAL;
 	if(!tx->error)tx->error=change_data(tx,ino,logical,NULL,NULL,true);

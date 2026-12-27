@@ -87,8 +87,8 @@ int f2fs_tx_owner(f2fs_tx*tx,uint32_t block,f2fs_block_owner*owner){
 		if((r=logical_start(noffset,direct,&found.logical)))return r;
 		found.logical+=found.slot;
 		if((r=f2fs_tx_check_parent(tx,nat.ino,found.logical,found.nid,found.slot,block)))return r;
-		found.encrypted_data=(S_ISREG(optical_le16(inode))||S_ISLNK(optical_le16(inode)))&&
-			(inode[2]&4U)!=0;
+		/* What a link points to is encrypted as a name is, and its block goes through the key of the disk. */
+		found.encrypted_data=S_ISREG(optical_le16(inode))&&(inode[2]&4U)!=0;
 		found.pinned=(inode[3]&F2FS_PIN_FILE)||f2fs_tx_pinned(tx,found.ino);
 	}
 	*owner=found;

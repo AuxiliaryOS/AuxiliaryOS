@@ -1262,6 +1262,8 @@ static int recovery_apply_intents(f2fs_tx*tx,recovery_inode*inode){
 	uint8_t*page=NULL;
 	int r=0;
 	if(!inode->intent_head)return 0;
+	const uint8_t*from=inode->fs_raw?:inode->cur_raw;
+	bool own_key=from&&S_ISREG(optical_le16(from))&&(from[2]&4U)!=0;
 	if(!(page=malloc(F2FS_BLOCK_SIZE))){r=ENOMEM;goto out;}
 	for(recovery_intent*intent=inode->intent_head;intent;intent=intent->next){
 		uint32_t current,dest=intent->dest,logical=intent->logical;
@@ -1271,6 +1273,8 @@ static int recovery_apply_intents(f2fs_tx*tx,recovery_inode*inode){
 			r=f2fs_tx_punch_raw_data(tx,inode->ino,logical);
 		}else if(dest==F2FS_NEW_ADDR){
 			r=f2fs_tx_reserve_raw_data(tx,inode->ino,logical);
+		}else if(own_key){
+			r=f2fs_tx_copy_raw_data(tx,inode->ino,logical,dest,page);
 		}else{
 			if((r=f2fs_tx_read_block(tx,dest,page)))break;
 			r=f2fs_tx_write_raw_data(tx,inode->ino,logical,page);
