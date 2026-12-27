@@ -1,0 +1,16 @@
+# The vendor partition of Android, of the slot booted, for the services that require it: nothing
+# wants it by itself. The link is there only if the bootloader names both its storage and its slot.
+# What the partition holds is not checked against AVB: it is trusted as the storage itself is.
+name: android-vendor
+type: mount
+description: The vendor partition of Android, for reading
+after:
+  - kernel-boot
+conditions:
+  path-exists: /dev/block/by-slot/vendor
+  retry-on-block-event: true
+mount:
+  source: /dev/block/by-slot/vendor
+  target: /mnt/vendor
+  fstype: erofs
+  options: ro,nosuid,nodev,noexec
