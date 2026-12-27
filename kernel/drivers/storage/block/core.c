@@ -1049,8 +1049,12 @@ static int blk_flush_disk(gendisk*d){
 	int r=ENOTSUP;
 	if(unlikely(!d))RET(EINVAL);
 	if(d->ops&&d->ops->flush)r=d->ops->flush(d);
-	/* A write-through device that cannot flush has nothing to flush: the flush may have found that out. */
-	return r==ENOTSUP&&!blk_write_caching(d)?0:r;
+	if(r!=ENOTSUP||blk_write_caching(d))return r;
+	/*
+	 * A write-through device that cannot flush has nothing to flush: the flush may have found that out.
+	 * One that says it does not support it, as a loop device does, promises nothing of what it wrote.
+	 */
+	return d->ops&&d->ops->flush_supported&&!d->ops->flush_supported(d)?r:0;
 }
 
 static void blk_finish_request(request*r,bool wake){
