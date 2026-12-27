@@ -8,6 +8,7 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+#include<kernel/mm/memory.h>
 
 typedef struct f2fs_ns_symlink_fixture{
 	fscrypt_keyring*ring;
@@ -904,7 +905,7 @@ static int f2fs_ns_context_of(const uint8_t*raw,uint32_t words,const uint8_t*nod
 	size_t size;
 	int r=f2fs_xattr_join(raw,words,node,&list,&size);
 	if(!r)r=f2fs_xattr_context(list,size);
-	free(list);
+	kvfree(list);
 	return r;
 }
 

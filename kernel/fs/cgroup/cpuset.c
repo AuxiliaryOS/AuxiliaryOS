@@ -5,6 +5,7 @@
 #include<kernel/mm/numa.h>
 #include<kernel/mm/mempolicy.h>
 #include<kernel/mm/vma.h>
+#include<kernel/mm/memory.h>
 
 #ifdef CONFIG_SCHED_SELFTEST
 void(*cgroup_cpuset_test_mm)(task*,mm_struct*);
@@ -62,23 +63,23 @@ static task**task_snapshot(size_t*count){
 	task**tasks;
 	if(task_pid_snapshot(NULL,0,&written,&total)||!total)return NULL;
 	if(total>SIZE_MAX/sizeof(*pids))return NULL;
-	if(!(pids=malloc(total*sizeof(*pids))))return NULL;
-	if(!(tasks=malloc(total*sizeof(*tasks)))){
-		free(pids);
+	if(!(pids=kvmalloc(total*sizeof(*pids))))return NULL;
+	if(!(tasks=kvmalloc(total*sizeof(*tasks)))){
+		kvfree(pids);
 		return NULL;
 	}
 	if(task_pid_snapshot(pids,total,&written,&total)){
-		free(pids);
-		free(tasks);
+		kvfree(pids);
+		kvfree(tasks);
 		return NULL;
 	}
 	for(size_t i=0;i<written;i++){
 		task*t=task_find_get(pids[i]);
 		if(t)tasks[n++]=t;
 	}
-	free(pids);
+	kvfree(pids);
 	if(!n){
-		free(tasks);
+		kvfree(tasks);
 		return NULL;
 	}
 	*count=n;
@@ -98,9 +99,9 @@ int cgroup_cpuset_refresh(cgroup*cg){
 	// the masks are applied with cgroup_lock dropped: an older set must not come last
 	(void)mutex_lock_uninterruptible(&refresh_lock);
 	tasks=task_snapshot(&count);
-	if(count&&(!(mms=calloc(count,sizeof(*mms)))||
-		!(allowed=calloc(count,sizeof(*allowed)))||
-		!(changed=calloc(count,sizeof(*changed))))){
+	if(count&&(!(mms=kvzalloc(count*sizeof(*mms)))||
+		!(allowed=kvzalloc(count*sizeof(*allowed)))||
+		!(changed=kvzalloc(count*sizeof(*changed))))){
 		error=ENOMEM;
 		goto done;
 	}
@@ -134,10 +135,10 @@ int cgroup_cpuset_refresh(cgroup*cg){
 		if(mms&&mms[i])mm_unref(mms[i]);
 		if(tasks)task_put(tasks[i]);
 	}
-	free(changed);
-	free(allowed);
-	free(mms);
-	free(tasks);
+	kvfree(changed);
+	kvfree(allowed);
+	kvfree(mms);
+	kvfree(tasks);
 	return error;
 }
 

@@ -20,6 +20,7 @@
 #include<kernel/soc/cpu.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/workqueue.h>
+#include<kernel/mm/memory.h>
 
 #define SYSTEM_PATH "/kernel/system"
 #define SYSTEM_PAGE_MAX 64
@@ -126,7 +127,7 @@ static int system_write_cpu_topology(ipcbus_writer*w){
 	system_snapshot_info info;
 	int r=system_cpu_topology_get(&rows,&info);
 	if(!r)system_write_summary(w,&info,false);
-	free(rows);
+	kvfree(rows);
 	return r;
 }
 
@@ -135,7 +136,7 @@ static int system_write_cpu_accounting(ipcbus_writer*w){
 	system_snapshot_info info;
 	int r=system_cpu_accounting_get(&rows,&info);
 	if(!r)system_write_summary(w,&info,true);
-	free(rows);
+	kvfree(rows);
 	return r;
 }
 
@@ -161,7 +162,7 @@ static int system_write_filesystems(ipcbus_writer*w){
 	system_snapshot_info info;
 	int r=system_filesystems_get(&rows,&info);
 	if(!r)system_write_summary(w,&info,false);
-	free(rows);
+	kvfree(rows);
 	return r;
 }
 
@@ -170,7 +171,7 @@ static int system_write_interrupts(ipcbus_writer*w){
 	system_snapshot_info info;
 	int r=system_interrupts_get(&rows,&info);
 	if(!r)system_write_summary(w,&info,true);
-	free(rows);
+	kvfree(rows);
 	return r;
 }
 
@@ -179,9 +180,9 @@ static void system_poll_changes(void){
 	system_filesystem*filesystems=NULL;
 	system_interrupt*interrupts=NULL;
 	system_snapshot_info info;
-	if(!system_cpu_topology_get(&cpus,&info))free(cpus);
-	if(!system_filesystems_get(&filesystems,&info))free(filesystems);
-	if(!system_interrupts_get(&interrupts,&info))free(interrupts);
+	if(!system_cpu_topology_get(&cpus,&info))kvfree(cpus);
+	if(!system_filesystems_get(&filesystems,&info))kvfree(filesystems);
+	if(!system_interrupts_get(&interrupts,&info))kvfree(interrupts);
 }
 
 static int system_write_generation(ipcbus_writer*w){
@@ -457,7 +458,7 @@ static int system_snapshot(ipcbus_kcall*call,void*data){
 	if(!r)r=ipcbus_kcall_reply(call,reply_data,reply_len);
 	ipcbus_writer_fini(&out);
 done:
-	free(cpus);free(accounting);free(filesystems);free(interrupts);free(ticks);
+	kvfree(cpus);kvfree(accounting);kvfree(filesystems);kvfree(interrupts);kvfree(ticks);
 	return r?-r:(int)count;
 }
 

@@ -8,6 +8,7 @@
 #include<kernel/fs/fscrypt.h>
 #include<kernel/fs/f2fs-ns-store.h>
 #include<kernel/fs/unicode.h>
+#include<kernel/mm/memory.h>
 
 header_func void f2fs_wipe(void*data,size_t size){
 	if(data&&size)crypto_memzero(data,size);
@@ -15,7 +16,7 @@ header_func void f2fs_wipe(void*data,size_t size){
 
 header_func void f2fs_free(void*data,size_t size){
 	f2fs_wipe(data,size);
-	free(data);
+	kvfree(data);
 }
 
 #define F2FS_MAGIC 0xf2f52010U

@@ -2,6 +2,7 @@
 
 #include"procfs-private.h"
 #include<netinet/tcp.h>
+#include<kernel/mm/memory.h>
 
 static int procfs_put_padded_line(text_buffer*b,const char*line,size_t width){
 	size_t length;
@@ -23,12 +24,12 @@ static int tcp_records_get(sa_family_t family,tcp_socket_info**out,size_t*count)
 		CHKRET(tcp_socket_snapshot(family,NULL,0,&written,&initial));
 		if(unlikely(initial>SIZE_MAX/sizeof(*records)))RET(EOVERFLOW);
 		if(initial){
-			records=malloc(initial*sizeof(*records));
+			records=kvmalloc(initial*sizeof(*records));
 			if(unlikely(!records))RET(ENOMEM);
 		}
 		r=tcp_socket_snapshot(family,records,initial,&written,&total);
 		if(unlikely(r!=0)){
-			free(records);
+			kvfree(records);
 			return r;
 		}
 		if(total<=initial){
@@ -40,7 +41,7 @@ static int tcp_records_get(sa_family_t family,tcp_socket_info**out,size_t*count)
 			*out=records,*count=written;
 			return 0;
 		}
-		free(records),records=NULL;
+		kvfree(records),records=NULL;
 	}
 	return 0;
 }
@@ -55,12 +56,12 @@ static int udp_records_get(sa_family_t family,udp_socket_info**out,size_t*count)
 		CHKRET(udp_socket_snapshot(family,NULL,0,&written,&initial));
 		if(unlikely(initial>SIZE_MAX/sizeof(*records)))RET(EOVERFLOW);
 		if(initial){
-			records=malloc(initial*sizeof(*records));
+			records=kvmalloc(initial*sizeof(*records));
 			if(unlikely(!records))RET(ENOMEM);
 		}
 		r=udp_socket_snapshot(family,records,initial,&written,&total);
 		if(unlikely(r!=0)){
-			free(records);
+			kvfree(records);
 			return r;
 		}
 		if(total<=initial){
@@ -72,7 +73,7 @@ static int udp_records_get(sa_family_t family,udp_socket_info**out,size_t*count)
 			*out=records,*count=written;
 			return 0;
 		}
-		free(records),records=NULL;
+		kvfree(records),records=NULL;
 	}
 	return 0;
 }
@@ -165,7 +166,7 @@ int build_net_tcp_family(text_buffer*b,sa_family_t family){
 			r=family==AF_INET?procfs_put_padded_line(b,line,149):text_printf(b,"%s\n",line);
 		}
 	}
-	free(records);
+	kvfree(records);
 	return r;
 }
 int build_net_udp_family(text_buffer*b,sa_family_t family){
@@ -204,6 +205,6 @@ int build_net_udp_family(text_buffer*b,sa_family_t family){
 			r=family==AF_INET?procfs_put_padded_line(b,line,127):text_printf(b,"%s\n",line);
 		}
 	}
-	free(records);
+	kvfree(records);
 	return r;
 }

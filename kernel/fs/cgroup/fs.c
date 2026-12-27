@@ -15,6 +15,7 @@
 #include<kernel/ns/cgroup.h>
 #include<kernel/ns/nsproxy.h>
 #include<kernel/ns/capable.h>
+#include<kernel/mm/memory.h>
 
 #define CGROUP2_SUPER_MAGIC 0x63677270
 #define CGROUP_DIR_MODE 0755
@@ -251,7 +252,7 @@ static int cg_close(file*fo){
 	if(!h)return 0;
 	fo->userdata=NULL;
 	cgroup_put(h->cg);
-	free(h->text);
+	kvfree(h->text);
 	free(h);
 	return 0;
 }
@@ -286,22 +287,18 @@ static char*list_text(cgroup*cg,bool threads,size_t*len){
 	pid_t*ids=NULL;
 	char*text;
 	for(;;){
-		pid_t*grown=realloc(ids,cap*sizeof(*ids));
-		if(!grown){
-			free(ids);
-			return NULL;
-		}
-		ids=grown;
+		kvfree(ids);
+		if(!(ids=kvmalloc(cap*sizeof(*ids))))return NULL;
 		n=cgroup_list(cg,threads,ids,cap,&count);
 		if(count<=cap)break;
 		cap=count+16;
 	}
-	if((text=malloc(n*12+1))){
+	if((text=kvmalloc(n*12+1))){
 		*len=0;
 		text[0]=0;
 		for(size_t i=0;i<n;i++)*len+=(size_t)sprintf(text+*len,"%d\n",(int)ids[i]);
 	}
-	free(ids);
+	kvfree(ids);
 	return text;
 }
 
@@ -392,7 +389,7 @@ static int cg_read(file*fo,void*buff,size_t to_read,size_t*reads,off_t*pos){
 	spinlock_unlock(&h->lock);
 	file_io_advance(fo,pos,copy);
 	*reads=copy;
-	free(text);
+	kvfree(text);
 	return 0;
 }
 

@@ -10,6 +10,7 @@
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
+#include<kernel/mm/memory.h>
 
 #define NS_INODE_MODE 0U
 #define NS_INODE_ADVISE 2U
@@ -646,7 +647,7 @@ static int ns_xattr_build(void*data,size_t capacity,uint8_t index,
 	if(capacity<F2FS_NS_XATTR_HEADER_SIZE+4U)return ENOSPC;
 	if((r=ns_xattr_header(data,capacity)))return r;
 	initialized=!ns_xattr_absent(data);
-	if(!(output=calloc(1,capacity)))return ENOMEM;
+	if(!(output=kvzalloc(capacity)))return ENOMEM;
 	copy.output=output;
 	ns_put_le32(output,F2FS_NS_XATTR_MAGIC);
 	ns_put_le32(output+4,1U);
@@ -681,7 +682,7 @@ static int ns_xattr_build(void*data,size_t capacity,uint8_t index,
 	r=0;
 out:
 	memset(output,0,capacity);
-	free(output);
+	kvfree(output);
 	return r;
 }
 
@@ -705,7 +706,7 @@ static int ns_xattr_join(const void*inline_data,size_t inline_size,
 	if(inline_size&&!inline_data)return EINVAL;
 	if(external_size>SIZE_MAX-inline_size)return EOVERFLOW;
 	*bytes=inline_size+external_size;
-	if(!(joined=calloc(1,*bytes)))return ENOMEM;
+	if(!(joined=kvzalloc(*bytes)))return ENOMEM;
 	if(inline_size)memcpy(joined,inline_data,inline_size);
 	if(external_data)memcpy(joined+inline_size,external_data,external_size);
 	*out=joined;

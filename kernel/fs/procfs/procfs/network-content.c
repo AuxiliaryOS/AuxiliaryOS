@@ -3,6 +3,7 @@
 #include"procfs-private.h"
 #include<net/if_arp.h>
 #include<net/route.h>
+#include<kernel/mm/memory.h>
 
 static int procfs_put_padded_line(text_buffer*b,const char*line,size_t width){
 	size_t length;
@@ -73,19 +74,19 @@ static int netdev_records_get(net_device_info**out,size_t*count){
 		if(unlikely(r!=0))return r;
 		if(unlikely(initial>SIZE_MAX/sizeof(*devices)))RET(EOVERFLOW);
 		if(initial){
-			devices=malloc(initial*sizeof(*devices));
+			devices=kvmalloc(initial*sizeof(*devices));
 			if(unlikely(!devices))RET(ENOMEM);
 		}
 		r=netdev_snapshot(devices,initial,&written,&total);
 		if(unlikely(r!=0)){
-			free(devices);
+			kvfree(devices);
 			return r;
 		}
 		if(total<=initial){
 			*out=devices,*count=written;
 			return 0;
 		}
-		free(devices),devices=NULL;
+		kvfree(devices),devices=NULL;
 	}
 	RET(EAGAIN);
 }
@@ -101,7 +102,7 @@ int build_net_dev(text_buffer*b){
 		" face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n"
 	);
 	if(unlikely(r!=0)){
-		free(devices);
+		kvfree(devices);
 		return r;
 	}
 	for(size_t i=0;i<count;i++){
@@ -126,11 +127,11 @@ int build_net_dev(text_buffer*b){
 			(unsigned long long)d->stats.tx_compressed
 		);
 		if(unlikely(r!=0)){
-			free(devices);
+			kvfree(devices);
 			return r;
 		}
 	}
-	free(devices);
+	kvfree(devices);
 	return 0;
 }
 
@@ -138,18 +139,18 @@ int build_net_route(text_buffer*b){
 	ipv4_route_info*routes;
 	size_t used=0,total=0;
 	int result;
-	routes=calloc(IPV4_ROUTE_MAX+IPV4_ADDRESS_MAX,sizeof(*routes));
+	routes=kvzalloc((IPV4_ROUTE_MAX+IPV4_ADDRESS_MAX)*sizeof(*routes));
 	if(unlikely(!routes))RET(ENOMEM);
 	result=text_printf(
 		b,"%-127s\n",
 		"Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT"
 	);
 	if(unlikely(result!=0)){
-		free(routes);
+		kvfree(routes);
 		return result;
 	}
 	if(ipv4_route_snapshot(routes,IPV4_ROUTE_MAX+IPV4_ADDRESS_MAX,&used,&total)!=0){
-		free(routes);
+		kvfree(routes);
 		RET(EIO);
 	}
 	for(size_t i=0;i<used;i++){
@@ -166,16 +167,16 @@ int build_net_route(text_buffer*b){
 			flags,(unsigned)r->metric,(unsigned)r->netmask
 		);
 		if(unlikely(length<0||(size_t)length>=sizeof(line))){
-			free(routes);
+			kvfree(routes);
 			RET(EOVERFLOW);
 		}
 		result=procfs_put_padded_line(b,line,127);
 		if(unlikely(result!=0)){
-			free(routes);
+			kvfree(routes);
 			return result;
 		}
 	}
-	free(routes);
+	kvfree(routes);
 	return 0;
 }
 
@@ -210,11 +211,11 @@ int build_net_if_inet6(text_buffer*b){
 	ipv6_address_info*addresses;
 	size_t written=0,total=0;
 	int r;
-	addresses=calloc(IPV6_ADDRESS_MAX,sizeof(*addresses));
+	addresses=kvzalloc(IPV6_ADDRESS_MAX*sizeof(*addresses));
 	if(unlikely(!addresses))RET(ENOMEM);
 	r=ipv6_address_snapshot(addresses,IPV6_ADDRESS_MAX,&written,&total);
 	if(unlikely(r!=0)){
-		free(addresses);
+		kvfree(addresses);
 		return r;
 	}
 	for(size_t i=0;i<written;i++){
@@ -228,7 +229,7 @@ int build_net_if_inet6(text_buffer*b){
 		);
 		if(unlikely(r!=0))break;
 	}
-	free(addresses);
+	kvfree(addresses);
 	return r;
 }
 
@@ -236,11 +237,11 @@ int build_net_ipv6_route(text_buffer*b){
 	ipv6_route_info*routes;
 	size_t written=0,total=0;
 	int r;
-	routes=calloc(IPV6_ROUTE_MAX+IPV6_ADDRESS_MAX,sizeof(*routes));
+	routes=kvzalloc((IPV6_ROUTE_MAX+IPV6_ADDRESS_MAX)*sizeof(*routes));
 	if(unlikely(!routes))RET(ENOMEM);
 	r=ipv6_route_snapshot(routes,IPV6_ROUTE_MAX+IPV6_ADDRESS_MAX,&written,&total);
 	if(unlikely(r!=0)){
-		free(routes);
+		kvfree(routes);
 		return r;
 	}
 	for(size_t i=0;i<written;i++){
@@ -256,7 +257,7 @@ int build_net_ipv6_route(text_buffer*b){
 		);
 		if(unlikely(r!=0))break;
 	}
-	free(routes);
+	kvfree(routes);
 	return r;
 }
 
@@ -265,15 +266,15 @@ int build_net_arp(text_buffer*b){
 	size_t used=0,total=0;
 	char address[16];
 	int r;
-	entries=calloc(IPV4_ARP_MAX,sizeof(*entries));
+	entries=kvzalloc(IPV4_ARP_MAX*sizeof(*entries));
 	if(unlikely(!entries))RET(ENOMEM);
 	r=text_puts(b,"IP address       HW type     Flags       HW address            Mask     Device\n");
 	if(unlikely(r!=0)){
-		free(entries);
+		kvfree(entries);
 		return r;
 	}
 	if(ipv4_arp_snapshot(entries,IPV4_ARP_MAX,&used,&total)!=0){
-		free(entries);
+		kvfree(entries);
 		RET(EIO);
 	}
 	for(size_t i=0;i<used;i++){
@@ -291,6 +292,6 @@ int build_net_arp(text_buffer*b){
 		}
 		if(unlikely(r!=0))break;
 	}
-	free(entries);
+	kvfree(entries);
 	return r;
 }

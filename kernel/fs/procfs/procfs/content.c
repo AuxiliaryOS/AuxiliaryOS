@@ -7,6 +7,7 @@
 #include <kernel/task/task-api.h>
 #include <kernel/storage/block-registry.h>
 #include <kernel/ns/time.h>
+#include<kernel/mm/memory.h>
 
 static const char*interrupt_type_text(irq_type type)
 {
@@ -27,7 +28,7 @@ int build_interrupts(text_buffer *b)
 	int result=0;
 	CHKRET(system_interrupts_get(&rows, &info));
 	if(system_cpu_topology_get(&cpus,&cpu_info)!=0||!cpu_info.count){
-		free(cpus);
+		kvfree(cpus);
 		cpus=NULL;
 		cpu_info.count=1;
 	}
@@ -45,8 +46,8 @@ int build_interrupts(text_buffer *b)
 			interrupt_type_text(rows[i].type),rows[i].name))!=0)goto out;
 	}
 	out:
-	free(cpus);
-	free(rows);
+	kvfree(cpus);
+	kvfree(rows);
 	return result;
 }
 

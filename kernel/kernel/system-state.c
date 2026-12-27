@@ -216,7 +216,7 @@ int system_cpu_topology_get(system_cpu**rows,system_snapshot_info*info){
 	for(unsigned attempt=0;attempt<4;attempt++){
 		uint64_t before=topology_sign(),after=0;
 		size_t count=topology_fill(NULL,0,NULL);
-		system_cpu*items=count?malloc(count*sizeof(*items)):NULL;
+		system_cpu*items=count?kvmalloc(count*sizeof(*items)):NULL;
 		if(count&&!items)return ENOMEM;
 		size_t got=topology_fill(items,count,&after);
 		if(before==after&&got==count){
@@ -227,7 +227,7 @@ int system_cpu_topology_get(system_cpu**rows,system_snapshot_info*info){
 			info->bytes=count*96;
 			return 0;
 		}
-		free(items);
+		kvfree(items);
 	}
 	return EAGAIN;
 }
@@ -240,14 +240,14 @@ int system_cpu_accounting_get(system_accounting**rows,system_snapshot_info*info)
 	*rows=NULL;
 	memzero(info,sizeof(*info));
 	if((r=system_cpu_topology_get(&cpus,&topology)))return r;
-	system_accounting*items=topology.count?malloc(topology.count*sizeof(*items)):NULL;
-	if(topology.count&&!items){free(cpus);return ENOMEM;}
+	system_accounting*items=topology.count?kvmalloc(topology.count*sizeof(*items)):NULL;
+	if(topology.count&&!items){kvfree(cpus);return ENOMEM;}
 	for(size_t i=0;i<topology.count;i++){
 		memzero(&items[i],sizeof(items[i]));
 		items[i].cpu=cpus[i].cpu;
 		items[i].sample_ns=topology.sample_ns;
 	}
-	free(cpus);
+	kvfree(cpus);
 	*rows=items;
 	*info=topology;
 	info->bytes=topology.count*80;
@@ -286,7 +286,7 @@ int system_filesystems_get(system_filesystem**rows,system_snapshot_info*info){
 			free(drivers);
 			continue;
 		}
-		system_filesystem*items=written?malloc(written*sizeof(*items)):NULL;
+		system_filesystem*items=written?kvmalloc(written*sizeof(*items)):NULL;
 		if(written&&!items){free(drivers);return ENOMEM;}
 		for(size_t i=0;i<written;i++){
 			memzero(&items[i],sizeof(items[i]));
@@ -317,8 +317,8 @@ int system_interrupts_get(system_interrupt**rows,system_snapshot_info*info){
 	while(irq_stat_next(&cursor,&stat)){
 		if(count==capacity){
 			size_t want=capacity?capacity*2:64;
-			system_interrupt*grown=realloc(items,want*sizeof(*items));
-			if(!grown){free(items);return ENOMEM;}
+			system_interrupt*grown=kvrealloc(items,capacity*sizeof(*items),want*sizeof(*items));
+			if(!grown){kvfree(items);return ENOMEM;}
 			items=grown;
 			capacity=want;
 		}

@@ -31,6 +31,7 @@
 #include<kernel/video/window.h>
 #include"device-private.h"
 #include"seat-private.h"
+#include<kernel/mm/memory.h>
 
 _Static_assert(sizeof(struct window_event) == 152, "window event layout");
 _Static_assert(sizeof(struct window_event_input)==120,"window input event layout");
@@ -368,7 +369,7 @@ static void window_client_event_work(work_struct*work){
 	if(client->device&&__atomic_load_n(&client->device->test_events_paused,__ATOMIC_ACQUIRE))return;
 #endif
 	/* One more than the queue holds, for the focus. */
-	if((batch=malloc(sizeof(client->events)+sizeof(*batch)))){
+	if((batch=kvmalloc(sizeof(client->events)+sizeof(*batch)))){
 		/* Serialize the event drain and send with activity transitions. */
 		mutex_lock_uninterruptible(&client->control_lock);
 		spinlock_lock(&client->event_lock);
@@ -449,7 +450,7 @@ static void window_client_event_work(work_struct*work){
 		}
 	}
 	if(property_failed)window_client_ui_fail_closed(client);
-	free(batch);
+	kvfree(batch);
 }
 
 uint64_t window_ui_now_ns(void){
@@ -1100,7 +1101,7 @@ int window_client_create(
 	else windowdev->client_count++;
 	mutex_unlock(&windowdev->lock);
 	if(r)return r;
-	if(unlikely(!(client=zalloc(sizeof(*client))))){
+	if(unlikely(!(client=kvzalloc(sizeof(*client))))){
 		(void)mutex_lock_uninterruptible(&windowdev->lock);
 		windowdev->client_count--;
 		mutex_unlock(&windowdev->lock);
@@ -1210,7 +1211,7 @@ static void window_client_free(window_client*client){
 	if(client->ui_task)task_put(client->ui_task);
 	free(client->activity_history);
 	task_put(client->owner_task);
-	free(client);
+	kvfree(client);
 	(void)mutex_lock_uninterruptible(&windowdev->lock);
 	WARN_ON(!windowdev->client_count);
 	if(windowdev->client_count)windowdev->client_count--;

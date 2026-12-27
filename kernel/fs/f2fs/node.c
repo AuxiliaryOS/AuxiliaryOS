@@ -7,6 +7,7 @@
 #include<kernel/core/log.h>
 #include<kernel/fs/disk-acl.h>
 #include<kernel/task/perm.h>
+#include<kernel/mm/memory.h>
 
 static file_type f2fs_file_type(uint16_t mode){
 	if(S_ISDIR(mode))return FILE_FOLDER;
@@ -21,7 +22,7 @@ int f2fs_xattr_join(const uint8_t*raw,uint32_t words,const uint8_t*node,uint8_t*
 	*size=inline_size+(node?F2FS_NODE_FOOTER_OFFSET:0U);
 	if(words>F2FS_DEF_ADDRS_PER_INODE)return EINVAL;
 	if(!*size)return 0;
-	if(!(*out=malloc(*size)))return ENOMEM;
+	if(!(*out=kvmalloc(*size)))return ENOMEM;
 	memcpy(*out,raw+F2FS_INODE_NID_OFFSET-inline_size,inline_size);
 	if(node)memcpy(*out+inline_size,node,F2FS_NODE_FOOTER_OFFSET);
 	return 0;
@@ -83,7 +84,7 @@ static int f2fs_load_acls(optical_node*node,f2fs_inode*inode){
 	if(!ended&&offset!=size){result=EIO;goto out;}
 	if(node->access_acl&&perm_acl_mode(node->access_acl)!=(node->mode&0777))result=EIO;
 out:
-	free(data);
+	kvfree(data);
 	return result;
 }
 
@@ -92,7 +93,7 @@ static int f2fs_inode_context(optical_super*super,const uint8_t*raw,uint32_t ino
 	size_t size;
 	int r=f2fs_read_xattrs(super,raw,ino,words,0,&list,&size);
 	if(!r)r=f2fs_xattr_context(list,size);
-	free(list);
+	kvfree(list);
 	return r;
 }
 
@@ -105,7 +106,7 @@ static int f2fs_strict_root(optical_super*super,const uint8_t*raw,uint32_t nid,u
 	if(raw[2]&4U)return ENOKEY;
 	if((r=f2fs_read_xattrs(super,raw,nid,xattr,ENOTSUP,&list,&size)))return r;
 	r=f2fs_xattr_context(list,size);
-	free(list);
+	kvfree(list);
 	return r==ENODATA?0:r?EINVAL:ENOKEY;
 }
 

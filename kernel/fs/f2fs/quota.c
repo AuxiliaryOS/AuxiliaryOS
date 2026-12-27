@@ -14,6 +14,7 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+#include<kernel/mm/memory.h>
 
 #define F2FS_QUOTA_MAGIC_USR 0xd9c01f11U
 #define F2FS_QUOTA_MAGIC_GRP 0xd9c01927U
@@ -314,11 +315,11 @@ static int f2fs_quota_reader_init(optical_super*super,f2fs_quota_type type,
 	rd->inode.direct_addrs=F2FS_DEF_ADDRS_PER_INODE-extra_words-xattr_words;
 	rd->max_qblks=(uint32_t)(size/F2FS_QUOTA_BLKSIZE);
 	f2fs_free(xattr_node,F2FS_BLOCK_SIZE);
-	free(xattrs);
+	kvfree(xattrs);
 	return 0;
 fail:
 	f2fs_free(xattr_node,F2FS_BLOCK_SIZE);
-	free(xattrs);
+	kvfree(xattrs);
 	f2fs_quota_reader_fini(rd);
 	return r;
 }

@@ -15,6 +15,7 @@
 #include<kernel/security/security.h>
 #include<kernel/mm/swap.h>
 #include<kernel/task/wait-event.h>
+#include<kernel/mm/memory.h>
 
 spinlock cgroup_lock=spinlock_initiator;
 cgroup cgroup_root={
@@ -437,9 +438,9 @@ static size_t collect(pid_t pid,bool thread,cgroup*below,task***out,int*error){
 			break;
 		}
 		for(size_t i=0;i<cap;i++)task_put(tasks[i]);
-		free(tasks);
+		kvfree(tasks);
 		cap=want+8;
-		if(!(tasks=malloc(cap*sizeof(*tasks)))){
+		if(!(tasks=kvmalloc(cap*sizeof(*tasks)))){
 			// none found is not what this is: nobody may be told there was nothing to do
 			*error=ENOMEM;
 			return 0;
@@ -503,7 +504,7 @@ int cgroup_attach(cgroup*cg,pid_t pid,bool thread,const perm_cred*source){
 	old=NULL;
 	population_changed=membership_changed=strays=false;
 	if(!(n=collect(pid,thread,NULL,&tasks,&r))){
-		free(tasks);
+		kvfree(tasks);
 		return r?:ESRCH;
 	}
 	// a process moves only as one may signal it
@@ -513,7 +514,7 @@ int cgroup_attach(cgroup*cg,pid_t pid,bool thread,const perm_cred*source){
 	}
 	for(size_t i=0;i<n&&!r;i++)r=security_cgroup_attach(tasks[i],cg);
 	// the groups the tasks leave, let go of with the lock dropped
-	if(!r&&!(old=zalloc(n*sizeof(*old))))r=ENOMEM;
+	if(!r&&!(old=kvzalloc(n*sizeof(*old))))r=ENOMEM;
 	spinlock_lock(&cgroup_lock);
 	if(!r&&cg->removed)r=ENOENT;
 	for(size_t i=0;i<n&&!r;i++)
@@ -542,8 +543,8 @@ int cgroup_attach(cgroup*cg,pid_t pid,bool thread,const perm_cred*source){
 		if(old)cgroup_put(old[i]);
 		task_put(tasks[i]);
 	}
-	free(old);
-	free(tasks);
+	kvfree(old);
+	kvfree(tasks);
 	if(population_changed)wait_queue_wake_all(&cgroup_events_wait);
 	/* IPCBus listeners also track membership changes that leave both groups populated. */
 	if(population_changed||membership_changed)cgroup_ipcbus_events();
@@ -570,7 +571,7 @@ int cgroup_signal(cgroup*cg,int sig,const perm_cred*source){
 			(void)signal_send(tasks[i],sig,SI_USER,0);
 		task_put(tasks[i]);
 	}
-	free(tasks);
+	kvfree(tasks);
 	return r;
 }
 
@@ -592,7 +593,7 @@ int cgroup_kill(cgroup*cg,const perm_cred*source){
 		if(tasks[i]->tgid!=1)(void)signal_send(tasks[i],SIGKILL,SI_KERNEL,0);
 		task_put(tasks[i]);
 	}
-	free(tasks);
+	kvfree(tasks);
 	spinlock_lock(&cgroup_lock);
 	cg->killing--;
 	spinlock_unlock(&cgroup_lock);

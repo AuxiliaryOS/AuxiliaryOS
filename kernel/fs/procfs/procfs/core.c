@@ -220,7 +220,7 @@ int build_filesystems(text_buffer*b){
 		if(!r)r=text_printf(b,"%s\n",rows[i].name);
 		if(unlikely(r!=0))break;
 	}
-	free(rows);
+	kvfree(rows);
 	return r;
 }
 
@@ -396,6 +396,6 @@ int build_cpuinfo(text_buffer*b){
 		CHKRET(text_puts(b,"\n"));
 		#endif
 	}
-	free(rows);
+	kvfree(rows);
 	return 0;
 }

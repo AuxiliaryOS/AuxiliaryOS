@@ -2,6 +2,7 @@
 
 #define TAG "f2fs"
 #include"f2fs.h"
+#include<kernel/mm/memory.h>
 
 static int f2fs_entry_add(f2fs_inode*inode,uint32_t ino,const uint8_t*name,size_t length,const uint8_t*hash){
 	f2fs_dirent*entry;
@@ -19,7 +20,7 @@ static int f2fs_entry_add(f2fs_inode*inode,uint32_t ino,const uint8_t*name,size_
 		f2fs_dirent*entries;
 		if(capacity>F2FS_DIRECTORY_ENTRIES_MAX)capacity=F2FS_DIRECTORY_ENTRIES_MAX;
 		if(capacity<=inode->entry_capacity||capacity>SIZE_MAX/sizeof(*entries))return EFBIG;
-		if(!(entries=realloc(inode->entries,capacity*sizeof(*entries))))return ENOMEM;
+		if(!(entries=kvrealloc(inode->entries,inode->entry_capacity*sizeof(*entries),capacity*sizeof(*entries))))return ENOMEM;
 		inode->entries=entries;
 		inode->entry_capacity=capacity;
 	}
