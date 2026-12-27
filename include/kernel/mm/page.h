@@ -56,6 +56,10 @@ typedef bool(*page_memory_reclaim_fn)(struct page*page,bool from_cache);
 // (32 MiB: a 3200x2136 32-bit scanout needs one contiguous 27 MiB block)
 #define MAX_ORDER 14
 
+/* 2 MiB, or the largest block where that is smaller. */
+#define PAGEBLOCK_ORDER (21-PAGE_SIZE_BITS<MAX_ORDER?21-PAGE_SIZE_BITS:MAX_ORDER-1)
+#define PAGEBLOCK_PAGES (UL(1)<<PAGEBLOCK_ORDER)
+
 // page flags
 #define PAGE_FLAG_FREE   BIT(0) // on a buddy free list, order is meaningful
 #define PAGE_FLAG_SLAB   BIT(1) // backs a slab, cache and freelist are live
@@ -251,6 +255,17 @@ extern size_t mm_page_total_count(void);
 
 // kernel/mm/page_alloc.c: coherent total/free counters for one sample
 extern void mm_page_counts_get(mm_page_counts*counts);
+
+// how fragmented memory is, counted a pageblock at a time
+struct mm_pageblock_info{
+	// pageblocks with memory in them, those all free, those partly free
+	size_t blocks,free_blocks,partial_blocks;
+	// pages free in the longest run of them
+	size_t largest_free_run;
+	// pages the per-CPU caches hold, which are free too, but count as used above
+	size_t cached_pages;
+};
+extern void mm_pageblock_info(struct mm_pageblock_info*out);
 
 #ifdef CONFIG_FULL_SELFTEST
 typedef void(*mm_page_counts_test_hook_fn)(void*data);

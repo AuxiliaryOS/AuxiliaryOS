@@ -5,3 +5,4 @@ target-kernel-mm-page_alloc += $(O)/kernel/mm/page_alloc/inventory.c.o
 target-kernel-mm-page_alloc += $(O)/kernel/mm/page_alloc/capture.c.o
 target-kernel-mm-page_alloc += $(O)/kernel/mm/page_alloc/range.c.o
 target-kernel-mm-page_alloc += $(O)/kernel/mm/page_alloc/pcp.c.o
+target-kernel-mm-page_alloc += $(O)/kernel/mm/page_alloc/pageblock.c.o

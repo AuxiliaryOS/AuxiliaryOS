@@ -83,6 +83,7 @@ static int build_text(text_buffer*b,const proc_node*n){
 		case PROC_FILESYSTEMS:return build_filesystems(b);
 		case PROC_INTERRUPTS:return build_interrupts(b);
 		case PROC_MEMINFO:return build_meminfo(b);
+		case PROC_PAGETYPEINFO:return build_pagetypeinfo(b);
 		case PROC_UPTIME:
 			return build_uptime(b);
 		case PROC_VERSION:return build_version(b);

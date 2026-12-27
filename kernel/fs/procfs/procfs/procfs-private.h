@@ -85,6 +85,7 @@ typedef enum proc_kind{
 	PROC_UPTIME,
 	PROC_VERSION,
 	PROC_SYSRQ_TRIGGER,
+	PROC_PAGETYPEINFO,
 	PROC_PID_DIR,
 	PROC_PID_CMDLINE,
 	PROC_PID_COMM,
@@ -148,6 +149,7 @@ extern int build_mounts(text_buffer*b,bool mountinfo);
 extern int build_task_mounts(text_buffer*b,bool mountinfo,struct task*t);
 extern int build_filesystems(text_buffer*b);
 extern int build_meminfo(text_buffer*b);
+extern int build_pagetypeinfo(text_buffer*b);
 extern int build_diskstats(text_buffer*b);
 extern int build_cpuinfo(text_buffer*b);
 extern int build_uptime(text_buffer*b);

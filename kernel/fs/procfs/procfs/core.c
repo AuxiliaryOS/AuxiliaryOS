@@ -224,6 +224,14 @@ int build_filesystems(text_buffer*b){
 	return r;
 }
 
+int build_pagetypeinfo(text_buffer*b){
+	struct mm_pageblock_info info;
+	mm_pageblock_info(&info);
+	return text_printf(b,"Pageblock order:  %u\nPageblocks:       %zu\nFree pageblocks:  %zu\nSplit pageblocks: %zu\n"
+		"Longest free run: %zu pages\nPer-CPU cached:   %zu pages\n",(unsigned)PAGEBLOCK_ORDER,info.blocks,
+		info.free_blocks,info.partial_blocks,info.largest_free_run,info.cached_pages);
+}
+
 static int meminfo_line(text_buffer*b,const char*name,uint64_t value){
 	return text_printf(b,"%-16s%8llu kB\n",name,(unsigned long long)value);
 }

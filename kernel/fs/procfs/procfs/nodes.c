@@ -23,6 +23,7 @@ static const proc_named_node root_entries[]={
 	{"interrupts", PROC_INTERRUPTS},
 	{"meminfo",PROC_MEMINFO},
 	{"mounts",PROC_MOUNTS_LINK},
+	{"pagetypeinfo",PROC_PAGETYPEINFO},
 	{"self",PROC_SELF_LINK},
 	{"sysrq-trigger",PROC_SYSRQ_TRIGGER},
 	{"uptime",PROC_UPTIME},
@@ -256,7 +257,7 @@ static mode_t kind_mode(proc_kind kind){
 	if(kind==PROC_PID_TIMENS_OFFSETS)return 0644;
 	if(kind==PROC_SYSRQ_TRIGGER)return 0200;
 	if(kind==PROC_PID_MEM)return 0600;
-	if(kind==PROC_PID_ENVIRON)return 0400;
+	if(kind==PROC_PID_ENVIRON||kind==PROC_PAGETYPEINFO)return 0400;
 	if(kind==PROC_PID_COMM)return 0644;
 	if(kind==PROC_PID_ATTR_VALUE)return 0666;
 	return 0444;
