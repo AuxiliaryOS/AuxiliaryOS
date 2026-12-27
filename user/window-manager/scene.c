@@ -167,7 +167,8 @@ static int scene_collect(wm_state*state,wm_scene*scene){
 		task.y=(int32_t)window.y;
 		task.width=window.width;
 		task.height=window.height;
-		task.visible=(window.flags&WINDOW_STATE_VISIBLE)!=0;
+		task.visible=(window.flags&WINDOW_STATE_VISIBLE)&&
+			!wm_hide_pending(state,(wm_window_ref){window.id,window.birth});
 		task.stopped=window.activity&&!window_activity_draws(window.activity);
 		task.active=task.visible&&window.id==status.focused_id;
 		task.resizable=true;

@@ -80,6 +80,8 @@ static int wm_apply_mobile_inset(
 );
 static bool wm_transitions_enabled(const wm_state*state);
 static void wm_transition_finish(wm_state*state,bool force);
+static bool wm_hide_forget(wm_state*state,wm_window_ref target);
+static void wm_hide_retry(wm_state*state,bool changed);
 static void wm_transition_start_open(wm_state*state,const gui_window_manager_window*window);
 static bool wm_transition_start_close(wm_state*state,const gui_window_manager_window*window);
 static bool wm_transition_start_close_to(
@@ -842,16 +844,18 @@ int wm_reveal_window(wm_state*state,uint32_t id,uint32_t layout,wm_reveal*before
 	gui_window_manager_window window;
 	uint32_t flags;
 	wm_frame*frame;
+	bool leaving;
 	*before=(wm_reveal){0};
 	/* One on its way out is still seen: what counts is what becomes of it. */
 	if(state->transition.active&&state->transition.target.id==id)wm_transition_finish(state,true);
+	leaving=wm_hide_forget(state,(wm_window_ref){id,0});
 	if(gui_window_client_manager_window(&state->manager,WINDOW_QUERY_BY_ID,0,id,0,&window)<0)return -1;
 	if(!wm_list_window(state,&window,false,&flags)||id==state->shell_window_id||
 		id==state->apps_launcher_id||id==state->ime_window_id){errno=ENOENT;return -1;}
 	if(!wm_tablet_window_layouts(state,&window,layout)){errno=ENOTSUP;return -1;}
 	*before=(wm_reveal){
 		.window={id,window.birth},
-		.hidden=!(flags&WINDOW_STATE_VISIBLE),
+		.hidden=leaving||!(flags&WINDOW_STATE_VISIBLE),
 		.minimized=(flags&WM_WINDOW_FLAG_MINIMIZED)!=0,
 	};
 	if((frame=wm_find_frame(state,id)))return wm_frame_restore(state,frame);
@@ -3356,8 +3360,120 @@ static void wm_transition_request_frame(wm_state*state){
 	}
 }
 
+/* An id alone is looked up: it may have been given out again. */
+static int wm_hide_index(wm_state*state,wm_window_ref target){
+	for(size_t index=0;index<state->hide_count;index++){
+		gui_window_manager_window window;
+		if(state->hides[index].target.id!=target.id)continue;
+		if(!target.birth){
+			if(wm_manager_query_ref(state,target,&window)<0)return -1;
+			target.birth=window.birth;
+		}
+		if(state->hides[index].target.birth==target.birth)return (int)index;
+	}
+	return -1;
+}
+
+bool wm_hide_pending(wm_state*state,wm_window_ref target){
+	int index=state->hide_count?wm_hide_index(state,target):-1;
+	return index>=0&&!state->hides[index].place;
+}
+
+static void wm_hide_restart(struct wm_hide_due*due){
+	due->since_ms=wm_now_ms();
+	due->wait_ms=WM_HIDE_WAIT_MIN_MS;
+	due->due_ms=due->since_ms+WM_HIDE_WAIT_MIN_MS;
+}
+
+static void wm_hide_drop(wm_state*state,size_t index){
+	state->hides[index]=state->hides[--state->hide_count];
+}
+
+/* An animation of its own leaves a window as large as it is and in its place, when that ends. */
+static void wm_hide_animated(wm_state*state,wm_window_ref target){
+	int index=state->hide_count?wm_hide_index(state,target):-1;
+	if(index>=0&&state->hides[index].place)wm_hide_drop(state,(size_t)index);
+}
+
+/* As large as it is again, and where it belongs by now if it is seen. */
+static int wm_hide_place(wm_state*state,const struct wm_hide_due*due,unsigned spins){
+	gui_window_manager_window window;
+	wm_frame_geometry rest;
+	int64_t x=due->x,y=due->y;
+	if(wm_manager_query_ref(state,due->target,&window)==0&&(window.flags&WINDOW_STATE_VISIBLE)&&
+		wm_safe_area_window_geometry(state,&window,wm_is_fullscreen(state,due->target),&rest)==0)
+		x=rest.x,y=rest.y;
+	return wm_manager_transform_ref(state,due->target,x,y,0,0,255U,0,false,spins);
+}
+
+/* It is to be seen again. Says whether it was on its way out. */
+static bool wm_hide_forget(wm_state*state,wm_window_ref target){
+	int index=state->hide_count?wm_hide_index(state,target):-1;
+	bool leaving;
+	if(index<0)return false;
+	struct wm_hide_due*due=&state->hides[index];
+	leaving=!due->place;
+	due->place=true;
+	if(wm_hide_place(state,due,60U)==0||(errno!=EBUSY&&errno!=EAGAIN))wm_hide_drop(state,(size_t)index);
+	else wm_hide_restart(due);
+	return leaving;
+}
+
+/* An application draws for longer than a call waits for it: left visible, it would be back with the next restack. */
+static bool wm_hide_later(wm_state*state,const struct wm_window_transition*tr,int error){
+	int index=wm_hide_index(state,tr->target);
+	if((error!=EBUSY&&error!=EAGAIN)||(index<0&&state->hide_count>=WM_HIDE_DUE_MAX)){
+		aux_log(AUX_LOG_WARN,"window-manager","window %u stays visible: %s",tr->target.id,strerror(error));
+		return false;
+	}
+	if(index<0)index=(int)state->hide_count++;
+	state->hides[index]=(struct wm_hide_due){.target=tr->target,.x=tr->reset_x,.y=tr->reset_y};
+	wm_hide_restart(&state->hides[index]);
+	return true;
+}
+
+/* Another try, or 0 once nothing is left to do. */
+static int wm_hide_step(wm_state*state,struct wm_hide_due*due){
+	if(!due->place){
+		wm_manager_scope saved=wm_manager_scope_begin_ref(state,due->target);
+		/* One try each: the event loop comes back. */
+		if(wm_manager_scope_end(state,saved,gui_window_client_manager_set_visible(
+			&state->manager,due->target.id,false,++state->cookie
+		))<0)return -1;
+		due->place=true;
+		wm_hide_restart(due);
+		state->scene_dirty=state->activity_pending=true;
+	}
+	return wm_hide_place(state,due,0U);
+}
+
+/* changed: the scene is another one, which is worth a try for each that no timer runs for any more, too. */
+static void wm_hide_retry(wm_state*state,bool changed){
+	for(size_t index=0;index<state->hide_count;){
+		struct wm_hide_due*due=&state->hides[index];
+		uint64_t now=wm_now_ms();
+		if(!changed&&(!due->due_ms||now<due->due_ms)){
+			index++;
+			continue;
+		}
+		if(wm_hide_step(state,due)<0&&(errno==EBUSY||errno==EAGAIN)){
+			if(due->due_ms&&now>=due->since_ms+WM_HIDE_TIMER_MS)due->due_ms=0;
+			else if(due->due_ms&&now>=due->due_ms){
+				due->wait_ms=due->wait_ms*2U<WM_HIDE_WAIT_MAX_MS?due->wait_ms*2U:WM_HIDE_WAIT_MAX_MS;
+				due->due_ms=now+due->wait_ms;
+			}
+			index++;
+			continue;
+		}
+		if(!due->place&&!wm_target_gone(errno))aux_log(AUX_LOG_WARN,"window-manager",
+			"window %u stays visible: %s",due->target.id,strerror(errno));
+		wm_hide_drop(state,index);
+	}
+}
+
 static void wm_transition_finish(wm_state*state,bool force){
 	struct wm_window_transition tr;
+	bool later=false;
 	unsigned spins=force?120U:2U;
 	int r;
 	if(!state||!state->transition.active)return;
@@ -3369,7 +3485,9 @@ static void wm_transition_finish(wm_state*state,bool force){
 			state->transition.next_frame_ms=wm_now_ms()+2U;
 			return;
 		}
-		r=wm_manager_transform_ref(
+		later=r<0&&!wm_target_gone(errno)&&wm_hide_later(state,&tr,errno);
+		/* As small as it is until then. */
+		if(!later)r=wm_manager_transform_ref(
 			state,tr.target,tr.reset_x,tr.reset_y,0,0,255U,0,false,spins
 		);
 	}else{
@@ -3424,6 +3542,7 @@ static void wm_transition_start_open(
 	if(window->flags&WINDOW_STATE_VISIBLE)return;
 	wm_transition_finish(state,true);
 	ref=(wm_window_ref){window->id,window->birth};
+	wm_hide_animated(state,ref);
 	if(wm_safe_area_window_geometry(
 		state,window,wm_is_fullscreen(state,ref),&target
 	)!=0){
@@ -3570,6 +3689,7 @@ static bool wm_transition_start_close_to(
 	opening=state->transition.active&&!state->transition.closing&&
 		wm_ref_equal(state->transition.target,ref);
 	wm_transition_finish(state,true);
+	wm_hide_animated(state,ref);
 	if(wm_safe_area_window_geometry(
 		state,window,wm_is_fullscreen(state,ref),&rest
 	)==0){
@@ -3818,6 +3938,7 @@ static int wm_manager_set_desktop(wm_state*state,uint32_t id,uint32_t desktop_id
 }
 
 static int wm_manager_set_visible_ref(wm_state*state,wm_window_ref target,bool visible){
+	if(visible)(void)wm_hide_forget(state,target);
 	wm_manager_scope saved=wm_manager_scope_begin_ref(state,target);
 	unsigned spins=0;
 	int r;
@@ -3832,6 +3953,7 @@ static int wm_manager_set_visible_ref(wm_state*state,wm_window_ref target,bool v
 }
 
 int wm_manager_set_visible(wm_state*state,uint32_t id,bool visible){
+	if(visible)(void)wm_hide_forget(state,(wm_window_ref){id,0});
 	wm_manager_scope saved=wm_manager_scope_begin(state,id);
 	unsigned spins=0;
 	int r;
@@ -3872,6 +3994,8 @@ static int wm_manager_focus_ref(
 		wm_window_ref child=wm_state_transient_modal_leaf(state,current);
 		if(child.id)current=child;
 	}
+	/* As the kernel has it for a hidden one. */
+	if(wm_hide_pending(state,current)){errno=ENOENT;return -1;}
 	wm_manager_scope saved=wm_manager_scope_begin_ref(state,current);
 	for(;;){
 		r=(raise?gui_window_client_manager_activate:gui_window_client_manager_focus)(
@@ -3900,6 +4024,7 @@ static int wm_manager_focus(wm_state*state,uint32_t id,bool activate_desktop,boo
 			if(child.id)target=child;
 		}
 	}
+	if(wm_hide_pending(state,target)){errno=ENOENT;return -1;}
 	saved=wm_manager_scope_begin_ref(state,target);
 	for(;;){
 		r=(raise?gui_window_client_manager_activate:gui_window_client_manager_focus)(
@@ -3920,6 +4045,7 @@ int wm_manager_activate(wm_state*state,uint32_t id,bool activate_desktop){
 }
 
 int wm_manager_restack_ref(wm_state*state,wm_window_ref target){
+	if(wm_hide_pending(state,target))return 0;
 	wm_manager_scope saved=wm_manager_scope_begin_ref(state,target);
 	unsigned spins=0;
 	int r;
@@ -3941,6 +4067,7 @@ static int wm_manager_restack(wm_state*state,uint32_t id){
 		return wm_kiosk_window_allowed(state,&window)?
 			wm_manager_restack_ref(state,(wm_window_ref){window.id,window.birth}):0;
 	}
+	if(wm_hide_pending(state,(wm_window_ref){id,0}))return 0;
 	wm_manager_scope saved=wm_manager_scope_begin(state,id);
 	unsigned spins=0;
 	int r;
@@ -4863,6 +4990,9 @@ static int wm_read_scene(
 			free(windows);
 			continue;
 		}
+		for(uint32_t index=0;state->hide_count&&index<count;index++)
+			if(wm_hide_pending(state,(wm_window_ref){windows[index].id,windows[index].birth}))
+				windows[index].flags&=~WINDOW_STATE_VISIBLE;
 		*status=after;
 		*scene=windows;
 		return 0;
@@ -4980,6 +5110,8 @@ int wm_sync_all(wm_state*state){
 	wm_touchpad_sync(state);
 	/* What a kiosk hid and could not be shown again is tried at each event. */
 	wm_kiosk_restore_pending(state);
+	/* As is what could not be hidden. */
+	wm_hide_retry(state,true);
 	target_present=false;
 	if(wm_read_scene(state,&before,&windows)<0)return -1;
 	count=before.window_count;
@@ -5191,6 +5323,7 @@ int wm_sync_all(wm_state*state){
 				free(windows);
 				return -1;
 			}
+			if(wm_hide_pending(state,(wm_window_ref){fresh.id,fresh.birth}))fresh.flags&=~WINDOW_STATE_VISIBLE;
 			windows[index]=fresh;
 		}
 		if(state->arrange_fold){
@@ -7190,6 +7323,7 @@ int32_t wm_on_show_modal(int bus,ipcbus_call*call,const ipcbus_message*message,v
 		if(!wm_trust_shell(state,message))return wm_bus_error(call,EPERM);
 		/* One still going is gone first: nothing may hide the lock screen once it is up again. */
 		if(state->transition.active&&state->transition.leaving)wm_transition_finish(state,true);
+		(void)wm_hide_forget(state,lock);
 		state->lock_leaving=(wm_window_ref){0};
 		wm_lock_verify(state);
 		if(state->lock_id&&state->lock_id!=id)return wm_bus_error(call,EBUSY);
@@ -9451,6 +9585,11 @@ int wm_state_poll_timeout(const wm_state*state,int timeout_ms){
 			(int)(state->prefs_retry_ms-now):0;
 		if(limit<0||prefs_due<limit)limit=prefs_due;
 	}
+	for(size_t index=0;index<state->hide_count;index++){
+		uint64_t now=wm_now_ms(),due=state->hides[index].due_ms;
+		int hide_due=due>now?(int)(due-now):0;
+		if(due&&(limit<0||hide_due<limit))limit=hide_due;
+	}
 	if(state->transition.active){
 		uint64_t now=wm_now_ms();
 		uint64_t due=state->transition.next_frame_ms>now?
@@ -9614,6 +9753,7 @@ int wm_state_step(wm_state*state,int timeout_ms){
 	/* One show between RPC polls keeps queued readers ahead of the next redraw. */
 	wm_show_next(state);
 	if(state->bus>=0&&ipcbus_poll(state->bus,0)<0&&errno!=EINTR)return -1;
+	wm_hide_retry(state,manager_events!=0);
 	wm_transition_step(state);
 	wm_retry_frame_activations(state);
 	if(state->launcher_restack_pending)(void)wm_restack_launcher(state);

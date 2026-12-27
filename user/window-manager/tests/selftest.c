@@ -5919,6 +5919,107 @@ static bool tablet_moves(wm_state*state,uint32_t id,bool open){
 	return moves;
 }
 
+/* 12 is on its way out and 11 comes in, with 12 drawing for longer than it is asked to hide for. */
+static void tablet_leaves_busy(wm_state*state,wm_action_mock*mock){
+	mock->count=0;
+	check(wm_dispatch_frame_request(state,WM_FRAME_REQUEST_MINIMIZE,12)==0&&state->transition.active&&
+		state->transition.closing,"a window goes");
+	mock->transient_action=WM_TEST_SET_VISIBLE,mock->transient_id=12;
+	mock->transient_error=EBUSY,mock->transient_failures=UINT_MAX;
+	check(wm_test_show_window(state,11)==0&&state->hide_count==1&&state->hides[0].target.id==12&&
+		state->hides[0].due_ms&&(wm_test_windows[1].flags&WINDOW_STATE_VISIBLE),
+		"another one comes while it is too busy to be hidden");
+	mock->count=0;
+}
+
+static void tablet_rests(wm_state*state,wm_action_mock*mock){
+	uint64_t until=wm_now_ms()+5000U;
+	while((state->transition.active||(state->hide_count&&state->hides[0].due_ms))&&wm_now_ms()<until){
+		mock->count=0;
+		if(wm_state_step(state,0)<0)break;
+	}
+}
+
+static void test_tablet_busy_leaves(wm_state*state,wm_action_mock*mock){
+	const wm_window_ref busy={12,2};
+	const uint32_t rotation=mock->output->caps.rotation;
+	uint64_t since;
+	tablet_leaves_busy(state,mock);
+	/* The output turns, and the keyboard's window is given the focus back. */
+	mock->output->caps.rotation=rotation?0:180;
+	mock->output->caps.output_generation++;
+	state->output_check_ms=0;
+	check(wm_refresh_output(state)==0&&wm_sync_all(state)==0,"the output turns meanwhile");
+	errno=0;
+	check(wm_manager_restack_ref(state,busy)==0&&wm_manager_activate(state,12,false)<0&&errno==ENOENT&&
+		wm_test_focused_id==11&&!wm_mock_action_since(mock,0,WM_TEST_RAISE,12,0)&&
+		!wm_mock_action_since(mock,0,WM_TEST_ACTIVATE,12,0)&&!wm_mock_action_since(mock,0,WM_TEST_RESIZE,12,0),
+		"it is not put in front, nor laid out: it counts as hidden");
+	check(!wm_hide_pending(state,(wm_window_ref){12,99}),"another window of its number does not");
+	/* An application that hangs does not keep the manager awake. */
+	since=state->hides[0].since_ms;
+	check(state->hides[0].wait_ms<=WM_HIDE_WAIT_MAX_MS&&since,"it is tried ever later");
+	state->hides[0].since_ms=since-WM_HIDE_TIMER_MS;
+	tablet_rests(state,mock);
+	check(state->hide_count==1&&!state->hides[0].due_ms,"no timer runs for one that stays busy");
+	mock->transient_failures=0;
+	check(wm_sync_all(state)==0&&!state->hide_count&&!(wm_test_windows[1].flags&WINDOW_STATE_VISIBLE)&&
+		(wm_test_windows[0].flags&WINDOW_STATE_VISIBLE),"with the next change of the scene it is hidden");
+	mock->output->caps.rotation=rotation;
+	mock->output->caps.output_generation++;
+	state->output_check_ms=0;
+	(void)wm_refresh_output(state);
+
+	/* It can be hidden soon. */
+	check(tablet_moves(state,12,true)&&tablet_moves(state,11,false),"and again");
+	tablet_leaves_busy(state,mock);
+	mock->transient_failures=2;
+	tablet_rests(state,mock);
+	check(!state->hide_count&&!(wm_test_windows[1].flags&WINDOW_STATE_VISIBLE)&&
+		(wm_test_windows[0].flags&WINDOW_STATE_VISIBLE),"it is hidden once it can be");
+
+	/* It is wanted again before. */
+	check(tablet_moves(state,12,true)&&tablet_moves(state,11,false),"and once more");
+	tablet_leaves_busy(state,mock);
+	mock->transient_failures=0;
+	check(wm_test_show_window(state,12)==0&&!state->hide_count,"shown again, it is not to be hidden");
+	tablet_rests(state,mock);
+	check((wm_test_windows[1].flags&WINDOW_STATE_VISIBLE)!=0,"and stays");
+
+	/* Hidden, it is still as small as the animation left it, and that takes some tries, too. */
+	check(tablet_moves(state,11,false),"and again");
+	tablet_leaves_busy(state,mock);
+	mock->transient_action=WM_TEST_MOVE;
+	for(uint64_t until=wm_now_ms()+2000U;state->hide_count&&!state->hides[0].place&&wm_now_ms()<until;)
+		if(wm_state_step(state,0)<0)break;
+	check(state->hide_count==1&&state->hides[0].place&&!wm_hide_pending(state,busy)&&
+		!(wm_test_windows[1].flags&WINDOW_STATE_VISIBLE),"hidden, it is so for everybody, but not in its place yet");
+	mock->transient_failures=2;
+	tablet_rests(state,mock);
+	check(!state->hide_count&&!mock->transient_failures,"it is put back there");
+
+	/* So does one that is wanted again. */
+	check(tablet_moves(state,12,true)&&tablet_moves(state,11,false),"and once more");
+	tablet_leaves_busy(state,mock);
+	mock->transient_action=WM_TEST_MOVE;
+	check(wm_test_show_window(state,12)==0&&state->hide_count==1&&state->hides[0].place&&
+		!wm_hide_pending(state,busy),"shown again, it is not hidden, but as small as it was");
+	mock->transient_failures=2;
+	tablet_rests(state,mock);
+	check(!state->hide_count&&!mock->transient_failures&&(wm_test_windows[1].flags&WINDOW_STATE_VISIBLE),
+		"until it can be put back");
+
+	/* Another error is none to wait for. */
+	check(tablet_moves(state,11,false),"the other one goes");
+	mock->transient_action=WM_TEST_SET_VISIBLE;
+	check(wm_dispatch_frame_request(state,WM_FRAME_REQUEST_MINIMIZE,12)==0&&state->transition.active,"it goes");
+	mock->transient_error=EIO,mock->transient_failures=1;
+	check(wm_test_show_window(state,11)==0&&!state->hide_count,"what fails for good is not tried again");
+	mock->transient_failures=0;
+	tablet_rests(state,mock);
+	mock->count=0;
+}
+
 /* An E-ink tablet has no frames either, but no animation: each picture of one takes a refresh. */
 static void test_tablet_eink(void){
 	static wm_action_mock mock;
@@ -5955,6 +6056,9 @@ static void test_tablet_eink(void){
 			moving?"a window goes away with an animation":"on E-ink a window goes away at once");
 		check(tablet_moves(&state,12,true)==moving,
 			moving?"it comes back with one":"it comes back at once");
+		if(!moving)continue;
+		check(tablet_moves(&state,11,false),"the one below goes away");
+		test_tablet_busy_leaves(&state,&mock);
 	}
 	wm_test_window_fixture=false;
 	wm_test_window_count=0;

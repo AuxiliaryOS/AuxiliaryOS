@@ -487,6 +487,22 @@ struct wm_window_transition{
 	uint64_t frame_cookie;
 };
 
+/* A window that is on its way out, but was too busy to be hidden when its animation had to end. */
+struct wm_hide_due{
+	wm_window_ref target;
+	int64_t x,y;
+	/* It is hidden, or wanted again: only its size and place, which the animation changed, are to be put back. */
+	bool place;
+	uint64_t since_ms;
+	/* The next try, ever later, or 0 once only a change of the scene brings one. */
+	uint64_t due_ms;
+	uint32_t wait_ms;
+};
+#define WM_HIDE_DUE_MAX 8U
+#define WM_HIDE_WAIT_MIN_MS 8U
+#define WM_HIDE_WAIT_MAX_MS 256U
+#define WM_HIDE_TIMER_MS 5000U
+
 struct wm_state{
 	unsigned output;
 	char bus_path[WM_BUS_PATH_MAX];
@@ -726,6 +742,8 @@ struct wm_state{
 	bool launcher_restack_pending;
 	uint64_t cursor_restack_ms;
 	uint32_t raised_focus_id;
+	struct wm_hide_due hides[WM_HIDE_DUE_MAX];
+	size_t hide_count;
 	wm_show_request shows[WM_SHOW_QUEUE_MAX];
 	size_t show_count;
 	/* WM_CHANGE_* bits seen this step, sent to every subscriber when it ends. */
@@ -1143,6 +1161,8 @@ extern int wm_handle_global_key(wm_state*state,const struct window_event*event);
 extern int wm_manager_activate(wm_state*state,uint32_t id,bool activate_desktop);
 extern int wm_manager_activate_ref(wm_state*state,wm_window_ref target,bool activate_desktop);
 extern int wm_manager_restack_ref(wm_state*state,wm_window_ref target);
+/* Whether it is still seen only because it was too busy to be hidden: to everybody else it is hidden. */
+extern bool wm_hide_pending(wm_state*state,wm_window_ref target);
 extern int wm_restack_frame(wm_state*state,wm_frame*frame);
 extern int wm_icon_pool_get(
 	const char*name,uint32_t size,struct wm_icon_info*info,int*fd
