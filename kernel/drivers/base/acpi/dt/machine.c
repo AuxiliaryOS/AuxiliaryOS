@@ -10,6 +10,13 @@
 #include<kernel/firmware/machine-description.h>
 #ifndef ACPI_DT_HOST
 #include<kernel/core/cmdline.h>
+#include<kernel/interaction/display/display-links.h>
+#endif
+
+/* The display core's limit, which the host tool cannot include. */
+#define PANEL_MAX_MM 4000U
+#ifndef ACPI_DT_HOST
+_Static_assert(PANEL_MAX_MM==DISPLAY_PANEL_MAX_MM,"the ACPI tables and the display core take the same panel sizes");
 #endif
 
 extern const uint8_t machine_embedded_data[];
@@ -99,10 +106,10 @@ int acpi_dt_described_number(const void*blob,int node,const char*property,uint32
 	return 0;
 }
 
-/* The two are one fact: ENOENT when the panel states neither, EINVAL when what it states is no size. */
+/* The two are one fact, of one cell each: ENOENT when the panel states neither, EINVAL when what it states is no size. */
 static int panel_live_size(const void*fdt,int panel,const char*wide,const char*high,uint64_t*width,uint64_t*height){
-	uint64_t w=0,h=0;
-	int no_width=acpi_dt_get_integer(fdt,panel,wide,&w),no_height=acpi_dt_get_integer(fdt,panel,high,&h);
+	uint32_t w=0,h=0;
+	int no_width=acpi_dt_described_number(fdt,panel,wide,&w),no_height=acpi_dt_described_number(fdt,panel,high,&h);
 	if(no_width==ENOENT&&no_height==ENOENT)return ENOENT;
 	if(no_width||no_height||!w||!h)return EINVAL;
 	*width=w;
@@ -116,16 +123,16 @@ static bool panel_pixels(const void*fdt,int panel,uint64_t*width,uint64_t*height
 	int timing=timings<0?timings:fdt_first_subnode(fdt,timings);
 	if(timing<0||panel_live_size(fdt,timing,"qcom,mdss-dsi-panel-width","qcom,mdss-dsi-panel-height",width,height))return false;
 	if(*width>UINT16_MAX||*height>UINT16_MAX)return false;
-	if(fdt_getprop(fdt,panel,"qcom,dsi-ctrl-num",&length)&&length==(int)(2*sizeof(fdt32_t)))*width*=2U;
+	/* Two controllers are numbers 0 and 1, in either order. */
+	const fdt32_t*links=fdt_getprop(fdt,panel,"qcom,dsi-ctrl-num",&length);
+	if(links&&length==(int)(2*sizeof(*links))&&fdt32_to_cpu(links[0])<2U&&fdt32_to_cpu(links[1])<2U&&links[0]!=links[1])*width*=2U;
 	return true;
 }
 
-bool acpi_dt_panel_size(const void*fdt,int panel,uint64_t*width,uint64_t*height){
+static bool panel_find_size(const void*fdt,int panel,uint64_t*width,uint64_t*height){
 	struct machine_description_selection selection;
 	uint64_t columns,rows;
 	int entry,r;
-	*width=*height=0;
-	if(panel<0)return false;
 	r=panel_live_size(fdt,panel,"qcom,mdss-pan-physical-width-dimension","qcom,mdss-pan-physical-height-dimension",width,height);
 	if(!r){
 		/* Some vendors write tenths: as the DSI driver, above half the pixel count is no size in millimetres. */
@@ -133,7 +140,7 @@ bool acpi_dt_panel_size(const void*fdt,int panel,uint64_t*width,uint64_t*height)
 			*width=*width/10U+(*width%10U>=5U);
 			*height=*height/10U+(*height%10U>=5U);
 		}
-		return *width&&*height;
+		return true;
 	}
 	if(r==ENOENT)r=panel_live_size(fdt,panel,"width-mm","height-mm",width,height);
 	if(!r)return true;
@@ -153,7 +160,16 @@ bool acpi_dt_panel_size(const void*fdt,int panel,uint64_t*width,uint64_t*height)
 		if(no_width||no_height)continue;
 		*width=w;
 		*height=h;
-		return w&&h;
+		return true;
 	}
+	return false;
+}
+
+bool acpi_dt_panel_size(const void*fdt,int panel,uint64_t*width,uint64_t*height){
+	*width=*height=0;
+	if(panel<0||!panel_find_size(fdt,panel,width,height))return false;
+	if(*width&&*height&&*width<=PANEL_MAX_MM&&*height<=PANEL_MAX_MM)return true;
+	acpi_dt_warn("%s: ignoring a physical size outside 1 to %u mm",fdt_get_name(fdt,panel,NULL),PANEL_MAX_MM);
+	*width=*height=0;
 	return false;
 }

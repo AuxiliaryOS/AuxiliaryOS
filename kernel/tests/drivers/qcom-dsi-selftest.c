@@ -1132,6 +1132,13 @@ dfps_done:
 		check(xml&&!strstr(xml,"EDID Configuration"),
 			"omit EDID physical dimensions that exceed the 12-bit EDID range");
 		free(xml);
+		check(!acpi_dt_panel_size(tree,panel,&size_w,&size_h)&&!size_w&&!size_h,"refuse a size above the display core's limit");
+		if(fdt_setprop_u32(tree,panel,"width-mm",4000)<0){r=EIO;goto out;}
+		check(acpi_dt_panel_size(tree,panel,&size_w,&size_h)&&size_w==4000&&size_h==190,"take a size at the display core's limit");
+		if(fdt_setprop_u32(tree,panel,"width-mm",4001)<0){r=EIO;goto out;}
+		check(!acpi_dt_panel_size(tree,panel,&size_w,&size_h),"refuse a size a millimetre above the display core's limit");
+		if(fdt_setprop_u64(tree,panel,"width-mm",118)<0){r=EIO;goto out;}
+		check(!acpi_dt_panel_size(tree,panel,&size_w,&size_h),"refuse a size of two cells, whatever its value");
 
 		/* A 64-bit cell whose low word alone would be in range. */
 		if(fdt_setprop_u64(tree,panel,"width-mm",UINT64_C(0x100000076))<0){r=EIO;goto out;}
@@ -1141,14 +1148,20 @@ dfps_done:
 		free(xml);
 
 		/* Per controller, as the vendor writes a dual-DSI timing. */
-		static const struct{uint32_t columns,rows,width,height,width_mm,height_mm;const char*name;}pairs[]={
-			{1600,2136,2387,1632,239,163,"read a dual-DSI panel's size in tenths as tenths"},
-			{600,1200,600,190,600,190,"hold a dual-DSI panel's size against both halves: half its pixel count is millimetres"},
-			{600,1200,601,190,60,19,"take a size above half the pixel count as tenths"},
-			{600,1200,590,601,59,60,"take a height above half the pixel count as tenths"},
+		static const struct{uint32_t first,second,columns,rows,width,height,width_mm,height_mm;const char*name;}pairs[]={
+			{0,1,1600,2136,2387,1632,239,163,"read a dual-DSI panel's size in tenths as tenths"},
+			{0,1,600,1200,600,190,600,190,"hold a dual-DSI panel's size against both halves: half its pixel count is millimetres"},
+			{1,0,600,1200,600,190,600,190,"take the two controllers in either order"},
+			{0,1,600,1200,601,190,60,19,"take a size above half the pixel count as tenths"},
+			{0,1,600,1200,590,601,59,60,"take a height above half the pixel count as tenths"},
+			{1,1,600,1200,590,190,59,19,"take one controller named twice as one"},
+			{0,2,600,1200,590,190,59,19,"take a controller that does not exist as none"},
+			{0,1,600,1200,40004,190,4000,19,"hold a size in tenths against the limit once it is in millimetres"},
+			{0,1,600,1200,40005,190,0,0,"refuse a size in tenths above the limit"},
+			{0,1,600,1200,4,601,0,0,"refuse a size in tenths that rounds to nothing"},
 		};
-		const fdt32_t both[]={cpu_to_fdt32(0),cpu_to_fdt32(1)};
 		for(size_t i=0;i<ARRAY_SIZE(pairs);i++){
+			const fdt32_t both[]={cpu_to_fdt32(pairs[i].first),cpu_to_fdt32(pairs[i].second)};
 			panel=fdt_path_offset(tree,"/soc/panel");
 			if(fdt_setprop(tree,panel,"qcom,dsi-ctrl-num",both,sizeof(both))<0||
 			   fdt_setprop_u32(tree,panel,"qcom,mdss-pan-physical-width-dimension",pairs[i].width)<0||
@@ -1157,8 +1170,8 @@ dfps_done:
 			if(timing<0||fdt_setprop_u32(tree,timing,"qcom,mdss-dsi-panel-width",pairs[i].columns)<0||
 			   fdt_setprop_u32(tree,timing,"qcom,mdss-dsi-panel-height",pairs[i].rows)<0){r=EIO;goto out;}
 			panel=fdt_path_offset(tree,"/soc/panel");
-			check(acpi_dt_panel_size(tree,panel,&size_w,&size_h)&&size_w==pairs[i].width_mm&&size_h==pairs[i].height_mm,
-				pairs[i].name);
+			check(acpi_dt_panel_size(tree,panel,&size_w,&size_h)==(pairs[i].width_mm!=0)&&
+				size_w==pairs[i].width_mm&&size_h==pairs[i].height_mm,pairs[i].name);
 		}
 	}
 	log_info("=== Qualcomm DSI self test: %d passed, %d failed ===",passed,failed);

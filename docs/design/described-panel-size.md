@@ -139,8 +139,9 @@ registered as today, with no size.
 The ACPI tables read the tree without the display core. `acpi_dt_panel_size()`
 keeps the same order and the same tenths rule there, for the panel description
 and the touchscreens. It holds the live value against the first timing, both
-halves of a dual-DSI panel together, and takes it as millimetres when the panel
-has no timing.
+halves of a dual-DSI panel (controllers 0 and 1) together, and takes it as
+millimetres when the panel has no timing. As in the display core each number is
+one cell, and the size, once in millimetres, is 1 to 4000 from any source.
 
 ### 3.4 Lifetime
 

@@ -427,6 +427,17 @@ def handheld(source, output):
               {"GPAD._HID": None, "FTS0._HID": "CLFN000F", "FTS0.PWMM": None, "FTS0.PHMM": None},
               warnings=("has no panel size",))
 
+    bottom = "/soc/qcom,mdss_mdp@ae00000/qcom,mdss_dsi_xingxing_4_5_1280_960_cmd"
+
+    def sized(dtb, width):
+        fdtput(dtb, "-t", "u", bottom, "width-mm", *width)
+        fdtput(dtb, "-t", "u", bottom, "height-mm", "75")
+    cases.add("handheld-live-size", lambda dtb: sized(dtb, ("101",)), {"FTS0.PWMM": 101, "FTS0.PHMM": 75})
+    cases.add("handheld-size-of-two-cells", lambda dtb: sized(dtb, ("0", "101")), {"FTS0.PWMM": None, "FTS0.PHMM": None},
+              warnings=("has no panel size",))
+    cases.add("handheld-size-too-large", lambda dtb: sized(dtb, ("4001",)), {"FTS0.PWMM": None, "FTS0.PHMM": None},
+              warnings=("ignoring a physical size outside 1 to 4000 mm", "has no panel size"))
+
     def no_power(dtb):
         fdtput(dtb, "-d", "/soc/mcu_power_ctrl", "mcu_power_gpio")
     cases.add("handheld-no-mcu-power", no_power, {"GPAD._HID": None},
