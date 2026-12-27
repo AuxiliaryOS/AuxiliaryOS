@@ -75,6 +75,7 @@ typedef bool(*page_memory_reclaim_fn)(struct page*page,bool from_cache);
 // properties survive allocation/free cycles
 #define PAGE_PROP_HOTPLUG BIT(0) // dynamically added memory
 #define PAGE_PROP_MANAGED BIT(1) // explicitly admitted to the buddy allocator
+#define PAGE_PROP_MOVABLE BIT(2) // in a pageblock kept to movable allocations first
 
 /* A slab page has at most 256 objects (the 16-byte cache class). */
 #define PAGE_SLAB_BITMAP_WORDS 4
@@ -94,6 +95,8 @@ typedef bool(*page_memory_reclaim_fn)(struct page*page,bool from_cache);
 #define MM_ALLOC_NOFS    BIT(4) // clean file reclaim only; skip shrinker callbacks
 #define MM_ALLOC_NOIO    BIT(5) // also forbids reclaim I/O
 #define MM_ALLOC_NORETRY BIT(6) // one direct pass; skip compaction and OOM
+// can be given up or moved later: from movable pageblocks, but not from hotplugged memory
+#define MM_ALLOC_GROUP_MOVABLE BIT(7)
 #define MM_ALLOC_DEFAULT (MM_ALLOC_RECLAIM|MM_ALLOC_OOM)
 
 enum mm_watermark_level{
@@ -264,6 +267,12 @@ struct mm_pageblock_info{
 	size_t largest_free_run;
 	// pages the per-CPU caches hold, which are free too, but count as used above
 	size_t cached_pages;
+	// pageblocks kept to what cannot be moved, and how often a part of one had it change its kind
+	size_t unmovable_blocks,claims;
+#ifdef CONFIG_FULL_SELFTEST
+	// the longest an allocation held the allocator's lock, of less than half a pageblock and of more
+	uint64_t longest_hold_ns[2];
+#endif
 };
 extern void mm_pageblock_info(struct mm_pageblock_info*out);
 
@@ -305,7 +314,11 @@ extern bool mm_page_compact_range_isolate(uintn_t start_pfn,size_t pages,uint64_
  * The caller keeps the isolation until claim/finish or abort completes. */
 extern int mm_compact_migrate_range(uintn_t start_pfn,size_t pages,bool files);
 extern void mm_page_compact_abort(void);
-extern page*mm_page_compact_finish(uintn_t start_pfn,unsigned order);
+extern page*mm_page_compact_finish(uintn_t start_pfn,unsigned order,uint32_t flags);
+// whether pageblocks are kept to a kind at all
+extern bool mm_pageblocks_typed(void);
+// whether a request with flags may have a window compacted for it; unlocked, finish asks again
+extern bool mm_compact_window_allowed(uintn_t start_pfn,size_t pages,uint32_t flags);
 
 // migrate movable user pages and return an already allocated compacted block
 extern page*mm_compact_alloc(unsigned order,uint32_t alloc_flags);

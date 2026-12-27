@@ -26,6 +26,7 @@
 #include<kernel/mm/lmk.h>
 #include<kernel/mm/cache.h>
 #include<kernel/task/cgroup.h>
+#include<kernel/time/timer.h>
 #include"page-allocator-private.h"
 #include"page-range-private.h"
 #include<kernel/mm/page-range.h>
@@ -82,9 +83,7 @@ void mm_page_free_block_locked(page*p,unsigned order){
 	while(order<MAX_ORDER-1){
 		if(!(b=find_buddy(p,order)))break;
 		// take the buddy off its list and coalesce
-		spinlock_lock(&zone->lock);
-		list_queue_remove(&zone->free_area[order],&b->node);
-		spinlock_unlock(&zone->lock);
+		mm_free_list_remove(zone,b,order);
 		// the merged block starts at whichever half comes first, and the other's first page is a tail now
 		bool first=page_to_pfn(b)<page_to_pfn(p);
 		stamp_free_page(first?p:b,PAGE_FLAG_FREE_TAIL,0);
@@ -94,9 +93,7 @@ void mm_page_free_block_locked(page*p,unsigned order){
 	mark_free_head_locked(p,order);
 	mm_inventory_write_end();
 	page_poison_fill(p,order);
-	spinlock_lock(&zone->lock);
-	list_queue_push(&zone->free_area[order],&p->node);
-	spinlock_unlock(&zone->lock);
+	mm_free_list_add(zone,p,order);
 }
 
 void mm_page_add_range(uintn_t phys,size_t len){
@@ -147,6 +144,8 @@ void mm_page_add_range(uintn_t phys,size_t len){
 		for(size_t index=0;index<(UL(1)<<order);index++){
 			p[index].nid=(uint16_t)nid;
 			p[index].zone=0;
+			// all memory starts movable
+			p[index].properties|=PAGE_PROP_MOVABLE;
 		}
 		mm_page_free_block_locked(p,order);
 		free_pages_count+=UL(1)<<order;
@@ -194,8 +193,56 @@ static unsigned alloc_node_order(const mm_alloc_request_t*request,int*node_order
 	return count;
 }
 
+/* The first block on one free list, at floor or above, this request may have. */
+static page*usable_block(
+	const mm_alloc_request_t*request,mm_zone*zone,unsigned order,unsigned kind,unsigned pass,uintn_t floor
+){
+	size_t need=UL(1)<<request->order;
+	for(list*l=zone->free_area[order][kind].head;l;l=list_next(l)){
+		page*p=container_of(l,page,node);
+		if(p->pfn<floor)continue;
+		bool hotplug=has_bit(p->properties,PAGE_PROP_HOTPLUG);
+		if(has_bit(request->flags,MM_ALLOC_MOVABLE)){
+			if((pass==0&&!hotplug)||(pass==1&&hotplug))continue;
+		}else if(hotplug)continue;
+		if(page_to_pfn(p)>request->max_pfn-need)continue;
+		if(block_overlaps_compaction(p,order))continue;
+		return p;
+	}
+	return NULL;
+}
+
+/*
+ * A block to borrow from a list of another kind, its order in *cur. The
+ * smallest of a pageblock or more, so that what was split for the last claim
+ * is used up before another large run is broken into; with none, the largest
+ * of the smaller ones.
+ */
+static page*borrow_block(
+	const mm_alloc_request_t*request,mm_zone*zone,unsigned kind,unsigned first,unsigned passes,
+	uintn_t floor,unsigned*cur
+){
+	page*p;
+	unsigned least=MAX((unsigned)PAGEBLOCK_ORDER,request->order);
+	for(unsigned order=least;order<MAX_ORDER;order++)
+		for(unsigned pass=first;pass<passes;pass++)
+			if((p=usable_block(request,zone,order,kind,pass,floor))){
+				*cur=order;
+				return p;
+			}
+	for(unsigned order=least;order-->request->order;)
+		for(unsigned pass=first;pass<passes;pass++)
+			if((p=usable_block(request,zone,order,kind,pass,floor))){
+				*cur=order;
+				return p;
+			}
+	return NULL;
+}
+
 static page*alloc_pages_locked(const mm_alloc_request_t*request,nodemask_t*wake){
 	int node_order[NUMA_MAX_NODES];
+	unsigned own=mm_alloc_list(request->flags);
+	bool borrowed=false;
 	unsigned nodes=alloc_node_order(request,node_order);
 	unsigned cur,pass,passes=has_bit(request->flags,MM_ALLOC_MOVABLE)?2U:1U;
 	/*
@@ -205,7 +252,6 @@ static page*alloc_pages_locked(const mm_alloc_request_t*request,nodemask_t*wake)
 	 */
 	unsigned first=passes==2U&&!mm_page_hotplug_movable_online()?1U:0U;
 	page*p,*half;
-	list*l;
 	mm_zone*zone;
 	struct page_fault_report report={0};
 	bool bad=false;
@@ -227,17 +273,27 @@ static page*alloc_pages_locked(const mm_alloc_request_t*request,nodemask_t*wake)
 		/* Movable users prefer hotplug memory. Kernel allocations never use it. */
 		for(pass=first;pass<passes;pass++)
 			for(cur=request->order;cur<MAX_ORDER;cur++)
-				for(l=zone->free_area[cur].head;l;l=list_next(l)){
-					bool hotplug;
-					p=container_of(l,page,node);
-					hotplug=has_bit(p->properties,PAGE_PROP_HOTPLUG);
-					if(has_bit(request->flags,MM_ALLOC_MOVABLE)){
-						if((pass==0&&!hotplug)||(pass==1&&hotplug))continue;
-					}else if(hotplug)continue;
-					if(page_to_pfn(p)>request->max_pfn-need)continue;
-					if(block_overlaps_compaction(p,cur))continue;
-					goto found;
-				}
+				if((p=usable_block(request,zone,cur,own,pass,0)))goto found;
+		/* Movable memory below 4 GiB, while enough is left for who must be there. */
+		if(own==FREE_MOVABLE&&mm_low_memory_spare())
+			for(pass=first;pass<passes;pass++)
+				for(cur=request->order;cur<MAX_ORDER;cur++)
+					if((p=usable_block(request,zone,cur,FREE_MOVABLE_LOW,pass,0)))goto found;
+		if(!mm_pageblocks_typed())continue;
+		/*
+		 * None of its own: borrow from the other kind. A movable request takes
+		 * what is low only after what is high; low movable memory last.
+		 */
+		unsigned other=own==FREE_MOVABLE?FREE_UNMOVABLE:FREE_MOVABLE;
+		uintn_t high=own==FREE_MOVABLE?mm_low_memory_end():0;
+		borrowed=true;
+		for(uintn_t floor=high;;floor=0){
+			if((p=borrow_block(request,zone,other,first,passes,floor,&cur)))goto found;
+			if(!floor)break;
+		}
+		borrowed=own!=FREE_MOVABLE;
+		if((p=borrow_block(request,zone,FREE_MOVABLE_LOW,first,passes,0,&cur)))goto found;
+		borrowed=false;
 	}
 	return NULL;
 	found:
@@ -258,22 +314,37 @@ static page*alloc_pages_locked(const mm_alloc_request_t*request,nodemask_t*wake)
 		page_report_panic(&report);
 	}
 	mm_inventory_write_begin();
-	spinlock_lock(&zone->lock);
-	list_queue_remove(&zone->free_area[cur],&p->node);
-	spinlock_unlock(&zone->lock);
+	mm_free_list_remove(zone,p,cur);
 	p->flags&=~PAGE_FLAG_FREE;
+	/*
+	 * Half a pageblock or more taken from another kind claims the pageblock,
+	 * once the block is down to one: what it leaves free there follows.
+	 */
+	bool claim=borrowed&&cur+1>=PAGEBLOCK_ORDER&&request->order<PAGEBLOCK_ORDER;
+	if(claim&&cur<=PAGEBLOCK_ORDER){
+		mm_pageblock_claim(p,own);
+		claim=false;
+	}
 	// split the block down, returning each unused upper half to its list
 	while(cur>request->order){
 		cur--;
 		half=p+(UL(1)<<cur);
 		mark_free_head_locked(half,cur);
 		page_poison_fill(half,cur);
-		spinlock_lock(&zone->lock);
-		list_queue_push(&zone->free_area[cur],&half->node);
-		spinlock_unlock(&zone->lock);
+		mm_free_list_add(zone,half,cur);
+		if(claim&&cur==PAGEBLOCK_ORDER){
+			mm_pageblock_claim(p,own);
+			claim=false;
+		}
 	}
+	/*
+	 * More than a pageblock takes all of its own, borrowed or not: a merged
+	 * block is listed by its first pageblock, whatever the others are kept to.
+	 */
+	const bool whole=mm_pageblocks_typed()&&request->order>=PAGEBLOCK_ORDER;
 	/* The count last: a reference can be taken as soon as it is one. */
 	for(size_t i=0;i<(UL(1)<<request->order);i++){
+		if(whole)mm_page_keep(&p[i],own);
 		p[i].flags=i?0:PAGE_FLAG_HEAD;
 		p[i].order=i?0:request->order;
 		p[i].cache=NULL,p[i].freelist=NULL;
@@ -292,7 +363,7 @@ static page*alloc_pages_locked(const mm_alloc_request_t*request,nodemask_t*wake)
 	return p;
 }
 
-page*mm_page_compact_finish(uintn_t start_pfn,unsigned order){
+page*mm_page_compact_finish(uintn_t start_pfn,unsigned order,uint32_t alloc_flags){
 	unsigned cur;
 	uintn_t block_start,target=start_pfn;
 	page*p,*half;
@@ -304,15 +375,17 @@ page*mm_page_compact_finish(uintn_t start_pfn,unsigned order){
 	if(unlikely(order==0||order>=MAX_ORDER))return NULL;
 	flags=spinlock_lock_irqsave(&page_lock);
 	if(!compact_active||compact_start_pfn!=start_pfn||compact_end_pfn!=start_pfn+(UL(1)<<order))goto fail;
+	if(!mm_compact_window_allowed(start_pfn,UL(1)<<order,alloc_flags))goto fail;
 	for(unsigned nid=0;nid<mm_zone_count&&!zone;nid++)
 		for(cur=order;cur<MAX_ORDER;cur++)
-			for(l=mm_zones[nid].free_area[cur].head;l;l=list_next(l)){
-				p=container_of(l,page,node);
-				block_start=page_to_pfn(p);
-				if(target<block_start||target+(UL(1)<<order)>block_start+(UL(1)<<cur))continue;
-				zone=&mm_zones[nid];
-				goto found;
-			}
+			for(unsigned kind=0;kind<FREE_LISTS;kind++)
+				for(l=mm_zones[nid].free_area[cur][kind].head;l;l=list_next(l)){
+					p=container_of(l,page,node);
+					block_start=page_to_pfn(p);
+					if(target<block_start||target+(UL(1)<<order)>block_start+(UL(1)<<cur))continue;
+					zone=&mm_zones[nid];
+					goto found;
+				}
 	goto fail;
 	found:
 	if(unlikely(!has_bit(p->flags,PAGE_FLAG_FREE))){
@@ -328,9 +401,7 @@ page*mm_page_compact_finish(uintn_t start_pfn,unsigned order){
 		page_report_panic(&report);
 	}
 	mm_inventory_write_begin();
-	spinlock_lock(&zone->lock);
-	list_queue_remove(&zone->free_area[cur],&p->node);
-	spinlock_unlock(&zone->lock);
+	mm_free_list_remove(zone,p,cur);
 	p->flags&=~PAGE_FLAG_FREE;
 	while(cur>order){
 		cur--;
@@ -338,20 +409,20 @@ page*mm_page_compact_finish(uintn_t start_pfn,unsigned order){
 		if(target>=page_to_pfn(half)){
 			mark_free_head_locked(p,cur);
 			page_poison_fill(p,cur);
-			spinlock_lock(&zone->lock);
-			list_queue_push(&zone->free_area[cur],&p->node);
-			spinlock_unlock(&zone->lock);
+			mm_free_list_add(zone,p,cur);
 			p=half;
 		}else{
 			mark_free_head_locked(half,cur);
 			page_poison_fill(half,cur);
-			spinlock_lock(&zone->lock);
-			list_queue_push(&zone->free_area[cur],&half->node);
-			spinlock_unlock(&zone->lock);
+			mm_free_list_add(zone,half,cur);
 		}
 	}
+	/* As borrowing does: half a pageblock or more makes it the request's. */
+	const bool whole=mm_pageblocks_typed()&&order>=PAGEBLOCK_ORDER;
+	if(mm_pageblocks_typed()&&order+1==PAGEBLOCK_ORDER)mm_pageblock_claim(p,mm_alloc_list(alloc_flags));
 	spinlock_lock(&refcount_lock);
 	for(size_t i=0;i<(UL(1)<<order);i++){
+		if(whole)mm_page_keep(&p[i],mm_alloc_list(alloc_flags));
 		p[i].flags=i?0:PAGE_FLAG_HEAD;
 		__atomic_store_n(&p[i].refcount,i?0:1,__ATOMIC_RELEASE);
 		p[i].order=i?0:order;
@@ -398,12 +469,12 @@ static void alloc_request_init(
  */
 page*mm_page_take_locked(uint32_t flags,unsigned most,unsigned*order,nodemask_t*wake){
 	mm_alloc_request_t request={
-		.level=MM_WMARK_LOW,.flags=flags&MM_ALLOC_MOVABLE,.max_pfn=UINTN_MAX,
+		.level=MM_WMARK_LOW,.flags=flags&(MM_ALLOC_MOVABLE|MM_ALLOC_GROUP_MOVABLE),.max_pfn=UINTN_MAX,
 	};
 	page*p;
 	nodemask_zero(&request.allowed);
 	nodemask_set(&request.allowed,0);
-	while(request.order<most&&!mm_zones[0].free_area[request.order].count)request.order++;
+	while(request.order<most&&!mm_zones[0].free_area[request.order][mm_alloc_list(flags)].count)request.order++;
 	while(!(p=alloc_pages_locked(&request,wake))&&request.order)request.order--;
 	*order=request.order;
 	return p;
@@ -453,6 +524,7 @@ static page*alloc_pages_short(mm_alloc_request_t*request,size_t need){
 		!(request->flags&(MM_ALLOC_NORETRY|MM_ALLOC_NOFS|MM_ALLOC_NOIO))){
 		numa_memory_mask(&memory);
 		if(nodemask_equal(&request->allowed,&memory)){
+			// a window of it, from the top down
 			p=mm_compact_alloc(request->order,request->flags);
 			if(p)return p;
 		}
@@ -478,6 +550,17 @@ static page*alloc_pages_short(mm_alloc_request_t*request,size_t need){
 	EPRET(ENOMEM);
 }
 
+#ifdef CONFIG_FULL_SELFTEST
+uint64_t mm_alloc_hold_last,mm_alloc_hold_longest[2];
+
+static void mm_alloc_hold_note(unsigned order,uint64_t ticks){
+	uint64_t frequency=timer_read_freq();
+	uint64_t*longest=&mm_alloc_hold_longest[order+1U>=PAGEBLOCK_ORDER];
+	mm_alloc_hold_last=frequency?ticks*1000000000U/frequency:0;
+	*longest=MAX(*longest,mm_alloc_hold_last);
+}
+#endif
+
 static page*alloc_pages_request(mm_alloc_request_t*request){
 	page*p;
 	size_t need;
@@ -488,7 +571,13 @@ static page*alloc_pages_request(mm_alloc_request_t*request){
 	need=UL(1)<<request->order;
 	/* Above low, allocation is the one-lock fast path. */
 	irq_flags=spinlock_lock_irqsave(&page_lock);
+#ifdef CONFIG_FULL_SELFTEST
+	uint64_t held=timer_read_tick();
+#endif
 	p=alloc_pages_locked(request,&wake);
+#ifdef CONFIG_FULL_SELFTEST
+	mm_alloc_hold_note(request->order,timer_read_tick()-held);
+#endif
 	spinlock_unlock_irqrestore(&page_lock,irq_flags);
 	/* Movable faults also permit mm->lock to nest outside sched_lock. */
 	if(!nodemask_empty(&wake)&&(sched_can_block()||has_bit(request->flags,MM_ALLOC_MOVABLE)))
@@ -652,7 +741,7 @@ void mm_page_dump(void){
 	for(order=0;order<MAX_ORDER;order++){
 		cnt[order]=0;
 		for(unsigned nid=0;nid<mm_zone_count;nid++)
-			cnt[order]+=(int)mm_zones[nid].free_area[order].count;
+			cnt[order]+=(int)mm_free_blocks(&mm_zones[nid],order);
 	}
 	spinlock_unlock_irqrestore(&page_lock,flags);
 	for(order=0;order<MAX_ORDER;order++){

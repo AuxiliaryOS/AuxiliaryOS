@@ -118,6 +118,7 @@ static int mm_self_test(void){
 	test_migration_write_fault();
 	test_buddy_merge();
 	test_free_records();
+	test_pageblock();
 	test_page_cache();
 	test_madvise_fork_range();
 	test_slab();

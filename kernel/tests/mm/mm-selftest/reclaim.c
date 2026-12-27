@@ -2212,7 +2212,7 @@ void test_buddy_merge(void){
 	flags=spinlock_lock_irqsave(&page_lock);
 	spinlock_lock(&zone->lock);
 	for(unsigned order=4;order<MAX_ORDER&&!merged;order++)
-		for(list*l=zone->free_area[order].head;l;l=list_next(l)){
+		for(unsigned kind=0;kind<FREE_LISTS&&!merged;kind++)for(list*l=zone->free_area[order][kind].head;l;l=list_next(l)){
 			page*p=container_of(l,page,node);
 			uintn_t block_start=page_to_pfn(p);
 			if(block_start<=start&&end<=block_start+(UL(1)<<order)){

@@ -61,6 +61,7 @@ extern void test_align(void);
 extern void test_alloc(void);
 extern void test_buddy_merge(void);
 extern void test_free_records(void);
+extern void test_pageblock(void);
 extern void test_page_cache(void);
 extern void test_exit_releases_mm(void);
 extern void test_file_mapping_invalidation(void);

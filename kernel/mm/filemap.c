@@ -137,7 +137,9 @@ int filemap_add_folio(struct address_space*m,uint64_t index,folio**out,
 	if(m->test_fail_folio)return ENOMEM;
 #endif
 	/* Reclaim must not recurse into the filesystem under invalidate_lock. */
-	folio*f=mempolicy_alloc_page(NULL,0,false,FILEMAP_ALLOC);
+	/* A file system whose pages can be dropped has them among the movable ones. */
+	folio*f=mempolicy_alloc_page(NULL,0,false,
+		FILEMAP_ALLOC|(filemap_owner_ready(m)?MM_ALLOC_GROUP_MOVABLE:0U));
 	if(!f)return ENOMEM;
 	int error=cgroup_memory_charge_page_with_limit(
 		f,CGROUP_MEMORY_FILE,limit

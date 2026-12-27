@@ -59,7 +59,7 @@ static bool choose_range(
 	bool found=false;
 	for(unsigned order=MAX_ORDER;order--;)for(unsigned nid=0;nid<mm_zone_count;nid++){
 		mm_zone*zone=&mm_zones[nid];
-		for(list*l=zone->free_area[order].head;l;l=list_next(l)){
+		for(unsigned kind=0;kind<FREE_LISTS;kind++)for(list*l=zone->free_area[order][kind].head;l;l=list_next(l)){
 			page*head=container_of(l,page,node);
 			uintn_t block_end=head->pfn+(UL(1)<<order),candidate;
 			if(block_end<=first||head->pfn>=end||block_overlaps_compaction(head,order))continue;
@@ -103,9 +103,7 @@ static void return_unused(uintn_t first,size_t pages){
 		/* Splitting must preserve the original block's boundaries here. */
 		mark_free_head_locked(head,order);
 		page_poison_fill(head,order);
-		spinlock_lock(&zone->lock);
-		list_queue_push(&zone->free_area[order],&head->node);
-		spinlock_unlock(&zone->lock);
+		mm_free_list_add(zone,head,order);
 		first+=UL(1)<<order;
 		pages-=UL(1)<<order;
 	}
@@ -118,9 +116,7 @@ static void acquire_range(uintn_t first,size_t pages){
 		page*head=free_head(cursor);
 		uintn_t block_end=head->pfn+(UL(1)<<head->order),next=MIN(end,block_end);
 		mm_zone*zone=mm_zone_for_page(head);
-		spinlock_lock(&zone->lock);
-		list_queue_remove(&zone->free_area[head->order],&head->node);
-		spinlock_unlock(&zone->lock);
+		mm_free_list_remove(zone,head,head->order);
 		zone->free_pages-=next-cursor;
 		if(head->pfn<cursor)return_unused(head->pfn,cursor-head->pfn);
 		if(block_end>next)return_unused(next,block_end-next);
@@ -172,9 +168,7 @@ static size_t quarantine_range_locked(uintn_t first,size_t pages){
 		block_end=head->pfn+(UL(1)<<head->order);
 		next=MIN(end,block_end);
 		zone=mm_zone_for_page(head);
-		spinlock_lock(&zone->lock);
-		list_queue_remove(&zone->free_area[head->order],&head->node);
-		spinlock_unlock(&zone->lock);
+		mm_free_list_remove(zone,head,head->order);
 		zone->free_pages-=next-cursor;
 		if(head->pfn<cursor)return_unused(head->pfn,cursor-head->pfn);
 		mark_quarantine_locked(cursor,next-cursor);

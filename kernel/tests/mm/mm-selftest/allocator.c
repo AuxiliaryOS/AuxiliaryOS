@@ -155,8 +155,9 @@ static bool test_free_count_consistent(void)
 
 	for (unsigned int order = 0; order < MAX_ORDER; order++)
 		for (unsigned int nid = 0; nid < mm_zone_count; nid++)
-			for (struct list *node = mm_zones[nid].free_area[order].head; node; node = list_next(node))
-				count += UL(1) << order;
+			for (unsigned int kind = 0; kind < FREE_LISTS; kind++)
+				for (struct list *node = mm_zones[nid].free_area[order][kind].head; node; node = list_next(node))
+					count += UL(1) << order;
 	return count == free_pages_count;
 }
 
@@ -200,7 +201,8 @@ bool test_block_returned(page *block, unsigned int order)
 
 	for (unsigned int current = 0; current < MAX_ORDER; current++) {
 		for (unsigned int nid = 0; nid < mm_zone_count; nid++) {
-			for (struct list *node = mm_zones[nid].free_area[current].head; node; node = list_next(node)) {
+			for (unsigned int kind = 0; kind < FREE_LISTS; kind++)
+			for (struct list *node = mm_zones[nid].free_area[current][kind].head; node; node = list_next(node)) {
 				page *head = container_of(node, page, node);
 			uintn_t start = page_to_pfn(head);
 			uintn_t last = start + (UL(1) << current);
@@ -302,7 +304,7 @@ static bool free_records_right_locked(void){
 	size_t listed=0,marked=0;
 	bool right=true;
 	for(unsigned nid=0;nid<mm_zone_count;nid++)for(unsigned order=0;order<MAX_ORDER;order++)
-		for(list*l=mm_zones[nid].free_area[order].head;l;l=list_next(l)){
+		for(unsigned kind=0;kind<FREE_LISTS;kind++)for(list*l=mm_zones[nid].free_area[order][kind].head;l;l=list_next(l)){
 			const page*head=container_of(l,page,node);
 			listed+=UL(1)<<order;
 			for(size_t i=0;i<(UL(1)<<order);i++)
@@ -339,8 +341,9 @@ void test_free_records(void){
 		/* The checks above are worth something only if a stale value is seen. */
 		uintn_t flags=spinlock_lock_irqsave(&page_lock);
 		page*tail=NULL;
-		for(unsigned at=1;at<MAX_ORDER&&!tail;at++)if(mm_zones[0].free_area[at].head)
-			tail=container_of(mm_zones[0].free_area[at].head,page,node)+1;
+		for(unsigned at=1;at<MAX_ORDER&&!tail;at++)for(unsigned kind=0;kind<FREE_LISTS&&!tail;kind++)
+			if(mm_zones[0].free_area[at][kind].head)
+				tail=container_of(mm_zones[0].free_area[at][kind].head,page,node)+1;
 		bool order_seen=true,flags_seen=true;
 		if(tail){
 			tail->order=1;
@@ -386,7 +389,7 @@ void test_numa_zones(void){
 			zone->end_pfn>(VIRT_MEMORY_SIZE>>PAGE_SIZE_BITS)
 		))bounds=false;
 		for(unsigned order=0;order<MAX_ORDER;order++)
-			for(list*l=zone->free_area[order].head;l;l=list_next(l)){
+			for(unsigned kind=0;kind<FREE_LISTS;kind++)for(list*l=zone->free_area[order][kind].head;l;l=list_next(l)){
 				page*head=container_of(l,page,node);
 				zone_free+=UL(1)<<order;
 				for(size_t index=0;index<(UL(1)<<order);index++){

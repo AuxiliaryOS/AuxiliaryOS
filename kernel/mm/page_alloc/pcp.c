@@ -35,8 +35,19 @@
 
 typedef struct page_cache{
 	spinlock lock;
-	list_queue plain,hotplug;
+	// plain by kind: [0] what cannot be moved, [1] what can; see pageblock.c
+	list_queue plain[2],hotplug;
 }__attribute__((aligned(64))) page_cache;
+
+static list_queue*home_list(page_cache*c,const page*p){
+	if(has_bit(p->properties,PAGE_PROP_HOTPLUG))return &c->hotplug;
+	return &c->plain[mm_page_list(p)!=FREE_UNMOVABLE];
+}
+
+static size_t cached_pages(const page_cache*c){
+	return __atomic_load_n(&c->plain[0].count,__ATOMIC_RELAXED)+__atomic_load_n(&c->plain[1].count,__ATOMIC_RELAXED)+
+		__atomic_load_n(&c->hotplug.count,__ATOMIC_RELAXED);
+}
 
 static page_cache caches[CPU_MAX_COUNT];
 static unsigned page_cache_off;
@@ -72,7 +83,7 @@ static void flush(page_cache*c,size_t n,size_t*before,size_t*after){
 	mm_inventory_write_begin();
 	*before=free_pages_count;
 	while(n--){
-		list_queue*q=c->plain.count?&c->plain:&c->hotplug;
+		list_queue*q=c->plain[0].count?&c->plain[0]:c->plain[1].count?&c->plain[1]:&c->hotplug;
 		list*l=q->tail;
 		if(!l)break;
 		list_queue_remove(q,l);
@@ -96,18 +107,20 @@ static void refill(page_cache*c,unsigned batch,uint32_t flags,nodemask_t*wake){
 			p[i].flags=PAGE_FLAG_PCP;
 			p[i].order=0;
 			__atomic_store_n(&p[i].refcount,0,__ATOMIC_RELEASE);
-			list_queue_push(has_bit(p[i].properties,PAGE_PROP_HOTPLUG)?&c->hotplug:&c->plain,&p[i].node);
+			/* For whoever asked, whatever block they came from. */
+			list_queue_push(has_bit(p[i].properties,PAGE_PROP_HOTPLUG)?&c->hotplug:
+				&c->plain[mm_alloc_list(flags)!=FREE_UNMOVABLE],&p[i].node);
 		}
 	}
 	mm_inventory_write_end();
 	spinlock_unlock(&page_lock);
 }
 
-/* The cache's lock held: a page of it, now allocated, or NULL. */
-static page*take(page_cache*c,bool movable){
+/* The cache's lock held: a page of it for flags, now allocated, or NULL. */
+static page*take(page_cache*c,uint32_t flags){
 	for(;;){
-		list*l=movable?list_queue_pop(&c->hotplug):NULL;
-		if(!l)l=list_queue_pop(&c->plain);
+		list*l=has_bit(flags,MM_ALLOC_MOVABLE)?list_queue_pop(&c->hotplug):NULL;
+		if(!l)l=list_queue_pop(&c->plain[mm_alloc_list(flags)!=FREE_UNMOVABLE]);
 		if(!l)return NULL;
 		page*p=container_of(l,page,node);
 		if(unlikely(p->flags!=PAGE_FLAG_PCP||p->refcount)){
@@ -144,7 +157,6 @@ static bool below_min(void){
 
 page*page_cache_alloc(uint32_t flags,const nodemask_t*allowed){
 	unsigned batch=__atomic_load_n(&page_cache_batch,__ATOMIC_ACQUIRE);
-	bool movable=has_bit(flags,MM_ALLOC_MOVABLE);
 	nodemask_t wake={};
 	page*p=NULL;
 	if(!batch||(allowed&&!nodemask_test(allowed,0)))return NULL;
@@ -153,9 +165,9 @@ page*page_cache_alloc(uint32_t flags,const nodemask_t*allowed){
 	page_cache*c=this_cache();
 	if(c){
 		spinlock_lock(&c->lock);
-		if(!__atomic_load_n(&page_cache_off,__ATOMIC_ACQUIRE)&&!(p=take(c,movable))){
+		if(!__atomic_load_n(&page_cache_off,__ATOMIC_ACQUIRE)&&!(p=take(c,flags))){
 			refill(c,batch,flags,&wake);
-			p=take(c,movable);
+			p=take(c,flags);
 		}
 		spinlock_unlock(&c->lock);
 	}
@@ -196,9 +208,8 @@ bool page_cache_free(page*p){
 				p->inuse=0,p->objects=0;
 				p->user_mappings=p->user_executable_mappings=0;
 				p->kernel_executable_mappings=0;
-				list_queue_push_head(has_bit(p->properties,PAGE_PROP_HOTPLUG)?&c->hotplug:&c->plain,
-					&p->node);
-				if(c->plain.count+c->hotplug.count>high)
+				list_queue_push_head(home_list(c,p),&p->node);
+				if(cached_pages(c)>high)
 					flush(c,__atomic_load_n(&page_cache_batch,__ATOMIC_RELAXED),&before,&after);
 			}
 			mm_inventory_write_end();
@@ -215,8 +226,7 @@ size_t page_cache_count(void){
 	size_t n=0;
 	if(!__atomic_load_n(&page_cache_high,__ATOMIC_ACQUIRE))return 0;
 	for(unsigned i=0;i<CPU_MAX_COUNT;i++)
-		n+=__atomic_load_n(&caches[i].plain.count,__ATOMIC_RELAXED)+
-			__atomic_load_n(&caches[i].hotplug.count,__ATOMIC_RELAXED);
+		n+=cached_pages(&caches[i]);
 	return n;
 }
 
@@ -228,7 +238,7 @@ void mm_page_cache_disable(void){
 		page_cache*c=&caches[i];
 		size_t before=0,after=0;
 		uintn_t irqs=spinlock_lock_irqsave(&c->lock);
-		if(c->plain.count||c->hotplug.count)flush(c,SIZE_MAX,&before,&after);
+		if(cached_pages(c))flush(c,SIZE_MAX,&before,&after);
 		spinlock_unlock_irqrestore(&c->lock,irqs);
 		if(after>before)mm_lmk_post_free(before,after);
 	}

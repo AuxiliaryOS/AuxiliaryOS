@@ -419,11 +419,15 @@ page*mm_compact_alloc(unsigned order,uint32_t alloc_flags){
 		mm_page_free_count(),order,MM_WMARK_MIN,alloc_flags
 	))return NULL;
 	count=UL(1)<<order;
-	start=round_up(mem_map_start_pfn,count);
-	end=mem_map_end_pfn-count;
-	for(;start<=end;start+=count){
-		if(!mm_page_compact_candidate(start,order))continue;
-		if(!mm_compact_migrate_range(start,count,false))out=mm_page_compact_finish(start,order);
+	end=round_up(mem_map_start_pfn,count);
+	if(mem_map_end_pfn<count||mem_map_end_pfn-count<end)return NULL;
+	/* With kinds from the top down: low memory is what some requests cannot do without. */
+	const bool down=mm_pageblocks_typed();
+	const size_t windows=(mem_map_end_pfn-end)/count;
+	for(size_t i=0;i<windows;i++){
+		start=down?round_down(mem_map_end_pfn,count)-(i+1U)*count:end+i*count;
+		if(!mm_compact_window_allowed(start,count,alloc_flags)||!mm_page_compact_candidate(start,order))continue;
+		if(!mm_compact_migrate_range(start,count,false))out=mm_page_compact_finish(start,order,alloc_flags);
 		else mm_page_compact_abort();
 		if(out)return out;
 	}

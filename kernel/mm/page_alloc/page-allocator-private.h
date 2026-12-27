@@ -30,12 +30,19 @@ struct lruvec{
 	uint64_t direct_reclaimed,kswapd_reclaimed;
 };
 
+/*
+ * The free lists of an order, by the pageblock a block starts in. Movable
+ * memory below 4 GiB is kept apart, to be taken after the rest: whoever needs
+ * low addresses has no other place.
+ */
+enum free_list{FREE_UNMOVABLE,FREE_MOVABLE,FREE_MOVABLE_LOW,FREE_LISTS};
+
 typedef struct mm_zone{
 	int nid;
 	uintn_t start_pfn;
 	uintn_t end_pfn;
 	spinlock lock;
-	list_queue free_area[MAX_ORDER];
+	list_queue free_area[MAX_ORDER][FREE_LISTS];
 	struct mm_page_watermarks watermarks;
 	size_t managed_pages;
 	size_t free_pages;
@@ -126,6 +133,38 @@ static inline mm_zone*mm_zone_for_nid(int nid){
 }
 static inline mm_zone*mm_zone_for_page(page*p){
 	return p?mm_zone_for_nid(p->nid):NULL;
+}
+
+/* pageblock.c: page_lock held for all but init. */
+// before any memory is added, with how many pages there will be
+extern void mm_pageblock_init(size_t pages);
+// which list a block starting at p is on; FREE_UNMOVABLE alone without pageblocks
+extern unsigned mm_page_list(const page*p);
+// the list a request with flags takes from first
+extern unsigned mm_alloc_list(uint32_t flags);
+// whether movable memory below 4 GiB may still be taken by who does not need it
+extern bool mm_low_memory_spare(void);
+// the pfn below which memory is such, or 0
+extern uintn_t mm_low_memory_end(void);
+extern void mm_free_list_add(mm_zone*zone,page*p,unsigned order);
+extern void mm_free_list_remove(mm_zone*zone,page*p,unsigned order);
+// keep the pageblock of p to what list says from now on, its free blocks with it
+extern void mm_pageblock_claim(page*p,unsigned list);
+// the same for one page of a pageblock that is taken whole: none of it is on a list
+static inline void mm_page_keep(page*p,unsigned list){
+	uint32_t props=p->properties;
+	if(props&PAGE_PROP_HOTPLUG)return;
+	props=list==FREE_UNMOVABLE?props&~PAGE_PROP_MOVABLE:props|PAGE_PROP_MOVABLE;
+	__atomic_store_n(&p->properties,props,__ATOMIC_RELAXED);
+}
+#ifdef CONFIG_FULL_SELFTEST
+/* How long an allocation held page_lock, in ns: the last, and the longest up to and from half a pageblock. */
+extern uint64_t mm_alloc_hold_last,mm_alloc_hold_longest[2];
+#endif
+static inline size_t mm_free_blocks(const mm_zone*zone,unsigned order){
+	size_t n=0;
+	for(unsigned list=0;list<FREE_LISTS;list++)n+=zone->free_area[order][list].count;
+	return n;
 }
 extern bool page_is_free_locked(page*p);
 // p starts a free block of its own from now on; all of it is free already

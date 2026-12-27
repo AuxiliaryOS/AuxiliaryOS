@@ -789,7 +789,7 @@ static int hotplug_validate_free_blocks_locked(mm_page_hotplug*range){
 			page*tail=hotplug_page(range,at+i);
 			if(unlikely(!has_bit(tail->flags,PAGE_FLAG_FREE_TAIL)||tail->refcount!=0))return EUCLEAN;
 		}
-		for(l=zone->free_area[p->order].head;l;l=list_next(l))if(l==&p->node){
+		for(l=zone->free_area[p->order][mm_page_list(p)].head;l;l=list_next(l))if(l==&p->node){
 			listed=true;
 			break;
 		}
@@ -807,9 +807,7 @@ static void hotplug_remove_free_blocks_locked(mm_page_hotplug*range){
 		mm_zone*zone;
 		count=UL(1)<<p->order;
 		zone=mm_zone_for_page(p);
-		spinlock_lock(&zone->lock);
-		list_queue_remove(&zone->free_area[p->order],&p->node);
-		spinlock_unlock(&zone->lock);
+		mm_free_list_remove(zone,p,p->order);
 		zone->free_pages-=count;
 		zone->managed_pages-=count;
 		at+=count;

@@ -475,6 +475,11 @@ void mm_page_init(void){
 		spinlock_init(&mm_zones[nid].lock);
 		spinlock_init(&mm_zones[nid].file_lru.lock);
 	}
+	// whether to keep pageblocks apart goes by how much RAM is about to be added
+	size_t pages=0;
+	memory_map item;
+	for(size_t i=0;mm_get_phy_map_item(&item,MEM_AVAILABLE,i);i++)pages+=item.size/PAGE_SIZE;
+	mm_pageblock_init(pages);
 	log_debug(
 		"page metadata covers pfn 0x%"FMT_HN" - 0x%"FMT_HN" (%"FMT_S" bytes, saved %"FMT_HN" bytes, %u zones)",
 		mem_map_start_pfn,mem_map_end_pfn,bytes,dense_bytes-bytes,mm_zone_count
