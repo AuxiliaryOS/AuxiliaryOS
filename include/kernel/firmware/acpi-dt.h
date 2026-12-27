@@ -95,6 +95,14 @@ typedef struct acpi_dt_described_child{
 extern bool acpi_dt_described_serdev(const void*fdt,const char*compatible,acpi_dt_described_child*result);
 /* The live node one of its path properties names. */
 extern int acpi_dt_described_reference(const void*fdt,const acpi_dt_described_child*child,const char*property);
+/* The section at @path of the machine description, in @blob, if its compatible list names the live @node; negative if not. */
+extern int acpi_dt_described_section(const void*fdt,int node,const char*path,const void**blob);
+/* Tests use their own packed descriptions; NULL goes back to the embedded ones. */
+typedef struct acpi_dt_machine_pack{
+	const void*data;
+	size_t size;
+}acpi_dt_machine_pack;
+extern void acpi_dt_set_machine_pack(const acpi_dt_machine_pack*pack);
 /* One 32-bit number an entry in @blob states: ENOENT when it does not, EINVAL when the property is not one cell. */
 extern int acpi_dt_described_number(const void*blob,int node,const char*property,uint32_t*value);
 /* A panel's size in millimetres, from its node or the machine description. */

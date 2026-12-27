@@ -49,3 +49,27 @@ measured to matter is described; the rest is listed here for reference:
 - per-channel gain and RSSI compensation tables (tags 35, 39, 86, 87, 173, 178,
   211, 217 on the Brahma NVM);
 - calibration data appended from `/data/vendor/bluetooth/calibration.bin`.
+
+## `pmic-glink`
+
+Applies to PMIC GLINK nodes whose charger has no charge pump that Windows'
+driver supports. It states the fixed USB PD supply the driver may charge from
+without one. All three properties are required:
+
+| Property | Type | Value | Meaning |
+|---|---|---|---|
+| `qcom,mca-pd-layout` | string | `pd-21014` | How the ADSP's charger firmware numbers its USB PD properties |
+| `qcom,mca-fixed-pd-mv` | one cell | 5000 | Supply voltage, in mV |
+| `qcom,mca-fixed-pd-ma` | one cell | 500 to 1600 | Highest input current, in mA |
+
+`pd-21014` is firmware which reports the source's capabilities as property
+0x21014, the Type-C mode as 0x21018 and the sink's state as 0x2100e. No device
+tree states the numbering, so it must have been seen on that machine's own
+firmware. The values are those the driver accepts; it does not start with any
+other.
+
+They go out in PMGK's `_DSD` under the same names, together with the charging
+table of [battery.md](battery.md). Unless the `compatible` matches, all three
+values are valid and that table can be published, none of them does, and
+charging stays at 5 V and 500 mA. A machine with a supported pump does not use
+this node.

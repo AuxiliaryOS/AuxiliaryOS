@@ -6,6 +6,7 @@
 #include<libfdt.h>
 #include<kernel/core/log.h>
 #include<kernel/firmware/acpi-dt.h>
+#include<kernel/firmware/machine-description.h>
 #include<kernel/tests/selftest.h>
 #include"../../drivers/soc/qcom/pmic-glink-mca-acpi.h"
 
@@ -340,10 +341,91 @@ static void check_charging(void){
 	aml_bytes_free(&scope);
 }
 
+/* A machine description's fixed PD supply; a negative number leaves that property out. */
+typedef struct supply_case{
+	const char*compatible,*layout;
+	int mv,ma;
+}supply_case;
+
+static bool describe_supply(void*blob,int size,const supply_case*s){
+	int node;
+	if(fdt_create_empty_tree(blob,size)||fdt_setprop_string(blob,0,"compatible",MACHINE_DESCRIPTION_COMPATIBLE)||
+		fdt_setprop(blob,0,"fallback",NULL,0)||(node=fdt_add_subnode(blob,0,"pmic-glink"))<0)return false;
+	return !fdt_setprop_string(blob,node,"compatible",s->compatible)&&
+		(!s->layout||!fdt_setprop_string(blob,node,"qcom,mca-pd-layout",s->layout))&&
+		(s->mv<0||!fdt_setprop_u32(blob,node,"qcom,mca-fixed-pd-mv",(uint32_t)s->mv))&&
+		(s->ma<0||!fdt_setprop_u32(blob,node,"qcom,mca-fixed-pd-ma",(uint32_t)s->ma));
+}
+
+static bool generate_supply(const supply_case*s,const charge_case*c,aml_bytes*scope){
+	static uint64_t blob[128];
+	aml_bytes_init(scope);
+	if(!describe_supply(blob,sizeof(blob),s))return false;
+	acpi_dt_machine_pack pack={blob,sizeof(blob)};
+	acpi_dt_set_machine_pack(&pack);
+	bool built=generate_charging(c,scope);
+	acpi_dt_set_machine_pack(NULL);
+	return built;
+}
+
+/* A name and its value as one property's members. */
+static bool has_number(const aml_bytes*scope,const char*name,uint32_t value){
+	aml_bytes pair;
+	aml_bytes_init(&pair);
+	aml_gen_string(&pair,name);
+	aml_gen_integer(&pair,value);
+	bool found=contains(scope,pair.data,pair.size);
+	aml_bytes_free(&pair);
+	return found;
+}
+
+static bool no_supply(const aml_bytes*scope){
+	return !has(scope,"qcom,mca-pd-layout")&&!has(scope,"qcom,mca-fixed-pd-mv")&&!has(scope,"qcom,mca-fixed-pd-ma");
+}
+
+static void check_supply(void){
+	static const charge_case other_pump={jeita_good,jeita_good,sizeof(jeita_good),steps_good,"abc","sc8585_master",true,false,NULL,0};
+	static const supply_case good={"xiaomi,mca-pmic-glink","pd-21014",5000,1600};
+	static const struct{supply_case supply;const char*what;}refused[]={
+		{{"test,other","pd-21014",5000,1600},"a supply described for another controller is not used"},
+		{{"xiaomi,mca-pmic-glink",NULL,5000,1600},"a supply without its numbering is not used"},
+		{{"xiaomi,mca-pmic-glink","pd-21011",5000,1600},"a supply with an unknown numbering is not used"},
+		{{"xiaomi,mca-pmic-glink","pd-21014",-1,1600},"a supply without its voltage is not used"},
+		{{"xiaomi,mca-pmic-glink","pd-21014",9000,1600},"a supply above 5 V is not used"},
+		{{"xiaomi,mca-pmic-glink","pd-21014",5000,-1},"a supply without its current is not used"},
+		{{"xiaomi,mca-pmic-glink","pd-21014",5000,499},"a supply below the lowest current is not used"},
+		{{"xiaomi,mca-pmic-glink","pd-21014",5000,1601},"a supply above the highest current is not used"},
+	};
+	aml_bytes scope;
+	bool built=generate_supply(&good,&other_pump,&scope);
+	check(built&&has(&scope,"buck-only")&&has(&scope,"pd-21014")&&!pump_i2c(&scope)&&
+		has_number(&scope,"qcom,mca-fixed-pd-mv",5000)&&has_number(&scope,"qcom,mca-fixed-pd-ma",1600)&&
+		has_bands(&scope,bands_good,ARRAY_SIZE(bands_good))&&has(&scope,"qcom,mca-cell-model-v2")&&has(&scope,"qcom,mca-conn-sensors"),
+		"a described supply goes out with the cell's table and the connector sensors");
+	aml_bytes_free(&scope);
+	for(size_t i=0;i<ARRAY_SIZE(refused);i++){
+		built=generate_supply(&refused[i].supply,&other_pump,&scope);
+		check(built&&has(&scope,"buck-only")&&no_supply(&scope)&&no_cell(&scope)&&!has(&scope,"qcom,mca-conn-sensors"),refused[i].what);
+		aml_bytes_free(&scope);
+	}
+	charge_case c=other_pump;
+	c.tree_jeita=jeita_gap;
+	built=generate_supply(&good,&c,&scope);
+	check(built&&has(&scope,"buck-only")&&no_supply(&scope)&&no_cell(&scope),"a described supply without a known table is not used");
+	aml_bytes_free(&scope);
+	c=other_pump;
+	c.pump="southchip,sc8541";
+	built=generate_supply(&good,&c,&scope);
+	check(built&&!has(&scope,"buck-only")&&no_supply(&scope)&&has(&scope,"qcom,mca-charge-bands-v2"),
+		"a machine with a supported pump does not use a described supply");
+	aml_bytes_free(&scope);
+}
+
 static int pmic_glink_acpi_selftest(void){
 	aml_bytes scope;
 	passed=failed=0;
 	check_charging();
+	check_supply();
 	bool built=generate("xiaomi,mca-pmic-glink","southchip,sc8541",&scope);
 	check(built&&has(&scope,"PMGK")&&pump_i2c(&scope)&&!has(&scope,"qcom,mca-mode"),
 		"an MCA board with an SC8541 hands the pump I2C to PMGK and no marker");

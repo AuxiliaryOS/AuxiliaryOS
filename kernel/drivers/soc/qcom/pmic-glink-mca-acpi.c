@@ -11,6 +11,9 @@
 #define MCA_MODEL_PROPERTY "qcom,mca-cell-model-v2"
 #define MCA_MAKER_PROPERTY "qcom,mca-cell-maker-v2"
 #define MCA_CONN_PROPERTY "qcom,mca-conn-sensors"
+#define MCA_PD_LAYOUT_PROPERTY "qcom,mca-pd-layout"
+#define MCA_PD_MV_PROPERTY "qcom,mca-fixed-pd-mv"
+#define MCA_PD_MA_PROPERTY "qcom,mca-fixed-pd-ma"
 #define MCA_JEITA_COMPATIBLE "mca,buckchg_jeita"
 #define MCA_QUICK_COMPATIBLE "mca,quick_charger"
 #define MCA_ANTIBURN_COMPATIBLE "xiaomi,connector_antiburn"
@@ -31,6 +34,11 @@
 #define MCA_CELL_NAME_MAX 63
 #define MCA_CONN_SENSORS 2
 #define MCA_CONN_NAME_MAX 31
+/* The only fixed supply it knows: 5 V, on firmware which numbers its PD properties this way. */
+#define MCA_PD_LAYOUT "pd-21014"
+#define MCA_PD_MV 5000
+#define MCA_PD_MA_MIN 500
+#define MCA_PD_MA_MAX 1600
 
 /* The vendor tables write an open end as +-65535. */
 #define MCA_OPEN_END 65535
@@ -427,4 +435,47 @@ static size_t add_connector(aml_bytes*properties,const void*fdt){
 size_t pmic_glink_mca_charge_properties(aml_bytes*properties,const void*fdt){
 	size_t count=add_cell(properties,fdt);
 	return count+add_connector(properties,fdt);
+}
+
+static void add_number(aml_bytes*properties,const char*name,uint32_t value){
+	aml_bytes pair;
+	aml_bytes_init(&pair);
+	aml_gen_string(&pair,name);
+	aml_gen_integer(&pair,value);
+	aml_gen_package(properties,2,&pair);
+	aml_bytes_free(&pair);
+}
+
+static void add_string(aml_bytes*properties,const char*name,const char*value){
+	aml_bytes pair;
+	aml_bytes_init(&pair);
+	aml_gen_string(&pair,name);
+	aml_gen_string(&pair,value);
+	aml_gen_package(properties,2,&pair);
+	aml_bytes_free(&pair);
+}
+
+size_t pmic_glink_mca_fixed_pd_properties(aml_bytes*properties,const void*fdt,int node){
+	const void*blob;
+	uint32_t mv,ma;
+	int section=acpi_dt_described_section(fdt,node,"/pmic-glink",&blob);
+	if(section<0)return 0;
+	const char*layout=fdt_stringlist_get(blob,section,MCA_PD_LAYOUT_PROPERTY,0,NULL);
+	/* The driver does not start with a supply it cannot use, so none goes out rather than a wrong one. */
+	if(fdt_stringlist_count(blob,section,MCA_PD_LAYOUT_PROPERTY)!=1||!layout||strcmp(layout,MCA_PD_LAYOUT)||
+		acpi_dt_described_number(blob,section,MCA_PD_MV_PROPERTY,&mv)||mv!=MCA_PD_MV||
+		acpi_dt_described_number(blob,section,MCA_PD_MA_PROPERTY,&ma)||ma<MCA_PD_MA_MIN||ma>MCA_PD_MA_MAX){
+		acpi_dt_warn("the described fixed PD supply cannot be used; charging stays at 5 V and 500 mA");
+		return 0;
+	}
+	size_t count=add_cell(properties,fdt);
+	if(!count){
+		acpi_dt_warn("no fixed PD supply without a charging table; charging stays at 5 V and 500 mA");
+		return 0;
+	}
+	add_string(properties,MCA_PD_LAYOUT_PROPERTY,layout);
+	add_number(properties,MCA_PD_MV_PROPERTY,mv);
+	add_number(properties,MCA_PD_MA_PROPERTY,ma);
+	acpi_dt_info("fixed PD supply of %u mV, up to %u mA",mv,ma);
+	return count+3+add_connector(properties,fdt);
 }

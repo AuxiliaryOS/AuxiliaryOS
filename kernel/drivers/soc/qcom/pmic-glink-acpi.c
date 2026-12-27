@@ -533,15 +533,15 @@ static bool pmic_glink_add_mca_resources(aml_bytes*resources,acpi_dt_context*con
 	return true;
 }
 
-/* _DSD { Device Properties UUID, { { "qcom,mca-mode", "buck-only" } } } */
-static void pmic_glink_add_buck_only(aml_bytes*device){
+/* _DSD { Device Properties UUID, { { "qcom,mca-mode", "buck-only" } } }, and what is known about the supply. */
+static void pmic_glink_add_buck_only(aml_bytes*device,const void*fdt,int node){
 	aml_bytes properties,pair;
 	aml_bytes_init(&pair);
 	aml_gen_string(&pair,MCA_MODE_PROPERTY);
 	aml_gen_string(&pair,MCA_MODE_BUCK_ONLY);
 	aml_bytes_init(&properties);
 	aml_gen_package(&properties,2,&pair);
-	dsdt_add_properties(device,&properties,1);
+	dsdt_add_properties(device,&properties,1+pmic_glink_mca_fixed_pd_properties(&properties,fdt,node));
 	aml_bytes_free(&properties);
 	aml_bytes_free(&pair);
 }
@@ -769,7 +769,7 @@ static void pmic_glink_end(aml_bytes*scope,acpi_dt_context*context,size_t claime
 	dsdt_add_dependencies(&device,dependencies,count);
 	if(resources.size)aml_gen_current_resources(&device,&resources);
 	aml_bytes_free(&resources);
-	if(gauges&&buck_only)pmic_glink_add_buck_only(&device);
+	if(gauges&&buck_only)pmic_glink_add_buck_only(&device,context->fdt,node);
 	else if(gauges)pmic_glink_add_charge_policy(&device,context->fdt);
 	pmic_glink_add_ports(&device);
 	ucsi=(ucsi||gauges)&&ucsi_reserve_mailbox(context,&mailbox);

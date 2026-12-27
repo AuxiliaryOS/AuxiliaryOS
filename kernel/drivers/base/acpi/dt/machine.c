@@ -13,9 +13,16 @@
 
 extern const uint8_t machine_embedded_data[];
 extern const uint64_t machine_embedded_size;
+static const acpi_dt_machine_pack*pack_override;
+
+void acpi_dt_set_machine_pack(const acpi_dt_machine_pack*pack){
+	__atomic_store_n(&pack_override,pack,__ATOMIC_RELEASE);
+}
 
 static bool machine_select(const void*fdt,struct machine_description_selection*selection){
+	const acpi_dt_machine_pack*pack=__atomic_load_n(&pack_override,__ATOMIC_ACQUIRE);
 	const char*name=NULL;
+	if(pack)return !machine_description_select(pack->data,pack->size,fdt,NULL,selection,NULL);
 #ifndef ACPI_DT_HOST
 	char board[CMDLINE_VALUE_MAX];
 	name=firmware_board_name(board,sizeof(board));
@@ -66,6 +73,20 @@ int acpi_dt_described_reference(const void*fdt,const acpi_dt_described_child*chi
 	const char*path=fdt_getprop(child->blob,child->node,property,NULL);
 	int node=path?fdt_path_offset(fdt,path):-FDT_ERR_NOTFOUND;
 	return node>=0&&acpi_dt_is_enabled(fdt,node)?node:-FDT_ERR_NOTFOUND;
+}
+
+int acpi_dt_described_section(const void*fdt,int node,const char*path,const void**blob){
+	struct machine_description_selection selection;
+	if(!machine_select(fdt,&selection))return -FDT_ERR_NOTFOUND;
+	int section=fdt_path_offset(selection.blob,path);
+	int count=section<0?0:fdt_stringlist_count(selection.blob,section,"compatible");
+	for(int i=0;i<count;i++){
+		const char*compatible=fdt_stringlist_get(selection.blob,section,"compatible",i,NULL);
+		if(!compatible||!acpi_dt_is_compatible(fdt,node,compatible))continue;
+		*blob=selection.blob;
+		return section;
+	}
+	return -FDT_ERR_NOTFOUND;
 }
 
 int acpi_dt_described_number(const void*blob,int node,const char*property,uint32_t*value){
