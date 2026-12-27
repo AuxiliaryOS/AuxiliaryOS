@@ -6,11 +6,18 @@
 
 static uint64_t qrtr_server_generation;
 
+static void qrtr_ns_free(qrtr_server*server){
+	log_debug("server gone svc=%#x ver=%u inst=%u addr=%u:%u",
+		server->service.service,server->service.version,server->service.instance,
+		server->service.address.node,server->service.address.port);
+	free(server);
+}
+
 void qrtr_ns_remove(qrtr_node*node){
 	while(node->servers){
 		qrtr_server*server=node->servers;
 		node->servers=server->next;
-		free(server);
+		qrtr_ns_free(server);
 	}
 	node->num_servers=0;
 }
@@ -36,7 +43,7 @@ int qrtr_ns_message(qrtr_node*node,unsigned type,const qrtr_ctrl_pkt*pkt){
 			if((*at)->service.address.port!=port){at=&(*at)->next;continue;}
 			server=*at;
 			*at=server->next;
-			free(server);
+			qrtr_ns_free(server);
 			node->num_servers--;
 		}
 		for(qrtr_flow*f=node->flows;f;f=f->next)
@@ -58,7 +65,7 @@ int qrtr_ns_message(qrtr_node*node,unsigned type,const qrtr_ctrl_pkt*pkt){
 			(*at)->service.instance==service.instance)break;
 	server=*at;
 	if(type==QRTR_TYPE_DEL_SERVER){
-		if(server){*at=server->next;free(server);node->num_servers--;}
+		if(server){*at=server->next;qrtr_ns_free(server);node->num_servers--;}
 		return 0;
 	}
 	if(server&&server->service.service==service.service&&
