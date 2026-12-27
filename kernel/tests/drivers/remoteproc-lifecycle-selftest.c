@@ -444,10 +444,24 @@ out:
 	fixture=fixture_create_ops(false,&attached_ops);
 	if(!check(fixture!=NULL,"allocate the failed attach fixture"))return;
 	fixture->fail='S';
-	if(check(!remoteproc_register(&fixture->rproc),"register the failed attach fixture"))
+	waiting=(stopped_work){.work.done=stopped_done,.fixture=fixture};
+	if(check(!remoteproc_register(&fixture->rproc),"register the failed attach fixture")){
 		check(remoteproc_boot(&fixture->rproc)==EIO&&sequence(fixture,"abSTdc")&&
 			remoteproc_get_state(&fixture->rproc)==REMOTEPROC_FAILED,
 			"a remote that does not run is not loaded instead");
+		check(remoteproc_when_stopped(&fixture->dev,&waiting.work)==ENOENT&&!waiting.work.queued&&
+			!fixture->rproc.handoff.offline(&fixture->rproc.handoff),
+			"nothing waits for a remote that was not attached to, and the handoff goes on");
+	}
+	fixture_destroy(fixture);
+	fixture=fixture_create_ops(false,&attached_ops);
+	if(!check(fixture!=NULL,"allocate the let go attach fixture"))return;
+	fixture->fail='B';
+	waiting=(stopped_work){.work.done=stopped_done,.fixture=fixture};
+	if(check(!remoteproc_register(&fixture->rproc)&&remoteproc_boot(&fixture->rproc)==EIO&&
+		sequence(fixture,"abSABxTdc"),"a failed subdevice lets go of the attached remote"))
+		check(!remoteproc_when_stopped(&fixture->dev,&waiting.work),"which runs on");
+	fixture->rproc.when_stopped=NULL,waiting.work.queued=false;
 	fixture_destroy(fixture);
 }
 

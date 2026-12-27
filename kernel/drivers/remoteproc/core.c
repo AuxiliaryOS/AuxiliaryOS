@@ -849,7 +849,7 @@ prepare:
 	rproc->prepared=true;
 	if((r=remoteproc_prepare_subdevices(rproc))!=0)goto failed;
 	device_trace_probe(rproc->dev,"remoteproc-start");
-	remoteproc_set_running(rproc);
+	if(!rproc->ops->attach)remoteproc_set_running(rproc);
 	if((r=rproc->ops->attach?rproc->ops->attach(rproc):rproc->ops->start(rproc))!=0){
 		dev_error(
 			rproc->dev,
@@ -860,6 +860,8 @@ prepare:
 		if(remoteproc_boot_rollback(rproc))goto retained;
 		goto failed;
 	}
+	/* Nothing was given to a remote that could not be attached to: it has no stop to wait for. */
+	if(rproc->ops->attach)remoteproc_set_running(rproc);
 	rproc->started=true;
 	device_trace_probe(rproc->dev,"remoteproc-subdevices");
 	if((r=remoteproc_start_subdevices(rproc))!=0){
