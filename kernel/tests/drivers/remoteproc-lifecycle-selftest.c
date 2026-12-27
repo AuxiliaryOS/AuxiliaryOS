@@ -32,6 +32,7 @@ struct lifecycle_fixture{
 	bool firmware_wait_entered,firmware_wait_release;
 	unsigned firmware_wait_checks;
 	completion entered,release,removing,operation_finished;
+	remoteproc_stopped*after_start;
 	int operation_result;
 };
 
@@ -150,6 +151,9 @@ static int child_prepare(remoteproc_subdev*subdev){
 
 static int child_start(remoteproc_subdev*subdev){
 	lifecycle_subdev*child=container_of(subdev,lifecycle_subdev,subdev);
+	if(!child->index&&child->fixture->after_start)
+		check(!remoteproc_when_stopped(&child->fixture->dev,child->fixture->after_start),
+			"a work waits for a remote that is just being started");
 	return trace(child->fixture,child->index?'B':'A');
 }
 
@@ -327,6 +331,84 @@ static void rollback_busy_cases(void){
 		}
 		fixture_destroy(fixture);
 	}
+}
+
+typedef struct stopped_work{
+	remoteproc_stopped work;
+	lifecycle_fixture*fixture;
+	int again;
+}stopped_work;
+
+static void stopped_done(remoteproc_stopped*work){
+	stopped_work*waiting=container_of(work,stopped_work,work);
+	check(!waiting->fixture->processor,"what waits for the stop is done only after it");
+	(void)trace(waiting->fixture,'w');
+}
+
+/* Asks to be done once more, while the others are under way. */
+static void stopped_done_again(remoteproc_stopped*work){
+	stopped_work*waiting=container_of(work,stopped_work,work);
+	stopped_done(work);
+	work->done=stopped_done;
+	waiting->again=remoteproc_when_stopped(&waiting->fixture->dev,work);
+}
+
+static void when_stopped_cases(void){
+	lifecycle_fixture*fixture=fixture_create(false);
+	stopped_work waiting[2]={0};
+	static device edge,child={.parent=&edge};
+	remoteproc*rproc;
+	if(!check(fixture!=NULL,"allocate the after-stop fixture"))return;
+	rproc=&fixture->rproc;
+	edge.parent=&fixture->dev;
+	for(unsigned index=0;index<ARRAY_SIZE(waiting);index++)
+		waiting[index]=(stopped_work){.work.done=stopped_done,.fixture=fixture};
+	check(remoteproc_when_stopped(&child,&waiting[0].work)==ENOENT&&!waiting[0].work.queued,
+		"nothing waits for a remote that never ran");
+	if(!check(!remoteproc_register(rproc)&&!remoteproc_boot(rproc),"start the after-stop fixture"))goto out;
+	check(!remoteproc_when_stopped(&child,&waiting[0].work)&&
+		!remoteproc_when_stopped(&child,&waiting[1].work)&&
+		remoteproc_when_stopped(&child,&waiting[0].work)==EEXIST,
+		"works wait for a running remote, each of them once");
+	fixture->stop_busy=true;
+	clear_trace(fixture);
+	check(remoteproc_shutdown(rproc)==EBUSY&&sequence(fixture,"yxT")&&
+		waiting[0].work.queued&&waiting[1].work.queued,
+		"a stop that fails keeps them waiting");
+	check(rproc->handoff.offline(&rproc->handoff)==EBUSY&&waiting[0].work.queued,
+		"no handoff while the remote does not stop");
+	fixture->stop_busy=false;
+	clear_trace(fixture);
+	check(!remoteproc_shutdown(rproc)&&sequence(fixture,"TwwdcU")&&
+		!waiting[0].work.queued&&!waiting[1].work.queued,
+		"both are done after the stop and before anything is unprepared");
+	check(remoteproc_when_stopped(&child,&waiting[0].work)==ENOENT,
+		"nothing waits for a remote that was stopped");
+	waiting[0].work.done=stopped_done_again,waiting[0].again=-1;
+	check(!remoteproc_boot(rproc)&&!remoteproc_when_stopped(&child,&waiting[0].work),
+		"a work waits for a remote started anew");
+	remoteproc_report_crash(rproc,REMOTEPROC_FATAL_ERROR);
+	clear_trace(fixture);
+	check(!remoteproc_recover(rproc)&&sequence(fixture,"yxTwwdcUPLabSAB")&&!waiting[0].again,
+		"recovery does it before the new start, also what a work adds");
+	check(!remoteproc_when_stopped(&child,&waiting[0].work),"a work waits for a handoff");
+	clear_trace(fixture);
+	check(!rproc->handoff.offline(&rproc->handoff)&&sequence(fixture,"yxTwdcU"),
+		"a handoff stops the remote and does it");
+	/* Not to be: no stop left it behind. The handoff must see it all the same. */
+	rproc->when_stopped=&waiting[0].work;
+	check(rproc->handoff.offline(&rproc->handoff)==EBUSY,"a handoff refuses what is left over");
+	rproc->when_stopped=NULL;
+out:
+	fixture_destroy(fixture);
+	fixture=fixture_create(false);
+	if(!check(fixture!=NULL,"allocate the after-rollback fixture"))return;
+	waiting[1]=(stopped_work){.work.done=stopped_done,.fixture=fixture};
+	fixture->after_start=&waiting[1].work,fixture->fail='B';
+	if(check(!remoteproc_register(&fixture->rproc),"register the after-rollback fixture"))
+		check(remoteproc_boot(&fixture->rproc)==EIO&&sequence(fixture,"PLabSABxTwdcU"),
+			"a start that is taken back does it too");
+	fixture_destroy(fixture);
 }
 
 static int unregister_worker(void*argument){
@@ -745,6 +827,7 @@ static int remoteproc_lifecycle_selftest(void){
 	subdevice_prepare_resource_case();
 	stop_cases();
 	rollback_busy_cases();
+	when_stopped_cases();
 	task_cases();
 	ssr_cases();
 	glink_cleanup_case();

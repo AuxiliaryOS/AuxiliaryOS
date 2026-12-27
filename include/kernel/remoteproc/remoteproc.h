@@ -92,6 +92,13 @@ struct remoteproc_subdev{
 	bool started;
 };
 
+/* Something that must not be done while the remote may still run, see remoteproc_when_stopped(). */
+typedef struct remoteproc_stopped{
+	struct remoteproc_stopped*next;
+	void(*done)(struct remoteproc_stopped*work);
+	bool queued;
+}remoteproc_stopped;
+
 struct remoteproc{
 	remoteproc*registry_next;
 	unsigned users;
@@ -133,6 +140,10 @@ struct remoteproc{
 	bool stop_crashed;
 	bool registered;
 	bool removing;
+	/* From before the start until a stop that worked, and what waits for that. The core's own. */
+	bool may_run;
+	remoteproc*running_next;
+	remoteproc_stopped*when_stopped;
 	list*subdevices;
 	/* The next OS loads its own images, as platform firmware leaves none running. */
 	device_handoff_offline handoff;
@@ -180,6 +191,14 @@ extern remoteproc_state remoteproc_get_state(remoteproc*rproc);
  * not only read the remote as off.
  */
 extern bool remoteproc_previous_running(remoteproc*rproc,bool*ended);
+/*
+ * Have work->done called once the driver has stopped the remote that dev, or
+ * a parent of it, belongs to: under its operation lock and before anything is
+ * unprepared. It may free the work. It is never called if the remote cannot be
+ * stopped. ENOENT if no such remote may run: the caller does it then. EEXIST
+ * if this work waits already.
+ */
+extern int remoteproc_when_stopped(const device*dev,remoteproc_stopped*work);
 extern void remoteproc_report_crash(
 	remoteproc*rproc,remoteproc_crash_type type
 );

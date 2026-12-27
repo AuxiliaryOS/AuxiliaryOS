@@ -32,6 +32,8 @@
 
 static spinlock registry_lock;
 static remoteproc*processors;
+/* Also while a remote is not published: from before its start until a stop that worked. */
+static remoteproc*running;
 static unsigned next_remoteproc_index;
 static wait_queue autoboot_waitq=wait_queue_initiator("remoteproc-autoboot");
 static bool autoboot_released;
@@ -547,6 +549,56 @@ static void remoteproc_set_result(remoteproc*rproc,remoteproc_state state,int er
 	spinlock_unlock_irqrestore(&rproc->state_lock,flags);
 }
 
+int remoteproc_when_stopped(const device*dev,remoteproc_stopped*work){
+	remoteproc*rproc=NULL;
+	int r=0;
+	if(unlikely(!dev||!work||!work->done))return EINVAL;
+	spinlock_lock(&registry_lock);
+	for(;dev&&!rproc;dev=dev->parent)
+		for(rproc=running;rproc&&rproc->dev!=dev;rproc=rproc->running_next);
+	if(work->queued)r=EEXIST;
+	else if(!rproc)r=ENOENT;
+	else{
+		work->queued=true;
+		work->next=rproc->when_stopped;
+		rproc->when_stopped=work;
+	}
+	spinlock_unlock(&registry_lock);
+	return r;
+}
+
+static void remoteproc_set_running(remoteproc*rproc){
+	spinlock_lock(&registry_lock);
+	if(!rproc->may_run){
+		rproc->may_run=true;
+		rproc->running_next=running;
+		running=rproc;
+	}
+	spinlock_unlock(&registry_lock);
+}
+
+/* The driver has stopped the remote. What comes after the last one here finds it stopped. */
+static void remoteproc_run_stopped(remoteproc*rproc){
+	for(;;){
+		remoteproc_stopped*work;
+		spinlock_lock(&registry_lock);
+		if((work=rproc->when_stopped)){
+			rproc->when_stopped=work->next;
+			work->next=NULL;
+			work->queued=false;
+		}else if(rproc->may_run){
+			remoteproc**at=&running;
+			while(*at&&*at!=rproc)at=&(*at)->running_next;
+			if(*at)*at=rproc->running_next;
+			rproc->running_next=NULL;
+			rproc->may_run=false;
+		}
+		spinlock_unlock(&registry_lock);
+		if(!work)return;
+		work->done(work);
+	}
+}
+
 int remoteproc_add_subdev(remoteproc*rproc,remoteproc_subdev*subdevice){
 	int r;
 	if(unlikely(!rproc||!subdevice||(!subdevice->prepare&&!subdevice->start&&
@@ -645,6 +697,7 @@ static int remoteproc_boot_rollback(remoteproc*rproc){
 	error=rproc->ops->stop(rproc);
 	if(!error){
 		rproc->started=false;
+		remoteproc_run_stopped(rproc);
 		return 0;
 	}
 	rproc->started=true;
@@ -772,6 +825,7 @@ static int remoteproc_boot_attempt(remoteproc*rproc,bool*reported){
 	rproc->prepared=true;
 	if((r=remoteproc_prepare_subdevices(rproc))!=0)goto failed;
 	device_trace_probe(rproc->dev,"remoteproc-start");
+	remoteproc_set_running(rproc);
 	if((r=rproc->ops->start(rproc))!=0){
 		dev_error(
 			rproc->dev,
@@ -885,6 +939,7 @@ static int remoteproc_shutdown_locked(remoteproc*rproc,bool exclusive){
 		if(rproc->dump_error)dev_warn(rproc->dev,"remoteproc %s dump failed: %s",
 			rproc->name,strerror(rproc->dump_error));
 	}
+	remoteproc_run_stopped(rproc);
 	remoteproc_unprepare_subdevices(rproc);
 	if(rproc->ops->unprepare)rproc->ops->unprepare(rproc);
 	rproc->prepared=false;
@@ -935,6 +990,7 @@ static int remoteproc_failed_handoff_locked(remoteproc*rproc){
 		);
 		return r;
 	}
+	remoteproc_run_stopped(rproc);
 	if(rproc->ops->unprepare)rproc->ops->unprepare(rproc);
 	retained=rproc->ops->holds_resources&&rproc->ops->holds_resources(rproc);
 	if((r=remoteproc_handoff_check_resources(rproc))!=0)return r;
@@ -1003,6 +1059,24 @@ static int remoteproc_handoff_offline(device_handoff_offline*hook){
 	}
 	mutex_unlock(&rproc->operation_lock);
 	return r;
+}
+
+/* The next system must not get memory that the remote may still write. */
+static int remoteproc_handoff_stop(device_handoff_offline*hook){
+	remoteproc*rproc=container_of(hook,remoteproc,handoff);
+	bool waits;
+	int r=remoteproc_handoff_offline(hook);
+	if(r)return r;
+	spinlock_lock(&registry_lock);
+	waits=rproc->when_stopped!=NULL;
+	spinlock_unlock(&registry_lock);
+	if(!waits)return 0;
+	dev_error(
+		rproc->dev,
+		"remote processor %s was not stopped and may still use memory; refusing handoff",
+		rproc->name
+	);
+	return EBUSY;
 }
 
 static int remoteproc_handoff_online(device_handoff_offline*hook){
@@ -1113,7 +1187,7 @@ int remoteproc_register(remoteproc*rproc){
 	}
 	rproc->handoff=(device_handoff_offline){
 		.name=rproc->name,
-		.offline=remoteproc_handoff_offline,
+		.offline=remoteproc_handoff_stop,
 		.online=remoteproc_handoff_online,
 	};
 	if((r=device_handoff_offline_register(&rproc->handoff))!=0){
