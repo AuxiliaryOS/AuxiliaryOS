@@ -57,6 +57,11 @@ typedef struct pm_scc{
 
 typedef struct pm_slot{device*dev;size_t index;}pm_slot;
 
+/*
+ * These grow with the number of devices, past what may be had in one piece.
+ * All are taken before the first device is suspended and given back with none
+ * suspended, as giving them back may wait.
+ */
 typedef struct pm_graph{
 	device**devices;
 	size_t count;
@@ -120,7 +125,7 @@ static void pm_push(pm_graph*g,size_t index){
 	if(g->error)return;
 	if(g->scratch_count==g->scratch_capacity){
 		size_t capacity=g->scratch_capacity?g->scratch_capacity*2:16;
-		size_t*grown=realloc(g->scratch,capacity*sizeof(*grown));
+		size_t*grown=kvrealloc(g->scratch,g->scratch_capacity*sizeof(*grown),capacity*sizeof(*grown));
 		if(!grown){g->error=ENOMEM;return;}
 		g->scratch=grown,g->scratch_capacity=capacity;
 	}
@@ -160,7 +165,7 @@ static void pm_commit_edges(pm_graph*g,size_t consumer){
 	if(g->edge_count+unique>g->edge_capacity){
 		size_t capacity=g->edge_capacity?g->edge_capacity:64;
 		while(capacity<g->edge_count+unique)capacity*=2;
-		size_t*grown=realloc(g->edges,capacity*sizeof(*grown));
+		size_t*grown=kvrealloc(g->edges,g->edge_capacity*sizeof(*grown),capacity*sizeof(*grown));
 		if(!grown){g->error=ENOMEM;return;}
 		g->edges=grown,g->edge_capacity=capacity;
 	}
@@ -174,8 +179,8 @@ static int pm_build(pm_graph*g){
 	size_t n=g->count,slots=2;
 	while(slots<n*2)slots*=2;
 	g->slot_mask=slots-1;
-	g->nodes=zalloc(n*sizeof(*g->nodes));
-	g->slots=zalloc(slots*sizeof(*g->slots));
+	g->nodes=kvzalloc(n*sizeof(*g->nodes));
+	g->slots=kvzalloc(slots*sizeof(*g->slots));
 	if(!g->nodes||!g->slots)return ENOMEM;
 	for(size_t i=0;i<n;i++){
 		device*dev=g->devices[i];
@@ -211,7 +216,7 @@ static int pm_build(pm_graph*g){
 		if(!g->error)pm_commit_edges(g,i);
 	}
 	if(g->error)return g->error;
-	g->consumers=malloc((g->edge_count?g->edge_count:1)*sizeof(*g->consumers));
+	g->consumers=kvmalloc((g->edge_count?g->edge_count:1)*sizeof(*g->consumers));
 	if(!g->consumers)return ENOMEM;
 	for(size_t e=0;e<g->edge_count;e++)g->nodes[g->edges[e]].in_count++;
 	for(size_t i=0,at=0;i<n;i++){
@@ -230,8 +235,8 @@ static int pm_build(pm_graph*g){
 /* Iterative Tarjan: an SCC is emitted after every SCC it reaches. */
 static int pm_components(pm_graph*g){
 	size_t n=g->count,visit=0,depth=0,top=0;
-	size_t*stack=malloc(n*sizeof(*stack)),*call=malloc(n*sizeof(*call)),*cursor=malloc(n*sizeof(*cursor));
-	if(!stack||!call||!cursor){free(stack);free(call);free(cursor);return ENOMEM;}
+	size_t*stack=kvmalloc(n*sizeof(*stack)),*call=kvmalloc(n*sizeof(*call)),*cursor=kvmalloc(n*sizeof(*cursor));
+	if(!stack||!call||!cursor){kvfree(stack);kvfree(call);kvfree(cursor);return ENOMEM;}
 	for(size_t i=0;i<n;i++)g->nodes[i].visit=NONE;
 	for(size_t root=0;root<n;root++){
 		if(g->nodes[root].visit!=NONE)continue;
@@ -267,9 +272,9 @@ static int pm_components(pm_graph*g){
 			}
 		}
 	}
-	free(stack);free(call);free(cursor);
-	g->sccs=zalloc(g->scc_count*sizeof(*g->sccs));
-	g->members=malloc(n*sizeof(*g->members));
+	kvfree(stack);kvfree(call);kvfree(cursor);
+	g->sccs=kvzalloc(g->scc_count*sizeof(*g->sccs));
+	g->members=kvmalloc(n*sizeof(*g->members));
 	if(!g->sccs||!g->members)return ENOMEM;
 	for(size_t i=0;i<n;i++){
 		pm_scc*scc=&g->sccs[g->nodes[i].scc];
@@ -383,9 +388,9 @@ static size_t heap_pop(pm_graph*g,size_t*heap,size_t*used){
 /* Consumers first over the condensation; ties go to the latest registered. */
 static int pm_sort(pm_graph*g,device_pm_report*report){
 	size_t used=0,done=0;
-	size_t*heap=malloc((g->scc_count?g->scc_count:1)*sizeof(*heap));
-	g->order=malloc((g->count?g->count:1)*sizeof(*g->order));
-	if(!heap||!g->order){free(heap);return ENOMEM;}
+	size_t*heap=kvmalloc((g->scc_count?g->scc_count:1)*sizeof(*heap));
+	g->order=kvmalloc((g->count?g->count:1)*sizeof(*g->order));
+	if(!heap||!g->order){kvfree(heap);return ENOMEM;}
 	for(size_t s=0;s<g->scc_count;s++)if(!g->sccs[s].pending)heap_push(g,heap,&used,s);
 	while(used){
 		size_t s=heap_pop(g,heap,&used);
@@ -401,7 +406,7 @@ static int pm_sort(pm_graph*g,device_pm_report*report){
 			}
 		}
 	}
-	free(heap);
+	kvfree(heap);
 	if(done!=g->scc_count){
 		log_err("dependency order stalled at %zu of %zu groups",done,g->scc_count);
 		return EDEADLK;
@@ -410,8 +415,8 @@ static int pm_sort(pm_graph*g,device_pm_report*report){
 }
 
 static void pm_graph_free(pm_graph*g){
-	free(g->nodes);free(g->slots);free(g->edges);free(g->consumers);
-	free(g->sccs);free(g->members);free(g->order);free(g->scratch);
+	kvfree(g->nodes);kvfree(g->slots);kvfree(g->edges);kvfree(g->consumers);
+	kvfree(g->sccs);kvfree(g->members);kvfree(g->order);kvfree(g->scratch);
 }
 
 static int pm_order(device_pm_cycle*cycle,device_pm_report*report){
@@ -425,7 +430,7 @@ static int pm_order(device_pm_cycle*cycle,device_pm_report*report){
 		if(!(error=pm_build(&g))&&!(error=pm_components(&g)))error=pm_sort(&g,report);
 	}
 	if(!error&&g.count){
-		cycle->devices=malloc(g.count*sizeof(*cycle->devices));
+		cycle->devices=kvmalloc(g.count*sizeof(*cycle->devices));
 		if(!cycle->devices)error=ENOMEM;
 	}
 	for(size_t i=0;!error&&i<g.order_count;i++){
@@ -542,7 +547,7 @@ device_pm_cycle*device_pm_suspend_all(uint64_t timeout_ms,bool(*cancelled)(void*
 		while(cycle->count)(void)pm_resume_one(cycle->devices[--cycle->count],report);
 		/* Probes refused while the devices were observed get another pass. */
 		if(device_observation_end())device_schedule_deferred_probe();
-		free(cycle->devices);
+		kvfree(cycle->devices);
 		free(cycle);
 		mutex_unlock(&device_pm_lock);
 		return NULL;
@@ -567,7 +572,7 @@ int device_pm_resume_all(device_pm_cycle*cycle,device_pm_report*report){
 	if(cycle->pinned)device_observation_unpin();
 	if(any)device_schedule_deferred_probe();
 	log_debug("resumed, %u resume errors",report->resume_errors);
-	free(cycle->devices);
+	kvfree(cycle->devices);
 	free(cycle);
 	mutex_unlock(&device_pm_lock);
 	return first;
