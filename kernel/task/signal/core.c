@@ -328,7 +328,7 @@ bool signal_pending(task*t){
 	uintn_t flags;
 	if(unlikely(!t||!(s=t->signals)))return false;
 	/* A fault has no way to fail with EINTR: whatever it waits in, others are for after it. */
-	if(unlikely(t->fault_reading))return signal_pending_fatal(t);
+	if(t==task_current()&&unlikely(t->fault_reading))return signal_pending_fatal(t);
 	flags=spinlock_lock_irqsave(&s->lock);
 	blocked=s->blocked;
 	ready=(s->pending&~blocked);
