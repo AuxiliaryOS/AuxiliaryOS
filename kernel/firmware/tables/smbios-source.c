@@ -17,7 +17,7 @@
 #include<kernel/task/sync.h>
 #include<kernel/mm/memory.h>
 
-/* The builder works on a buffer of a megabyte, which needs no run of pages. */
+/* The builder works on a buffer of a megabyte, and no table needs a run of pages. */
 void*smbios_dt_alloc(size_t size){return kvmalloc(size);}
 void smbios_dt_free(void*buffer){kvfree(buffer);}
 
@@ -56,7 +56,7 @@ static int build_description(const void*dt,size_t size,firmware_table**out){
 	const char*name=firmware_board_name(board,sizeof(board));
 	int r=smbios_generate_records(fdt_address,&baseline,&length);
 	if(!r)r=smbios_dt_build(dt,size,fdt_address,name,baseline,length,&result,error,sizeof(error));
-	free(baseline);
+	smbios_dt_free(baseline);
 	if(r){
 		log_error("description rejected: %s (%s)",error,strerror(r));
 		return r;
@@ -66,7 +66,7 @@ static int build_description(const void*dt,size_t size,firmware_table**out){
 	entry.document=result.version[2],entry.revision=1,entry.maximum_size=result.size;
 	entry.checksum=0-firmware_checksum(&entry,sizeof(entry));
 	*out=firmware_table_capture_smbios(&entry,sizeof(entry),result.data,result.size);
-	free(result.data);
+	smbios_dt_free(result.data);
 	return *out?0:EINVAL;
 }
 

@@ -15,15 +15,16 @@ typedef struct smbios_dt_result{
 	uint8_t version[3];
 }smbios_dt_result;
 
-// where the large working buffers of a build come from, from the heap unless overridden
+// where all large buffers here come from, from the heap unless overridden
 extern void*smbios_dt_alloc(size_t size);
 extern void smbios_dt_free(void*buffer);
-/* Outputs are committed only on success; the caller frees result.data. */
+/* Outputs are committed only on success; the caller gives result.data to smbios_dt_free(). */
 extern int smbios_dt_build(const void*dt,size_t size,const void*root,const char*board,
 	const void*baseline,size_t baseline_size,smbios_dt_result*result,char*error,size_t error_size);
 extern int smbios_dt_match(const void*dt,size_t size,const void*root,const char*board,int*rank);
 extern const void*smbios_dt_select(const void*data,size_t size,const void*root,const char*board,bool*by_board);
 extern int smbios_dt_validate(const void*data,size_t size);
+/* As above: *data goes to smbios_dt_free(). */
 extern int smbios_generate_records(const void*tree,uint8_t**data,size_t*size);
 extern int smbios_description_load(const char*path);
 extern int smbios_description_clear(void);

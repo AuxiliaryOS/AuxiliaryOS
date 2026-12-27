@@ -488,7 +488,7 @@ static int mapped_ranges(const void*tree,smbios_range**out,size_t*count){
 	*count=0;
 	while(tree&&fdt_get_memory((void*)tree,(int)entries,&base,&size))entries++;
 	if(!entries)return 0;
-	ranges=malloc(entries*sizeof(*ranges));
+	ranges=smbios_dt_alloc(entries*sizeof(*ranges));
 	if(!ranges)return ENOMEM;
 	for(size_t i=0;i<entries&&fdt_get_memory((void*)tree,(int)i,&base,&size);i++){
 		/* Bootloaders leave empty ranges in /memory; they describe nothing. */
@@ -510,7 +510,7 @@ static uint64_t mapped_memory(const void*tree,size_t*count){
 	uint64_t total=0;
 	if(mapped_ranges(tree,&ranges,count))return 0;
 	for(size_t i=0;i<*count;i++)total+=ranges[i].end-ranges[i].base;
-	free(ranges);
+	smbios_dt_free(ranges);
 	return total;
 }
 
@@ -532,18 +532,19 @@ static int mapped_addresses(smbios_builder*builder,const void*tree){
 		put64(record,15,ranges[i].base),put64(record,23,ranges[i].end-1);
 		error=append(builder,record,19,sizeof(record),(uint16_t)(0x100U+i),NULL);
 	}
-	free(ranges);
+	smbios_dt_free(ranges);
 	return error;
 }
 
 int smbios_generate_records(const void*tree,uint8_t**output,size_t*size){
-	uint8_t record[16]={0},*data=zalloc(16384);
+	uint8_t record[16]={0},*data=smbios_dt_alloc(16384);
 	uint16_t cache_handles[3]={0xFFFF,0xFFFF,0xFFFF};
 	smbios_builder builder={.data=data,.capacity=16384};
 	smbios_machine*machine=zalloc(sizeof(*machine));
 	size_t ranges_count;
 	int error=ENOMEM;
 	if(!data||!machine)goto done;
+	memset(data,0,16384);
 	identity(tree,machine);
 	machine->chassis=chassis_type(tree);
 	machine->pci=has_pci(tree);
@@ -567,7 +568,7 @@ int smbios_generate_records(const void*tree,uint8_t**output,size_t*size){
 	*output=data,*size=builder.size,data=NULL,error=0;
 done:
 	free(machine);
-	free(data);
+	smbios_dt_free(data);
 	return error;
 }
 
@@ -590,7 +591,7 @@ firmware_table*firmware_table_generate_smbios_fdt(const void*tree){
 	entry.checksum=0-firmware_checksum(&entry,sizeof(entry));
 	table=firmware_table_capture_smbios(&entry,sizeof(entry),data,used);
 done:
-	free(data);
+	smbios_dt_free(data);
 	if(!table)errno=EINVAL;
 	return table;
 }

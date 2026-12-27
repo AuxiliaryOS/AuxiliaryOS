@@ -659,10 +659,11 @@ static int validate_array(const uint8_t*p,unsigned at,unsigned n,unsigned stride
 
 int smbios_dt_validate(const void*data,size_t size){
 	const uint8_t*p=data;
-	uint8_t*handles=calloc(1,8192);
+	uint8_t*handles=smbios_dt_alloc(8192);
 	size_t end=0;
 	int error=EINVAL;
 	if(!handles)return ENOMEM;
+	memset(handles,0,8192);
 	if(!p||size>SMBIOS_DT_LIMIT)goto done;
 	for(size_t at=0;at<size;at+=end){
 		if(record_size(p+at,size-at,&end))goto done;
@@ -708,7 +709,7 @@ int smbios_dt_validate(const void*data,size_t size){
 	}
 	error=0;
 done:
-	free(handles);
+	smbios_dt_free(handles);
 	return error;
 }
 
@@ -810,7 +811,7 @@ int smbios_dt_build(const void*dt,size_t size,const void*root,const char*board,c
 	}
 	if(!status)status=smbios_dt_validate(b->data,b->size);
 	if(!status){
-		uint8_t*data=malloc(b->size);
+		uint8_t*data=smbios_dt_alloc(b->size);
 		if(data){
 			memcpy(data,b->data,b->size);
 			*result=(smbios_dt_result){.data=data,.size=b->size,.version={major,minor,rev}};

@@ -112,7 +112,7 @@ static void coverage_tests(void*dt){
 			}
 			check(ok,"field offsets, scalar widths, UUID order, string deduplication and phandles");
 		}
-		free(result.data);
+		smbios_dt_free(result.data);
 	}
 }
 
@@ -131,7 +131,7 @@ static void rejection_tests(void*dt){
 	check(other>=0&&!fdt_setprop_string(dt,other,"compatible","qcom,wcn7860-bt")&&
 		!build(dt,NULL,NULL,0,&result),
 		"leave a device-class node with a compatible list to its owner");
-	free(result.data);
+	smbios_dt_free(result.data);
 	result.data=NULL;
 	node=description(dt,1,8);
 	check(node>=0&&fdt_add_subnode(dt,0,"bluetooth")>=0&&build(dt,NULL,NULL,0,&result)==EINVAL,
@@ -150,17 +150,17 @@ static void rejection_tests(void*dt){
 	node=description(dt,128,8);
 	check(node>=0&&!fdt_setprop(dt,node,"raw-data",raw,1)&&!build(dt,NULL,NULL,0,&result)&&
 		result.data[0]==128&&result.data[1]==5&&result.data[5]==0&&result.data[6]==0,"OEM raw record has double NUL");
-	free(result.data),result=(smbios_dt_result){0};
+	smbios_dt_free(result.data),result=(smbios_dt_result){0};
 	node=description(dt,4,0);
 	check(node>=0&&!fdt_setprop_string(dt,node,"socket-type","new")&&!build(dt,NULL,NULL,0,&result)&&
 		result.data[1]==48,"version 3.0 excludes processor fields introduced in 3.6 and 3.8");
-	free(result.data);
+	smbios_dt_free(result.data);
 	result=(smbios_dt_result){0};
 	node=description(dt,9,0);
 	int child=fdt_add_subnode(dt,node,"peer@0");
 	check(child>=0&&!fdt_setprop_u32(dt,child,"bus-number",1)&&!build(dt,NULL,NULL,0,&result)&&
 		result.data[1]==17,"version 3.0 omits newer peer subrecords");
-	free(result.data);
+	smbios_dt_free(result.data);
 }
 
 static void merge_tests(void*dt){
@@ -179,7 +179,7 @@ static void merge_tests(void*dt){
 		}
 		check(cache!=1&&cpu==cache,"rewrite generated processor-to-cache reference consistently");
 	}
-	free(result.data);
+	smbios_dt_free(result.data);
 }
 
 static void array_tests(void*dt){
@@ -192,12 +192,12 @@ static void array_tests(void*dt){
 		smbios_dt_result result={0};
 		check(node>=0&&!fdt_setprop_u32(dt,node,arrays[i].property,123)&&!build(dt,NULL,NULL,0,&result)&&
 			result.data[arrays[i].offset]==255&&!result.data[arrays[i].offset+1],"variable handle arrays resolve phandles and derive counts");
-		free(result.data);
+		smbios_dt_free(result.data);
 	}
 	int node=description(dt,127,8);
 	smbios_dt_result result={0};
 	check(node>=0&&!build(dt,NULL,NULL,0,&result)&&result.size==12&&result.data[6]==127&&result.data[8]==1,"explicit type 127 is emitted once and last");
-	free(result.data);
+	smbios_dt_free(result.data);
 }
 
 #if defined(CONFIG_FULL_SELFTEST)&&!defined(SMBIOS_HOST)
@@ -371,7 +371,7 @@ static int corruption_tests(void){
 		smbios_dt_result out={0};
 		if(!build(copy,NULL,NULL,0,&out)){
 			if(smbios_dt_validate(out.data,out.size))r=1;
-			free(out.data);
+			smbios_dt_free(out.data);
 		}else if(out.data||out.size)r=1;
 	}
 	free(copy),free(original);
@@ -393,7 +393,7 @@ int main(int argc,char**argv){
 		bool ok=root&&gold&&root_size&&golden&&!fdt_check_full(root,root_size)&&
 			!smbios_generate_records(root,&data,&size)&&size==golden&&!memcmp(data,gold,size);
 		printf("%s: byte-for-byte legacy baseline capture\n",ok?"PASS":"FAIL");
-		free(data),free(gold),free(root);
+		smbios_dt_free(data),free(gold),free(root);
 		if(!ok)r=1;
 	}
 	return r;

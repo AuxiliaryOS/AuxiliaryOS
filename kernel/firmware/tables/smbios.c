@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"table-private.h"
+#include<kernel/mm/memory.h>
 
 static int record_end(const uint8_t*bytes,size_t size,size_t start,size_t*end,unsigned*strings){
 	const smbios_record*record;
@@ -70,7 +71,7 @@ int smbios_validate_records(const void*data,size_t size,size_t*used,size_t*count
 	unsigned strings;
 	int r=EINVAL;
 	if(!data||!used||!count||!size||size>FIRMWARE_TABLE_MAX_SIZE)return EINVAL;
-	if(!(handles=zalloc(8192)))return ENOMEM;
+	if(!(handles=kvzalloc(8192)))return ENOMEM;
 	while(at<size){
 		const smbios_record*record=(const void*)(bytes+at);
 		if(record_end(bytes,size,at,&end,&strings))goto done;
@@ -100,7 +101,7 @@ int smbios_validate_records(const void*data,size_t size,size_t*used,size_t*count
 	*count=n;
 	r=0;
 done:
-	free(handles);
+	kvfree(handles);
 	return r;
 }
 
