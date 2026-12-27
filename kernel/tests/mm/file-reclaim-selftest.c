@@ -737,6 +737,12 @@ static int numa_reclaim_test(void){
 	size_t count=2*high;
 	bool ok=false;
 	for(int nid=0;nid<2;nid++)filemap_init(&m[nid],&ops,count*PAGE_SIZE);
+	/* Short of memory itself it would lose its cache, and rightly. */
+	size_t spare=numa_node_free_bytes(0)/PAGE_SIZE;
+	if(spare<mm_zones[0].watermarks.high+2*count){
+		log_error("FAIL: the NUMA reclaim fixture leaves node 0 memory to spare: %zu pages",spare);
+		goto out;
+	}
 	for(int nid=0;nid<2;nid++){
 		nodemask_zero(&nodes);
 		nodemask_set(&nodes,nid);
@@ -759,9 +765,12 @@ static int numa_reclaim_test(void){
 	eat_free_pages(&held,free-MIN(free,low),&nodes);
 	uint64_t deadline=timer_read_milliseconds()+5000;
 	while(numa_node_free_bytes(1)/PAGE_SIZE<high&&timer_read_milliseconds()<deadline)task_msleep(1);
-	ok=numa_node_free_bytes(1)/PAGE_SIZE>=high&&
-		__atomic_load_n(&m[0].nrpages,__ATOMIC_RELAXED)==count&&
-		__atomic_load_n(&m[1].nrpages,__ATOMIC_RELAXED)<count;
+	size_t left=numa_node_free_bytes(1)/PAGE_SIZE,kept=__atomic_load_n(&m[0].nrpages,__ATOMIC_RELAXED),
+		lost=count-__atomic_load_n(&m[1].nrpages,__ATOMIC_RELAXED);
+	ok=true;
+	if(left<high)ok=false,log_error("FAIL: the pressured NUMA node gets back to %zu free pages: %zu",high,left);
+	if(!lost)ok=false,log_error("FAIL: the pressured NUMA node gives up file cache for that");
+	if(kept!=count)ok=false,log_error("FAIL: the other NUMA node keeps its %zu cached pages: %zu",count,kept);
 out:
 	release_pages(&held);
 	mempolicy_task_replace(t,saved);

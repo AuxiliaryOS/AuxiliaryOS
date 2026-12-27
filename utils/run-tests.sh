@@ -1536,10 +1536,11 @@ run_case(){
 		# Its 160 waiting children need some 47M, about 290K each; with 384M the
 		# test image leaves 40M free and fork fails with ENOMEM near the 147th.
 		cgroup-writes)memory=512;;
+		# Node 0 holds the kernel and the initramfs, and is to have plenty left.
 		file-reclaim-numa)
-			memory=512
+			memory=768
 			smp="$cpus,sockets=$cpus,cores=1,threads=1"
-			machine+=(-object memory-backend-ram,id=ram0,size=256M
+			machine+=(-object memory-backend-ram,id=ram0,size=512M
 				-object memory-backend-ram,id=ram1,size=256M
 				-numa node,nodeid=0,memdev=ram0,cpus=0
 				-numa node,nodeid=1,memdev=ram1,cpus=1);;
