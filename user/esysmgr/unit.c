@@ -563,7 +563,8 @@ static int required_state(unit*t){
 			return 0;
 		case STAT_STOP_WAITING:
 		case STAT_STOPPING:
-			return t->restart_after_stop?0:-1;
+			// ending by itself, whether its restart policy brings it back is only settled once it is down
+			return t->restart_after_stop||!t->stop_asked?0:-1;
 		default:
 			if(t->restarting)return 0;
 			// done already, as one that ran its course does

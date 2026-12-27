@@ -1826,6 +1826,26 @@ static void test_requires(void){
 		"a command that is not there fails, and the call that asked for it says so");
 }
 
+// one failing to start, on its way down but to be restarted, is still waited for
+static void test_ending(void){
+	mkdir("/run/esysmgr",0755);
+	check(!write_file("/run/esysmgr/units.yaml","units:\n"
+		"  - name: test-ending\n    type: service\n    restart: {mode: always, delay: 0.1, limit: 0}\n"
+		"    service:\n      mode: foreground\n      startup-pipe: true\n      actions:\n"
+		"        start:\n          command: /bin/true\n        stop-post:\n          command: /bin/sleep 1\n"
+		"  - name: test-ending-user\n    type: service\n    requires: [test-ending]\n"
+		"    service:\n      actions:\n        start:\n          command: /bin/sleep 1000\n")&&
+		!call("DaemonReload",NULL),"the fixtures of a service that takes long to end load");
+	check(!call("Start","test-ending")&&reaches("test-ending","stopping",3000)&&
+		!call("Start","test-ending-user")&&field_is("test-ending-user","status","start-waiting"),
+		"a service waits for one that failed to start and is not down yet");
+	(void)call("Stop","test-ending-user");
+	(void)call("Stop","test-ending");
+	check(reaches("test-ending","stopped",5000),"which stops when told to");
+	unlink("/run/esysmgr/units.yaml");
+	check(!call("DaemonReload",NULL),"its fixtures are removed");
+}
+
 static void test_timer(void){
 	unlink("/run/test-timed");
 	check(!call("Start","test-timer")&&appears("/run/test-timed",3000)&&reaches("test-timed","started",1000),
@@ -4026,6 +4046,7 @@ void test_esysmgr(void){
 	test_ready();
 	test_ready_watch_failure();
 	test_requires();
+	test_ending();
 	test_timer();
 	test_socket();
 	test_listeners();
