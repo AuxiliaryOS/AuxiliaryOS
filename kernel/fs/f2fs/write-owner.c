@@ -111,8 +111,13 @@ bool f2fs_tx_pinned(const f2fs_tx*tx,uint32_t ino){
 		gendisk_ino_is_extent_pinned(tx->super->disk,(ino_t)ino+2U));
 }
 
+/* Only the data of a pinned file has to stay where it is. */
+static bool data_pinned(const f2fs_tx*tx,const f2fs_block_owner*owner){
+	return tx&&owner&&owner->log<F2FS_HOT_NODE&&f2fs_tx_pinned(tx,owner->ino);
+}
+
 int f2fs_tx_relocate_raw(f2fs_tx*tx,uint32_t block,const f2fs_block_owner*owner){
-	if(tx&&owner&&f2fs_tx_pinned(tx,owner->ino))return ETXTBSY;
+	if(data_pinned(tx,owner))return ETXTBSY;
 	int r=check_owner(tx,block,owner);
 	if(r)return r;
 	if(owner->log>=F2FS_HOT_NODE)return 0;
@@ -129,7 +134,7 @@ int f2fs_tx_relocate_raw(f2fs_tx*tx,uint32_t block,const f2fs_block_owner*owner)
 
 int f2fs_tx_relocate(f2fs_tx*tx,uint32_t block,const f2fs_block_owner*expected,
 	const bio_crypt_ctx*crypto){
-	if(tx&&expected&&f2fs_tx_pinned(tx,expected->ino))return ETXTBSY;
+	if(data_pinned(tx,expected))return ETXTBSY;
 	int r=check_owner(tx,block,expected);
 	if(r)return r;
 	f2fs_block_owner owner=*expected;

@@ -553,6 +553,7 @@ static int clean_fixture(void){
 	file*root=NULL,*child=NULL,*churn=NULL,*pinned=NULL;
 	uint8_t key[64],id[16];
 	churn_fixture*fixture=zalloc(sizeof(*fixture));
+	file_read_guard*held=NULL;
 	if(!fixture)return ENOMEM;
 	gendisk*disk=fixture_disk(fixture->bytes);
 	if(!disk)goto out;
@@ -570,6 +571,9 @@ static int clean_fixture(void){
 		if(!r&&writes<CHURN_RUNS)r=file_pwrite(pinned,(uint64_t)run*F2FS_BLOCK_SIZE,fixture->bytes,F2FS_BLOCK_SIZE);
 		if(!r&&writes+1U==CHURN_RUNS){
 			r=pin_file(fs->userdata,fixture->pinned_ino);
+			/* As a loop device holds one: its data stays, and its nodes may not keep segments in use. */
+			file_unref(child);child=NULL;
+			if(!r&&!(r=file_open(root,&child,"relocate",FILE_READ)))r=file_extent_pin_acquire(child,&held);
 			for(uint32_t at=0;!r&&at<CHURN_RUNS;at++)
 				r=page_address(fs->userdata,fixture->pinned_ino,at,&fixture->pinned[at]);
 		}
@@ -585,6 +589,7 @@ static int clean_fixture(void){
 	}
 	if((r=churn_check(fixture,churn,fixture->bytes,fixture->wanted))||
 		(r=pinned_check(fixture,fs->userdata,pinned))||(r=file_sync(churn)))goto out;
+	file_read_guard_release(held);held=NULL;
 	file_unref(churn);churn=NULL;
 	file_unref(pinned);pinned=NULL;
 	close_fixture(&fs,&root,&child);
@@ -598,6 +603,7 @@ static int clean_fixture(void){
 	log_info("F2FS cleaning verified after %u writes in %u segments",writes,segments);
 out:
 	if(r)log_error("F2FS cleaning fixture failed errno=%d",r);
+	if(held)file_read_guard_release(held);
 	if(churn)file_unref(churn);
 	if(pinned)file_unref(pinned);
 	close_fixture(&fs,&root,&child);
