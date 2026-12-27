@@ -1829,19 +1829,22 @@ static void test_requires(void){
 // one failing to start, on its way down but to be restarted, is still waited for
 static void test_ending(void){
 	mkdir("/run/esysmgr",0755);
-	check(!write_file("/run/esysmgr/units.yaml","units:\n"
+	const bool loaded=!write_file("/run/esysmgr/units.yaml","units:\n"
 		"  - name: test-ending\n    type: service\n    restart: {mode: always, delay: 0.1, limit: 0}\n"
 		"    service:\n      mode: foreground\n      startup-pipe: true\n      actions:\n"
 		"        start:\n          command: /bin/true\n        stop-post:\n          command: /bin/sleep 1\n"
 		"  - name: test-ending-user\n    type: service\n    requires: [test-ending]\n"
-		"    service:\n      actions:\n        start:\n          command: /bin/sleep 1000\n")&&
-		!call("DaemonReload",NULL),"the fixtures of a service that takes long to end load");
+		"    service:\n      mode: foreground\n      actions:\n        start:\n          command: /bin/sleep 1000\n")&&
+		!call("DaemonReload",NULL);
+	check(loaded,"the fixtures of a service that takes long to end load");
+	if(!loaded)goto out;
 	check(!call("Start","test-ending")&&reaches("test-ending","stopping",3000)&&
 		!call("Start","test-ending-user")&&field_is("test-ending-user","status","start-waiting"),
 		"a service waits for one that failed to start and is not down yet");
 	(void)call("Stop","test-ending-user");
 	(void)call("Stop","test-ending");
 	check(reaches("test-ending","stopped",5000),"which stops when told to");
+out:
 	unlink("/run/esysmgr/units.yaml");
 	check(!call("DaemonReload",NULL),"its fixtures are removed");
 }
@@ -1890,7 +1893,7 @@ static void test_stall(void){
 		"test-stall-both","test-stall-keep","test-stall-slow","test-stall-few",
 		"test-stall-gone","test-stall-limit","test-stall-late",
 	};
-	check(stall_load("units:\n"
+	const bool loaded=stall_load("units:\n"
 		STALL_SERVICE("test-stall",STALL_SKIP,STALL_FOREVER,"/bin/true")
 		STALL_SERVICE("test-stall-keep","",STALL_FOREVER,"/bin/true")
 		STALL_SERVICE("test-stall-slow",STALL_SKIP,"none","/bin/sleep 1000")
@@ -1899,19 +1902,20 @@ static void test_stall(void){
 		STALL_SERVICE("test-stall-limit","","{mode: always, delay: 0.5, limit: 3, interval: 3.4}","/bin/true")
 		STALL_GROUP("test-stall-both","test-stall-gone, test-stall-slow")
 		"  - name: test-stall-user\n    type: service\n    requires: [test-stall]\n"
-		"    service:\n      actions:\n        start:\n          command: /bin/sleep 1000\n"
+		"    service:\n      mode: foreground\n      actions:\n        start:\n          command: /bin/sleep 1000\n"
 		"  - name: test-stall-mid\n    type: service\n    requires: [test-stall]\n" STALL_SKIP
-		"    service:\n      actions:\n        start:\n          command: /bin/sleep 1000\n"
+		"    service:\n      mode: foreground\n      actions:\n        start:\n          command: /bin/sleep 1000\n"
 		"  - name: test-stall-marked\n    type: service\n    requires: [test-stall-keep]\n" STALL_SKIP
-		"    service:\n      actions:\n        start:\n          command: /bin/sleep 1000\n"
+		"    service:\n      mode: foreground\n      actions:\n        start:\n          command: /bin/sleep 1000\n"
 		STALL_GROUP("test-stall-group","test-stall")
 		STALL_GROUP("test-stall-user-group","test-stall-user")
 		STALL_GROUP("test-stall-deep","test-stall-mid")
 		STALL_GROUP("test-stall-over","test-stall-marked")
 		STALL_GROUP("test-stall-keep-group","test-stall-keep")
 		STALL_GROUP("test-stall-slow-group","test-stall-slow")
-		STALL_GROUP("test-stall-few-group","test-stall-few")),
-		"the fixtures of services that never become ready load");
+		STALL_GROUP("test-stall-few-group","test-stall-few"));
+	check(loaded,"the fixtures of services that never become ready load");
+	if(!loaded)goto out;
 
 	check(!call("Start","test-stall-group")&&reaches("test-stall-group","started",5000)&&
 		number_reaches("test-stall","failed-starts",3,1000)&&field_is("test-stall","stalled","true"),
@@ -1987,6 +1991,7 @@ static void test_stall(void){
 		check(!strcmp(delay,"500"),"a restart after a crash waits only the configured delay");
 	}
 	stall_stop(names,sizeof(names)/sizeof(*names));
+out:
 	unlink("/run/esysmgr/units.yaml");
 	check(!call("DaemonReload",NULL),"the stall fixtures are removed");
 }
