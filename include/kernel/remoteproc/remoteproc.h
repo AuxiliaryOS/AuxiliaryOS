@@ -70,6 +70,12 @@ struct remoteproc_ops{
 	int(*load)(remoteproc*rproc,const firmware*fw);
 	int(*start)(remoteproc*rproc);
 	int(*stop)(remoteproc*rproc);
+	/*
+	 * For a remote that platform firmware runs, instead of load and start:
+	 * take part in what runs already. Nothing is loaded, and stop only lets
+	 * go of the remote, which runs on, also into the next system.
+	 */
+	int(*attach)(remoteproc*rproc);
 	void(*unprepare)(remoteproc*rproc);
 	bool(*holds_resources)(remoteproc*rproc);
 	bool(*holds_only_kept_resources)(remoteproc*rproc);

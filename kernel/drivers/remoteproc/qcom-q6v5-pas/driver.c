@@ -83,6 +83,40 @@ static const remoteproc_ops qcom_pas_ops={
 	.coredump=qcom_pas_coredump,
 };
 
+static int qcom_pas_attach(remoteproc*rproc){
+	qcom_pas*pas=rproc->private;
+	int r;
+	if(unlikely(!pas->q6_initialized))return ENODEV;
+	/* GLINK starts at index zero, and the remote's side is past that. */
+	if(pas->let_go){
+		dev_err(pas->dev,"PAS %u was let go of and cannot be attached to again",pas->desc->pas_id);
+		return EBUSY;
+	}
+	if((r=qcom_q6v5_attach(&pas->q6v5))!=0){
+		dev_err(pas->dev,"PAS %u was not left running by the platform firmware: %s; not loading it",
+			pas->desc->pas_id,strerror(r));
+		return r;
+	}
+	pas->attached=true;
+	dev_info(pas->dev,"attached to running PAS %u",pas->desc->pas_id);
+	return 0;
+}
+
+static int qcom_pas_let_go(remoteproc*rproc){
+	qcom_pas*pas=rproc->private;
+	if(!pas->attached)return 0;
+	qcom_q6v5_detach(&pas->q6v5);
+	pas->attached=false,pas->let_go=true;
+	return 0;
+}
+
+static const remoteproc_ops qcom_pas_attach_ops={
+	.attach=qcom_pas_attach,
+	.stop=qcom_pas_let_go,
+	.previous_running=qcom_pas_previous_running,
+	.previous_ended=qcom_pas_previous_ended,
+};
+
 static void qcom_pas_put_resources(qcom_pas*pas){
 	if(!pas)return;
 	qcom_pas_disable_resources(pas);
@@ -225,7 +259,8 @@ static int qcom_pas_probe(device*dev){
 		pas->dtb_context.use_shm_bridge=use_shm_bridge;
 	}
 	step="remoteproc";
-	r=remoteproc_init(&pas->rproc,dev,desc->sysmon_name?:dev->id,&qcom_pas_ops,pas->firmware_name,pas,desc->auto_boot);
+	r=remoteproc_init(&pas->rproc,dev,desc->sysmon_name?:dev->id,
+		desc->early_boot?&qcom_pas_attach_ops:&qcom_pas_ops,pas->firmware_name,pas,desc->auto_boot);
 	if(r)goto fail;
 	pas->rproc.firmware_fallback_name=desc->firmware_name;
 	dev_info(dev,

@@ -442,6 +442,52 @@ int qcom_q6v5_left_running(qcom_q6v5*q6,bool*running){
 	return 0;
 }
 
+static int q6v5_line_level(qcom_q6v5*q6,unsigned index,bool*level){
+	*level=false;
+	if(!q6->irq_registered[index])return ENODEV;
+	return irq_get_irqchip_state(q6->irq[index],IRQCHIP_STATE_LINE_LEVEL,level);
+}
+
+/*
+ * Watch a remote that platform firmware started. Its votes are long handed
+ * over, so nothing is prepared here. Crashes are taken from before the lines
+ * are read, so that none falls between. ENODEV: it does not run.
+ */
+int qcom_q6v5_attach(qcom_q6v5*q6){
+	bool ready=false,fatal=false,stopped=false;
+	int r;
+	if(unlikely(!q6||q6->legacy_gpio))return EINVAL;
+	if(q6->prepared||__atomic_load_n(&q6->running,__ATOMIC_ACQUIRE))return EBUSY;
+	if((r=q6v5_start_crash_worker(q6))!=0)return r;
+	completion_reinit(&q6->crash_event);
+	__atomic_store_n(&q6->crash_pending,0,__ATOMIC_RELEASE);
+	__atomic_store_n(&q6->crash_message_length,0,__ATOMIC_RELEASE);
+	__atomic_store_n(&q6->handover_issued,true,__ATOMIC_RELEASE);
+	__atomic_store_n(&q6->handover_finished,true,__ATOMIC_RELEASE);
+	__atomic_store_n(&q6->running,true,__ATOMIC_RELEASE);
+	if((r=qcom_q6v5_left_running(q6,&ready))!=0)goto fail;
+	if(!ready){
+		r=ENODEV;
+		goto fail;
+	}
+	if((r=q6v5_line_level(q6,Q6V5_IRQ_FATAL,&fatal))!=0)goto fail;
+	if((r=q6v5_line_level(q6,Q6V5_IRQ_STOP_ACK,&stopped))!=0)goto fail;
+	if(!fatal&&!stopped)return 0;
+	if(fatal){
+		q6v5_capture_crash(q6);
+		q6v5_log_crash(q6,"fatal error before this system");
+	}
+	r=fatal?EIO:ENODEV;
+fail:
+	qcom_q6v5_detach(q6);
+	return r;
+}
+
+/* The remote runs on. */
+void qcom_q6v5_detach(qcom_q6v5*q6){
+	if(q6)__atomic_store_n(&q6->running,false,__ATOMIC_RELEASE);
+}
+
 /* Ask a remote this system did not start to stop, as qcom_q6v5_request_stop() does for its own. */
 int qcom_q6v5_stop_previous(qcom_q6v5*q6,uint64_t timeout_ms){
 	uint32_t mask;

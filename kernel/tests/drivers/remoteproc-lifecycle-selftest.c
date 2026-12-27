@@ -411,6 +411,46 @@ out:
 	fixture_destroy(fixture);
 }
 
+static const remoteproc_ops attached_ops={.attach=processor_start,.stop=processor_stop};
+
+static void attach_cases(void){
+	lifecycle_fixture*fixture=fixture_create_ops(false,&attached_ops);
+	stopped_work waiting={0};
+	remoteproc*rproc;
+	if(!check(fixture!=NULL,"allocate the attach fixture"))return;
+	rproc=&fixture->rproc;
+	waiting=(stopped_work){.work.done=stopped_done,.fixture=fixture};
+	if(!check(!remoteproc_register(rproc)&&!remoteproc_boot(rproc)&&sequence(fixture,"abSAB")&&
+		remoteproc_get_state(rproc)==REMOTEPROC_RUNNING,
+		"a remote the platform runs is attached to without an image"))goto out;
+	check(!remoteproc_when_stopped(&fixture->dev,&waiting.work),"a work waits for an attached remote");
+	clear_trace(fixture);
+	check(rproc->handoff.offline(&rproc->handoff)==EBUSY&&sequence(fixture,"yxTdc")&&waiting.work.queued,
+		"letting go is no stop: the work waits on and the handoff is refused");
+	check(remoteproc_unregister(rproc)==EBUSY&&rproc->registered&&waiting.work.queued,
+		"nor does the remote go while something waits for its stop");
+	rproc->when_stopped=NULL,waiting.work.queued=false;
+	clear_trace(fixture);
+	check(!rproc->handoff.offline(&rproc->handoff)&&!rproc->handoff_resume&&
+		!rproc->handoff.online(&rproc->handoff)&&sequence(fixture,""),
+		"a remote that was let go of is handed on and not attached to again");
+	check(!remoteproc_when_stopped(&fixture->dev,&waiting.work),"it still counts as running");
+	rproc->when_stopped=NULL,waiting.work.queued=false;
+	check(!remoteproc_unregister(rproc)&&
+		remoteproc_when_stopped(&fixture->dev,&waiting.work)==ENOENT,
+		"an unregistered remote is no longer on the running list");
+out:
+	fixture_destroy(fixture);
+	fixture=fixture_create_ops(false,&attached_ops);
+	if(!check(fixture!=NULL,"allocate the failed attach fixture"))return;
+	fixture->fail='S';
+	if(check(!remoteproc_register(&fixture->rproc),"register the failed attach fixture"))
+		check(remoteproc_boot(&fixture->rproc)==EIO&&sequence(fixture,"abSTdc")&&
+			remoteproc_get_state(&fixture->rproc)==REMOTEPROC_FAILED,
+			"a remote that does not run is not loaded instead");
+	fixture_destroy(fixture);
+}
+
 static int unregister_worker(void*argument){
 	lifecycle_fixture*fixture=argument;
 	complete(&fixture->removing);
@@ -828,6 +868,7 @@ static int remoteproc_lifecycle_selftest(void){
 	stop_cases();
 	rollback_busy_cases();
 	when_stopped_cases();
+	attach_cases();
 	task_cases();
 	ssr_cases();
 	glink_cleanup_case();

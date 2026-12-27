@@ -66,7 +66,7 @@ static void qcom_glink_subdev_unprepare(remoteproc_subdev*subdevice){
 	qcom_rproc_glink*glink=glink_from_subdev(subdevice);
 	uint32_t remote_pid=glink->remote_pid;
 	int r;
-	qcom_glink_ssr_notify(glink->ssr_name);
+	if(!glink->runs_on)qcom_glink_ssr_notify(glink->ssr_name);
 	if(glink->edge){
 		r=qcom_glink_smem_unregister(glink->edge);
 		if(r){
@@ -75,6 +75,7 @@ static void qcom_glink_subdev_unprepare(remoteproc_subdev*subdevice){
 		}
 		glink->edge=NULL;
 	}
+	if(glink->runs_on)return;
 	/* Unprepare follows the stop, as UEFI resets the edge after PAS shutdown. */
 	if(!remote_pid&&of_read_u32(glink->node,"qcom,remote-pid",&remote_pid)!=0)return;
 	if((r=qcom_glink_smem_reset(remote_pid))!=0)
@@ -184,6 +185,7 @@ int qcom_glink_remoteproc_init(
 	memzero(subdevice,sizeof(*subdevice));
 	subdevice->parent=rproc->dev,subdevice->node=node;
 	subdevice->ssr_name=ssr_name,subdevice->remote_pid=remote_pid;
+	subdevice->runs_on=rproc->ops&&rproc->ops->attach;
 	subdevice->subdev.start=qcom_glink_subdev_start;
 	subdevice->subdev.stop=qcom_glink_subdev_stop;
 	subdevice->subdev.unprepare=qcom_glink_subdev_unprepare;

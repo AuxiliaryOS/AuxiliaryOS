@@ -305,6 +305,8 @@ static int remoteproc_sysfs_write_state(void*context,const void*buffer,size_t si
 	if(!strcmp(value,"start"))return remoteproc_boot(rproc);
 	if(!strcmp(value,"stop")){
 		remoteproc_state state=remoteproc_get_state(rproc);
+		/* Letting go would not stop it, only lose it. */
+		if(rproc->ops->attach)return ENOTSUP;
 		if(state==REMOTEPROC_OFFLINE||
 		   (state==REMOTEPROC_FAILED&&!rproc->resources_retained))return EINVAL;
 		return remoteproc_shutdown(rproc);
@@ -577,8 +579,30 @@ static void remoteproc_set_running(remoteproc*rproc){
 	spinlock_unlock(&registry_lock);
 }
 
+/* Under the registry lock. */
+static void remoteproc_clear_running(remoteproc*rproc){
+	remoteproc**at=&running;
+	if(!rproc->may_run)return;
+	while(*at&&*at!=rproc)at=&(*at)->running_next;
+	if(*at)*at=rproc->running_next;
+	rproc->running_next=NULL;
+	rproc->may_run=false;
+}
+
+/* A remote that was only let go of leaves the list here, unless something waits for its stop. */
+static int remoteproc_forget_running(remoteproc*rproc){
+	int r=0;
+	spinlock_lock(&registry_lock);
+	if(rproc->when_stopped)r=EBUSY;
+	else remoteproc_clear_running(rproc);
+	spinlock_unlock(&registry_lock);
+	return r;
+}
+
 /* The driver has stopped the remote. What comes after the last one here finds it stopped. */
 static void remoteproc_run_stopped(remoteproc*rproc){
+	/* Only let go of: it runs on. */
+	if(rproc->ops->attach)return;
 	for(;;){
 		remoteproc_stopped*work;
 		spinlock_lock(&registry_lock);
@@ -586,13 +610,7 @@ static void remoteproc_run_stopped(remoteproc*rproc){
 			rproc->when_stopped=work->next;
 			work->next=NULL;
 			work->queued=false;
-		}else if(rproc->may_run){
-			remoteproc**at=&running;
-			while(*at&&*at!=rproc)at=&(*at)->running_next;
-			if(*at)*at=rproc->running_next;
-			rproc->running_next=NULL;
-			rproc->may_run=false;
-		}
+		}else remoteproc_clear_running(rproc);
 		spinlock_unlock(&registry_lock);
 		if(!work)return;
 		work->done(work);
@@ -742,7 +760,8 @@ int remoteproc_request_firmware(remoteproc*rproc,const firmware**fw,const char*n
 }
 
 int remoteproc_init(remoteproc*rproc,device*dev,const char*name,const remoteproc_ops*ops,const char*firmware_name,void*private,bool auto_boot){
-	if(unlikely(!rproc||!dev||!name||!name[0]||!ops||!ops->load||!ops->start||!ops->stop||!firmware_name||!firmware_name[0]))
+	if(unlikely(!rproc||!dev||!name||!name[0]||!ops||!ops->stop||
+		(!ops->attach&&(!ops->load||!ops->start))||!firmware_name||!firmware_name[0]))
 		return EINVAL;
 	memzero(rproc,sizeof(*rproc));
 	rproc->dev=dev,rproc->name=name,rproc->ops=ops;
@@ -784,6 +803,10 @@ static int remoteproc_boot_attempt(remoteproc*rproc,bool*reported){
 		goto out;
 	}
 	remoteproc_set_result(rproc,REMOTEPROC_LOADING,0);
+	if(rproc->ops->attach){
+		rproc->stop_crashed=false;
+		goto prepare;
+	}
 	device_trace_probe(rproc->dev,"remoteproc-firmware-request");
 	if((r=remoteproc_request_firmware(rproc,&fw,remoteproc_firmware_name(rproc),rproc->firmware_fallback_name))!=0){
 		if(r==ENXIO||r==ENODEV||r==EPROBE_DEFER){
@@ -822,15 +845,16 @@ static int remoteproc_boot_attempt(remoteproc*rproc,bool*reported){
 		if(reported)*reported=true;
 		goto failed;
 	}
+prepare:
 	rproc->prepared=true;
 	if((r=remoteproc_prepare_subdevices(rproc))!=0)goto failed;
 	device_trace_probe(rproc->dev,"remoteproc-start");
 	remoteproc_set_running(rproc);
-	if((r=rproc->ops->start(rproc))!=0){
+	if((r=rproc->ops->attach?rproc->ops->attach(rproc):rproc->ops->start(rproc))!=0){
 		dev_error(
 			rproc->dev,
-			"remoteproc %s start callback failed: %s",
-			rproc->name,strerror(r)
+			"remoteproc %s %s callback failed: %s",
+			rproc->name,rproc->ops->attach?"attach":"start",strerror(r)
 		);
 		if(reported)*reported=true;
 		if(remoteproc_boot_rollback(rproc))goto retained;
@@ -1045,7 +1069,7 @@ static int remoteproc_handoff_offline(device_handoff_offline*hook){
 		mutex_unlock(&rproc->operation_lock);
 		return 0;
 	}
-	resume=state==REMOTEPROC_RUNNING&&rproc->power==1U;
+	resume=state==REMOTEPROC_RUNNING&&rproc->power==1U&&!rproc->ops->attach;
 	rproc->handoff_resume=resume;
 	r=remoteproc_shutdown_locked(rproc,true);
 	if(r&&!rproc->resources_retained&&
@@ -1055,7 +1079,8 @@ static int remoteproc_handoff_offline(device_handoff_offline*hook){
 	if(!r){
 		if((r=remoteproc_handoff_check_resources(rproc))!=0)
 			rproc->handoff_resume=false;
-		else dev_info(rproc->dev,"remote processor %s is offline for the handoff",rproc->name);
+		else dev_info(rproc->dev,"remote processor %s is %s for the handoff",rproc->name,
+			rproc->ops->attach?"left running":"offline");
 	}
 	mutex_unlock(&rproc->operation_lock);
 	return r;
@@ -1136,9 +1161,9 @@ static int remoteproc_autoboot(void*argument){
 		return r;
 	}
 	device_trace_probe(rproc->dev,"remoteproc-wait-root");
-	r=remoteproc_wait_firmware(rproc,false);
+	r=rproc->ops->attach?0:remoteproc_wait_firmware(rproc,false);
 	if(!r)r=remoteproc_boot_attempt(rproc,&reported);
-	if(r==EPROBE_DEFER&&!reported){
+	if(r==EPROBE_DEFER&&!reported&&!rproc->ops->attach){
 		device_trace_probe(rproc->dev,"remoteproc-wait-storage");
 		r=remoteproc_wait_firmware(rproc,true);
 		if(!r)r=remoteproc_boot_attempt(rproc,&reported);
@@ -1256,6 +1281,7 @@ int remoteproc_unregister(remoteproc*rproc){
 			if(!r)r=join_result;
 		}
 	}
+	if(!r)r=remoteproc_forget_running(rproc);
 	if(!r&&(join_result=device_handoff_offline_unregister(&rproc->handoff))!=0&&join_result!=ENOENT)r=join_result;
 	if(!r){
 		remoteproc_sysfs_unregister(rproc);

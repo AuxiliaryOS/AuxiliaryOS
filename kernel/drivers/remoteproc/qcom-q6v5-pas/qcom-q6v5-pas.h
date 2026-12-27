@@ -72,6 +72,7 @@ typedef struct qcom_pas_data{
 	unsigned region_assign_count;
 	bool region_assign_shared;
 	uint32_t region_assign_vmid;
+	/* Platform firmware starts it and the board needs it all the time: only attach to it. */
 	bool early_boot;
 	bool no_q6v5;
 }qcom_pas_data;
@@ -148,6 +149,9 @@ typedef struct qcom_pas{
 	bool started_here;
 	/* Regions a previous system left with the remote were taken back. */
 	bool previous_reclaimed;
+	/* An early_boot remote this system takes part in, or did until it let go. */
+	bool attached;
+	bool let_go;
 	#ifdef CONFIG_FULL_SELFTEST
 	int(*test_assign_mem)(struct qcom_pas*pas,uint64_t physical,size_t size,
 		uint64_t*owners,const qcom_scm_vmperm*perm,unsigned count);

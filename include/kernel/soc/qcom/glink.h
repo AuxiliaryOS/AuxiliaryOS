@@ -41,6 +41,8 @@ struct qcom_rproc_glink{
 	const char*ssr_name;
 	uint32_t remote_pid;
 	bool added;
+	/* The remote is only let go of: it still owns its half of the FIFO indices. */
+	bool runs_on;
 };
 
 extern qcom_glink*qcom_glink_native_probe(
