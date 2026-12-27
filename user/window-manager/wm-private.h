@@ -31,6 +31,8 @@
 #define WM_BUS_PATH_MAX 256U
 /* How long an operation waits for the output event that retires its EBUSY. */
 #define WM_OUTPUT_EVENT_TIMEOUT_MS 2000U
+/* As long as the output waits for the windows of a turn at most: DISPLAY_TURN_HOLD_MAX_MS. */
+#define WM_LAID_OUT_RETRY_MS 800U
 /* How many such events one operation waits through before its EBUSY stands. */
 #define WM_OUTPUT_BUSY_ROUNDS 8U
 #define WM_RESIZE_PREVIEW_RETRY_API 1
@@ -505,6 +507,10 @@ struct wm_state{
 	int(*turn_output)(wm_state*state,const uint32_t*rotation,uint32_t*shown);
 	uint64_t output_check_ms;
 	bool output_check_pending;
+	/* The windows are laid out for the output as it is, which has yet to be told. */
+	bool laid_out_due;
+	/* When the output first did not take it, 0 if it did. */
+	uint64_t laid_out_refused_ms;
 	/* A manager snapshot taken during output reflow may still carry old geometry. */
 	bool output_reflow_pending;
 	/* Density the output reports, 0 when unknown; resolves an automatic prefs.dpi. */

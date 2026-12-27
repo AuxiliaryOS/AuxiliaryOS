@@ -154,6 +154,12 @@ static bool wm_mock_action(
 static unsigned failures;
 /* The birth of the window the output is locked behind, as the kernel keeps it. */
 static uint64_t wm_test_lock_birth;
+/* What the output was last told that the windows are laid out for, and how often. */
+static int wm_test_laid_out[3];
+static unsigned wm_test_laid_outs;
+/* What the next of them are answered with, and how many. */
+static int wm_test_laid_out_error;
+static unsigned wm_test_laid_out_errors;
 static gui_window_manager_window wm_test_windows[4];
 static uint32_t wm_test_window_count;
 static uint32_t wm_test_focused_id;
@@ -1365,6 +1371,20 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 		ipcbus_write_key(writer,"pointerPlaced");ipcbus_write_bool(writer,false);
 		ipcbus_write_key(writer,"pointerVisible");ipcbus_write_bool(writer,false);
 		return gui_window_answer_finish(answer);
+	}
+	if(!strcmp(method,"ManagerLaidOut")){
+		int64_t rotation=-1,width=0,height=0;
+		(void)ipcbus_view_int(ipcbus_view_get(args,"rotation"),&rotation);
+		(void)ipcbus_view_int(ipcbus_view_get(args,"width"),&width);
+		(void)ipcbus_view_int(ipcbus_view_get(args,"height"),&height);
+		wm_test_laid_out[0]=(int)rotation,wm_test_laid_out[1]=(int)width,wm_test_laid_out[2]=(int)height;
+		wm_test_laid_outs++;
+		if(wm_test_laid_out_errors){
+			wm_test_laid_out_errors--;
+			errno=wm_test_laid_out_error;
+			return -1;
+		}
+		return 0;
 	}
 	if(!strcmp(method,"ManagerStatus")&&!wm_test_window_fixture){
 		writer=gui_window_answer_begin(answer);
@@ -3579,6 +3599,50 @@ static void test_output_refresh_rotation(void){
 		state.configurations[0].bus.current.rotation==90&&
 		!strcmp(state.configurations[0].bus.current.posture,"book"),
 		"a half folded output turned on its side is a book to the applications");
+	{
+		/* It is told of each change, as soon as this is its manager, and of none twice. */
+		const bool claimed=state.manager.manager_claimed;
+		unsigned before=wm_test_laid_outs;
+		state.manager.manager_claimed=false;
+		mock.output->caps.rotation=270;
+		mock.output->caps.output_generation=3;
+		state.output_check_pending=true,state.output_check_ms=0;
+		check(wm_state_refresh_pending_output(&state)==0&&state.rotation==270&&wm_test_laid_outs==before,
+			"an output is not told of a layout by who does not manage it");
+		state.manager.manager_claimed=true;
+		check(wm_state_refresh_pending_output(&state)==0&&wm_test_laid_outs==before+1U&&
+			wm_test_laid_out[0]==270&&wm_test_laid_out[1]==480&&wm_test_laid_out[2]==800,
+			"a turned output is told once its windows are laid out");
+		check(wm_state_refresh_pending_output(&state)==0&&wm_test_laid_outs==before+1U,"and only once");
+		state.output_check_pending=true,state.output_check_ms=0;
+		check(wm_state_refresh_pending_output(&state)==0&&wm_test_laid_outs==before+2U,
+			"it is also when a turn there and back leaves nothing to change");
+		static const int errors[]={ESTALE,EAGAIN};
+		for(size_t i=0;i<ARRAY_SIZE(errors);i++){
+			before=wm_test_laid_outs;
+			wm_test_laid_out_error=errors[i],wm_test_laid_out_errors=1;
+			state.output_check_pending=true,state.output_check_ms=0;
+			check(wm_state_refresh_pending_output(&state)==0&&wm_test_laid_outs==before+1U&&
+				state.laid_out_due&&state.output_check_pending&&state.output_check_ms>0,
+				"an output that turned again meanwhile, or is busy, is to be told again");
+			state.output_check_ms=0;
+			check(wm_state_refresh_pending_output(&state)==0&&wm_test_laid_outs==before+2U&&
+				!state.laid_out_due&&!state.output_check_pending&&!state.laid_out_refused_ms,"and is, once");
+		}
+		before=wm_test_laid_outs;
+		wm_test_laid_out_errors=2;
+		state.output_check_pending=true,state.output_check_ms=0;
+		check(wm_state_refresh_pending_output(&state)==0&&state.output_check_pending&&state.laid_out_refused_ms,
+			"an output that never takes it is told again at first");
+		state.output_check_ms=0,state.laid_out_refused_ms-=WM_LAID_OUT_RETRY_MS;
+		check(wm_state_refresh_pending_output(&state)==0&&wm_test_laid_outs==before+2U&&!state.laid_out_due&&
+			!state.output_check_pending&&!state.laid_out_refused_ms,"but not for ever");
+		check(wm_state_refresh_pending_output(&state)==0&&wm_test_laid_outs==before+2U,"nor by itself later");
+		state.output_check_pending=true,state.output_check_ms=0;
+		check(wm_state_refresh_pending_output(&state)==0&&wm_test_laid_outs==before+3U&&!state.laid_out_due,
+			"until the output changes again");
+		state.manager.manager_claimed=claimed;
+	}
 	wm_configuration_test_clear(&state);
 	ipcbus_destroy(state.bus);
 }

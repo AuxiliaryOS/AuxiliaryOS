@@ -9461,10 +9461,41 @@ int wm_state_poll_timeout(const wm_state*state,int timeout_ms){
 	return limit;
 }
 
+/*
+ * A turned output shows the frame from before until it hears this. Also when a
+ * change was none after all: it may have been a turn there and back. Turned
+ * again meanwhile it does not count: the output is looked at again, and told
+ * then. It waits for 0.8 s at most, and no longer is it told.
+ */
+static void wm_state_laid_out(wm_state*state){
+	if(!state->laid_out_due||state->output_check_pending||!state->manager.manager_claimed||
+		!state->output_width||!state->output_height)return;
+	if(gui_window_client_manager_laid_out(
+		&state->manager,state->rotation,state->output_width,state->output_height
+	)<0&&(errno==ESTALE||errno==EAGAIN)){
+		uint64_t now=wm_now_ms();
+		if(!state->laid_out_refused_ms)state->laid_out_refused_ms=now;
+		if(now-state->laid_out_refused_ms<WM_LAID_OUT_RETRY_MS){
+			state->output_check_pending=true;
+			state->output_check_ms=now+16U;
+			return;
+		}
+	}
+	state->laid_out_due=false;
+	state->laid_out_refused_ms=0;
+}
+
 int wm_state_refresh_pending_output(wm_state*state){
-	if(!state->output_check_pending||wm_now_ms()<state->output_check_ms)return 0;
+	if(!state->output_check_pending||wm_now_ms()<state->output_check_ms){
+		wm_state_laid_out(state);
+		return 0;
+	}
 	state->output_check_pending=false;
-	if(wm_refresh_output(state)==0)return 0;
+	if(wm_refresh_output(state)==0){
+		state->laid_out_due=true;
+		wm_state_laid_out(state);
+		return 0;
+	}
 	if(errno==EAGAIN||errno==ESTALE){
 		state->output_check_pending=true;
 		state->output_check_ms=wm_now_ms()+16U;

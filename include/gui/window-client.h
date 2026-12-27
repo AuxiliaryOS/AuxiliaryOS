@@ -669,6 +669,14 @@ extern int gui_window_client_manager_release(gui_window_client*client);
 extern int gui_window_client_manager_status(
 	gui_window_client*client,gui_window_manager_status*status
 );
+/*
+ * Tells the output that all windows have their places on it as it is turned now.
+ * A manager that does so has each turn shown at once with every window drawn, and
+ * not one after another. ESTALE if it has turned again.
+ */
+extern int gui_window_client_manager_laid_out(
+	gui_window_client*client,uint32_t rotation,uint32_t width,uint32_t height
+);
 extern int gui_window_client_manager_gesture_regions(
 	gui_window_client*client,const wm_gesture_rect*regions,size_t count,
 	bool provisional

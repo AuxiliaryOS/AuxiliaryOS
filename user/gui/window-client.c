@@ -2797,6 +2797,18 @@ int gui_window_client_manager_status(
 	return gui_window_client_manager_call(client,"ManagerStatus",status);
 }
 
+int gui_window_client_manager_laid_out(
+	gui_window_client*client,uint32_t rotation,uint32_t width,uint32_t height
+){
+	ipcbus_writer args;
+	if(!gui_window_client_is_open(client)||!width||!height){errno=EINVAL;return -1;}
+	gui_window_args(client,&args);
+	gui_window_arg_int(&args,"rotation",rotation);
+	gui_window_arg_int(&args,"width",width);
+	gui_window_arg_int(&args,"height",height);
+	return gui_window_call_plain(client,"ManagerLaidOut",&args);
+}
+
 int gui_window_client_manager_gesture_regions(
 	gui_window_client*client,const wm_gesture_rect*regions,size_t count,
 	bool provisional
