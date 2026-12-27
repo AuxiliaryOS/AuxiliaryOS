@@ -697,7 +697,7 @@ static int oom_shared_mm_worker(void*arg){
 	return 0;
 }
 
-void test_oom_shared_mm_recovery(void){
+static void oom_shared_mm_recovery(void){
 	struct oom_shared_mm_fixture fixture={0};
 	task*a=NULL,*b=NULL,*survivor=NULL;
 	mm_struct*mm=NULL;
@@ -794,6 +794,34 @@ out:
 			!code_a&&!code_b&&!code_survivor,
 			"shared-mm OOM workers exit cleanly after the fixture ends");
 	if(mm)mm_unref(mm);
+}
+
+/* The same with the candidates after more tasks than one look at them takes. */
+static void oom_crowded_recovery(void){
+	static task*crowd[130];
+	struct oom_shared_mm_fixture fixture={0};
+	size_t count=0;
+	for(;count<ARRAYLEN(crowd);count++){
+		task*t=task_create_kernel_ex("oom-crowd",oom_shared_mm_worker,&fixture,TASK_PRIORITY_DEFAULT,false);
+		if(!t)break;
+		if(task_start(t)){
+			task_free(t);
+			break;
+		}
+		crowd[count]=t;
+	}
+	check(count==ARRAYLEN(crowd),"start more tasks than were ever looked at for OOM");
+	if(count==ARRAYLEN(crowd))oom_shared_mm_recovery();
+	__atomic_store_n(&fixture.release,true,__ATOMIC_RELEASE);
+	for(size_t i=0;i<count;i++){
+		task_wake(crowd[i]);
+		(void)task_join(crowd[i],NULL);
+	}
+}
+
+void test_oom_shared_mm_recovery(void){
+	oom_shared_mm_recovery();
+	oom_crowded_recovery();
 }
 
 static int mm_exit_test_worker(void*arg){

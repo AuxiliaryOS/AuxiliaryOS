@@ -376,21 +376,26 @@ static size_t vma_shrinker_count(void*private){
 }
 
 static size_t vma_shrinker_scan(void*private,size_t target){
-	task*tasks[128];
+	task*tasks[32];
 	mm_struct*mm;
 	size_t i,n,reclaimed=0;
 	unsigned phase;
 	(void)private;
-	n=task_snapshot_get(tasks,ARRAYLEN(tasks));
 	for(phase=0;phase<2&&reclaimed<target;phase++){
 		uint32_t mode=phase==0?MM_RECLAIM_FILE:MM_RECLAIM_SWAP;
-		for(i=0;i<n&&reclaimed<target;i++){
-			if(!(mm=task_mm_reclaim_begin(tasks[i])))continue;
-			reclaimed+=mm_reclaim_address_space(mm,target-reclaimed,mode);
-			task_mm_reclaim_end(mm);
-		}
+		uint64_t last=0;
+		/* All tasks, however many, until there is enough. */
+		do{
+			n=task_snapshot_next(tasks,ARRAYLEN(tasks),&last);
+			for(i=0;i<n;i++){
+				if(reclaimed<target&&(mm=task_mm_reclaim_begin(tasks[i]))){
+					reclaimed+=mm_reclaim_address_space(mm,target-reclaimed,mode);
+					task_mm_reclaim_end(mm);
+				}
+				task_put(tasks[i]);
+			}
+		}while(n==ARRAYLEN(tasks)&&reclaimed<target);
 	}
-	for(i=0;i<n;i++)task_put(tasks[i]);
 	return reclaimed;
 }
 

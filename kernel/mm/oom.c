@@ -33,7 +33,9 @@
 #include<kernel/task/cgroup.h>
 #include<platform.h>
 
-#define OOM_TASK_SNAPSHOT_MAX 128
+// tasks looked at in one go, and those of one address space that are waited for
+#define OOM_TASK_BATCH 32U
+#define OOM_VICTIMS_MAX 128
 #define OOM_RELEASE_WAIT_MS 100
 #define OOM_CONTENDER_WAIT_MS 125
 
@@ -134,32 +136,40 @@ task*oom_select_from(task**tasks,size_t count,task*requester){
 	return best;
 }
 
-task*oom_select_victim(task*requester){
-	task*tasks[OOM_TASK_SNAPSHOT_MAX],*best;
-	size_t i,n=task_snapshot_get(tasks,ARRAYLEN(tasks));
-	/* The task reference protects the object; sched_lock protects its mm. */
-	sched_lock_acquire();
-	best=oom_select_from(tasks,n,requester);
-	sched_lock_release();
-	for(i=0;i<n;i++)if(tasks[i]!=best)task_put(tasks[i]);
+/*
+ * The best of all tasks, however many, or of those in root, with a reference.
+ * The first look that finds fewer than it could is the last, whatever starts
+ * meanwhile.
+ */
+static task*oom_select_all(cgroup*root,task*requester){
+	/* The best so far comes first, and is looked at again: it may have gone. */
+	task*tasks[OOM_TASK_BATCH+1],*best=NULL;
+	uint64_t last=0;
+	size_t n;
+	do{
+		size_t count=1;
+		n=task_snapshot_next(tasks+1,OOM_TASK_BATCH,&last);
+		for(size_t i=1;i<=n;i++){
+			if(root&&!cgroup_task_in(tasks[i],root))task_put(tasks[i]);
+			else tasks[count++]=tasks[i];
+		}
+		tasks[0]=best;
+		/* The task reference protects the object; sched_lock protects its mm. */
+		sched_lock_acquire();
+		best=oom_select_from(tasks,count,requester);
+		sched_lock_release();
+		for(size_t i=0;i<count;i++)if(tasks[i]&&tasks[i]!=best)task_put(tasks[i]);
+	}while(n==OOM_TASK_BATCH);
 	return best;
 }
 
+task*oom_select_victim(task*requester){
+	return oom_select_all(NULL,requester);
+}
+
 static task*oom_select_victim_in(cgroup*root,task*requester){
-	task*snapshot[OOM_TASK_SNAPSHOT_MAX],*filtered[OOM_TASK_SNAPSHOT_MAX],*best;
-	size_t i,n=task_snapshot_get(snapshot,ARRAYLEN(snapshot)),count=0;
-	bool requester_in=requester&&cgroup_task_in(requester,root);
-	for(i=0;i<n;i++)
-		if(cgroup_task_in(snapshot[i],root))filtered[count++]=snapshot[i];
-	sched_lock_acquire();
-	best=oom_select_from(filtered,count,requester);
-	if(!best&&requester_in)
-		for(i=0;i<n;i++)if(snapshot[i]==requester){
-			best=requester;
-			break;
-		}
-	sched_lock_release();
-	for(i=0;i<n;i++)if(snapshot[i]!=best)task_put(snapshot[i]);
+	task*best=oom_select_all(root,requester);
+	if(!best&&requester&&cgroup_task_in(requester,root))best=task_get(requester);
 	return best;
 }
 
@@ -194,21 +204,25 @@ static bool oom_mark_victim(
 static size_t oom_mark_shared_victims(
 	mm_struct*mm,task**victims,size_t capacity
 ){
-	task*snapshot[OOM_TASK_SNAPSHOT_MAX];
-	size_t i,n,count=0;
+	task*snapshot[OOM_TASK_BATCH];
+	uint64_t last=0;
+	size_t i,n,want,count=0;
 	if(!mm||!victims||!capacity)return 0;
-	n=task_snapshot_get(snapshot,MIN(capacity,ARRAYLEN(snapshot)));
-	sched_lock_acquire();
-	for(i=0;i<n;i++){
-		task*t=snapshot[i];
-		if(t->mm!=mm||!t->signals||t->scope!=TASK_USER||
-			t->state==TASK_ZOMBIE||t->state==TASK_DEAD)continue;
-		t->oom_victim=true;
-		victims[count++]=t;
-		snapshot[i]=NULL;
-	}
-	sched_lock_release();
-	for(i=0;i<n;i++)if(snapshot[i])task_put(snapshot[i]);
+	do{
+		want=MIN(capacity-count,ARRAYLEN(snapshot));
+		n=task_snapshot_next(snapshot,want,&last);
+		sched_lock_acquire();
+		for(i=0;i<n;i++){
+			task*t=snapshot[i];
+			if(t->mm!=mm||!t->signals||t->scope!=TASK_USER||
+				t->state==TASK_ZOMBIE||t->state==TASK_DEAD)continue;
+			t->oom_victim=true;
+			victims[count++]=t;
+			snapshot[i]=NULL;
+		}
+		sched_lock_release();
+		for(i=0;i<n;i++)if(snapshot[i])task_put(snapshot[i]);
+	}while(n==want&&count<capacity);
 	return count;
 }
 
@@ -277,7 +291,7 @@ static bool oom_handle_allocation_common(
 	size_t*victims_out,bool*requester_killed,bool*retry
 ){
 	task*victim;
-	task*victims[OOM_TASK_SNAPSHOT_MAX];
+	task*victims[OOM_VICTIMS_MAX];
 	mm_struct*victim_mm=NULL;
 	uint64_t deadline,event=0,score=0,skipped=0;
 	size_t before,after,total,mapped=0,victim_count=0;
