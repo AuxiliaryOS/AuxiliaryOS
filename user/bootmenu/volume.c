@@ -3,6 +3,7 @@
 #include"bootmenu-private.h"
 #include<errno.h>
 #include<fcntl.h>
+#include<ipcbus.h>
 #include<limits.h>
 #include<stdio.h>
 #include<stdlib.h>
@@ -11,6 +12,7 @@
 #include<sys/ioctl.h>
 #include<sys/stat.h>
 
+#define BOOTMENU_VDISK_OBJECT "/kernel/storage/virtual-disk"
 #define BOOTMENU_BLKSSZGET 0x1268U
 #define BOOTMENU_GPT_ENTRIES_MAX 256U
 #define BOOTMENU_SECTOR_MAX 4096U
@@ -186,6 +188,7 @@ static int bootmenu_add_volume(
 static void bootmenu_volume_source(bootmenu_volume*volume,const char*disk){
 	char path[sizeof(BOOTMENU_VHDMAP_DIR)+BOOTMENU_DEVICE_MAX+1U],*data=NULL;
 	size_t length=0;
+	/* of the vdisks only those are looked at that the record is of */
 	if(strncmp(disk,"dm-",3)&&strncmp(disk,"vdisk",5))return;
 	snprintf(path,sizeof(path),"%s/%s",BOOTMENU_VHDMAP_DIR,disk);
 	if(bootmenu_read_file(path,&data,&length)<0)return;
@@ -309,14 +312,47 @@ static int bootmenu_scan_tables(bootmenu_device_set*devices,bootmenu_volume_set*
 	return 0;
 }
 
-/* A vdisk is of any file that someone attached; to start from are only those that vhdmap made. */
+bool bootmenu_vdisk_name(const char*name,char disk[8]){
+	if(strncmp(name,"vdisk",5)||name[5]<'0'||name[5]>'9'||name[6]<'0'||name[6]>'9')return false;
+	if(name[7]&&(name[7]=='0'||name[7+strspn(name+7,"0123456789")]))return false;
+	memcpy(disk,name,7);
+	disk[7]=0;
+	return true;
+}
+
+/* Which one of all that ever had this name; 0 when there is none. */
+static int64_t bootmenu_vdisk_instance(const char*disk){
+	ipcbus_result reply={.timeout_ms=10000};
+	char path[sizeof(BOOTMENU_VDISK_OBJECT)+8U];
+	int64_t instance=0;
+	int bus=ipcbus_create();
+	if(bus<0)return 0;
+	snprintf(path,sizeof(path),"%s/%s",BOOTMENU_VDISK_OBJECT,disk);
+	if(ipcbus_read_property(bus,path,"Instance",&reply)>=0){
+		if(!ipcbus_view_int(reply.value,&instance))instance=0;
+		ipcbus_result_release(bus,&reply);
+	}
+	(void)ipcbus_destroy(bus);
+	return instance;
+}
+
+/*
+ * A vdisk is of any file that someone attached; to start from are only those that vhdmap made.
+ * Names are used again, so the second line of the record has to name this very one.
+ */
 static bool bootmenu_foreign_vdisk(const char*name){
-	char path[sizeof(BOOTMENU_VHDMAP_DIR)+BOOTMENU_DEVICE_MAX+1U];
-	struct stat st;
+	char path[sizeof(BOOTMENU_VHDMAP_DIR)+BOOTMENU_DEVICE_MAX+1U],disk[8],wanted[40],*data=NULL;
+	size_t length=0;
+	int64_t instance;
 	if(strncmp(name,"vdisk",5))return false;
-	/* two digits, then those of the partition */
-	snprintf(path,sizeof(path),"%s/%.7s",BOOTMENU_VHDMAP_DIR,name);
-	return lstat(path,&st)<0||!S_ISREG(st.st_mode);
+	if(!bootmenu_vdisk_name(name,disk)||(instance=bootmenu_vdisk_instance(disk))<=0)return true;
+	snprintf(path,sizeof(path),"%s/%s",BOOTMENU_VHDMAP_DIR,disk);
+	if(bootmenu_read_file(path,&data,&length)<0)return true;
+	snprintf(wanted,sizeof(wanted),"\ninstance %lld\n",(long long)instance);
+	const char*line=strchr(data,'\n');
+	bool foreign=!line||strcmp(line,wanted);
+	free(data);
+	return foreign;
 }
 
 static int bootmenu_list_block_devices(bootmenu_device_set*devices){

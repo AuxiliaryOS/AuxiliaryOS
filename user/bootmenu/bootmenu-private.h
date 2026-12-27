@@ -179,6 +179,8 @@ extern int bootmenu_view_one_shot_number(const void*data,size_t length,uint16_t*
 extern void bootmenu_view_finish_one_shot(bootmenu_view_policy*policy,int status);
 extern void bootmenu_strip_boot_counter(char*name,bool*bad);
 
+/* vdiskNN, or a partition of it, which has its number after that; disk gets the former. */
+extern bool bootmenu_vdisk_name(const char*name,char disk[8]);
 extern int bootmenu_guid_parse(const char*text,uint8_t guid[16]);
 extern int bootmenu_scan_volumes(bootmenu_volume**volumes,size_t*count);
 extern int bootmenu_scan_partitions(const char*type_guid,char(**names)[BOOTMENU_DEVICE_MAX],size_t*count);

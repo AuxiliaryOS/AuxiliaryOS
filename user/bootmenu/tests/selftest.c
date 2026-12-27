@@ -72,6 +72,18 @@ static void test_boot_counter(void){
 	check(!strcmp(name,"a+1x"),"a counter must end the name");
 }
 
+static void test_vdisk_names(void){
+	static const char*const wrong[]={"vdisk","vdisk0","vdisk0a","vdiska0","vdisk000","vdisk001a","vdisk00p1","vdisk00-1","dm-0","xvdisk00"};
+	char disk[8]="";
+	bool refused=true;
+	check(bootmenu_vdisk_name("vdisk00",disk)&&!strcmp(disk,"vdisk00"),"a vdisk is told by its two digits");
+	check(bootmenu_vdisk_name("vdisk121",disk)&&!strcmp(disk,"vdisk12"),"and its first partition is of it");
+	check(bootmenu_vdisk_name("vdisk0315",disk)&&!strcmp(disk,"vdisk03"),"as is its fifteenth");
+	for(size_t i=0;i<sizeof(wrong)/sizeof(*wrong);i++)
+		if(bootmenu_vdisk_name(wrong[i],disk))refused=false;
+	check(refused,"no other name is one of a vdisk");
+}
+
 static void test_bls_ids_include_volume(void){
 	char first[BOOTMENU_ID_MAX],second[BOOTMENU_ID_MAX],third[BOOTMENU_ID_MAX];
 	check(bootmenu_bls_entry_id(first,sizeof(first),"vda1","bls","auxiliaryos.conf",5)==0&&
@@ -637,6 +649,7 @@ int main(void){
 	test_guid();
 	test_version_compare();
 	test_boot_counter();
+	test_vdisk_names();
 	test_bls_ids_include_volume();
 	test_view_policy();
 	test_view_policy_duplicate_order();

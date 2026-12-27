@@ -29,6 +29,7 @@
 #define SECTOR_SIZE 512ULL
 #define DM_CTL_PATH "/dev/mapper/control"
 #define VDISK_OBJECT "/kernel/storage/virtual-disk"
+#define UNDO_TRIES 30U
 #define SOURCE_DIR "/run/vhdmap"
 #define SCAN_LOCK "/run/vhdmap.lock"
 #define ANDROID_DATA "/android-data"
@@ -293,7 +294,8 @@ static uint32_t storage_sector(const char*path){
 	return (uint32_t)size;
 }
 
-static void record_source(const char*disk,const char*path){
+/* A vdisk has an instance as well, since its name is used again after it: the second line. */
+static void record_source(const char*disk,const char*path,int64_t instance){
 	char dev[128]="vhdx";
 	(void)resolve_mount_source(path,dev,sizeof(dev));
 	(void)mkdir(SOURCE_DIR,0755);
@@ -303,11 +305,31 @@ static void record_source(const char*disk,const char*path){
 	if(fd<0){perror(out_path);return;}
 	char line[640];
 	int n=snprintf(line,sizeof(line),"%s %s\n",dev,path);
+	if(instance&&n>0&&n<(int)sizeof(line)){
+		int more=snprintf(line+n,sizeof(line)-(size_t)n,"instance %lld\n",(long long)instance);
+		n=more>0?n+more:-1;
+	}
 	if(n>0){
 		size_t wr=(size_t)(n<(int)sizeof(line)?n:(int)sizeof(line)-1);
 		if(write(fd,line,wr)<0)perror(out_path);
 	}
 	close(fd);
+}
+
+/* Whether the vdisk that has this name now is the one of the record. */
+static bool same_vdisk(const char*disk,const char*record){
+	ipcbus_result reply={.timeout_ms=10000};
+	char path[sizeof(VDISK_OBJECT)+64U];
+	int64_t instance=0;
+	int bus=ipcbus_create();
+	if(bus<0)return false;
+	snprintf(path,sizeof(path),"%s/%.60s",VDISK_OBJECT,disk);
+	if(ipcbus_read_property(bus,path,"Instance",&reply)>=0){
+		if(!ipcbus_view_int(reply.value,&instance))instance=0;
+		ipcbus_result_release(bus,&reply);
+	}
+	(void)ipcbus_destroy(bus);
+	return instance>0&&!strncmp(record,"instance ",9)&&strtoll(record+9,NULL,10)==instance;
 }
 
 /* Whether the record of disk names path, and that disk is still there. */
@@ -321,9 +343,11 @@ static bool disk_maps(const char*disk,const char*path){
 	close(fd);
 	if(n<=0)return false;
 	line[n]=0;
-	line[strcspn(line,"\n")]=0;
+	char*end=line+strcspn(line,"\n"),*rest=*end?end+1:end;
+	*end=0;
 	const char*source=strchr(line,' ');
 	if(!source||strcmp(source+1,path))return false;
+	if(!strncmp(disk,"vdisk",5)&&!same_vdisk(disk,rest))return false;
 	snprintf(at,sizeof(at),"/dev/%s",disk);
 	return !stat(at,&st)&&S_ISBLK(st.st_mode);
 }
@@ -363,8 +387,7 @@ static void derive_label(const char*path,char*out,size_t out_size){
 	if(!out[0])snprintf(out,out_size,"vhdx");
 }
 
-/* The disk is of no use when the option went on while it was made: only one of both sees the other. */
-static int undo_vdisk(int bus,int64_t instance,int64_t generation){
+static int detach_vdisk(int bus,int64_t instance,int64_t generation){
 	ipcbus_result reply={.timeout_ms=10000};
 	ipcbus_writer w;
 	ipcbus_writer_init(&w,NULL,0);
@@ -378,9 +401,32 @@ static int undo_vdisk(int bus,int64_t instance,int64_t generation){
 	return r;
 }
 
+/* Whoever looks for partitions or filesystems on a new disk has it open for a moment. */
+static void undo_vdisk(int bus,const char*name,int64_t instance,int64_t generation){
+	int r=EBUSY;
+	for(unsigned i=0;i<UNDO_TRIES&&r==EBUSY;i++){
+		if(i){
+			struct timespec t={0,100000000};
+			nanosleep(&t,NULL);
+		}
+		r=detach_vdisk(bus,instance,generation);
+	}
+	if(r)fprintf(stderr,"vhdmap: ERROR: /dev/%s could not be removed again: %s; do not start from it\n",name,strerror(r));
+}
+
+/* Why no disk with snapshots may be made now, NULL when it may. */
+static const char*write_refusal(int bus){
+	bool on=false;
+	int r=follow_query(bus,FOLLOW_NEXT_OS_WRITE,&on);
+	if(r){
+		fprintf(stderr,"vhdmap: ask for next-os-write: %s\n",strerror(r));
+		return "whether next-os-write is on is not known";
+	}
+	return on?"a disk with snapshots does not start with next-os-write on; turn that off, or delete its snapshots":NULL;
+}
+
 /* Makes a read-only disk of the file and those it differs from, which the kernel looks for next to it. */
-static int create_vdisk(int bus,int fd,char*name,size_t size){
-	int64_t instance=0,generation=0;
+static int create_vdisk(int bus,int fd,char*name,size_t size,int64_t*instance,int64_t*generation){
 	ipcbus_result reply={.timeout_ms=60000};
 	ipcbus_writer w;
 	const char*device;
@@ -394,19 +440,24 @@ static int create_vdisk(int bus,int fd,char*name,size_t size){
 	int r=ipcbus_call_method_writer(bus,VDISK_OBJECT,"Create",&w,&reply)<0?errno:-reply.status;
 	if(!r){
 		if(!(device=ipcbus_view_string(ipcbus_view_get(reply.value,"device"),NULL))||
-			!ipcbus_view_int(ipcbus_view_get(reply.value,"instance"),&instance)||
-			!ipcbus_view_int(ipcbus_view_get(reply.value,"generation"),&generation))r=EPROTO;
+			!ipcbus_view_int(ipcbus_view_get(reply.value,"instance"),instance)||
+			!ipcbus_view_int(ipcbus_view_get(reply.value,"generation"),generation))r=EPROTO;
 		else snprintf(name,size,"%s",device);
 	}
 	ipcbus_result_release(bus,&reply);
 	ipcbus_writer_fini(&w);
-	if(!r&&follow_enabled(bus,FOLLOW_NEXT_OS_WRITE))r=undo_vdisk(bus,instance,generation)?:EBUSY;
 	return r;
 }
 
 static int map_differing(const char*path,int fd,const map_options*opt){
 	char name[64];
+	int64_t instance=0,generation=0;
+	const char*why;
 	int r;
+	if(strchr(path,'\n')){
+		fprintf(stderr,"vhdmap: a file with a line break in its name is not mapped\n");
+		return 1;
+	}
 	if(opt&&opt->dry){
 		printf("vhdmap: dry-run %s: it differs from another disk\n",path);
 		return 0;
@@ -417,21 +468,22 @@ static int map_differing(const char*path,int fd,const map_options*opt){
 		return 1;
 	}
 	/* The next OS may then write to the blocks that mapped disks have now, but this one gets new ones. */
-	if(follow_enabled(bus,FOLLOW_NEXT_OS_WRITE)){
-		fprintf(stderr,"vhdmap: %s: a disk with snapshots does not start with next-os-write on; "
-			"turn that off, or delete its snapshots\n",path);
-		(void)ipcbus_destroy(bus);
+	why=write_refusal(bus);
+	r=why?0:create_vdisk(bus,fd,name,sizeof(name),&instance,&generation);
+	/* The option may have gone on meanwhile. One of both sees the other: with the disk there it is refused. */
+	if(!why&&!r&&(why=write_refusal(bus)))undo_vdisk(bus,name,instance,generation);
+	(void)ipcbus_destroy(bus);
+	if(why){
+		fprintf(stderr,"vhdmap: %s: %s\n",path,why);
 		return 1;
 	}
-	r=create_vdisk(bus,fd,name,sizeof(name));
-	(void)ipcbus_destroy(bus);
 	if(r){
 		fprintf(stderr,"vhdmap: %s: vdisk create failed: %s\n",path,
 			r==ESTALE?"the disk it differs from was changed since":r==ENOENT?"the disk it differs from is not next to it":strerror(r));
 		return 1;
 	}
 	printf("created /dev/%s\n",name);
-	record_source(name,path);
+	record_source(name,path,instance);
 	return 0;
 }
 
@@ -492,7 +544,7 @@ static int map_one_vhdx(const char*path,const char*label_arg,const map_options*o
 		return 1;
 	}
 	printf("created /dev/%s (%s)\n",dm_name,label);
-	record_source(dm_name,path);
+	record_source(dm_name,path,0);
 	return 0;
 }
 
