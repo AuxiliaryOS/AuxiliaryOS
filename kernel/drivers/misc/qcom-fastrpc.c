@@ -2207,15 +2207,19 @@ static int fastrpc_bank_attach(struct fastrpc_bank *bank)
 /* EBUSY if something is still mapped there: they are kept then. */
 static int fastrpc_banks_detach(fastrpc_channel *channel)
 {
+	int result = 0;
+
+	/* All that can go. An error that does not go away by itself is the one to tell. */
 	for (size_t i = 0; i < channel->bank_count; i++) {
 		struct fastrpc_bank *bank = &channel->banks[i];
 		int r = bank->attached ? iommu_detach_device(&bank->dev) : 0;
 
-		if (r)
-			return r;
-		bank->attached = false;
+		if (!r)
+			bank->attached = false;
+		else if (!result || result == EBUSY)
+			result = r;
 	}
-	return 0;
+	return result;
 }
 
 static int fastrpc_banks_release(fastrpc_channel *channel)
@@ -3723,10 +3727,14 @@ static void fastrpc_rpmsg_remove(rpmsg_device *rpdev)
 		(void)mutex_lock_uninterruptible(&channel->bank_lock);
 		r = fastrpc_banks_detach(channel);
 		mutex_unlock(&channel->bank_lock);
-		if (r)
+		if (r == EBUSY)
 			dev_warn(channel->dev,
-				 "FastRPC %s: context banks stay until its files are closed: %s",
-				 channel->domain.name, strerror(r));
+				 "FastRPC %s: context banks stay until its files are closed",
+				 channel->domain.name);
+		else if (r)
+			dev_error(channel->dev,
+				  "FastRPC %s: cannot let go of context banks, it may not come back: %s",
+				  channel->domain.name, strerror(r));
 	}
 	(void)fastrpc_unregister_devfs(channel);
 	fastrpc_channel_put(channel);
@@ -4176,7 +4184,12 @@ int fastrpc_test_banks_removal(device *parent, of_node *node,
 	static rpmsg_device rpdev;
 	fastrpc_channel *channel = zalloc(sizeof(*channel));
 	fastrpc_user *users[2] = {0};
+	fastrpc_context *context = NULL;
+	uint32_t value = 0x5a5a5a5a, sessions;
+	const struct fastrpc_invoke_args args = {
+	    .ptr = (uintptr_t)&value, .length = sizeof(value), .fd = -1};
 	uint64_t flags;
+	bool translated;
 	int r = EIO;
 
 	if (!channel)
@@ -4199,6 +4212,17 @@ int fastrpc_test_banks_removal(device *parent, of_node *node,
 	if (!r && (fastrpc_user_take_bank(users[0], FASTRPC_ROOT_PD) ||
 		   !iommu_device_is_attached(&users[0]->bank->dev)))
 		r = EIO;
+	/* A call that was given up has its buffers there, as the DSP may still write to them. */
+	if (!r)
+		r = fastrpc_prepare_context(users[0], true,
+					    FASTRPC_SCALARS(1, 1, 0), &args,
+					    &context);
+	if (!r) {
+		fastrpc_context_timeout(context);
+		if (channel->quarantine != context ||
+		    !dma_device_has_mappings(&users[0]->bank->dev))
+			r = EIO;
+	}
 	flags = spinlock_lock_irqsave(&fastrpc_lock);
 	channel->next = fastrpc_channels;
 	fastrpc_channels = channel;
@@ -4206,10 +4230,19 @@ int fastrpc_test_banks_removal(device *parent, of_node *node,
 	fastrpc_rpmsg_remove(&rpdev);
 	if (!users[0] || !users[1])
 		goto out;
+	if (!r && channel->quarantine)
+		r = EIO;
 	for (size_t i = 0; !r && i < channel->bank_count; i++)
 		if (channel->banks[i].attached ||
+		    dma_device_has_mappings(&channel->banks[i].dev) ||
 		    iommu_device_is_attached(&channel->banks[i].dev))
 			r = EIO;
+	/* The DSP is started anew while both files are open. */
+	if (!r)
+		r = fastrpc_test_banks_init(parent, node, domain, &translated,
+					    &sessions);
+	if (!r && (!translated || !sessions))
+		r = EIO;
 	/* Neither the file that had one nor another one gets it back. */
 	if (!r && (fastrpc_user_take_bank(users[0], FASTRPC_ROOT_PD) != ENOTCONN ||
 		   fastrpc_user_take_bank(users[1], FASTRPC_ROOT_PD) != ENOTCONN ||

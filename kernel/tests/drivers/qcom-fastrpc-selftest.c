@@ -377,27 +377,36 @@ struct fastrpc_test_iommu {
 	bool direct;
 };
 
+struct fastrpc_test_domain {
+	iommu_domain core;
+	struct {
+		uint64_t iova, physical;
+		size_t size;
+	} maps[16];
+};
+
 static iommu_domain *fastrpc_test_domain_alloc(iommu_provider *provider,
 					       device *consumer,
 					       const iommu_fwspec *specs,
 					       unsigned int count)
 {
 	struct fastrpc_test_iommu *test = provider->private;
-	iommu_domain *domain = zalloc(sizeof(*domain));
+	struct fastrpc_test_domain *domain = zalloc(sizeof(*domain));
 
 	(void)consumer;
 	(void)specs;
 	(void)count;
-	if (domain) {
-		domain->aperture_end = UINT64_MAX;
-		domain->dma_direct = test->direct;
-	}
-	return domain;
+	if (!domain)
+		return NULL;
+	domain->core.private = domain;
+	domain->core.aperture_end = UINT64_MAX;
+	domain->core.dma_direct = test->direct;
+	return &domain->core;
 }
 
 static void fastrpc_test_domain_free(iommu_domain *domain)
 {
-	free(domain);
+	free(domain->private);
 }
 
 static int fastrpc_test_iommu_attach(iommu_domain *domain, device *consumer,
@@ -409,33 +418,69 @@ static int fastrpc_test_iommu_attach(iommu_domain *domain, device *consumer,
 	return specs && count == 1 ? 0 : EINVAL;
 }
 
+/* What is still mapped must not lose its streams. */
 static int fastrpc_test_iommu_detach(iommu_domain *domain, device *consumer)
 {
-	(void)domain;
+	struct fastrpc_test_domain *test = domain->private;
+
 	(void)consumer;
+	for (size_t i = 0; i < ARRAY_SIZE(test->maps); i++)
+		if (test->maps[i].size)
+			return EBUSY;
 	return 0;
 }
 
-/* Nothing is mapped here. */
 static int fastrpc_test_iommu_map(iommu_domain *domain, uint64_t iova,
 				  uint64_t physical, size_t size,
 				  unsigned int prot)
 {
-	(void)domain;
-	(void)iova;
-	(void)physical;
-	(void)size;
+	struct fastrpc_test_domain *test = domain->private;
+
 	(void)prot;
-	return EIO;
+	for (size_t i = 0; i < ARRAY_SIZE(test->maps); i++) {
+		if (test->maps[i].size)
+			continue;
+		test->maps[i].iova = iova;
+		test->maps[i].physical = physical;
+		test->maps[i].size = size;
+		return 0;
+	}
+	return ENOSPC;
 }
 
+/* Whole pieces, or the front of one: what is mapped at once may go in parts. */
 static size_t fastrpc_test_iommu_unmap(iommu_domain *domain, uint64_t iova,
 				       size_t size)
 {
-	(void)domain;
-	(void)iova;
-	(void)size;
-	return 0;
+	struct fastrpc_test_domain *test = domain->private;
+	size_t done = 0;
+
+	for (size_t i = 0; i < ARRAY_SIZE(test->maps) && done < size; i++) {
+		size_t part;
+
+		if (!test->maps[i].size || test->maps[i].iova != iova + done)
+			continue;
+		part = MIN(size - done, test->maps[i].size);
+		test->maps[i].iova += part;
+		test->maps[i].physical += part;
+		test->maps[i].size -= part;
+		done += part;
+		/* The next piece may be anywhere. */
+		i = SIZE_MAX;
+	}
+	return done;
+}
+
+static uint64_t fastrpc_test_iommu_physical(iommu_domain *domain, uint64_t iova)
+{
+	struct fastrpc_test_domain *test = domain->private;
+
+	for (size_t i = 0; i < ARRAY_SIZE(test->maps); i++)
+		if (iova >= test->maps[i].iova &&
+		    iova - test->maps[i].iova < test->maps[i].size)
+			return test->maps[i].physical + iova -
+			       test->maps[i].iova;
+	return UINT64_MAX;
 }
 
 static const iommu_ops fastrpc_test_iommu_ops = {
@@ -445,6 +490,7 @@ static const iommu_ops fastrpc_test_iommu_ops = {
 	.detach_dev = fastrpc_test_iommu_detach,
 	.map = fastrpc_test_iommu_map,
 	.unmap = fastrpc_test_iommu_unmap,
+	.iova_to_phys = fastrpc_test_iommu_physical,
 };
 
 static int fastrpc_test_iommu_probe(device *dev)
