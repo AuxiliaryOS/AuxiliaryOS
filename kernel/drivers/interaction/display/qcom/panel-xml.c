@@ -15,6 +15,9 @@
 #define PANEL_MAX_TIMINGS 8
 #define PANEL_MAX_RATES 16
 _Static_assert(PANEL_MAX_TIMINGS<=PANEL_MAX_RATES,"every native rate fits the rate list");
+#define PANEL_MAX_COMMAND_RATES 4
+/* The display driver's buffer for one of these commands. */
+#define PANEL_MAX_RATE_COMMAND 512U
 #define PANEL_MAX_SUPPLIES 8
 #define PANEL_MAX_CONTROLLERS 2
 #define PANEL_PHY_TIMINGS 14
@@ -346,6 +349,55 @@ static bool put_sequence(panel_buffer*buffer,const void*fdt,int node,const char*
 	return true;
 }
 
+/* What the display driver takes to hold the packets, each behind its 32-bit length, or 0 when they are no packet list. */
+static uint32_t packets_size(const uint8_t*bytes,int length){
+	uint32_t size=0;
+	for(int at=0;at<length;){
+		uint32_t payload;
+		if(length-at<PANEL_PACKET_HEADER)return 0;
+		payload=((uint32_t)bytes[at+5]<<8)|bytes[at+6];
+		if(bytes[at+1]>1U||bytes[at+2]>3U||(uint32_t)(length-at-PANEL_PACKET_HEADER)<payload)return 0;
+		size+=sizeof(uint32_t)+1U+payload;
+		if(bytes[at+4])size+=sizeof(uint32_t)+2U;
+		at+=PANEL_PACKET_HEADER+(int)payload;
+	}
+	return size;
+}
+
+/* Whether the timing has a command to its rate that the display driver can hold, its broadcast and end marks included. */
+static bool rate_command_usable(const void*fdt,int timing,uint32_t broadcast){
+	int length;
+	const uint8_t*bytes=fdt_getprop(fdt,timing,"qcom,mdss-dsi-timing-switch-command",&length);
+	if(!bytes)return false;
+	uint32_t size=packets_size(bytes,length),marks=sizeof(uint32_t)+(broadcast?sizeof(uint32_t)+2U:0U);
+	if(size&&size<=PANEL_MAX_RATE_COMMAND-marks)return true;
+	acpi_dt_warn("%s: the command to this rate is %s",fdt_get_name(fdt,timing,NULL),size?"too long for the display driver":"not a packet list");
+	return false;
+}
+
+/*
+ * The commands that take a command-mode panel to each listed rate, in the
+ * order of the list. The display driver changes nothing but the rate, and
+ * needs a command for every one: timings that differ in more get none, and
+ * neither does a panel with a command that cannot be used.
+ */
+static void panel_rate_commands(panel_buffer*buffer,const void*fdt,const panel_timing*timing,const panel_rate*rates,size_t count,uint32_t broadcast){
+	uint32_t clock=integer(fdt,timing->node,"qcom,mdss-dsi-panel-clockrate",0);
+	if(count<2)return;
+	for(size_t i=0;i<count;i++){
+		const panel_timing*own=rates[i].timing;
+		if(count<=PANEL_MAX_COMMAND_RATES&&own->rate==rates[i].rate&&own->width==timing->width&&own->height==timing->height&&
+		   integer(fdt,own->node,"qcom,mdss-dsi-panel-clockrate",0)==clock&&rate_command_usable(fdt,own->node,broadcast))continue;
+		acpi_dt_info("panel stays at %u Hz: the display driver cannot switch it to %u Hz",timing->rate,rates[i].rate);
+		return;
+	}
+	for(size_t i=0;i<count;i++){
+		char tag[32];
+		snprintf(tag,sizeof(tag),"DSICmdModeRateCommand%u",(unsigned)i);
+		put_sequence(buffer,fdt,rates[i].timing->node,"qcom,mdss-dsi-timing-switch-command",NULL,tag,broadcast);
+	}
+}
+
 /* InterfaceColorFormat and DSIColorFormat for the panel's bits per pixel. */
 static bool panel_formats(uint32_t bpp,uint32_t*interface,uint32_t*dsi){
 	switch(bpp){
@@ -561,6 +613,29 @@ static void panel_tear_check(panel_buffer*buffer,const void*fdt,int panel,int di
 		panel_put(buffer," <DSITEvSyncInitVal>%u</DSITEvSyncInitVal>\n",value);
 }
 
+/*
+ * The range and form of the DCS brightness command. Without them the display
+ * driver writes one byte. It sends a two-byte level high byte first, so a
+ * panel that takes the low byte first can only have one of a single byte.
+ * Levels above the vendor's normal maximum need commands of their own.
+ */
+static void panel_dcs_backlight(panel_buffer*buffer,const void*fdt,int panel){
+	uint64_t max,normal,min=0;
+	const char*state=fdt_getprop(fdt,panel,"qcom,bl-dsc-cmd-state",NULL);
+	bool wide=has(fdt,panel,"qcom,mdss-dsi-bl-inverted-dbv")||has(fdt,panel,"qcom,mdss-dsi-bl-dcs-type-ss");
+	if(acpi_dt_get_integer(fdt,panel,"qcom,mdss-dsi-bl-max-level",&max))return;
+	if(has(fdt,panel,"qcom,mdss-dsi-bl-min-level")&&acpi_dt_get_integer(fdt,panel,"qcom,mdss-dsi-bl-min-level",&min))min=UINT64_MAX;
+	if(!acpi_dt_get_integer(fdt,panel,"mi,max-brightness-normal",&normal)&&normal&&normal<max)max=normal;
+	if(!max||min>max||max>(wide?UINT16_MAX:UINT8_MAX)){
+		acpi_dt_info("%s brightness range does not fit the display driver's command; left out",fdt_get_name(fdt,panel,NULL));
+		return;
+	}
+	panel_put(buffer," <BacklightDcsBytes>%u</BacklightDcsBytes>\n",wide?2U:1U);
+	panel_put(buffer," <BacklightDcsMin>%u</BacklightDcsMin>\n",(unsigned)min);
+	panel_put(buffer," <BacklightDcsMax>%u</BacklightDcsMax>\n",(unsigned)max);
+	panel_put(buffer," <BacklightDcsHighSpeed>%s</BacklightDcsHighSpeed>\n",boolean(!state||strcmp(state,"dsi_lp_mode")));
+}
+
 static void panel_backlight(panel_buffer*buffer,const void*fdt,int panel,const char*property){
 	const char*control=fdt_getprop(fdt,panel,property,NULL);
 	uint32_t type;
@@ -572,6 +647,7 @@ static void panel_backlight(panel_buffer*buffer,const void*fdt,int panel,const c
 		return;
 	}
 	panel_put(buffer,"<Group id='Backlight Configuration'>\n <BacklightType>%u</BacklightType>\n",(unsigned)type);
+	if(type==PANEL_BACKLIGHT_DSI)panel_dcs_backlight(buffer,fdt,panel);
 	panel_put(buffer," <LowBatteryClearScreen>True</LowBatteryClearScreen>\n <SetAfterRenderLogo>True</SetAfterRenderLogo>\n</Group>\n");
 }
 
@@ -739,6 +815,7 @@ static bool panel_write(panel_buffer*buffer,const void*fdt,int panel,int display
 		snprintf(tag,sizeof(tag),"DSIModeSwitchCommand%u",(unsigned)i);
 		put_sequence(buffer,fdt,timings[i].node,"qcom,mdss-dsi-timing-switch-video-command",NULL,tag,0);
 	}
+	if(!video)panel_rate_commands(buffer,fdt,timing,rates,rate_count,broadcast);
 	cells=fdt_getprop(fdt,panel,"mi,mdss-dsi-panel-build-id-read-command",&length);
 	if(cells&&length>PANEL_PACKET_HEADER)panel_put(buffer,"<PanelBuildIDAddr>0x%02X</PanelBuildIDAddr>\n",((const uint8_t*)cells)[PANEL_PACKET_HEADER]);
 	/* Both consumers must drive the same pin. Only fall back to the generic

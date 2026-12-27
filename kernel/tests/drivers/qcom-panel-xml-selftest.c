@@ -242,6 +242,106 @@ static int qcom_panel_xml_selftest(void){
 		panel_xml_has(xml,"<VerticalFrontPorch>54</VerticalFrontPorch>")&&
 		panel_xml_has(xml,"<VerticalBackPorch>10</VerticalBackPorch>"),"write the panel's active timing");
 
+	#define TIMING "/soc/panel/qcom,mdss-dsi-display-timings/timing@"
+	static const uint8_t slow[]={0x39,0x00,0x00,0x40,0x00,0x00,0x02,0x2f,0x03,0x39,0x01,0x00,0x40,0x00,0x00,0x02,0x26,0x00};
+	static const uint8_t fast[]={0x39,0x01,0x00,0x40,0x00,0x00,0x02,0x2f,0x00};
+	check(!panel_xml_has(xml,"DSICmdModeRateCommand"),"write no rate commands for a panel that names none");
+	panel=fdt_path_offset(tree,TIMING "0");
+	check(panel>=0&&fdt_setprop(tree,panel,"qcom,mdss-dsi-timing-switch-command",slow,sizeof(slow))>=0,"name the command to 60 Hz only");
+	REBUILD();
+	check(xml&&!panel_xml_has(xml,"DSICmdModeRateCommand"),"write no rate commands unless every rate has one");
+	panel=fdt_path_offset(tree,TIMING "1");
+	check(panel>=0&&fdt_setprop(tree,panel,"qcom,mdss-dsi-timing-switch-command",fast,sizeof(fast))>=0,"name the command to 120 Hz too");
+	REBUILD();
+	check(panel_xml_has(xml,"<DSIDynamicBlankingRefreshRateList>0x3C0000 0x780000</DSIDynamicBlankingRefreshRateList>")&&
+		panel_xml_has(xml,"<DSICmdModeRateCommand0>\n 39 2F 03\n 39 26 00\n</DSICmdModeRateCommand0>\n"
+			"<DSICmdModeRateCommand1>\n 39 2F 00\n</DSICmdModeRateCommand1>\n"),"write the commands in the order of the rate list");
+	static const struct{
+		const char*name;
+		uint32_t other,own;
+		const char*message;
+	}differences[]={
+		{"qcom,mdss-dsi-panel-width",960,1280,"write no rate commands for timings of another width"},
+		{"qcom,mdss-dsi-panel-height",2079,2772,"write no rate commands for timings of another height"},
+		{"qcom,mdss-dsi-panel-clockrate",1100000000,1384000000,"write no rate commands for timings of another bit clock"},
+	};
+	for(size_t i=0;i<ARRAY_SIZE(differences);i++){
+		check(!panel_xml_set_number(tree,TIMING "0",differences[i].name,differences[i].other),"let the timings differ in more than the rate");
+		REBUILD();
+		check(xml&&!panel_xml_has(xml,"DSICmdModeRateCommand"),differences[i].message);
+		check(!panel_xml_set_number(tree,TIMING "0",differences[i].name,differences[i].own),"let them differ in the rate alone");
+	}
+	/* One packet of a type and 503 bytes fills the driver's 512 with its length and the end mark. */
+	static uint8_t full[7+504]={0x39,0x01,0x00,0x40,0x00,0x01,0xf7};
+	static const struct{
+		int length;
+		uint8_t last,channel,wait,low;
+		bool written;
+		const char*message;
+	}commands[]={
+		{7+503,1,0,0,0xf7,true,"write a command that just fits the display driver"},
+		{7+503,1,3,0,0xf7,true,"write a command on the last channel there is"},
+		{7+504,1,0,0,0xf8,false,"write the panel without rate commands when one is a byte too long"},
+		{7+503,1,0,1,0xf7,false,"count the wait after a packet"},
+		{7+502,1,0,0,0xf7,false,"write the panel without rate commands when one is cut short"},
+		{6,1,0,0,0xf7,false,"write the panel without rate commands when one is less than a packet"},
+		{0,1,0,0,0xf7,false,"write the panel without rate commands when one is empty"},
+		{7+503,2,0,0,0xf7,false,"write the panel without rate commands when a packet's last mark is no flag"},
+		{7+503,1,4,0,0xf7,false,"write the panel without rate commands when a packet names no channel"},
+	};
+	for(size_t i=0;i<ARRAY_SIZE(commands);i++){
+		full[1]=commands[i].last,full[2]=commands[i].channel,full[4]=commands[i].wait,full[6]=commands[i].low;
+		panel=fdt_path_offset(tree,TIMING "1");
+		check(panel>=0&&fdt_setprop(tree,panel,"qcom,mdss-dsi-timing-switch-command",full,commands[i].length)>=0,"change the command to 120 Hz");
+		REBUILD();
+		check(panel_xml_has(xml,"<VerticalActive>2772</VerticalActive>")&&
+			panel_xml_has(xml,"DSICmdModeRateCommand")==commands[i].written,commands[i].message);
+	}
+	panel=fdt_path_offset(tree,TIMING "1");
+	check(panel>=0&&fdt_setprop(tree,panel,"qcom,mdss-dsi-timing-switch-command",fast,sizeof(fast))>=0,"put the command to 120 Hz back");
+	#undef TIMING
+
+	#define DCS(_bytes,_min,_max,_fast) " <BacklightType>3</BacklightType>\n <BacklightDcsBytes>" _bytes "</BacklightDcsBytes>\n" \
+		" <BacklightDcsMin>" _min "</BacklightDcsMin>\n <BacklightDcsMax>" _max "</BacklightDcsMax>\n" \
+		" <BacklightDcsHighSpeed>" _fast "</BacklightDcsHighSpeed>\n"
+	panel=fdt_path_offset(tree,"/soc/panel");
+	check(panel>=0&&fdt_setprop_string(tree,panel,"qcom,mdss-dsi-bl-pmic-control-type","bl_ctrl_dcs")>=0,"control the brightness over DCS");
+	REBUILD();
+	check(panel_xml_has(xml,"<BacklightType>3</BacklightType>")&&!panel_xml_has(xml,"BacklightDcs"),
+		"write no brightness range the tree does not name");
+	check(!panel_xml_set_number(tree,"/soc/panel","qcom,mdss-dsi-bl-max-level",255),"name a one-byte maximum");
+	REBUILD();
+	check(panel_xml_has(xml,DCS("1","0","255","True")),"write a one-byte range from zero, at high speed by default");
+	check(!panel_xml_set_number(tree,"/soc/panel","qcom,mdss-dsi-bl-max-level",0x3fff)&&
+		!panel_xml_set_number(tree,"/soc/panel","qcom,mdss-dsi-bl-min-level",5),"name a two-byte maximum");
+	REBUILD();
+	check(xml&&!panel_xml_has(xml,"BacklightDcs"),"leave out a two-byte range whose low byte goes first");
+	check(!panel_xml_set_flag(tree,"qcom,mdss-dsi-bl-inverted-dbv",true),"send the high byte first");
+	REBUILD();
+	check(panel_xml_has(xml,DCS("2","5","16383","True")),"write a two-byte range whose high byte goes first");
+	check(!panel_xml_set_number(tree,"/soc/panel","mi,max-brightness-normal",0x1a5e)&&
+		(panel=fdt_path_offset(tree,"/soc/panel"))>=0&&
+		fdt_setprop_string(tree,panel,"qcom,bl-dsc-cmd-state","dsi_lp_mode")>=0,"name a lower normal maximum and low-power commands");
+	REBUILD();
+	check(panel_xml_has(xml,DCS("2","5","6750","False")),"end the range at the normal maximum and send it in low power");
+	check(!panel_xml_set_number(tree,"/soc/panel","mi,max-brightness-normal",0x7fff),"name a normal maximum above the panel's");
+	REBUILD();
+	check(panel_xml_has(xml,DCS("2","5","16383","False")),"never go above the panel's maximum");
+	check(!panel_xml_set_number(tree,"/soc/panel","qcom,mdss-dsi-bl-min-level",0x4000),"name a minimum above the maximum");
+	REBUILD();
+	check(xml&&!panel_xml_has(xml,"BacklightDcs"),"leave out a range that is empty");
+	panel=fdt_path_offset(tree,"/soc/panel");
+	check(panel>=0&&fdt_setprop(tree,panel,"qcom,mdss-dsi-bl-min-level",slow,2)>=0,"name half a cell as the minimum");
+	REBUILD();
+	check(xml&&!panel_xml_has(xml,"BacklightDcs"),"leave out a range whose minimum cannot be read");
+	check(!panel_xml_set_number(tree,"/soc/panel","qcom,mdss-dsi-bl-min-level",5)&&
+		(panel=fdt_path_offset(tree,"/soc/panel"))>=0&&
+		fdt_setprop_string(tree,panel,"qcom,mdss-dsi-bl-pmic-control-type","bl_ctrl_external")>=0,"let another chip control the brightness");
+	REBUILD();
+	check(panel_xml_has(xml,"<BacklightType>11</BacklightType>")&&!panel_xml_has(xml,"BacklightDcs"),
+		"write no DCS range for a brightness the panel does not control");
+	#undef DCS
+
 	check(!panel_xml_set_flag(tree,"qcom,mdss-dsi-te-check-enable",false),"drop te-check-enable");
 	REBUILD();
 	check(panel_xml_in_dsi_group(xml," <DSITECheckEnable>False</DSITECheckEnable>\n"),
@@ -307,6 +407,26 @@ static int qcom_panel_xml_selftest(void){
 	bare=acpi_panel_xml(tree,&bare_length);
 	check(xml&&bare&&length==bare_length&&!memcmp(xml,bare,length),
 		"a video-mode panel's XML is byte-identical with and without TE and tear-check properties");
+
+	/* The brightness tags follow who controls the brightness, not the panel's mode. */
+	static const char*const range[]={
+		"qcom,mdss-dsi-bl-max-level","qcom,mdss-dsi-bl-min-level","mi,max-brightness-normal",
+		"qcom,mdss-dsi-bl-inverted-dbv","qcom,bl-dsc-cmd-state",
+	};
+	#define CONTROL(_name) (panel=fdt_path_offset(tree,"/soc/panel"),panel>=0&&fdt_setprop_string(tree,panel,"qcom,mdss-dsi-bl-pmic-control-type",_name)>=0)
+	check(CONTROL("bl_ctrl_dcs")&&!panel_xml_set_number(tree,"/soc/panel","mi,max-brightness-normal",0x1a5e),"control a video-mode panel's brightness over DCS");
+	REBUILD();
+	check(panel_xml_has(xml," <BacklightType>3</BacklightType>\n <BacklightDcsBytes>2</BacklightDcsBytes>\n"
+		" <BacklightDcsMin>5</BacklightDcsMin>\n <BacklightDcsMax>6750</BacklightDcsMax>\n"
+		" <BacklightDcsHighSpeed>False</BacklightDcsHighSpeed>\n"),"write the DCS range for a video-mode panel too");
+	check(CONTROL("bl_ctrl_external"),"let another chip control it again");
+	panel_xml_drop(tree,"/soc/panel",range,ARRAY_SIZE(range));
+	REBUILD();
+	check(xml&&bare&&length==bare_length&&!memcmp(xml,bare,length)&&
+		panel_xml_has(xml,"<Group id='Backlight Configuration'>\n <BacklightType>11</BacklightType>\n"
+			" <LowBatteryClearScreen>True</LowBatteryClearScreen>\n <SetAfterRenderLogo>True</SetAfterRenderLogo>\n</Group>\n"),
+		"an external backlight's XML is byte-identical with and without a DCS range");
+	#undef CONTROL
 
 	#define SECOND() do{free(xml);xml=acpi_panel_rom(tree,ACPI_PANEL_SECONDARY,&length,NULL,NULL);}while(0)
 	SECOND();
