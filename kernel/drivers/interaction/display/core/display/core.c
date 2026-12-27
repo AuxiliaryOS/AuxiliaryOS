@@ -986,6 +986,8 @@ struct display_rotated{
 	size_t length;
 	/* Page-backed storage a 2D engine can map, NULL when buffer is plain memory. */
 	gfx_bo*bo;
+	/* The same memory in the shape it has after another turn by 90 degrees. */
+	gfx_bo*other;
 	/* The picture holds a full composition. */
 	bool valid;
 	/* How often in a row a 2D engine failed to draw the picture, and when it is asked again. */
@@ -1002,9 +1004,29 @@ struct display_rotated{
 };
 
 static void display_rotated_storage_free(struct display_rotated*rotated){
+	gfx_bo_put(rotated->other);
 	if(rotated->bo)gfx_bo_put(rotated->bo);
 	else free(rotated->buffer);
-	rotated->bo=NULL,rotated->buffer=NULL,rotated->length=0;
+	rotated->bo=rotated->other=NULL,rotated->buffer=NULL,rotated->length=0;
+}
+
+/*
+ * A picture turned by 90 degrees is as large as before, so the same memory does.
+ * To clear and to free 23 MB took 20 ms, with every window waiting, and most of
+ * that is the mapping: both shapes stay mapped. Not after an engine failed, which
+ * may be writing there still.
+ */
+static gfx_bo*display_rotated_reshape(struct display_rotated*rotated,uint32_t width,uint32_t height,size_t stride){
+	gfx_bo*now=rotated->bo,*next=rotated->other;
+	if(!now||!now->memfd||rotated->engine_failures||now->size!=stride*height)return NULL;
+	if(!next||next->width!=width||next->height!=height||next->stride!=stride||next->format!=now->format){
+		ipcbus_kshm memory={.file=now->memfd,.offset=now->offset,.size=now->size,.writable=true};
+		if(gfx_bo_import(&memory,width,height,stride,now->format,&next))return NULL;
+		next->cpu_managed=false;
+		gfx_bo_put(rotated->other);
+	}
+	rotated->bo=next,rotated->other=now;
+	return next;
 }
 
 static bool display_rotated_valid(const display_device*display){
@@ -1120,7 +1142,6 @@ static int display_rotation_apply(display_device*display){
 	if(notify&&notify->storage_changed)
 		notify->storage_changed(notify,notify->owner);
 	if(changed){
-		dev_info(display->dev,"output rotation %"FMT_U32" degrees",degrees);
 		display_frame_bus_rotation_changed(display->dev);
 		display_notify(display->dev,DISPLAY_NOTIFY_GEOMETRY_CHANGED);
 		display_clients_schedule(display);
@@ -1133,6 +1154,8 @@ static int display_rotation_apply(display_device*display){
 			if(refreshed&&refreshed!=EBUSY)
 				dev_warn(display->dev,"refresh after rotation: %s",strerror(refreshed));
 		}
+		/* Last: a serial console takes 6 ms for it. */
+		dev_info(display->dev,"output rotation %"FMT_U32" degrees",degrees);
 	}
 	return r;
 }
@@ -1309,7 +1332,10 @@ static screen*display_compose_target(display_device*display,bool*fresh){
 	stride=(size_t)width*bytes;
 	if(unlikely((size_t)height>SIZE_MAX/stride)){errno=EOVERFLOW;return NULL;}
 	required=stride*(size_t)height;
-	{
+	gfx_bo*reshaped=display->rotated->bo&&display->rotated->bo->format==display->screen.format?
+		display_rotated_reshape(display->rotated,(uint32_t)width,(uint32_t)height,stride):NULL;
+	if(reshaped)display->rotated->buffer=reshaped->cpu;
+	else{
 		/*
 		 * A new size gets new storage, sized exactly so a 2D engine sees the
 		 * picture's own bounds: page-backed when possible, plain otherwise.
@@ -1328,6 +1354,7 @@ static screen*display_compose_target(display_device*display,bool*fresh){
 		}
 		if(unlikely(!buffer)){errno=ENOMEM;return NULL;}
 		display->rotated->bo=bo,display->rotated->buffer=buffer,display->rotated->length=required;
+		display->rotated->other=NULL;
 		display_rotated_storage_free(&old);
 	}
 	display->rotated->valid=false;

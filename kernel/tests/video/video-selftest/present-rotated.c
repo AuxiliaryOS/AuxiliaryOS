@@ -45,12 +45,19 @@ typedef struct rotated_fixture{
 	unsigned busy;
 	/* Whether a flush of the screen buffer is told to be done. */
 	bool flush_done;
+	/* The picture that the engine turned last. */
+	struct{
+		const file*memory;
+		uint32_t width,height,pixels[6];
+	}seen;
 }rotated_fixture;
 
 static int rotated_test_exec(gfx2d_engine*engine,const gfx2d_op*op,void*src,void*dst){
 	rotated_fixture*t=engine->private_data;
 	(void)src,(void)dst;
 	t->turns++;
+	t->seen.memory=op->src->memfd,t->seen.width=op->src->width,t->seen.height=op->src->height;
+	memcpy(t->seen.pixels,op->src->cpu,MIN(op->src->size,sizeof(t->seen.pixels)));
 	if(!t->error)return gfx2d_cpu_exec(op);
 	for(size_t i=0;i<op->dst->size/sizeof(uint32_t);i++)((uint32_t*)op->dst->cpu)[i]=ROTATED_JUNK;
 	op->dst->cpu_error=t->error;
@@ -583,6 +590,28 @@ static int rotated_test_new_picture(rotated_fixture*t,const uint32_t*picture){
 	return r?:rotated_test_settle(t,picture);
 }
 
+/* Turned from wide to tall the picture has another shape, but is as large. */
+static void rotated_test_reshaped(rotated_fixture*t,const uint32_t*picture){
+	const file*memory;
+	int r=rotated_test_settle(t,picture);
+	memory=t->seen.memory;
+	check(!r&&memory&&t->seen.width==3&&t->seen.height==2,"a turned output has its picture in memory of its own");
+	if(!r)r=display_set_rotation_override(&t->f.dev,true,180);
+	if(!r)r=rotated_test_draw(t,&(area){{0,0},{2,3}});
+	check(!r&&t->seen.memory==memory&&t->seen.width==2&&t->seen.height==3,
+		"turned on by 90 degrees it is drawn into the same memory");
+	if(!r){
+		const uint32_t*pixels=t->seen.pixels;
+		bool drawn=!((pixels[4]|pixels[5])&0xffffffU);
+		for(unsigned y=0;y<2U;y++)for(unsigned x=0;x<2U;x++)
+			drawn&=!((pixels[y*2U+x]^picture[y*3U+x])&0xffffffU);
+		check(drawn,"with nothing left there of what it was");
+	}
+	if(!r)r=display_set_rotation_override(&t->f.dev,true,90);
+	if(!r)r=rotated_test_settle(t,picture);
+	check(!r&&!t->torn&&t->seen.memory==memory&&t->seen.width==3,"and is whole again when it turns back");
+}
+
 /* An engine that draws the picture, too, and then one that leaves junk in it. */
 static void rotated_test_drawn(rotated_fixture*t,uint32_t*picture,gfx2d_engine*engine){
 	display_device*display=&t->f.display.display;
@@ -765,6 +794,7 @@ void test_display_rotated_present(void){
 	rotated_test_races(t,picture,&engine,&engine_registered);
 	rotated_test_covered(t,picture);
 	rotated_test_console(t,picture,layer);
+	rotated_test_reshaped(t,picture);
 	if(engine_registered)rotated_test_drawn(t,picture,&engine);
 	{
 		bool same=true;
