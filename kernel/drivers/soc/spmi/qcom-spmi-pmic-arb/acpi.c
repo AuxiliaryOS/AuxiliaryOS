@@ -85,7 +85,10 @@ static const char*const rtc_compatibles[]={"qcom,pmk8350-rtc","qcom,pm8941-rtc"}
 #define SPMI_V7_PIC_ACC_SHIFT 21
 #define SPMI_V7_PIC_ACC_MASK 0x7FF
 
+#define SPMI_V8_PERIPHERALS_MASK 0x1FFF
+
 #define SPMI_MAX_WINDOWS 8
+#define SPMI_MAX_BUSES 4
 
 #define SPMI_CONF_SIZE 26
 
@@ -107,12 +110,14 @@ static const char*const rtc_compatibles[]={"qcom,pmk8350-rtc","qcom,pm8941-rtc"}
 #define SPMI_CONF_BASE_SIZE 22
 
 #define SPMI_DEFAULT_POLLING_MODE 1
-#define SPMI_DEFAULT_NUM_DEVICES 1
 
 #define PMIC_SLOT_COUNT 10
 #define PMIC_SLOT_ABSENT 16
 
-#define SPMI_ARBITER_COMPATIBLE "qcom,spmi-pmic-arb"
+static const char*const spmi_arbiter_compatibles[]={
+	"qcom,spmi-pmic-arb","qcom,x1e80100-spmi-pmic-arb","qcom,glymur-spmi-pmic-arb",
+	"qcom,kaanapali-spmi-pmic-arb","qcom,canoe-spmi-pmic-arb",
+};
 
 #define PM01_DEVICE_NAME "PM01"
 #define PM01_HID "QCOMF112"
@@ -168,16 +173,34 @@ static int spmi_register_span(const void*fdt,int node,uint64_t*base,uint64_t*siz
 	return 0;
 }
 
+/*
+ * An arbiter with several buses has a node for each below it, and the PMICs
+ * below those. The PMIC devices describe the first bus: a slave id they carry
+ * is one on it. The arbiter's own driver has to know of the others.
+ */
+static int spmi_first_bus(const void*fdt,int arbiter,uint32_t*buses){
+	int child,first=arbiter;
+	uint32_t count=0;
+	fdt_for_each_subnode(child,fdt,arbiter){
+		if(fdt_stringlist_search(fdt,child,"reg-names","cnfg")<0||!acpi_dt_is_enabled(fdt,child))continue;
+		if(!count++)first=child;
+	}
+	if(buses)*buses=count>SPMI_MAX_BUSES?SPMI_MAX_BUSES:count?count:1;
+	return first;
+}
+
 static void spmi_put_big_endian(uint8_t*bytes,uint32_t value,size_t width){
 	for(size_t i=0;i<width;i++)bytes[i]=(uint8_t)(value>>((width-1-i)*8));
 }
 
-static int spmi_read_generics(acpi_dt_context*context,uint64_t core,uint32_t*channels,uint32_t*pvc_ports,uint32_t*pic_acc_status){
+static int spmi_read_generics(
+	acpi_dt_context*context,uint64_t core,uint32_t*major,uint32_t*channels,uint32_t*pvc_ports,uint32_t*pic_acc_status
+){
 	/* Without the probed arbiter's values it reads as unmapped, all ones. */
 	uint32_t version=UINT32_MAX,features=UINT32_MAX;
 	if(!context->services.spmi_arbiter||context->services.spmi_arbiter(context->services.context,core,&version,&features))
 		version=features=UINT32_MAX;
-	uint32_t major=(version>>SPMI_HW_VERSION_MAJOR_SHIFT)&SPMI_HW_VERSION_MAJOR_MASK;
+	*major=(version>>SPMI_HW_VERSION_MAJOR_SHIFT)&SPMI_HW_VERSION_MAJOR_MASK;
 	if(!version||version==UINT32_MAX){
 		acpi_dt_error(
 			"the arbiter at 0x%llx reads back 0x%x; its generics cannot be asked for",
@@ -185,7 +208,11 @@ static int spmi_read_generics(acpi_dt_context*context,uint64_t core,uint32_t*cha
 		);
 		return EIO;
 	}
-	if(major>=7){
+	if(*major>=8){
+		/* The count of the first bus. The driver reads each bus's own, and works the rest out. */
+		*channels=features&SPMI_V8_PERIPHERALS_MASK;
+		*pvc_ports=*pic_acc_status=0;
+	}else if(*major==7){
 		*channels=features&SPMI_V7_PERIPHERALS_MASK;
 		*pvc_ports=(features>>SPMI_V7_PVC_PORTS_SHIFT)&SPMI_V7_PVC_PORTS_MASK;
 		*pic_acc_status=(features>>SPMI_V7_PIC_ACC_SHIFT)&SPMI_V7_PIC_ACC_MASK;
@@ -196,35 +223,42 @@ static int spmi_read_generics(acpi_dt_context*context,uint64_t core,uint32_t*cha
 	}
 	acpi_dt_info(
 		"arbiter v%u at 0x%llx: %u channels, %u PVC ports, %u PIC status registers",
-		(unsigned)major,(unsigned long long)core,(unsigned)*channels,(unsigned)*pvc_ports,(unsigned)*pic_acc_status
+		(unsigned)*major,(unsigned long long)core,(unsigned)*channels,(unsigned)*pvc_ports,(unsigned)*pic_acc_status
 	);
 	return *channels?0:EIO;
 }
 
 static int spmi_add_conf(aml_bytes*device,acpi_dt_context*context,int node,uint64_t base,uint64_t size){
 	aml_bytes value,body;
-	uint8_t conf[SPMI_CONF_SIZE];
-	uint32_t channels,pvc_ports,pic_acc_status,owner=0;
+	uint8_t table[SPMI_CONF_SIZE*SPMI_MAX_BUSES];
+	uint32_t major,channels,pvc_ports,pic_acc_status,buses,owner=0;
 	const uint32_t*cell;
 	int length;
-	if(spmi_read_generics(context,base,&channels,&pvc_ports,&pic_acc_status))return EIO;
+	if(spmi_read_generics(context,base,&major,&channels,&pvc_ports,&pic_acc_status))return EIO;
+	(void)spmi_first_bus(context->fdt,node,&buses);
+	/* Before v8 nothing tells how the channels are shared out. */
+	if(major<8)buses=1;
 	cell=fdt_getprop(context->fdt,node,"qcom,ee",&length);
 	if(cell&&length>=(int)sizeof(uint32_t))owner=fdt32_to_cpu(*cell);
-	memset(conf,0,sizeof(conf));
-	conf[SPMI_CONF_APP_OWNER]=(uint8_t)owner;
-	conf[SPMI_CONF_POLLING_MODE]=SPMI_DEFAULT_POLLING_MODE;
-	conf[SPMI_CONF_NUM_DEVICES]=SPMI_DEFAULT_NUM_DEVICES;
-	spmi_put_big_endian(&conf[SPMI_CONF_NUM_CHANNELS],channels,2);
-	conf[SPMI_CONF_PVC_PORTS]=(uint8_t)pvc_ports;
-	conf[SPMI_CONF_PIC_ACC_STATUS]=(uint8_t)pic_acc_status;
-	if(channels>0){
-		conf[SPMI_CONF_RESERVED_CHAN_EN]=1;
-		spmi_put_big_endian(&conf[SPMI_CONF_RESERVED_CHAN],channels-1,2);
+	memset(table,0,sizeof(table));
+	for(uint32_t bus=0;bus<buses;bus++){
+		uint8_t*conf=table+bus*SPMI_CONF_SIZE;
+		conf[SPMI_CONF_APP_OWNER]=(uint8_t)owner;
+		conf[SPMI_CONF_POLLING_MODE]=SPMI_DEFAULT_POLLING_MODE;
+		conf[SPMI_CONF_NUM_DEVICES]=(uint8_t)buses;
+		spmi_put_big_endian(&conf[SPMI_CONF_NUM_CHANNELS],channels,2);
+		conf[SPMI_CONF_PVC_PORTS]=(uint8_t)pvc_ports;
+		conf[SPMI_CONF_PIC_ACC_STATUS]=(uint8_t)pic_acc_status;
+		/* None on v8: the last one of a bus may be in use there. */
+		if(major<8){
+			conf[SPMI_CONF_RESERVED_CHAN_EN]=1;
+			spmi_put_big_endian(&conf[SPMI_CONF_RESERVED_CHAN],channels-1,2);
+		}
+		spmi_put_big_endian(&conf[SPMI_CONF_BASE_ADDRESS],(uint32_t)base,4);
+		spmi_put_big_endian(&conf[SPMI_CONF_BASE_SIZE],(uint32_t)size,4);
 	}
-	spmi_put_big_endian(&conf[SPMI_CONF_BASE_ADDRESS],(uint32_t)base,4);
-	spmi_put_big_endian(&conf[SPMI_CONF_BASE_SIZE],(uint32_t)size,4);
 	aml_bytes_init(&value);
-	aml_gen_buffer(&value,conf,sizeof(conf));
+	aml_gen_buffer(&value,table,buses*SPMI_CONF_SIZE);
 	aml_bytes_init(&body);
 	aml_gen_return(&body,&value);
 	aml_gen_method(device,"CONF",0,false,&body);
@@ -512,8 +546,12 @@ static const struct{
 	{"qcom,pm8550ve-gpio",8},
 	{"qcom,pm8550vs-gpio",6},
 	{"qcom,pmd802x-gpio",4},
+	{"qcom,pmh0101-gpio",18},
+	{"qcom,pmh0104-gpio",8},
+	{"qcom,pmh0110-gpio",14},
 	{"qcom,pmih010x-gpio",18},
 	{"qcom,pmk8550-gpio",6},
+	{"qcom,pmk8850-gpio",8},
 	{"qcom,pmr735d-gpio",2},
 };
 
@@ -584,8 +622,11 @@ int spmi_pmic_interrupt_pin(const void*fdt,uint32_t sid,uint32_t periph,uint32_t
 	static pm01_periph periphs[PM01_MAX_PERIPHS];
 	uint32_t slave_ids[PMIC_SLOT_COUNT];
 	size_t slave_count,count;
-	int node=acpi_dt_next_compatible(fdt,-1,SPMI_ARBITER_COMPATIBLE);
+	int node=-1;
+	for(size_t i=0;node<0&&i<ARRAY_SIZE(spmi_arbiter_compatibles);i++)
+		node=acpi_dt_next_compatible(fdt,-1,spmi_arbiter_compatibles[i]);
 	if(node<0||irq>=PM01_PINS_PER_PERIPH)return ENOENT;
+	node=spmi_first_bus(fdt,node,NULL);
 	slave_count=spmi_collect_slave_ids(fdt,node,slave_ids,ARRAY_SIZE(slave_ids));
 	count=pm01_collect(fdt,node,slave_ids,slave_count,periphs);
 	for(size_t i=0;i<count;i++)if(periphs[i].sid==sid&&periphs[i].periph==periph&&irq<periphs[i].irq_count){
@@ -869,6 +910,7 @@ static void spmi_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t ind
 	char path[DSDT_MAX_TREE_PATH];
 	uint64_t base,size;
 	const void*fdt=context->fdt;
+	int bus=spmi_first_bus(fdt,node,NULL);
 	/* The debug arbiter reaches the same PMICs over another path; it is no controller of its own. */
 	if(acpi_dt_compatible_contains(fdt,node,"-debug"))return;
 	if(index){
@@ -897,11 +939,12 @@ static void spmi_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t ind
 	dsdt_add_tree_path(&device,fdt,node);
 	aml_gen_device(scope,SPMI_DEVICE_NAME,&device);
 	acpi_namespace_record(&context->namespace,node,DSDT_SYSTEM_BUS,SPMI_DEVICE_NAME);
+	if(bus!=node)acpi_namespace_record(&context->namespace,bus,DSDT_SYSTEM_BUS,SPMI_DEVICE_NAME);
 	acpi_dt_info(
 		"%s is %s (%s), 0x%llx+0x%llx",
 		SPMI_DEVICE_NAME,dsdt_soc_hid(fdt,SPMI_HID).text,fdt_get_name(fdt,node,NULL),(unsigned long long)base,(unsigned long long)size
 	);
-	spmi_add_pmic(scope,context,node,path);
+	spmi_add_pmic(scope,context,bus,path);
 	aml_bytes_free(&device);
 	aml_bytes_free(&resources);
 }
