@@ -33,6 +33,7 @@
 #include <kernel/mm/cache.h>
 #include <kernel/mm/genalloc.h>
 #include <kernel/mm/shmem.h>
+#include <kernel/remoteproc/remoteproc.h>
 #include <kernel/remoteproc/rpmsg.h>
 #include <kernel/soc/dma.h>
 #include <kernel/soc/iommu.h>
@@ -61,6 +62,8 @@ typedef struct fastrpc_buffer_map fastrpc_buffer_map;
 
 static spinlock fastrpc_lock = spinlock_initiator;
 static fastrpc_channel *fastrpc_channels;
+/* Removed, while their DSP may still run. */
+static fastrpc_channel *fastrpc_leaving;
 static fastrpc_channel *fastrpc_orphans;
 static fastrpc_user *fastrpc_users;
 static unsigned int fastrpc_dma_scan_generation;
@@ -74,6 +77,7 @@ static void fastrpc_user_publish(fastrpc_user *user);
 static void fastrpc_context_reap(work_struct *work);
 static void fastrpc_context_destroy(fastrpc_context *context);
 static void fastrpc_channel_unpublish(fastrpc_channel *channel);
+static void fastrpc_channel_stopped(remoteproc_stopped *work);
 static void fastrpc_channel_orphan(fastrpc_channel *channel);
 static void fastrpc_orphan_reap(void);
 static int fastrpc_unregister_devfs(fastrpc_channel *channel);
@@ -176,7 +180,15 @@ struct fastrpc_bank {
 
 struct fastrpc_channel {
 	rpmsg_device *rpdev;
+	/* Of the transport, which frees it with the link: not after the removal. */
+	device *edge;
+	/* The channel's own, as its memory and its files outlive the link. */
 	device *dev;
+	device own_dev;
+	/* What is left to do once the DSP is stopped. */
+	remoteproc_stopped stopped;
+	fastrpc_channel *leaving_next;
+	bool refusal_told;
 	fastrpc_domain_desc domain;
 	char node_name[48];
 	/* Only for the sending: the DSP may take long, and others want it meanwhile. */
@@ -501,6 +513,55 @@ static void fastrpc_channel_unpublish(fastrpc_channel *channel)
 			break;
 		}
 	spinlock_unlock_irqrestore(&fastrpc_lock, flags);
+}
+
+/* Its name is only free again once its DSP is stopped. */
+static void fastrpc_channel_leave(fastrpc_channel *channel)
+{
+	uint64_t flags = spinlock_lock_irqsave(&fastrpc_lock);
+
+	for (fastrpc_channel **at = &fastrpc_channels; *at;
+	     at = &(*at)->next)
+		if (*at == channel) {
+			*at = channel->next;
+			break;
+		}
+	channel->leaving_next = fastrpc_leaving;
+	fastrpc_leaving = channel;
+	spinlock_unlock_irqrestore(&fastrpc_lock, flags);
+}
+
+static void fastrpc_channel_left(fastrpc_channel *channel)
+{
+	uint64_t flags = spinlock_lock_irqsave(&fastrpc_lock);
+
+	for (fastrpc_channel **at = &fastrpc_leaving; *at;
+	     at = &(*at)->leaving_next)
+		if (*at == channel) {
+			*at = channel->leaving_next;
+			break;
+		}
+	channel->leaving_next = NULL;
+	spinlock_unlock_irqrestore(&fastrpc_lock, flags);
+}
+
+/*
+ * EBUSY while the DSP may still use the memory of a removed channel of that
+ * name; tell is set the first time.
+ */
+static int fastrpc_channel_name_taken_locked(const char *name, bool *tell)
+{
+	*tell = false;
+	for (const fastrpc_channel *at = fastrpc_channels; at; at = at->next)
+		if (!strcmp(at->node_name, name))
+			return EEXIST;
+	for (fastrpc_channel *at = fastrpc_leaving; at; at = at->leaving_next)
+		if (!strcmp(at->node_name, name)) {
+			*tell = !at->refusal_told;
+			at->refusal_told = true;
+			return EBUSY;
+		}
+	return 0;
 }
 
 static void fastrpc_channel_orphan(fastrpc_channel *channel)
@@ -2247,8 +2308,8 @@ static int fastrpc_banks_init(fastrpc_channel *channel)
 	size_t usable;
 	int r;
 
-	if (iommu_device_is_attached(channel->dev)) {
-		if (iommu_device_dma_direct(channel->dev))
+	if (iommu_device_is_attached(channel->rpdev->parent)) {
+		if (iommu_device_dma_direct(channel->rpdev->parent))
 			return 0;
 		/* All files would share what that translates, with nothing between them. */
 		dev_error(channel->dev,
@@ -3015,8 +3076,8 @@ static int fastrpc_send_context(fastrpc_context *context,
 /*
  * A call of ours ends some time. That of a program may be one that the DSP
  * answers when something happens there, so it takes as long as that, or until
- * the program gets a signal. With ETIMEDOUT and EINTR the context is not the
- * caller's any more.
+ * the program gets a signal. After an error the context is not the caller's
+ * any more.
  */
 static int fastrpc_await_context(fastrpc_context *context, bool kernel)
 {
@@ -3030,9 +3091,11 @@ static int fastrpc_await_context(fastrpc_context *context, bool kernel)
 	context->waiting = false;
 	if (context->completed)
 		r = 0;
-	else if (context->aborted)
+	else if (context->aborted) {
+		/* The DSP may still access the payload, until it is stopped. */
 		r = ENOTCONN;
-	else {
+		fastrpc_context_quarantine_locked(context);
+	} else {
 		/*
 		 * The DSP may still access the payload. A late answer has the
 		 * reaper free it, which may be as soon as the lock is given back.
@@ -3110,7 +3173,7 @@ static int fastrpc_invoke(fastrpc_user *user,
 		r = fastrpc_send_context(context, handle, scalars, kernel);
 		if (!r) {
 			r = fastrpc_await_context(context, kernel);
-			if (r == ETIMEDOUT || r == EINTR)
+			if (r)
 				context = NULL;
 		}
 		mem_barrier();
@@ -3544,6 +3607,7 @@ static int fastrpc_rpmsg_probe(rpmsg_device *rpdev)
 	fastrpc_domain_desc domain;
 	const of_node *domain_node;
 	uint64_t flags;
+	bool tell;
 	int r, written;
 
 	fastrpc_orphan_reap();
@@ -3567,7 +3631,13 @@ static int fastrpc_rpmsg_probe(rpmsg_device *rpdev)
 	if (!channel)
 		return ENOMEM;
 	channel->rpdev = rpdev;
-	channel->dev = rpdev->parent;
+	channel->edge = rpdev->parent;
+	channel->dev = &channel->own_dev;
+	snprintf(channel->dev->id, sizeof(channel->dev->id), "fastrpc-%s",
+		 domain.name);
+	channel->dev->of = rpdev->parent->of;
+	channel->dev->numa_nid = -1;
+	channel->stopped.done = fastrpc_channel_stopped;
 	channel->domain = domain;
 	channel->refs = 1;
 	channel->next_context = 0;
@@ -3586,13 +3656,15 @@ static int fastrpc_rpmsg_probe(rpmsg_device *rpdev)
 		goto fail;
 	}
 	flags = spinlock_lock_irqsave(&fastrpc_lock);
-	for (fastrpc_channel *entry = fastrpc_channels; entry;
-	     entry = entry->next)
-		if (!strcmp(entry->node_name, channel->node_name)) {
-			spinlock_unlock_irqrestore(&fastrpc_lock, flags);
-			r = EEXIST;
-			goto fail;
-		}
+	r = fastrpc_channel_name_taken_locked(channel->node_name, &tell);
+	if (r) {
+		spinlock_unlock_irqrestore(&fastrpc_lock, flags);
+		if (tell)
+			dev_warn(channel->dev,
+				 "FastRPC %s: it may still use memory of its last channel, waiting for the DSP to restart",
+				 domain.name);
+		goto fail;
+	}
 	channel->index = 1;
 	for (fastrpc_channel *entry = fastrpc_channels; entry;
 	     entry = entry->next)
@@ -3618,7 +3690,7 @@ static int fastrpc_rpmsg_probe(rpmsg_device *rpdev)
 		channel->sensors_direct = fastrpc_sensors_direct(
 		    domain.domain,
 		    channel->bank_count ||
-			iommu_device_is_attached(channel->dev),
+			iommu_device_is_attached(rpdev->parent),
 		    &direct);
 	}
 	r = fastrpc_register_node(channel->node_name, channel->devt,
@@ -3681,31 +3753,11 @@ static int fastrpc_unregister_devfs(fastrpc_channel *channel)
 	return 0;
 }
 
-static void fastrpc_rpmsg_remove(rpmsg_device *rpdev)
+/* The DSP does not run any more: let go of all that it could use. */
+static void fastrpc_channel_stopped(remoteproc_stopped *work)
 {
-	fastrpc_channel *channel = NULL;
-	uint64_t flags;
+	fastrpc_channel *channel = container_of(work, fastrpc_channel, stopped);
 
-	if (!rpdev)
-		return;
-	flags = spinlock_lock_irqsave(&fastrpc_lock);
-	for (fastrpc_channel *at = fastrpc_channels; at; at = at->next)
-		if (at->rpdev == rpdev) {
-			channel = at;
-			break;
-		}
-	spinlock_unlock_irqrestore(&fastrpc_lock, flags);
-	if (!channel)
-		return;
-	fastrpc_channel_unpublish(channel);
-	(void)mutex_lock_uninterruptible(&channel->tx_lock);
-	flags = spinlock_lock_irqsave(&channel->lock);
-	channel->removing = true;
-	channel->rpdev = NULL;
-	spinlock_unlock_irqrestore(&channel->lock, flags);
-	mutex_unlock(&channel->tx_lock);
-	/* Before anything goes that they use. What is left then has nobody who waits. */
-	fastrpc_calls_abort(channel);
 	fastrpc_channel_orphan(channel);
 	for (;;) {
 		fastrpc_context *pending[FASTRPC_CTX_MAX];
@@ -3736,8 +3788,42 @@ static void fastrpc_rpmsg_remove(rpmsg_device *rpdev)
 				  "FastRPC %s: cannot let go of context banks, it may not come back: %s",
 				  channel->domain.name, strerror(r));
 	}
-	(void)fastrpc_unregister_devfs(channel);
+	fastrpc_channel_left(channel);
 	fastrpc_channel_put(channel);
+}
+
+static void fastrpc_rpmsg_remove(rpmsg_device *rpdev)
+{
+	fastrpc_channel *channel = NULL;
+	uint64_t flags;
+
+	if (!rpdev)
+		return;
+	flags = spinlock_lock_irqsave(&fastrpc_lock);
+	for (fastrpc_channel *at = fastrpc_channels; at; at = at->next)
+		if (at->rpdev == rpdev) {
+			channel = at;
+			break;
+		}
+	spinlock_unlock_irqrestore(&fastrpc_lock, flags);
+	if (!channel)
+		return;
+	fastrpc_channel_leave(channel);
+	(void)mutex_lock_uninterruptible(&channel->tx_lock);
+	flags = spinlock_lock_irqsave(&channel->lock);
+	channel->removing = true;
+	channel->rpdev = NULL;
+	spinlock_unlock_irqrestore(&channel->lock, flags);
+	mutex_unlock(&channel->tx_lock);
+	/* Before anything goes that they use. What is left then has nobody who waits. */
+	fastrpc_calls_abort(channel);
+	(void)fastrpc_unregister_devfs(channel);
+	/*
+	 * The link goes first, and the DSP still runs then: it may write to
+	 * what it was given until it is stopped. If it cannot be, that stays.
+	 */
+	if (remoteproc_when_stopped(channel->edge, &channel->stopped))
+		fastrpc_channel_stopped(&channel->stopped);
 }
 
 static const rpmsg_device_id fastrpc_rpmsg_ids[] = {
@@ -4037,9 +4123,16 @@ static int fastrpc_test_remover(void *arg)
 	return 0;
 }
 
-/* One call that the DSP does not answer holds up neither another one nor the removal. */
-int fastrpc_test_parallel_calls(void)
+/*
+ * One call that the DSP does not answer holds up neither another one nor the
+ * removal. If the DSP is that of rproc, it may write to that call's memory
+ * until it is stopped.
+ */
+static int fastrpc_test_calls(device *edge, remoteproc *rproc)
 {
+	const unsigned int kept = rproc ? 1U : 0U;
+	bool tell[2] = {false, false};
+	uint64_t flags;
 	static const rpmsg_endpoint_ops ops = {.send = fastrpc_test_dsp_send};
 	static rpmsg_endpoint endpoint = {.ops = &ops};
 	static rpmsg_device rpdev = {.endpoint = &endpoint};
@@ -4064,6 +4157,9 @@ int fastrpc_test_parallel_calls(void)
 	mutex_init(&channel->tx_lock, "qcom-fastrpc-parallel");
 	completion_init(&channel->idle, "qcom-fastrpc-parallel-idle");
 	mutex_init(&user->dma_lock, "qcom-fastrpc-parallel-dma");
+	strlcpy(channel->node_name, "fastrpc-test", sizeof(channel->node_name));
+	channel->stopped.done = fastrpc_channel_stopped;
+	channel->edge = edge;
 	channel->dev = &parent;
 	channel->rpdev = &rpdev;
 	channel->refs = 2;
@@ -4127,10 +4223,43 @@ int fastrpc_test_parallel_calls(void)
 	for (size_t i = 0; i < ARRAY_SIZE(channel->contexts); i++)
 		if (channel->contexts[i])
 			r = EIO;
-	if (channel->quarantine || user->refs != 1)
+	if (rproc) {
+		if (!channel->quarantine || !channel->quarantine->payload ||
+		    channel->quarantine->id != fastrpc_test_dsp.sent[0])
+			r = EIO;
+		/* No other channel of the DSP meanwhile, which is told once. */
+		flags = spinlock_lock_irqsave(&fastrpc_lock);
+		for (size_t i = 0; i < ARRAY_SIZE(tell); i++)
+			if (fastrpc_channel_name_taken_locked(
+				    channel->node_name, &tell[i]) != EBUSY)
+				r = EIO;
+		spinlock_unlock_irqrestore(&fastrpc_lock, flags);
+		if (!tell[0] || tell[1])
+			r = EIO;
+	}
+	if (channel->timed_out != kept || user->refs != 1U + kept)
+		r = EIO;
+	if (rproc && remoteproc_shutdown(rproc))
+		return EBUSY; /* as above */
+	flags = spinlock_lock_irqsave(&fastrpc_lock);
+	if (fastrpc_channel_name_taken_locked(channel->node_name, &tell[0]))
+		r = EIO;
+	spinlock_unlock_irqrestore(&fastrpc_lock, flags);
+	if (channel->quarantine || channel->timed_out || user->refs != 1)
 		r = EIO;
 	fastrpc_user_put(user);
 	return r;
+}
+
+int fastrpc_test_parallel_calls(void)
+{
+	return fastrpc_test_calls(NULL, NULL);
+}
+
+/* The remote runs, and is stopped by this. The edge belongs to it. */
+int fastrpc_test_removal_waits(device *edge, remoteproc *rproc)
+{
+	return fastrpc_test_calls(edge, rproc);
 }
 
 static fastrpc_user *fastrpc_test_bank_user(fastrpc_channel *channel)

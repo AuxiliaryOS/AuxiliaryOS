@@ -15,6 +15,7 @@
 #include <kernel/fs/filesystem.h>
 #include <kernel/fs/devtmpfs.h>
 #include <kernel/fs/device-groups.h>
+#include <kernel/remoteproc/remoteproc.h>
 #include <kernel/soc/iommu.h>
 #include <kernel/soc/qcom/fastrpc.h>
 #include <kernel/soc/qcom/scm.h>
@@ -121,6 +122,54 @@ extern int fastrpc_test_banks_init(device *parent, of_node *node,
 extern int fastrpc_test_banks_removal(device *parent, of_node *node,
 				      fastrpc_domain domain);
 extern int fastrpc_test_program_calls(void);
+extern int fastrpc_test_removal_waits(device *edge, remoteproc *rproc);
+
+static int fastrpc_remote_load(remoteproc *rproc, const firmware *image)
+{
+	(void)rproc;
+	(void)image;
+	return 0;
+}
+
+static int fastrpc_remote_run(remoteproc *rproc)
+{
+	(void)rproc;
+	return 0;
+}
+
+/* A DSP that goes on running when the link to it is gone already. */
+static int fastrpc_test_remote(void)
+{
+	static const remoteproc_ops ops = {
+		.load = fastrpc_remote_load,
+		.start = fastrpc_remote_run,
+		.stop = fastrpc_remote_run,
+	};
+	static const char image[] = "/tmp/qcom-fastrpc-remote.bin";
+	static device dev, edge = {.parent = &dev};
+	static remoteproc rproc;
+	file *f = NULL;
+	size_t done = 0;
+	int r, cleanup;
+
+	r = file_open(NULL, &f, image, FILE_CREATE | FILE_RW);
+	if (!r)
+		r = file_write(f, "TEST", 4, &done);
+	if (f)
+		file_unref(f);
+	if (!r)
+		r = remoteproc_init(&rproc, &dev, "qcom-fastrpc-test", &ops,
+				    image, NULL, false);
+	if (!r)
+		r = remoteproc_register(&rproc);
+	if (r)
+		return r;
+	r = remoteproc_boot(&rproc);
+	if (!r)
+		r = fastrpc_test_removal_waits(&edge, &rproc);
+	cleanup = remoteproc_unregister(&rproc);
+	return r ?: cleanup;
+}
 
 /* The session of the bank that the sensors of a DSP get, or the error, negative. */
 static int fastrpc_test_sensor_bank(const of_node *node, fastrpc_domain domain)
@@ -700,6 +749,8 @@ static int qcom_fastrpc_selftest(void)
 	      "route a late DSP response after a context slot is reused");
 	check(!fastrpc_test_parallel_calls(),
 	      "a call the DSP does not answer holds up no other and no removal");
+	check(!fastrpc_test_remote(),
+	      "what the DSP may still write to is kept until it is stopped");
 	check(!fastrpc_test_program_calls(),
 	      "a program's call takes as long as the DSP does, or until a signal");
 	check(!fastrpc_test_banks(),
