@@ -626,6 +626,7 @@ int main(void){
 	else if(!strcmp(mode,"reserve-replay-hole"))verify_reserved_replay_hole();
 	else if(!strcmp(mode,"orphan-reserve-check"))verify_orphan_reserved_removed();
 	else if(!strcmp(mode,"no-fresh"))verify_no_fresh();
+	else if(!strcmp(mode,"recover"))sync(); // the host looks at what came of it
 	else if(!strcmp(mode,"dentry"))verify_fresh();
 	else if(!strcmp(mode,"truncate"))verify_truncated();
 	else if(!strcmp(mode,"dnode"))verify_dnode();

@@ -709,7 +709,7 @@ def patch_dnode_inode(image):
     img.write(node * BLOCK, block)
 
 
-def patch_dnode_extension(image, inode_first=False, keep_size=False):
+def patch_dnode_extension(image, inode_first=False, keep_size=False, size=8192):
     img = F2fsImage(image)
     _, ino, inode_block = img.nat_lookup(4)
     if ino != 4 or not inode_block:
@@ -725,7 +725,7 @@ def patch_dnode_extension(image, inode_first=False, keep_size=False):
                     NODE_COLD | NODE_FSYNC, img.node_cp_version(), 0)
     img.write(dnode_block * BLOCK, dnode)
     if inode_first:
-        put64(inode, 16, 8192)
+        put64(inode, 16, size)
         put64(inode, 24, 3)
         inode[348:360] = b"\0" * 12
         if keep_size:
@@ -1684,6 +1684,21 @@ def test_dnode_extension(build, initramfs, work, label, inode_first, keep_size=F
           f"({fsck_output.count('[Ok..]')} Ok checks)", flush=True)
 
 
+def test_dnode_partial(build, initramfs, work):
+    """The file ends within its last block, and that block alone was written again."""
+    image = work / "dnode-partial.img"
+    size = 870 * BLOCK + 1000
+    create_base_image(image, {"plain": bytes(8192)})
+    patch_dnode_extension(image, inode_first=True, size=size)
+    run_guest(build, initramfs, image, "recover", guest_log_name(work, "dnode-partial"))
+    fsck_clean(image, work / "dnode-partial.fsck.log")
+    img = F2fsImage(image)
+    found = le64(img.read(img.nat_lookup(4)[2] * BLOCK, BLOCK), 16)
+    if found != size:
+        raise RuntimeError(f"the file has {found} bytes after recovery, not {size}")
+    print("PASS dnode-partial: a size within the last block stays", flush=True)
+
+
 def test_main_end_chain(build, initramfs, work):
     image=work/"main-end-chain.img"
     create_base_image(image,{"plain":bytes(8192)},image_size=97<<20)
@@ -2379,7 +2394,7 @@ def main():
                                            "inode-xattr-allocation-order", "xattr-only",
                                            "two-victim-replacements",
                                            "dnode-only-extension", "dnode-after-inode",
-                                           "dnode-keep-size", "main-end-chain",
+                                           "dnode-keep-size", "dnode-partial", "main-end-chain",
                                            "reserve-hole", "unmarked-dent",
                                            "rename-links", "rmdir-create-fsync",
                                            "fallback-unsupported", "nonempty-dir-fallback",
@@ -2406,7 +2421,7 @@ def main():
                           "reserved-write", "reserved-truncate", "reserved-replay-data",
                           "reserved-replay-null", "orphan-reserved-retry", "reused-free-nat",
                           "inode-xattr-allocation-order", "xattr-only", "two-victim-replacements",
-                          "dnode-only-extension", "dnode-after-inode", "dnode-keep-size",
+                          "dnode-only-extension", "dnode-after-inode", "dnode-keep-size", "dnode-partial",
                           "main-end-chain",
                           "rmdir-create-fsync", "fallback-unsupported",
                           "explicit-rw-unsupported",
@@ -2447,6 +2462,8 @@ def main():
             test_dnode_extension(build, initramfs, args.work, case, True)
         elif case == "dnode-keep-size":
             test_dnode_extension(build, initramfs, args.work, case, True, True)
+        elif case == "dnode-partial":
+            test_dnode_partial(build, initramfs, args.work)
         elif case == "main-end-chain":
             test_main_end_chain(build, initramfs, args.work)
         elif case == "truncate":

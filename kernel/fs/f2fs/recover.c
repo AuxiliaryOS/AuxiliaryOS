@@ -773,8 +773,9 @@ static int recovery_plan_dnodes(recovery_plan*plan){
 			if((r=recovery_dest_check(v,dest)))goto out;
 			if(start>UINT32_MAX-i){r=EFBIG;goto out;}
 			if(dest&&dnode->position>inode->inode_pos&&!inode->keep_size){
-				uint64_t size=((uint64_t)start+i+1U)*F2FS_BLOCK_SIZE;
-				if(size>inode->new_size)inode->new_size=size;
+				uint64_t at=((uint64_t)start+i)*F2FS_BLOCK_SIZE;
+				// a size that ends in this block is known better than its end
+				if(inode->new_size<=at)inode->new_size=at+F2FS_BLOCK_SIZE;
 			}
 			if((r=recovery_intent_add(plan,inode,start+i,dest,dnode->position)))goto out;
 		}
