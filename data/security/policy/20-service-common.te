@@ -7,7 +7,7 @@ genfs kifs "/lib" system_u:object_r:lib_t:s0
 
 # Shared runtime objects. Each daemon grants its own socket and exec access.
 allow service_domain { file_t exec_t nettools_exec_t confd_exec_t logd_exec_t }:file { open read getattr execute };
-allow service_domain { file_t exec_t proc_t sysfs_t }:dir { open read getattr search };
+allow service_domain { file_t exec_t proc_t sysfs_t sysfs_soc_t }:dir { open read getattr search };
 allow service_domain { file_t exec_t proc_t }:lnk_file { open read getattr };
 allow service_domain proc_t:file { open read getattr ioctl };
 allow service_domain file_t:fifo_file { open read write getattr ioctl };

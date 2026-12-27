@@ -26,6 +26,9 @@ allow dspfiles_t fastrpc_adsp_secure_device_t:chr_file { getattr open read write
 # Its directories come as descriptors, see service.directories of esysmgr.
 allow dspfiles_t vendor_sensor_config_t:dir { read getattr search };
 allow dspfiles_t vendor_sensor_config_t:file { open read getattr };
+# The DSP asks which board it is on. The names are known, so no directory is listed.
+allow dspfiles_t { sysfs_t sysfs_soc_t }:dir { search getattr };
+allow dspfiles_t sysfs_soc_t:file { open read getattr };
 # What it is started with: its input, its log, and the pipes to esysmgr.
 allow dspfiles_t init_t:fd use;
 allow dspfiles_t null_device_t:chr_file { read write getattr };
@@ -33,7 +36,7 @@ allow dspfiles_t logd_t:unix_stream_socket write;
 allow dspfiles_t file_t:fifo_file { write getattr };
 
 neverallow ~{ kernel_t init_t } dspfiles_t:process { transition dyntransition };
-neverallow dspfiles_t ~{ dspfiles_exec_t lib_t vendor_sensor_config_t }:file { open read };
+neverallow dspfiles_t ~{ dspfiles_exec_t lib_t vendor_sensor_config_t sysfs_soc_t }:file { open read };
 neverallow dspfiles_t object_type:file { write execute_no_trans create setattr link unlink rename relabelfrom relabelto mounton };
 neverallow dspfiles_t object_type:dir { write create setattr unlink rename mounton add_name remove_name };
 neverallow dspfiles_t ~fastrpc_adsp_secure_device_t:chr_file open;

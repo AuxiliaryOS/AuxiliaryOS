@@ -342,7 +342,8 @@ static bool dspfiles_probe(void)
 	if(!child){
 		if(auxmac_set_context(LSM_ATTR_CURRENT,"system_u:system_r:dspfiles_t:s0"))_exit(2);
 		if(!open_refused("/kifs/etc/passwd")||!open_refused("/kifs/bin/toolbox")||!open_refused("/tmp")||
-			!open_refused("/dev/null")||!open_refused("/proc/self/status"))_exit(3);
+			!open_refused("/dev/null")||!open_refused("/proc/self/status")||
+			!open_refused("/sys")||!open_refused("/sys/devices"))_exit(3);
 		if(socket(AF_UNIX,SOCK_STREAM,0)>=0||errno!=EACCES||socket(AF_INET,SOCK_STREAM,0)>=0||errno!=EACCES)_exit(4);
 		pid_t other=fork();
 		if(!other)_exit(0);

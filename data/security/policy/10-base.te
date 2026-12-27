@@ -41,6 +41,7 @@ type storaged_block_t, object_type;
 type storaged_uevent_t, object_type;
 type proc_t, object_type;
 type sysfs_t, object_type;
+type sysfs_soc_t, object_type;
 category c0;
 category c1;
 level s0 { c0 c1 };
@@ -149,6 +150,8 @@ genfs kifs "/bin/confd" system_u:object_r:confd_exec_t:s0
 genfs kifs "/bin/storaged" system_u:object_r:storaged_exec_t:s0
 genfs proc "/" system_u:object_r:proc_t:s0
 genfs sysfs "/" system_u:object_r:sysfs_t:s0
+# What the chip and the board are, with nothing that tells one device from another.
+genfs sysfs "/devices/soc0" system_u:object_r:sysfs_soc_t:s0
 genfs android_data "/" system_u:object_r:android_data_t:s0
 fs_use_xattr tmpfs system_u:object_r:file_t:s0
 fs_use_xattr ext4 system_u:object_r:file_t:s0
