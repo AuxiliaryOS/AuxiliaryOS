@@ -52,3 +52,16 @@ const qcom_gcc_profile_group qcom_gcc_display_eliza_profiles={
 	.bindings=eliza_disp_bindings,
 	.num_bindings=ARRAY_SIZE(eliza_disp_bindings),
 };
+
+static const qcom_gcc_profile*const kaanapali_profiles[]={
+	&kaanapali_disp_profile,
+};
+
+const qcom_gcc_profile_group qcom_gcc_display_kaanapali_profiles={
+	.profiles=kaanapali_profiles,
+	.count=ARRAY_SIZE(kaanapali_profiles),
+	.bindings=kaanapali_disp_bindings,
+	.num_bindings=ARRAY_SIZE(kaanapali_disp_bindings),
+	.registration_supplies=registration_supplies,
+	.num_registration_supplies=ARRAY_SIZE(registration_supplies),
+};

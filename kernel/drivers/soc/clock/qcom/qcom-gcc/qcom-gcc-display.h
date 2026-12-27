@@ -6,5 +6,6 @@
 #include "qcom-gcc-display/sm8550.h"
 #include "qcom-gcc-display/sm8750.h"
 #include "qcom-gcc-display/eliza.h"
+#include "qcom-gcc-display/kaanapali.h"
 
 #endif
