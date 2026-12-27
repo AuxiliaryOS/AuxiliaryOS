@@ -22,6 +22,17 @@ static void report(const char *format, ...)
 	fflush(stdout);
 }
 
+/* What an ioctl that failed says: errno, or below -4095 a number of the DSP. */
+static const char *failure(int result)
+{
+	static char text[32];
+
+	if (result >= -4095)
+		return strerror(errno);
+	snprintf(text, sizeof(text), "status %#x of the DSP", (unsigned int)result);
+	return text;
+}
+
 /*
  * The attributes of a DSP, by two files at a time: it has to read a request
  * and write the answer, each in the memory of that file. Attaches to nothing.
@@ -42,11 +53,12 @@ static int query(const char *device)
 	for (unsigned int id = 0; id < 32 && !failed; id++) {
 		struct fastrpc_ioctl_capability capability = {
 			.attribute_id = id / 2 };
+		int r = ioctl(fds[id % 2], FASTRPC_IOCTL_GET_DSP_INFO,
+			      &capability);
 
-		if (ioctl(fds[id % 2], FASTRPC_IOCTL_GET_DSP_INFO,
-			  &capability) < 0) {
+		if (r < 0) {
 			report("%s file %u attribute %u failed: %s", device,
-			       id % 2, id / 2, strerror(errno));
+			       id % 2, id / 2, failure(r));
 			failed = 1;
 		}
 		seen[id % 2][id / 2] = capability.capability;
@@ -79,6 +91,7 @@ int main(int argc, char **argv)
 	int fd = -1;
 	int failed = 0;
 	int attached = 0;
+	int r;
 
 	if (argc == 3 && !strcmp(argv[1], "--info"))
 		return query(argv[2]);
@@ -110,10 +123,10 @@ int main(int argc, char **argv)
 		report("SDSP channel node %s opened", device);
 
 	if (fd >= 0) {
-		errno = 0;
-		if (ioctl(fd, FASTRPC_IOCTL_GET_DSP_INFO, &capability) < 0) {
+		r = ioctl(fd, FASTRPC_IOCTL_GET_DSP_INFO, &capability);
+		if (r < 0) {
 			report("DSP capability attribute %u unknown: %s",
-			       capability.attribute_id, strerror(errno));
+			       capability.attribute_id, failure(r));
 			report("continuing with SDSP attach");
 		} else {
 			report("DSP capability attribute %u passed: %#x",
@@ -122,9 +135,9 @@ int main(int argc, char **argv)
 	}
 
 	if (fd >= 0 && !failed) {
-		errno = 0;
-		if (ioctl(fd, FASTRPC_IOCTL_INIT_ATTACH_SNS) < 0) {
-			report("SDSP attach failed: %s", strerror(errno));
+		r = ioctl(fd, FASTRPC_IOCTL_INIT_ATTACH_SNS);
+		if (r < 0) {
+			report("SDSP attach failed: %s", failure(r));
 			failed = 1;
 		} else {
 			report("SDSP attach passed");
