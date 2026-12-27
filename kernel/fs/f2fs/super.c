@@ -248,7 +248,7 @@ static int f2fs_probe_mode(optical_super*super,bool recovery){
 			volume->main_blkaddr-volume->ssa_blkaddr<volume->segment_count_main||
 			!optical_le32(raw+24)||optical_le32(raw+28)!=1||
 			(uint64_t)optical_le32(raw+44)*optical_le32(raw+24)!=volume->segment_count_main||
-			(super->disk->write_caching&&!super->disk->ops->flush)){r=EROFS;goto fail;}
+			(blk_write_caching(super->disk)&&!super->disk->ops->flush)){r=EROFS;goto fail;}
 	}
 	for(units=0;units<512U&&optical_le16(raw+124U+units*2U);units++);
 	units=MIN(units,(uint32_t)F2FS_NAME_MAX-1U);

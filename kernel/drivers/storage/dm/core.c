@@ -365,7 +365,7 @@ static int dm_create_disk(const char*name,const char*uuid,dm_target*targets,size
 	dm->disk.read_only=read_only;
 	dm->disk.logical_of=logical_of;
 	for(index=0;index<count;index++)
-		if(dm->targets[index].device&&dm->targets[index].device->write_caching)
+		if(blk_write_caching(dm->targets[index].device))
 			dm->disk.write_caching=true;
 	/* As Linux dm, a mapped device is not scanned for a partition table unless asked (a whole virtual disk). */
 	dm->disk.no_partition_scan=!partitions;

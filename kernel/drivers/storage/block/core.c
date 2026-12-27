@@ -1038,11 +1038,18 @@ static int bio_validate(bio*b){
 	return 0;
 }
 
+bool blk_write_caching(const gendisk*d){
+	if(!d)return false;
+	/* It may change while partitions exist, which share the queue of their disk. */
+	while(d->parent&&d->parent->queue==d->queue)d=d->parent;
+	return __atomic_load_n(&d->write_caching,__ATOMIC_RELAXED);
+}
+
 static int blk_flush_disk(gendisk*d){
 	if(unlikely(!d))RET(EINVAL);
 	if(d->ops&&d->ops->flush)return d->ops->flush(d);
 	/* A write-through device without a flush callback has nothing to flush. */
-	if(!d->write_caching)return 0;
+	if(!blk_write_caching(d))return 0;
 	return ENOTSUP;
 }
 
@@ -1342,14 +1349,12 @@ int submit_bio(bio*b){
 		goto done;
 	}
 	opf=b->opf;
-	if(b->op==BIO_WRITE&&!b->disk->write_caching)
+	if(b->op==BIO_WRITE&&!blk_write_caching(b->disk))
 		opf&=~(REQ_PREFLUSH|REQ_FUA);
-	if(b->op==BIO_WRITE&&b->disk->write_caching){
+	if(b->op==BIO_WRITE)
 		post_flush=!!(opf&REQ_FUA)&&!q->limits.fua_supported;
-	}
 	barrier=b->op==BIO_FLUSH||b->op==BIO_RESET||
-		(b->op==BIO_WRITE&&b->disk->write_caching&&
-		 (opf&(REQ_PREFLUSH|REQ_FUA)));
+		(b->op==BIO_WRITE&&(opf&(REQ_PREFLUSH|REQ_FUA)));
 	*req=(request){
 		.bios=b,.bio_tail=b,.queue=q,.sector=b->sector,.bytes=b->bytes,
 		.vec_count=b->vec_count,.op=b->op,.opf=opf,.post_flush=post_flush,
@@ -1651,7 +1656,7 @@ int blk_flush(gendisk*d){
 bool blk_flush_supported(gendisk*d){
 	if(!d||!d->ops)return false;
 	if(d->ops->flush_supported)return d->ops->flush_supported(d);
-	if(!d->write_caching)return true;
+	if(!blk_write_caching(d))return true;
 	return d->ops->flush!=NULL;
 }
 

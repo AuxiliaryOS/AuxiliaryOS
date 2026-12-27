@@ -31,7 +31,7 @@ int shrink_identity_check(gendisk*raw,const f2fs_shrink_identity*id){
 		memcmp(raw->partition.disk_guid,id->disk_guid,16))return ESTALE;
 	uint8_t zero[16]={0};
 	if(!memcmp(id->install_id,zero,16)||!memcmp(id->partuuid,zero,16)||!memcmp(id->disk_guid,zero,16))return EINVAL;
-	if(raw->write_caching&&!raw->ops->flush)return EOPNOTSUPP;
+	if(blk_write_caching(raw)&&!raw->ops->flush)return EOPNOTSUPP;
 	return 0;
 }
 

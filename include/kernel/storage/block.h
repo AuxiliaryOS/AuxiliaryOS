@@ -400,6 +400,7 @@ struct gendisk{
 	bool no_media;
 	/* The device can never do I/O again; see blk_disk_gone(). */
 	bool gone;
+	/* For the disk itself: ask blk_write_caching(), which knows of partitions too. */
 	bool write_caching;
 	/* This disk is a kernel-owned volatile copy, never its source media. */
 	bool private_copy;
@@ -630,6 +631,8 @@ extern int blk_write_owner_flags(
 	unsigned opf,void*holder
 );
 extern int blk_flush(gendisk*disk);
+/* Whether what was written may be lost with the power until blk_flush(). The whole disk says so for its partitions. */
+extern bool blk_write_caching(const gendisk*disk);
 extern bool blk_flush_supported(gendisk*disk);
 extern int blk_reset(gendisk*disk,bool extended_verify);
 extern int blk_claim(gendisk*disk,void*holder);

@@ -407,7 +407,7 @@ static void record_locked(gendisk*disk,blk_disk_record*record){
 	record->discard_zeroes=disk->discard_zeroes;
 	record->removable=disk->removable;
 	record->built_in=disk->built_in;
-	record->write_caching=disk->write_caching;
+	record->write_caching=blk_write_caching(disk);
 	record->protection_valid=disk->protection_valid;
 	record->write_protected=disk->write_protected;
 	record->boot_lun_valid=disk->boot_lun_valid;
