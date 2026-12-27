@@ -344,17 +344,21 @@ static intn_t sys_sysinfo(
 	uintn_t info,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5
 ){
 	struct linux_sysinfo out={0};
-	task*tasks[128];
+	task*tasks[32];
 	mm_struct*mm=current_mm();
-	size_t count;
+	uint64_t last=0;
+	size_t count=0,n;
 	(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!mm||!info)return -EFAULT;
 	out.uptime=(int64_t)(timer_read_milliseconds()/1000);
 	out.totalram=(uint64_t)mm_page_total_count()*PAGE_SIZE;
 	out.freeram=(uint64_t)mm_page_free_count()*PAGE_SIZE;
 	out.totalhigh=0,out.freehigh=0,out.mem_unit=1;
-	count=task_snapshot_get(tasks,ARRAY_SIZE(tasks));
-	for(size_t i=0;i<count;i++)task_put(tasks[i]);
+	do{
+		n=task_snapshot_next(tasks,ARRAY_SIZE(tasks),&last);
+		for(size_t i=0;i<n;i++)task_put(tasks[i]);
+		count+=n;
+	}while(n==ARRAY_SIZE(tasks));
 	out.procs=(uint16_t)MIN(count,0xffff);
 	return mm_copy_to_user(mm,info,&out,sizeof(out))?-EFAULT:0;
 }
