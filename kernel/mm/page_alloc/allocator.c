@@ -222,22 +222,28 @@ static page*usable_block(
 /*
  * A block to borrow from a list of another kind, its order in *cur. The
  * smallest of a pageblock or more, so that what was split for the last claim
- * is used up before another large run is broken into; with none, the largest
- * of the smaller ones.
+ * is used up before another large run is broken into; with none, half a
+ * pageblock, which claims it too. What is smaller claims nothing: the smallest
+ * that will do, or page after page would break up the largest there is.
  */
 static page*borrow_block(
 	const mm_alloc_request_t*request,mm_zone*zone,unsigned kind,unsigned first,unsigned passes,
 	uintn_t floor,unsigned*cur
 ){
 	page*p;
-	unsigned least=MAX((unsigned)PAGEBLOCK_ORDER,request->order);
+	const unsigned half=PAGEBLOCK_ORDER-1U,least=MAX((unsigned)PAGEBLOCK_ORDER,request->order);
 	for(unsigned order=least;order<MAX_ORDER;order++)
 		for(unsigned pass=first;pass<passes;pass++)
 			if((p=usable_block(request,zone,order,kind,pass,floor))){
 				*cur=order;
 				return p;
 			}
-	for(unsigned order=least;order-->request->order;)
+	if(request->order<=half)for(unsigned pass=first;pass<passes;pass++)
+		if((p=usable_block(request,zone,half,kind,pass,floor))){
+			*cur=half;
+			return p;
+		}
+	for(unsigned order=request->order;order<half;order++)
 		for(unsigned pass=first;pass<passes;pass++)
 			if((p=usable_block(request,zone,order,kind,pass,floor))){
 				*cur=order;
