@@ -71,16 +71,21 @@ static void pause_ms(unsigned ms){
 	while(nanosleep(&ts,&ts)<0&&errno==EINTR);
 }
 
-static bool exits_cleanly(pid_t pid,unsigned timeout_ms){
+// -1 for a child that did not exit in time, or at all
+static int exit_code(pid_t pid,unsigned timeout_ms){
 	int status=0;
 	for(unsigned waited=0;waited<timeout_ms;waited+=10){
-		if(pid<=0)return false;
-		if(waitpid(pid,&status,WNOHANG)==pid)return WIFEXITED(status)&&!WEXITSTATUS(status);
+		if(pid<=0)return -1;
+		if(waitpid(pid,&status,WNOHANG)==pid)return WIFEXITED(status)?WEXITSTATUS(status):-1;
 		pause_ms(10);
 	}
 	(void)kill(pid,SIGKILL);
 	(void)waitpid(pid,&status,0);
-	return false;
+	return -1;
+}
+
+static bool exits_cleanly(pid_t pid,unsigned timeout_ms){
+	return !exit_code(pid,timeout_ms);
 }
 
 static void end_member(pid_t pid){
@@ -105,41 +110,54 @@ static int cache_member(int ready){
 	for(;;)pause();
 }
 
-static int raise_limit(void){
+#define RAISED_LATE 3
+
+/*
+ * The write counts a max event before it comes to an OOM, and never does after
+ * the limit changed: none since limits means this raise came in time.
+ */
+static int raise_limit(uint64_t limits){
 	char text[32];
 	for(unsigned i=0;i<200000;i++){
 		if(read_text(GROUP "/memory.max",text,sizeof(text))<=0)return 1;
-		if(!strcmp(text,"0\n"))return write_text(GROUP "/memory.max","max");
+		if(strcmp(text,"0\n"))continue;
+		if(write_text(GROUP "/memory.max","max"))return 4;
+		return event_count("max ")==limits?0:RAISED_LATE;
 	}
 	return 2;
 }
 
 static void test_raise_during_reclaim(void){
-	int ready[2];
-	char c;
-	pid_t member,lower,raise;
-	uint64_t before;
-	bool charged;
-	if(pipe(ready)){
-		check(false,"prepare a limit change during reclaim");
-		return;
+	bool charged=true,changed=true,in_time=false,kept=false;
+	// a raise that loses the race against the whole reclaim says nothing, try again
+	for(unsigned round=0;round<8&&charged&&changed&&!in_time;round++){
+		int ready[2];
+		char c;
+		pid_t member,lower,raise;
+		if(pipe(ready)){
+			check(false,"prepare a limit change during reclaim");
+			return;
+		}
+		if(!(member=fork()))_exit(cache_member(ready[1]));
+		close(ready[1]);
+		charged=read(ready[0],&c,1)==1&&
+			read_number(GROUP "/memory.current")>=(uint64_t)CACHE_PAGES*PAGE_SIZE;
+		uint64_t before=event_count("oom "),limits=event_count("max ");
+		if(!(raise=fork()))_exit(raise_limit(limits));
+		if(!(lower=fork()))_exit(write_text(GROUP "/memory.max","0"));
+		bool lowered=exits_cleanly(lower,20000);
+		int raised=exit_code(raise,20000);
+		changed=lowered&&(!raised||raised==RAISED_LATE);
+		in_time=!raised;
+		kept=before!=UINT64_MAX&&event_count("oom ")==before&&waitpid(member,NULL,WNOHANG)==0;
+		(void)write_text(GROUP "/memory.max","max");
+		end_member(member);
+		close(ready[0]);
+		(void)unlink(CACHE_FILE);
 	}
-	if(!(member=fork()))_exit(cache_member(ready[1]));
-	close(ready[1]);
-	charged=read(ready[0],&c,1)==1;
-	check(charged&&read_number(GROUP "/memory.current")>=(uint64_t)CACHE_PAGES*PAGE_SIZE,
-		"file pages and an anonymous page are charged to the group");
-	before=event_count("oom ");
-	if(!(raise=fork()))_exit(raise_limit());
-	if(!(lower=fork()))_exit(write_text(GROUP "/memory.max","0"));
-	bool lowered=exits_cleanly(lower,20000),raised=exits_cleanly(raise,20000);
-	check(lowered&&raised,"memory.max is lowered and raised by two processes");
-	check(before!=UINT64_MAX&&event_count("oom ")==before&&waitpid(member,NULL,WNOHANG)==0,
-		"a limit raised while a lower one reclaims takes effect before any OOM");
-	(void)write_text(GROUP "/memory.max","max");
-	end_member(member);
-	close(ready[0]);
-	(void)unlink(CACHE_FILE);
+	check(charged,"file pages and an anonymous page are charged to the group");
+	check(changed,"memory.max is lowered and raised by two processes");
+	check(in_time&&kept,"a limit raised while a lower one reclaims takes effect before any OOM");
 }
 
 static int anon_member(int ready){
@@ -384,6 +402,26 @@ static void test_reclaim_busy_member(void){
 	end_member(member);
 }
 
+// lowering the limit takes pages from a member that runs, as memory.reclaim does
+static void test_lower_busy_member(void){
+	pid_t member=start_member(busy_member);
+	uint64_t before=event_count("oom ");
+	bool lowered=member>0&&before!=UINT64_MAX;
+	// the pages all of these take fit the swap there is
+	for(unsigned i=0;lowered&&i<16;i++){
+		char text[32];
+		snprintf(text,sizeof(text),"%llu",
+			(unsigned long long)read_number(GROUP "/memory.current")-8U*PAGE_SIZE);
+		lowered=!write_text(GROUP "/memory.max",text)&&event_count("oom ")==before&&
+			!write_text(GROUP "/memory.max","max");
+		if(!lowered)printf("  memory.max write %u came to an OOM or failed\n",i);
+	}
+	check(lowered&&waitpid(member,NULL,WNOHANG)==0,
+		"a lower memory.max waits for a member to leave its CPU before any OOM");
+	(void)write_text(GROUP "/memory.max","max");
+	end_member(member);
+}
+
 // the member is started after more tasks than reclaim looks at in one go
 static void test_reclaim_many_tasks(void){
 	pid_t others[160],member;
@@ -506,6 +544,7 @@ void test_cgroup_writes(void){
 	if(cpus>1){
 		test_reclaim_writers();
 		test_reclaim_busy_member();
+		test_lower_busy_member();
 	}
 	test_reclaim_many_tasks();
 	test_all_or_none();
