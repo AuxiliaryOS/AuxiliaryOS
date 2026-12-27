@@ -209,3 +209,28 @@ out:
 	free(comp);free(joined);free(link);free(pending);
 	return r;
 }
+
+/* A plain file next to the image, by its name alone: no path, and no link to elsewhere. */
+int vdisk_source_open_sibling(vdisk_source*base,const char*name,
+	vdisk_source**out){
+	file*folder=NULL,*found=NULL,*opened=NULL;
+	int r;
+	if(!base||!name||!out)return EINVAL;
+	*out=NULL;
+	if(!name[0]||strlen(name)>=FILE_NAME_MAX||strchr(name,'/')||
+	   strchr(name,'\\')||!strcmp(name,".")||!strcmp(name,".."))return EINVAL;
+	if(!base->file||!base->file->parent)return EINVAL;
+	if((r=file_get_parent(base->file,&folder)))return r;
+	if(folder->type!=FILE_FOLDER)r=EINVAL;
+	/* looked at first, since to open some files does something */
+	else if(!(r=file_lookup(folder,&found,name,
+	   FILE_PATH|FILE_NOFOLLOW|FILE_PRIVATE))&&found->type!=FILE_NORMAL)r=EINVAL;
+	if(!r&&(r=file_open(folder,&opened,name,
+	   FILE_READ|FILE_NOFOLLOW|FILE_PRIVATE))==ELOOP)r=EINVAL;
+	if(!r&&opened->type!=FILE_NORMAL)r=EINVAL;
+	if(!r)r=vdisk_source_open_file(opened,false,out);
+	if(opened)file_unref(opened);
+	if(found)file_unref(found);
+	file_unref(folder);
+	return r;
+}

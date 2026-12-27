@@ -23,8 +23,11 @@ int vdisk_chain_resolve(vdisk_image*image,const vdisk_open_options*options,
 	if(depth>=options->max_depth)return EINVAL;
 	if(!image->backing_format[0])return EINVAL;
 	if(!(fmt=vdisk_format_find(image->backing_format)))return EINVAL;
-	if((r=vdisk_source_open_relative(image->source,image->backing_file,
-	   false,&parent_source)))return r;
+	if(image->backing_sibling)r=vdisk_source_open_sibling(image->source,
+		image->backing_file,&parent_source);
+	else r=vdisk_source_open_relative(image->source,image->backing_file,
+		false,&parent_source);
+	if(r)return r;
 	for(vdisk_image*at=image;at;at=at->parent){
 		if(vdisk_source_same(parent_source,at->source)){
 			vdisk_source_close(parent_source);
@@ -46,9 +49,11 @@ int vdisk_chain_resolve(vdisk_image*image,const vdisk_open_options*options,
 		vdisk_source_close(parent_source);
 		return r;
 	}
-	if(image->virtual_size<parent->virtual_size){
+	if(image->virtual_size<parent->virtual_size)r=EINVAL;
+	else if(image->format->check_parent)r=image->format->check_parent(image,parent);
+	if(r){
 		vdisk_close(parent);
-		return EINVAL;
+		return r;
 	}
 	image->parent=parent;
 	return 0;

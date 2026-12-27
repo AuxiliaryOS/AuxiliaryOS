@@ -92,6 +92,8 @@ struct vdisk_format{
 	int(*open)(vdisk_source*source,const vdisk_open_options*options,
 		vdisk_image**out);
 	void(*close)(vdisk_image*image);
+	/* Whether parent is the one that image was made from. */
+	int(*check_parent)(const vdisk_image*image,const vdisk_image*parent);
 	int(*map)(vdisk_image*image,uint64_t offset,vdisk_map*map);
 	int(*read)(vdisk_image*image,uint64_t offset,void*buff,size_t length);
 	int(*write)(vdisk_image*image,uint64_t offset,const void*buff,
@@ -111,6 +113,7 @@ struct vdisk_image{
 	unsigned cluster_size;
 	bool read_only;
 	bool has_backing;
+	bool backing_sibling; /* backing_file is a name in the folder of the image, and nothing else */
 	char backing_file[FILE_PATH_MAX];
 	char backing_format[VDISK_FORMAT_MAX];
 	unsigned depth;

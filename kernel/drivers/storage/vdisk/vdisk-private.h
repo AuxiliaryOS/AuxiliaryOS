@@ -64,6 +64,8 @@ struct vdisk_device_result{
 extern int vdisk_source_open_file(file*fo,bool writable,vdisk_source**out);
 extern int vdisk_source_open_relative(vdisk_source*base,const char*path,
 	bool writable,vdisk_source**out);
+extern int vdisk_source_open_sibling(vdisk_source*base,const char*name,
+	vdisk_source**out);
 extern void vdisk_source_close(vdisk_source*source);
 extern bool vdisk_source_same(const vdisk_source*a,const vdisk_source*b);
 
