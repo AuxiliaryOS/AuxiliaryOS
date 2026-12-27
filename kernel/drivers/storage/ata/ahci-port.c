@@ -353,6 +353,7 @@ int ahci_parse_identify(ahci_port*p,const uint16_t*id){
 	p->lba48=valid83&&!!(word83&BIT(10));
 	p->flush=valid83&&!!(word83&BIT(12));
 	p->flush_ext=valid83&&!!(word83&BIT(13));
+	p->cache=ata_parse_cache_state(ahci_le16(id[85]),ahci_le16(id[87]));
 	if(p->lba48)sectors=(uint64_t)ahci_le16(id[100])|
 		((uint64_t)ahci_le16(id[101])<<16)|((uint64_t)ahci_le16(id[102])<<32)|
 		((uint64_t)ahci_le16(id[103])<<48);

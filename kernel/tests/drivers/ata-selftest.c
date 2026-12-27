@@ -21,6 +21,7 @@
 #include<kernel/task/task.h>
 #include<kernel/time/timer.h>
 #include"../../drivers/storage/ata/ahci-internal.h"
+#include"../../drivers/storage/scsi/scsi-internal.h"
 
 static void set_ata_string(uint16_t*words,size_t count,const char*value){
 	for(size_t i=0;i<count;i++){
@@ -205,6 +206,42 @@ static int ahci_dma_fixture_begin(
 	return 0;
 }
 
+/* What the SCSI disk driver asks before it lets anything be written, and how. */
+static void ahci_test_mode_sense(
+	scsi_host*host,scsi_device*device,ahci_port*port,unsigned*passed,unsigned*failed
+){
+	static const scsi_host_template template={.name="ahci-test",.queuecommand=ahci_scsi_queue};
+	uint8_t all[6]={SCSI_OP_MODE_SENSE_6,0,0x3fU,0,64,0},data[64];
+	uint8_t changeable[6]={SCSI_OP_MODE_SENSE_6,0x08U,0x48U,0,24,0},page[24];
+	uint8_t saved[6]={SCSI_OP_MODE_SENSE_6,0x08U,0xc8U,0,24,0};
+	uint8_t unknown[6]={SCSI_OP_MODE_SENSE_6,0x08U,0x1cU,0,24,0};
+	bool protected=true,write_cache=false,fua=true;
+	size_t actual=0;
+	#define mode_check(c,w) do{if(c)(*passed)++;else{(*failed)++;log_error("FAIL: %s",w);}}while(0)
+	host->template=&template,host->online=device->online=true;
+	mutex_init(&host->lock,"ahci-test");
+	port->cache=(ata_cache_state){.write_cache=true};
+	mode_check(!scsi_mode_sense_write_protected(device,&protected)&&!protected,
+		"an ATA disk is not write-protected");
+	mode_check(!scsi_mode_sense_cache(device,&write_cache,&fua)&&write_cache&&!fua,
+		"tell of a write cache that IDENTIFY says is on");
+	mode_check(!scsi_execute_crypt_flags(device,all,sizeof(all),SCSI_DATA_FROM_DEVICE,data,
+		sizeof(data),NULL,NULL,NULL,true,&actual)&&actual==56U&&data[0]==55U&&data[3]==8U&&
+		scsi_get_be32(data+8)==port->sector_size&&data[12]==0x01U&&data[24]==0x08U&&
+		data[26]==0x04U&&data[36]==0x20U&&data[44]==0x0aU,
+		"give every mode page behind the block descriptor");
+	mode_check(!scsi_execute(device,changeable,sizeof(changeable),SCSI_DATA_FROM_DEVICE,page,
+		sizeof(page),NULL)&&page[4]==0x08U&&!page[6]&&!page[16],
+		"nothing in the caching page can be changed");
+	mode_check(scsi_execute(device,saved,sizeof(saved),SCSI_DATA_FROM_DEVICE,page,
+		sizeof(page),NULL)&&scsi_execute(device,unknown,sizeof(unknown),SCSI_DATA_FROM_DEVICE,
+		page,sizeof(page),NULL),"refuse saved values and unknown mode pages");
+	port->cache=(ata_cache_state){0};
+	mode_check(!scsi_mode_sense_cache(device,&write_cache,&fua)&&!write_cache,
+		"tell of a write cache that is off");
+	#undef mode_check
+}
+
 int ahci_selftest(void){
 	uint8_t fis[64];
 	uint8_t inquiry[5];
@@ -256,6 +293,17 @@ int ahci_selftest(void){
 	check(
 		ahci_parse_identify(&port,identify)==0&&!port.lba48&&port.flush&&!port.flush_ext&&ahci_flush_command(&port)==ATA_CMD_FLUSH,
 		"select legacy flush from valid IDENTIFY capability bits"
+	);
+	identify[83]=BIT(14),identify[85]=BIT(5)|BIT(6),identify[87]=BIT(14);
+	check(
+		ahci_parse_identify(&port,identify)==0&&port.cache.write_cache&&port.cache.look_ahead&&
+		ahci_flush_command(&port)==ATA_CMD_FLUSH,
+		"flush a write cache that is on, whatever the capability bits say"
+	);
+	identify[87]=0;
+	check(
+		ahci_parse_identify(&port,identify)==0&&!port.cache.write_cache&&!port.cache.look_ahead,
+		"take no cache state from IDENTIFY words that are not valid"
 	);
 	hba=zalloc(sizeof(*hba));
 	check(hba!=NULL,"allocate a synthetic HBA");
@@ -439,6 +487,7 @@ int ahci_selftest(void){
 			command.cdb[0]=SCSI_OP_READ_10,command.cdb_len=10;
 			command.direction=SCSI_DATA_FROM_DEVICE;
 			check(ahci_scsi_queue(&command)==0&&command.resid==0,"complete a zero-block SCSI read without issuing ATA I/O");
+			ahci_test_mode_sense(host,device,&hba->ports[0],&passed,&failed);
 			memzero(&command,sizeof(command)),command.device=device;
 			command.cdb[0]=SCSI_OP_WRITE_10,command.cdb[1]=SCSI_RW_FUA;
 			command.cdb_len=10,command.cdb[8]=1;

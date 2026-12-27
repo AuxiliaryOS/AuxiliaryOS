@@ -97,6 +97,7 @@ static int ide_parse_identify(ide_pio_disk*d,const uint16_t*id){
 	d->lba48=valid83&&!!(word83&BIT(10));
 	d->flush=valid83&&!!(word83&BIT(12));
 	d->flush_ext=valid83&&!!(word83&BIT(13));
+	d->cache=ata_parse_cache_state(id[85],id[87]);
 	d->removable=!!(id[0]&BIT(7));
 	if(d->lba48)sectors=(uint64_t)id[100]|((uint64_t)id[101]<<16)|
 		((uint64_t)id[102]<<32)|((uint64_t)id[103]<<48);
@@ -298,7 +299,8 @@ static int ide_flush(ide_pio_disk*d){
 	int r;
 	if(unlikely(!d||!d->online))RET(ENODEV);
 	if(d->flush_ext)command=IDE_CMD_FLUSH_EXT;
-	else if(d->flush)command=IDE_CMD_FLUSH;
+	/* As libata: who caches writes can flush them, whatever the other bits say. */
+	else if(d->flush||d->cache.write_cache)command=IDE_CMD_FLUSH;
 	else RET(ENOTSUP);
 	c=&d->controller->channels[d->channel];
 	if((r=ide_wait_idle(c))!=0)return r;
@@ -414,6 +416,8 @@ static int ide_scsi_queue(scsi_command*cmd){
 			cmd->resid=0;
 			return 0;
 		case SCSI_OP_INQUIRY:return ide_inquiry(d,cmd);
+		case SCSI_OP_MODE_SENSE_6:
+		case SCSI_OP_MODE_SENSE_10:return ata_mode_sense(cmd,&d->cache,d->sector_size);
 		case SCSI_OP_READ_CAPACITY_10:return ide_capacity(d,cmd,false);
 		case SCSI_OP_SERVICE_ACTION_IN:
 			if((cmd->cdb[1]&0x1f)!=SCSI_SAI_READ_CAPACITY_16)RET(ENOTSUP);

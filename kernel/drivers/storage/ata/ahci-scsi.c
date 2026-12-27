@@ -84,7 +84,8 @@ static int ahci_rw(ahci_port*p,scsi_command*cmd,bool sixteen,bool write){
 uint8_t ahci_flush_command(const ahci_port*p){
 	if(unlikely(!p))return 0;
 	if(p->flush_ext)return ATA_CMD_FLUSH_EXT;
-	if(p->flush)return ATA_CMD_FLUSH;
+	/* As libata: who caches writes can flush them, whatever the other bits say. */
+	if(p->flush||p->cache.write_cache)return ATA_CMD_FLUSH;
 	return 0;
 }
 
@@ -106,6 +107,8 @@ int ahci_scsi_queue(scsi_command*cmd){
 			cmd->resid=0;
 			return 0;
 		case SCSI_OP_INQUIRY:return ahci_inquiry(p,cmd);
+		case SCSI_OP_MODE_SENSE_6:
+		case SCSI_OP_MODE_SENSE_10:return ata_mode_sense(cmd,&p->cache,p->sector_size);
 		case SCSI_OP_READ_CAPACITY_10:return ahci_capacity(p,cmd,false);
 		case SCSI_OP_SERVICE_ACTION_IN:
 			if((cmd->cdb[1]&0x1f)!=SCSI_SAI_READ_CAPACITY_16)RET(ENOTSUP);

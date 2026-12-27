@@ -12,6 +12,7 @@
 #include<kernel/pci/pci.h>
 #include<kernel/storage/scsi.h>
 #include<kernel/task/sync.h>
+#include"ata-mode-sense.h"
 
 #define AHCI_MAX_PORTS 32
 #define AHCI_MAX_SLOTS 32
@@ -139,6 +140,7 @@ typedef struct ahci_port{
 	bool lba48;
 	bool flush;
 	bool flush_ext;
+	ata_cache_state cache;
 	bool event_initialized;
 	completion command_event;
 	uint32_t irq_status;

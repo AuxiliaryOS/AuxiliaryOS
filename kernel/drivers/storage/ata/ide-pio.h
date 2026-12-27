@@ -6,6 +6,7 @@
 #include<stdint.h>
 #include<kernel/pci/pci.h>
 #include<kernel/storage/scsi.h>
+#include"ata-mode-sense.h"
 
 #define IDE_CHANNEL_COUNT 2U
 #define IDE_DRIVE_COUNT 2U
@@ -63,6 +64,7 @@ struct ide_pio_disk{
 	bool lba48;
 	bool flush;
 	bool flush_ext;
+	ata_cache_state cache;
 	bool removable;
 	bool atapi;
 	unsigned packet_size;
