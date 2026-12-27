@@ -2041,6 +2041,39 @@ def test_bad_orphan(build, initramfs, work):
     print("PASS bad-orphan: old checkpoint mounted read-only after EUCLEAN", flush=True)
 
 
+def test_linked_orphan(build, initramfs, work):
+    """An orphan list from an older checkpoint names an inode which is in use again."""
+    image = work / "linked-orphan.img"
+    content = bytes((index * 7 + 5) & 0xFF for index in range(8192))
+    create_base_image(image, {"plain": bytes(8192), "other": content})
+    run_guest(build, initramfs, image, "orphan-stage",
+              guest_log_name(work, "linked-orphan-stage"))
+    img = F2fsImage(image)
+    if not img.cp_flags & CP_ORPHAN:
+        raise RuntimeError("fixture checkpoint has no orphan list")
+    ino = root_entries(img)["other"]
+    block = img.cp_start + 1 + img.cp_payload
+    raw = bytearray(img.read(block * BLOCK, BLOCK))
+    put32(raw, 0, ino)
+    img.write(block * BLOCK, raw)
+    log = guest_log_name(work, "linked-orphan")
+    output = run_guest(build, initramfs, image, "orphan-check", log)
+    img = F2fsImage(image)
+    if img.cp_flags & CP_ORPHAN:
+        raise RuntimeError("recovery left the orphan checkpoint flag set")
+    _, owner, where = img.nat_lookup(ino)
+    if root_entries(img).get("other") != ino or owner != ino or not where:
+        raise RuntimeError("recovery removed a file which still has its name")
+    inode = img.read(where * BLOCK, BLOCK)
+    extra, _, _ = inode_layout(inode)
+    data = b"".join(img.read(le32(inode, 360 + extra + 4 * index) * BLOCK, BLOCK) for index in range(2))
+    if le32(inode, 12) != 1 or data != content:
+        raise RuntimeError("recovery changed a file which still has its name")
+    if f"inode {ino} is in the orphan list" not in output:
+        raise RuntimeError(f"the kernel did not tell of the linked orphan, see {log}")
+    print("PASS linked-orphan: a listed inode with a link stays", flush=True)
+
+
 def test_ro(build, initramfs, work):
     image = work / "ro.img"
     create_base_image(image, {"plain": bytes(8192)})
@@ -2317,7 +2350,7 @@ def main():
                                            "fsync-unmarked-dnode",
                                            "fsync-unmarked-inode",
                                            "fsync-after-mark", "dind", "same-name",
-                                           "old-version", "chain-cycle", "bad-orphan",
+                                           "old-version", "chain-cycle", "bad-orphan", "linked-orphan",
                                            "ro", "crash-recovery", "compact",
                                            "encrypted", "fsync-rounds", "bad-crc",
                                            "recovered-link-count",
@@ -2348,7 +2381,7 @@ def main():
                           "xattr", "rename", "fsync-cp", "dir", "orphan",
                           "fsync-unmarked-dnode", "fsync-unmarked-inode",
                           "fsync-after-mark", "dind", "same-name", "old-version",
-                          "chain-cycle", "bad-orphan", "ro", "crash-recovery",
+                          "chain-cycle", "bad-orphan", "linked-orphan", "ro", "crash-recovery",
                           "compact", "encrypted", "fsync-rounds", "bad-crc",
                           "recovered-link-count", "reserve-hole", "unmarked-dent", "rename-links",
                           "reserved-write", "reserved-truncate", "reserved-replay-data",
@@ -2453,6 +2486,8 @@ def main():
             test_chain_cycle(build, initramfs, args.work)
         elif case == "bad-orphan":
             test_bad_orphan(build, initramfs, args.work)
+        elif case == "linked-orphan":
+            test_linked_orphan(build, initramfs, args.work)
         elif case == "ro":
             test_ro(build, initramfs, args.work)
         elif case == "crash-recovery":

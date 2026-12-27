@@ -333,6 +333,32 @@ static void recovery_orphan_sort(uint32_t*values,size_t count){
 	}
 }
 
+/*
+ * An orphan block says nothing of the checkpoint it is from. In a volume which
+ * something else wrote badly it may be an old one, and name inodes in use again
+ * by now. An orphan has no link left; whatever has one stays.
+ */
+static int recovery_keep_linked(recovery_plan*plan,uint32_t*orphans,size_t*count,uint8_t*raw){
+	size_t kept=0;
+	for(size_t i=0;i<*count;i++){
+		f2fs_nat_entry nat;
+		int r;
+		plan->failed_ino=orphans[i];
+		if((r=f2fs_nat_lookup(plan->super,orphans[i],&nat)))return r;
+		if(nat.block){
+			if((r=f2fs_node_read(plan->super,orphans[i],raw))||
+				(r=recovery_footer(raw,orphans[i],orphans[i],0)))return r;
+			if(optical_le32(raw+12U)){
+				log_warn("inode %u is in the orphan list with %u links: it stays",orphans[i],optical_le32(raw+12U));
+				continue;
+			}
+		}
+		orphans[kept++]=orphans[i];
+	}
+	*count=kept;
+	return 0;
+}
+
 static int recovery_load_orphans(recovery_plan*plan){
 	f2fs_volume*v=plan->v;
 	uint32_t blocks,start;
@@ -373,6 +399,7 @@ static int recovery_load_orphans(recovery_plan*plan){
 	}
 	recovery_orphan_sort(orphans,count);
 	for(size_t i=1;i<count;i++)if(orphans[i]==orphans[i-1]){r=EUCLEAN;goto out;}
+	if((r=recovery_keep_linked(plan,orphans,&count,buf)))goto out;
 	plan->orphans=orphans;plan->orphan_count=count;orphans=NULL;
 out:
 	free(orphans);f2fs_free(buf,F2FS_BLOCK_SIZE);
@@ -1388,7 +1415,8 @@ static int recovery_checkpoint_flags(const f2fs_volume*v){
 
 static bool recovery_needed(const recovery_plan*plan){
 	if(plan->orphan_count||plan->inodes)return true;
-	return !(plan->v->cp_flags&F2FS_CP_UMOUNT)||
+	// a list of nothing but inodes to keep has to go as well
+	return (plan->v->cp_flags&F2FS_CP_ORPHAN_PRESENT)||!(plan->v->cp_flags&F2FS_CP_UMOUNT)||
 		(plan->v->cp_flags&F2FS_CP_FASTBOOT);
 }
 
