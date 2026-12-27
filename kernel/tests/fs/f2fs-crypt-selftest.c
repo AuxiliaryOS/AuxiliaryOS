@@ -18,6 +18,7 @@
 #include <kernel/storage/block.h>
 #include <kernel/task/task-api.h>
 #include <kernel/tests/selftest.h>
+#include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -407,8 +408,8 @@ static void ct_checkpoint_init(uint8_t*block,uint64_t version){
 	ct_le32(block+F2FS_CP_CHECKSUM,f2fs_crc32(F2FS_MAGIC,block,F2FS_CP_CHECKSUM));
 }
 
-static int ct_init_enc_inode(uint8_t*raw,uint32_t ino,uint8_t inline_flags,
-	const uint8_t key_id[FSCRYPT_KEY_IDENTIFIER_SIZE]){
+/* Give an inode with room for inline attributes an encryption context. */
+static int ct_encrypt_inode(uint8_t*raw,const uint8_t key_id[FSCRYPT_KEY_IDENTIFIER_SIZE]){
 	fscrypt_context_info context={
 		.policy={
 			.version=2,
@@ -424,9 +425,20 @@ static int ct_init_enc_inode(uint8_t*raw,uint32_t ino,uint8_t inline_flags,
 	memcpy(context.nonce,ct_nonce,sizeof(context.nonce));
 	int r=fscrypt_context_encode(&context,wire,sizeof(wire));
 	if(r)return r;
+	raw[2]|=4U; /* FADVISE_ENCRYPTED */
+	raw[3]|=F2FS_INLINE_XATTR;
+	size_t xattr_off=F2FS_INODE_ADDR_OFFSET+
+		(F2FS_DEF_ADDRS_PER_INODE-F2FS_DEFAULT_INLINE_XATTR_ADDRS)*4U;
+	size_t xattr_bytes=F2FS_DEFAULT_INLINE_XATTR_ADDRS*4U;
+	return f2fs_ns_xattr_set(raw+xattr_off,xattr_bytes,
+		F2FS_NS_XATTR_INDEX_ENCRYPTION,(const uint8_t*)"c",1U,
+		wire,sizeof(wire),F2FS_NS_XATTR_CREATE,&used);
+}
+
+static int ct_init_enc_inode(uint8_t*raw,uint32_t ino,uint8_t inline_flags,
+	const uint8_t key_id[FSCRYPT_KEY_IDENTIFIER_SIZE]){
 	memzero(raw,F2FS_BLOCK_SIZE);
 	ct_le16(raw+0,S_IFREG|0600U);
-	raw[2]=4U; /* FADVISE_ENCRYPTED */
 	raw[3]=inline_flags;
 	ct_le32(raw+12,1U);
 	ct_le64(raw+16,0);
@@ -434,12 +446,7 @@ static int ct_init_enc_inode(uint8_t*raw,uint32_t ino,uint8_t inline_flags,
 	ct_le32(raw+F2FS_NODE_FOOTER_OFFSET,ino);
 	ct_le32(raw+F2FS_NODE_FOOTER_OFFSET+4U,ino);
 	ct_le32(raw+F2FS_NODE_FOOTER_OFFSET+8U,0);
-	size_t xattr_off=F2FS_INODE_ADDR_OFFSET+
-		(F2FS_DEF_ADDRS_PER_INODE-F2FS_DEFAULT_INLINE_XATTR_ADDRS)*4U;
-	size_t xattr_bytes=F2FS_DEFAULT_INLINE_XATTR_ADDRS*4U;
-	return f2fs_ns_xattr_set(raw+xattr_off,xattr_bytes,
-		F2FS_NS_XATTR_INDEX_ENCRYPTION,(const uint8_t*)"c",1U,
-		wire,sizeof(wire),F2FS_NS_XATTR_CREATE,&used);
+	return ct_encrypt_inode(raw,key_id);
 }
 
 static int ct_disk_init(f2fs_ct_disk*g,const uint8_t key_id[FSCRYPT_KEY_IDENTIFIER_SIZE]){
@@ -1231,7 +1238,7 @@ static void ct_test_casefold_names(const uint8_t key_id[FSCRYPT_KEY_IDENTIFIER_S
 	#define check(c,w) do{if(c)(*passed)++;else{(*failed)++;log_error("FAIL (casefold): %s",w);}}while(0)
 	f2fs_ct_disk*g=zalloc(sizeof(*g));
 	filesystem*fs=NULL;
-	file*root=NULL,*made=NULL,*accent=NULL,*gone=NULL;
+	file*root=NULL,*made=NULL,*accent=NULL,*gone=NULL,*late=NULL,*odd=NULL;
 	int r;
 	if(!g){check(false,"allocate a disk");goto out;}
 	if((r=ct_disk_init(g,key_id))){check(false,"initialize a disk");goto out;}
@@ -1258,9 +1265,85 @@ static void ct_test_casefold_names(const uint8_t key_id[FSCRYPT_KEY_IDENTIFIER_S
 		"and over a name which has another case");
 	check(file_remove_at(made,root,"bar")==ENOENT&&!file_remove_at(accent,root,"BAR")&&
 		file_lookup(root,&gone,"bar",FILE_READ)==ENOENT,"and removed by any");
+	check(file_lookup(root,&gone,"late",FILE_READ)==ENOENT&&
+		!file_create(root,&late,"LATE",FILE_RW,0600)&&ct_finds(root,"Late",late,"LATE"),
+		"a name which was looked for in vain is found once it is there");
+	check(!file_create(root,&odd,"\xff""A",FILE_RW,0600)&&
+		file_lookup(root,&gone,"\xff""a",FILE_READ)==ENOENT&&
+		file_remove_at(odd,root,"\xff""a")==ENOENT&&
+		file_rename_at(odd,root,"\xff""a",root,"even",0)==ENOENT&&
+		!file_remove_at(odd,root,"\xff""A"),
+		"a name which is not UTF-8 is told byte by byte");
 out:
+	file_unref(odd);
+	file_unref(late);
 	file_unref(gone);
 	file_unref(accent);
+	file_unref(made);
+	ct_unmount(&fs,&root,NULL);
+	if(g){ct_disk_fini(g);free(g);}
+	#undef check
+}
+
+/* The name readdir shows for an inode; the plain names already in the root are none. */
+static bool ct_shown_name(file*root,uint64_t ino,char name[FILE_NAME_MAX]){
+	file_dirent_info info;
+	int r;
+	for(size_t index=0;(r=file_readdir_info(root,index,name,FILE_NAME_MAX,&info))!=ENOENT&&index<16U;index++)
+		if(!r&&info.ino==ino)return true;
+	return false;
+}
+
+static void ct_test_casefold_encrypted(const uint8_t sw_key[64],
+	const uint8_t key_id[FSCRYPT_KEY_IDENTIFIER_SIZE],unsigned*passed,unsigned*failed){
+	#define check(c,w) do{if(c)(*passed)++;else{(*failed)++;log_error("FAIL (encrypted casefold): %s",w);}}while(0)
+	f2fs_ct_disk*g=zalloc(sizeof(*g));
+	filesystem*fs=NULL;
+	file*root=NULL,*made=NULL,*coded=NULL,*gone=NULL;
+	char name[FILE_NAME_MAX],other[FILE_NAME_MAX];
+	size_t at=0;
+	int r;
+	if(!g){check(false,"allocate a disk");goto out;}
+	if((r=ct_disk_init(g,key_id))||(r=ct_encrypt_inode(g->root,key_id))){
+		check(false,"initialize a disk");
+		goto out;
+	}
+	ct_disk_casefold(g);
+	if((r=ct_mount(g,false,&fs,&root,NULL))||
+		(r=ct_install_key(fs->userdata,false,sw_key,NULL,key_id))){
+		check(false,"mount an encrypted casefolded disk RW");
+		goto out;
+	}
+	fs->anonymous=true;
+	if((r=file_create(root,&made,"Foo",FILE_RW,0600))){
+		check(false,"make a file in an encrypted casefolded directory");
+		goto out;
+	}
+	check(ct_finds(root,"fOO",made,"Foo")&&ct_shown_name(root,made->ino,name)&&!strcmp(name,"Foo"),
+		"with the key a name is found in any case, and has the one it was made in");
+	check(!file_rename_at(made,root,"FOO",root,"Bar",0)&&ct_finds(root,"bar",made,"Bar"),
+		"and is renamed by any");
+	if((r=f2fs_fscrypt_key_remove(fs->userdata,key_id))||!ct_shown_name(root,made->ino,name)){
+		check(false,"show a name without its key");
+		goto out;
+	}
+	strlcpy(other,name,sizeof(other));
+	while(other[at]&&!isalpha((unsigned char)other[at]))at++;
+	other[at]^=0x20;
+	if(!name[at]||(r=file_lookup(root,&coded,name,FILE_PATH))){
+		check(false,"open a file by its name without the key");
+		goto out;
+	}
+	check(!strcmp(coded->dentry->name,name)&&file_lookup(root,&gone,other,FILE_PATH),
+		"without the key the case of a name counts");
+	check(file_remove_at(coded,root,other)==ENOENT&&file_rename_at(coded,root,other,root,"baz",0)==ENOENT&&
+		dentry_named(coded->dentry,root->dentry,name),
+		"so another case of it is not the name of the file");
+	check(!file_remove_at(coded,root,name)&&file_lookup(root,&gone,name,FILE_PATH)==ENOENT,
+		"and the file is removed by the name it is shown by");
+out:
+	file_unref(gone);
+	file_unref(coded);
 	file_unref(made);
 	ct_unmount(&fs,&root,NULL);
 	if(g){ct_disk_fini(g);free(g);}
@@ -1287,6 +1370,7 @@ static int f2fs_crypt_selftest(void){
 	ct_test_key_remove_stress(false,sw_key,&hw_key,key_id,&passed,&failed);
 	ct_test_key_remove_stress(true,sw_key,&hw_key,key_id,&passed,&failed);
 	ct_test_casefold_names(key_id,&passed,&failed);
+	ct_test_casefold_encrypted(sw_key,key_id,&passed,&failed);
 	crypto_memzero(&hw_key,sizeof(hw_key));
 	crypto_memzero(sw_key,sizeof(sw_key));
 	crypto_memzero(wrapped_raw,sizeof(wrapped_raw));

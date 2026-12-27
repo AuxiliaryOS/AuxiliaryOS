@@ -1864,6 +1864,23 @@ int f2fs_ns_lookup(const f2fs_ns_store_ops*ops,uint32_t dir,
 	return f2fs_ns_lookup_stored(ops,dir,name,length,entry,NULL);
 }
 
+int f2fs_ns_same_name(const f2fs_ns_store_ops*ops,uint32_t dir,
+	const char*a,const char*b,bool*same){
+	f2fs_ns_name left,right;
+	bool transaction=false;
+	int r;
+	if(!ops||!a||!b||!same)return EINVAL;
+	if((*same=!strcmp(a,b)))return 0;
+	if((r=ns_tx_begin(ops,&transaction)))return r;
+	if(!(r=ns_name(ops,dir,(const uint8_t*)a,strlen(a),&left))&&
+		!(r=ns_name(ops,dir,(const uint8_t*)b,strlen(b),&right)))
+		*same=left.casefolded&&right.casefolded&&
+			left.folded_length==right.folded_length&&
+			!memcmp(left.folded,right.folded,left.folded_length);
+	ns_tx_abort(ops,transaction);
+	return r;
+}
+
 int f2fs_ns_readdir(const f2fs_ns_store_ops*ops,uint32_t dir,size_t index,
 	char*name,size_t capacity,file_dirent_info*dirent){
 	static const uint8_t types[]={

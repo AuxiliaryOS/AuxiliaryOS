@@ -425,7 +425,9 @@ struct fs_driver{
 	/*
 	 * Whether two spellings are one name, for a driver where that is up to the
 	 * folder. fs_open then gives its file the name as it is stored, so that one
-	 * name has one dentry. Asked with and without the mutation lock.
+	 * name has one dentry. Asked with and without the mutation lock, and never
+	 * with a spinlock: it may read the folder as fs_remove does, but is not to
+	 * look up, open or change a name through the core.
 	 */
 	bool(*fs_same_name)(file*folder,const char*a,const char*b);
 	int(*fs_map)(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag);

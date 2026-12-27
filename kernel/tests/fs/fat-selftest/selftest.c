@@ -227,6 +227,7 @@ out:
 static int fat_test_rename(file*root){
 	static const char old_name[]="before rename.txt";
 	static const char new_name[]="renamed result.txt";
+	static const char other_case[]="Renamed Result.TXT";
 	static const char payload[]="rename-data";
 	file*fo=NULL,*check_file=NULL,*replacement=NULL;
 	char data[sizeof(payload)];
@@ -268,6 +269,16 @@ static int fat_test_rename(file*root){
 		}
 	fat_test_check(found,"FAT enumeration reports the reused slot inode");
 	if((r=file_remove(replacement)))goto out;
+	if(check_file){
+		// the handle still has the name it was opened by, which the file has no more
+		fat_test_check(file_rename(fo,root,other_case)==0&&!strcmp(check_file->name,new_name)&&
+			file_rename_at(check_file,root,other_case,root,new_name,0)==0,
+			"FAT changes the case back by a handle opened before");
+		found=false;
+		for(size_t index=0;!found&&!file_readdir_info(root,index,name,sizeof(name),&info);index++)
+			found=!strcmp(name,new_name)&&info.ino==fo->ino;
+		fat_test_check(found,"and the name on the disk has the case asked for");
+	}
 out:
 	if(replacement)file_unref(replacement);
 	if(check_file)file_unref(check_file);

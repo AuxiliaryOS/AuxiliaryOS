@@ -175,22 +175,16 @@ int f2fs_file_open(file*parent,file**out,const char*name,file_flag flags){
 }
 
 bool f2fs_file_same_name(file*folder,const char*a,const char*b){
-	optical_node*node=folder?folder->userdata:NULL;
-	f2fs_volume*volume=node?f2fs_volume_of(node->super):NULL;
-	f2fs_inode*inode=node?node->private:NULL;
-	uint8_t left[F2FS_NS_NAME_MAX],right[F2FS_NS_NAME_MAX];
-	size_t left_length,right_length;
-	if(!a||!b)return false;
-	if(!strcmp(a,b))return true;
-	if(!volume||!inode||!(inode->flags&F2FS_CASEFOLD_FL)||
-		!(volume->feature&F2FS_FEATURE_CASEFOLD)||
-		volume->encoding!=F2FS_ENCODING_UTF8_12_1)return false;
-	const bool strict=volume->encoding_flags&F2FS_SB_ENCODING_STRICT_MODE;
-	return !f2fs_ns_casefold_name(&volume->encoding_map,(const uint8_t*)a,strlen(a),
-			strict,left,&left_length)&&
-		!f2fs_ns_casefold_name(&volume->encoding_map,(const uint8_t*)b,strlen(b),
-			strict,right,&right_length)&&
-		left_length==right_length&&!memcmp(left,right,left_length);
+	optical_node*directory;
+	f2fs_ns_store store;
+	f2fs_ns_store_ops ops={0};
+	uint32_t ino;
+	bool same=false;
+	if(f2fs_file_parent_ino(folder,&directory,&ino))return false;
+	f2fs_volume*volume=f2fs_volume_of(directory->super);
+	if(!volume||!volume->write_claim||!(volume->feature&F2FS_FEATURE_CASEFOLD))return false;
+	return !f2fs_file_namespace_bind(directory->super,&store,&ops)&&
+		!f2fs_ns_same_name(&ops,ino,a,b,&same)&&same;
 }
 
 int f2fs_file_create(file*parent,file**out,const char*name,file_flag flags,mode_t mode){

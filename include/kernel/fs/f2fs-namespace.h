@@ -177,6 +177,10 @@ extern int f2fs_ns_lookup(const f2fs_ns_store_ops*ops,uint32_t dir,
 extern int f2fs_ns_lookup_stored(const f2fs_ns_store_ops*ops,uint32_t dir,
 	const uint8_t*name,size_t length,f2fs_ns_entry*entry,
 	char stored[F2FS_NS_NAME_MAX+1U]);
+/* Whether a lookup of either finds the same entry.  Without the key of an
+ * encrypted directory names are told byte by byte, casefolded or not. */
+extern int f2fs_ns_same_name(const f2fs_ns_store_ops*ops,uint32_t dir,
+	const char*a,const char*b,bool*same);
 extern int f2fs_ns_readdir(const f2fs_ns_store_ops*ops,uint32_t dir,
 	size_t index,char*name,size_t capacity,file_dirent_info*dirent);
 extern int f2fs_ns_create(const f2fs_ns_store_ops*ops,uint32_t parent,
