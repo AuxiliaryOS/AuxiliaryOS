@@ -431,8 +431,9 @@ static __attribute__((noinline)) const blk_disk_record*block_link_boot_fallback(
 	return match;
 }
 
-static __attribute__((noinline)) const blk_disk_record*block_link_boot_record(
-	const blk_disk_record*records,size_t count
+/* The one that androidboot's parameters name. Whether they name any, there or not, goes to named. */
+static __attribute__((noinline)) const blk_disk_record*block_link_boot_named(
+	const blk_disk_record*records,size_t count,bool*named
 ){
 	static const char*const keys[]={
 		"androidboot.bootdevice",
@@ -440,9 +441,11 @@ static __attribute__((noinline)) const blk_disk_record*block_link_boot_record(
 	};
 	const blk_disk_record*boot=NULL;
 	char value[CMDLINE_VALUE_MAX];
+	*named=false;
 	for(size_t pass=0;pass<ARRAYLEN(keys)&&!boot;pass++){
 		const char*at;
 		if(!cmdline_get_value(value,sizeof(value),keys[pass])||!value[0])continue;
+		*named=true;
 		for(at=value;;){
 			char item[FILE_PATH_MAX],*comma;
 			strlcpy(item,at,sizeof(item));
@@ -454,8 +457,49 @@ static __attribute__((noinline)) const blk_disk_record*block_link_boot_record(
 			if(!*at)break;
 		}
 	}
-	if(!boot)boot=block_link_boot_fallback(records,count);
 	return boot;
+}
+
+static const blk_disk_record*block_link_boot_record(const blk_disk_record*records,size_t count){
+	bool named;
+	return block_link_boot_named(records,count,&named)?:block_link_boot_fallback(records,count);
+}
+
+static bool block_link_built_in(const blk_disk_record*record){
+	return record->built_in&&!record->removable;
+}
+
+static bool block_link_same_controller(
+	const blk_disk_record*records,size_t count,const blk_disk_record*a,const blk_disk_record*b
+){
+	char first[FILE_NAME_MAX],second[FILE_NAME_MAX];
+	return block_link_record_controller(records,count,a,first,sizeof(first))==0&&
+		block_link_record_controller(records,count,b,second,sizeof(second))==0&&!strcmp(first,second);
+}
+
+bool blk_disk_is_board_super(gendisk*super){
+	blk_disk_record*records=NULL;
+	const blk_disk_record*record,*boot;
+	size_t count=0,supers=0;
+	bool named,board=false;
+	if(!super||block_link_snapshot(&records,&count)!=0)return false;
+	if(!(record=block_link_record_by_id(records,count,super->registry_id)))goto out;
+	boot=block_link_boot_named(records,count,&named);
+	/* Started from a stick, a board still has its firmware in its own storage. */
+	if(!named&&(boot=block_link_boot_fallback(records,count))&&!block_link_built_in(boot))boot=NULL;
+	if(named||boot){
+		// the controller and not the disk, which is one of its many LUNs
+		board=boot&&block_link_same_controller(records,count,record,boot);
+		goto out;
+	}
+	for(size_t i=0;i<count;i++)
+		if(records[i].parent_id&&block_link_built_in(&records[i])&&
+			!strcmp(records[i].part_label,"super"))supers++;
+	board=block_link_built_in(record)&&supers==1U;
+	if(board)log_info("%s: the bootloader names no storage, this is the only super built in",record->name);
+out:
+	kvfree(records);
+	return board;
 }
 
 static int block_link_add(

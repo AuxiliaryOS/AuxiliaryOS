@@ -189,6 +189,7 @@ static int partition_alloc(gendisk*d,unsigned index,sector_t start,sector_t coun
 	p->hardware_read_only=d->hardware_read_only;
 	p->readonly_policy=d->readonly_policy;
 	p->removable=d->removable;
+	p->built_in=d->built_in;
 	p->no_media=d->no_media;
 	p->write_caching=d->write_caching;
 	p->protection_valid=d->protection_valid;

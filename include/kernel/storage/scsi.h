@@ -159,6 +159,8 @@ struct scsi_host{
 	bool online;
 	bool allocated;
 	bool allow_boot_luns;
+	/* Its disks are part of the board. */
+	bool built_in;
 	scsi_device*devices;
 	scsi_host*next;
 };

@@ -510,6 +510,7 @@ int scsi_disk_add(scsi_device*d){
 	d->disk.read_only=d->type==SCSI_TYPE_ROM||d->write_protected;
 	/* The inquiry told the bus that the medium can be taken away. */
 	d->disk.removable=d->removable;
+	d->disk.built_in=d->host&&d->host->built_in;
 	d->disk.readonly_policy=d->host?d->host->readonly_policy:NULL;
 	if(d->disk.readonly_policy&&d->disk.readonly_policy->enabled)
 		d->disk.read_only=d->disk.hardware_read_only=true;

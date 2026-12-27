@@ -405,6 +405,7 @@ static void record_locked(gendisk*disk,blk_disk_record*record){
 	record->secure_erase_granularity=disk->secure_erase_granularity;
 	record->discard_zeroes=disk->discard_zeroes;
 	record->removable=disk->removable;
+	record->built_in=disk->built_in;
 	record->write_caching=disk->write_caching;
 	record->protection_valid=disk->protection_valid;
 	record->write_protected=disk->write_protected;

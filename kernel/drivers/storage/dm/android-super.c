@@ -6,6 +6,11 @@
  * the boot slot's metadata becomes a read-only dm-N labelled with its name
  * (vendor_b, odm_b, ...), as Linux does through dm-linear.
  *
+ * Only the "super" of the board is read, see blk_disk_is_board_super(): a
+ * partition of that name on a disk someone plugs in would otherwise give the
+ * firmware, and the files that a DSP is told to read, under the names of ours.
+ * Nothing here checks what the partitions hold, AVB's hash trees included.
+ *
  * Checksums are SHA-256 and the crypto providers may not exist yet when the
  * partition table is scanned, so every structure is bounds-checked instead
  * and the backup copy is used when the primary does not parse.
@@ -179,6 +184,10 @@ int dm_android_super_scan(gendisk*super){
 	unsigned mapped=0;
 	int r;
 	if(unlikely(!super))RET(EINVAL);
+	if(!blk_disk_is_board_super(super)){
+		log_info("%s: not known to be this board's, its logical partitions are left alone",super->name);
+		return ENODEV;
+	}
 	block=super->logical_block_size?:LP_SECTOR_SIZE;
 	if(block>LP_METADATA_GEOMETRY_SIZE||LP_METADATA_GEOMETRY_SIZE%block)RET(ENOTSUP);
 	if(!(geometry=malloc(LP_METADATA_GEOMETRY_SIZE)))RET(ENOMEM);

@@ -43,6 +43,7 @@ typedef struct blk_disk_record{
 	bool read_only;
 	bool discard_zeroes;
 	bool removable;
+	bool built_in;
 	bool media_present;
 	bool write_caching;
 	/* This disk is a kernel-owned volatile copy, never its source media. */
@@ -104,6 +105,12 @@ extern void blk_disk_bump_partition_generation(gendisk*disk);
 /* Every successful lookup owns a temporary disk and parent opener pin. */
 extern gendisk*blk_disk_get_by_id(uint64_t id);
 extern gendisk*blk_disk_get(gendisk*disk);
+/*
+ * Whether the logical partitions in a published "super" are this board's: it
+ * is behind the controller that the bootloader names as the one it booted
+ * from, or, if it names none, the only one that is built in. Sleeps.
+ */
+extern bool blk_disk_is_board_super(gendisk*super);
 extern int blk_partlabel_slot_candidates(
 	const char*base,char*active,size_t active_size,char*alternate,size_t alternate_size
 );

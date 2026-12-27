@@ -2020,9 +2020,13 @@ static __attribute__((noinline)) void block_test_boot_select(void){
 		"publish an earlier non-boot controller");
 	check(block_test_wait_missing("block/bootdevice"),
 		"do not guess a boot device without boot information");
+	check(!blk_disk_is_board_super(early),
+		"no disk is the one booted from without boot information");
 	cmdline_set("androidboot.boot_devices=/dev/block/platform/soc/later/by-name",0);
 	check(block_test_wait_missing("block/bootdevice"),
 		"wait for the configured boot controller instead of using an earlier disk");
+	check(!blk_disk_is_board_super(early),
+		"an earlier disk does not stand in for the one booted from");
 	if((r=ramdisk_create("link-boot",makedev(242,64),
 		64U*BLOCK_SECTOR_SIZE,&boot))!=0){
 		check(false,"create the configured boot disk");
@@ -2039,6 +2043,10 @@ static __attribute__((noinline)) void block_test_boot_select(void){
 		"point Android by-name at the configured boot controller");
 	check(block_test_wait_link("block/platform/soc/later/by-name/boot_a","/dev/link-boot1"),
 		"create Android by-name links below the configured controller");
+	check(blk_disk_is_board_super(boot)&&blk_disk_is_board_super(boot->partitions[0]),
+		"the configured disk and its partition are on the boot device");
+	check(!blk_disk_is_board_super(early)&&!blk_disk_is_board_super(NULL),
+		"another disk is not on the boot device");
 	check(del_disk(boot)==0,"remove the configured boot disk");
 	boot=NULL;
 	check(block_test_wait_missing("block/bootdevice"),
@@ -2105,6 +2113,8 @@ static __attribute__((noinline)) void block_test_boot_linux_name(void){
 	check(block_test_wait_link("block/bootdevice",
 		"/dev/block/platform/soc/1d84000.ufshc"),
 		"bootdevice alone accepts multiple LUNs on one controller");
+	check(blk_disk_is_board_super(boot)&&blk_disk_is_board_super(lun),
+		"every LUN of the boot controller is on the boot device");
 	if(ramdisk_create("link-ufs-conflict",makedev(242,144),
 		64U*BLOCK_SECTOR_SIZE,&conflict))goto out;
 	check(block_test_identity(conflict,"scsi","UFS-CONFLICT","",
@@ -2114,6 +2124,8 @@ static __attribute__((noinline)) void block_test_boot_linux_name(void){
 		"reject the same basename on different full controller paths");
 	check(block_test_wait_missing("block/by-name"),
 		"remove Android by-name when the boot controller is ambiguous");
+	check(!blk_disk_is_board_super(boot)&&!blk_disk_is_board_super(conflict),
+		"no disk is on the boot device when its name fits two controllers");
 	cmdline_set("androidboot.boot_devices=soc/1d84000.ufshc",0);
 	blk_disk_notify_policy_change(lun);
 	check(block_test_wait_link("block/bootdevice",
@@ -2135,6 +2147,56 @@ static __attribute__((noinline)) void block_test_boot_linux_name(void){
 	if(conflict)del_disk(conflict);
 	if(lun)del_disk(lun);
 	if(boot)del_disk(boot);
+	cmdline_set(saved,0);
+	free(saved);
+}
+
+/* A disk with a partition called super, behind a controller of its own. */
+static gendisk*block_test_super_disk(const char*name,unsigned minor,const char*controller,bool built_in){
+	gendisk*disk=NULL;
+	if(ramdisk_create(name,makedev(242,minor),64U*BLOCK_SECTOR_SIZE,&disk))return NULL;
+	spinlock_lock(&disk->lifetime_lock);
+	disk->built_in=built_in;
+	spinlock_unlock(&disk->lifetime_lock);
+	if(block_test_identity(disk,"scsi",name,"",NULL,NULL,NULL,0,controller,0,0,true)&&
+		!blk_partition_add(disk,0,8,8,"super",NULL))return disk;
+	del_disk(disk);
+	return NULL;
+}
+
+static __attribute__((noinline)) void block_test_board_super(void){
+	gendisk*soldered=NULL,*stick=NULL,*second=NULL;
+	char*saved=NULL;
+	size_t length=cmdline_get_length();
+	if(!(saved=malloc(length+1U)))return;
+	cmdline_copy(saved,length+1U);
+	cmdline_set("block-board-super-test=1",0);
+	soldered=block_test_super_disk("super-ufs",208,"soc/super.ufshc",true);
+	stick=block_test_super_disk("super-usb",224,"soc/super.usb",false);
+	check(soldered&&stick,"create a built in disk and one that is plugged in");
+	if(!soldered||!stick)goto out;
+	check(blk_disk_is_board_super(soldered->partitions[0]),
+		"take the only super built in when no boot device is named");
+	check(!blk_disk_is_board_super(stick->partitions[0]),
+		"never take that of a disk that is plugged in instead");
+	cmdline_set("androidboot.boot_devices=soc/super.gone",0);
+	check(!blk_disk_is_board_super(soldered->partitions[0]),
+		"take none when the boot device that is named is not there");
+	cmdline_set("block-board-super-test=1",0);
+	second=block_test_super_disk("super-emmc",240,"soc/super.sdhci",true);
+	check(second!=NULL,"create a second built in disk");
+	if(!second)goto out;
+	check(!blk_disk_is_board_super(soldered->partitions[0])&&
+		!blk_disk_is_board_super(second->partitions[0]),
+		"choose neither of two that are built in");
+	cmdline_set("androidboot.boot_devices=soc/super.sdhci",0);
+	check(!blk_disk_is_board_super(soldered->partitions[0])&&
+		blk_disk_is_board_super(second->partitions[0]),
+		"take the one that is named of two that are built in");
+	out:
+	if(second)del_disk(second);
+	if(stick)del_disk(stick);
+	if(soldered)del_disk(soldered);
 	cmdline_set(saved,0);
 	free(saved);
 }
@@ -2441,6 +2503,7 @@ static __attribute__((noinline)) void block_test_links(void){
 	block_test_boot_select();
 	block_test_boot_linux_name();
 	block_test_boot_fallback();
+	block_test_board_super();
 	if((r=ramdisk_create("link-dup-a",makedev(242,16),16U*BLOCK_SECTOR_SIZE,&dup_a))!=0){
 		check(false,"create the first duplicate-label disk");
 		goto out;

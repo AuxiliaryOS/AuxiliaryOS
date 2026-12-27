@@ -393,6 +393,8 @@ struct gendisk{
 	blk_readonly_policy*readonly_policy;
 	bool hardware_read_only;
 	bool removable;
+	/* Part of the board, as its UFS and its soldered eMMC: nobody plugged it in. */
+	bool built_in;
 	bool no_media;
 	/* The device can never do I/O again; see blk_disk_gone(). */
 	bool gone;
