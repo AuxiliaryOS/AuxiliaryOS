@@ -112,6 +112,11 @@ static const char jeita_narrow[]=
 	"0\0" "45\0" "1\0" "2\0" "5000\0" "4480\0" "452\0" "null\0"
 	"45\0" "46\0" "0\0" "2\0" "2000\0" "4060\0" "452\0" "null\0"
 	"46\0" "65535\0" "2\0" "2\0" "0\0" "4060\0" "452\0" "null";
+static const char jeita_steps[]=
+	"-65535\0" "0\0" "0\0" "0\0" "0\0" "4500\0" "452\0" "null\0"
+	"0\0" "45\0" "1\0" "2\0" "5000\0" "4480\0" "452\0" "own\0"
+	"45\0" "65535\0" "2\0" "2\0" "0\0" "4060\0" "452\0" "null";
+static const char own_steps[]="4000\0" "5000\0" "4480\0" "4500",own_many[]="4000\0" "5000\0" "4300\0" "4500\0" "4480\0" "3000";
 static const char quick_rows[]=QUICK_ROWS("9000"),quick_cells[]="0\0" "abc\0" "rows";
 static const char steps_good[]="4150\0" "4800\0" "4000\0" "4470\0" "4000\0" "452";
 static const char steps_rising[]="4150\0" "4000\0" "4000\0" "4470\0" "4800\0" "452";
@@ -123,13 +128,16 @@ typedef struct charge_case{
 	const char*steps;
 	const char*code,*pump;
 	bool second_channel,two_cells;
+	const char*own;
+	size_t own_size;
 }charge_case;
 
 static bool add_tables(void*tree,const char*jeita,const char*quick,const char*bands,const charge_case*c){
 	return !fdt_setprop(tree,fdt_path_offset(tree,quick),"batt_para",quick_cells,sizeof(quick_cells))&&
 		!fdt_setprop(tree,fdt_path_offset(tree,quick),"rows",quick_rows,sizeof(quick_rows))&&
 		!fdt_setprop(tree,fdt_path_offset(tree,quick),"normal",c->steps,sizeof(steps_good))&&
-		!fdt_setprop(tree,fdt_path_offset(tree,jeita),"jeita_para",bands,(int)c->jeita_size);
+		!fdt_setprop(tree,fdt_path_offset(tree,jeita),"jeita_para",bands,(int)c->jeita_size)&&
+		(!c->own||!fdt_setprop(tree,fdt_path_offset(tree,jeita),"own",c->own,(int)c->own_size));
 }
 
 static bool describe(void*blob,size_t size,const charge_case*c){
@@ -192,6 +200,11 @@ static const int32_t bands_cold[]={
 	0,45,1,2,4470,4800,4150,4000,0,0,
 	45,200,2,2,4060,0,0,0,0,0,
 };
+static const int32_t bands_merged[]={
+	-100,0,0,0,4470,0,0,0,0,0,
+	0,45,1,2,4470,4800,4000,4500,4150,4000,
+	45,200,2,2,4060,0,0,0,0,0,
+};
 
 static bool has_bands(const aml_bytes*scope,const int32_t*bands,size_t count){
 	aml_bytes values;
@@ -213,7 +226,7 @@ static bool no_cell(const aml_bytes*scope){
 }
 
 static void check_charging(void){
-	static const charge_case good={jeita_good,jeita_good,sizeof(jeita_good),steps_good,"abc","southchip,sc8541",true,false};
+	static const charge_case good={jeita_good,jeita_good,sizeof(jeita_good),steps_good,"abc","southchip,sc8541",true,false,NULL,0};
 	aml_bytes scope;
 	charge_case c=good;
 	bool built=generate_charging(&c,&scope);
@@ -238,6 +251,20 @@ static void check_charging(void){
 	built=generate_charging(&c,&scope);
 	check(built&&has_bands(&scope,bands_cold,ARRAY_SIZE(bands_cold)),
 		"a cold band the vendor floats higher is brought down to room temperature's voltage");
+	aml_bytes_free(&scope);
+	c=good;
+	c.jeita=c.tree_jeita=jeita_steps;
+	c.jeita_size=sizeof(jeita_steps);
+	c.own=own_steps;
+	c.own_size=sizeof(own_steps);
+	built=generate_charging(&c,&scope);
+	check(built&&has_bands(&scope,bands_merged,ARRAY_SIZE(bands_merged)),
+		"a band with steps in both tables gets the lower current at every voltage");
+	aml_bytes_free(&scope);
+	c.own=own_many;
+	c.own_size=sizeof(own_many);
+	built=generate_charging(&c,&scope);
+	check(built&&no_cell(&scope),"a known table which takes more steps than the driver knows is dropped as a whole");
 	aml_bytes_free(&scope);
 	c=good;
 	c.jeita=c.tree_jeita=jeita_hot;

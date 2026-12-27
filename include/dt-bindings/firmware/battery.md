@@ -30,9 +30,11 @@ All limits come from the device tree, none from the description:
 | `qcom,mca-charge-bands-v2` field | Source |
 | --- | --- |
 | Temperatures, hystereses | `jeita_para` columns 1 to 4; an open end becomes -100 or 200 |
-| Float voltage | The lowest of `jeita_para` column 6, `batt_para_*` column 6 and the last voltage in the row's `normal_volt_para*` |
-| First current | The lowest of `jeita_para` column 5, `batt_para_*` column 5 and the first current in `normal_volt_para*` |
-| Further steps | The remaining rows of `normal_volt_para*` |
+| Float voltage | The lowest of `jeita_para` column 6, `batt_para_*` column 6 and the last voltage in each step table of the row |
+| Currents and steps | At every voltage, the lowest of `jeita_para` column 5, `batt_para_*` column 5 and the current in each step table of the row |
+
+A row's step tables are the ones that column 8 of `jeita_para` and column 8 of
+`batt_para_*` name. Where both name one, their steps are merged.
 
 No band's float voltage exceeds that of the band with the highest current, the
 one at room temperature. This is stricter than the vendor's tables, which float a
@@ -60,7 +62,8 @@ channels behind the thermal zones of `xiaomi,connector_antiburn`.
 
 The table is dropped as a whole, with a warning, when no description matches,
 when a value cannot be read, when bands leave a gap, when a row's current rises
-with its voltage, when a hotter band takes back what a cooler one gave up, when
-a limit is out of the driver's range, when a hysteresis is wider than its band,
-when no band charges, when either end still charges, or when the bands do not
-reach from -100 to 200. Without it the driver stays at 5 V and 500 mA.
+with its voltage, when a row takes more than three steps, when a hotter band
+takes back what a cooler one gave up, when a limit is out of the driver's range,
+when a hysteresis is wider than its band, when no band charges, when either end
+still charges, or when the bands do not reach from -100 to 200. Without it the
+driver stays at 5 V and 500 mA.

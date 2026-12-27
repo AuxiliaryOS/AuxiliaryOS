@@ -42,17 +42,19 @@
 #define CELL_COLUMNS 3
 #define MCA_STEPS_MAX 3
 
+/* The current allowed up to each voltage. Charging ends at the last one, the float voltage. */
+typedef struct mca_steps{
+	int count;
+	int32_t mv[MCA_STEPS_MAX];
+	int32_t ma[MCA_STEPS_MAX];
+}mca_steps;
+
 typedef struct mca_band{
 	int32_t low;
 	int32_t high;
 	int32_t cold_hyst;
 	int32_t hot_hyst;
-	int32_t float_mv;
-	int32_t first_ma;
-	int32_t first_mv;
-	int32_t second_ma;
-	int32_t second_mv;
-	int32_t third_ma;
+	mca_steps steps;
 }mca_band;
 
 typedef struct mca_bands{
@@ -97,31 +99,45 @@ static int table_rows(const void*fdt,int node,const char*name,int columns){
 }
 
 /*
- * Steps are "up to mV, mA" in jeita tables and "up to mV, from mA, to mA" in
- * quick charging ones. Charging ends at the last one's voltage, so that one
- * bounds the float voltage rather than adding a step.
+ * Keeps the lower of both currents at every voltage, up to the lower of both
+ * float voltages. False when that takes more steps than the driver knows.
  */
-static bool band_add_steps(const void*fdt,int node,const char*name,int columns,mca_band*band){
-	int32_t mv[MCA_STEPS_MAX],ma[MCA_STEPS_MAX],row[2];
-	int count=table_rows(fdt,node,name,columns);
-	if(count<1||count>MCA_STEPS_MAX||band->first_mv)return false;
-	for(int i=0;i<count;i++){
-		if(!table_numbers(fdt,node,name,i*columns,row,2)||row[0]<=0||row[1]<=0)return false;
-		mv[i]=row[0];
-		ma[i]=row[1];
-		if(i&&(mv[i]<=mv[i-1]||ma[i]>ma[i-1]))return false;
+static bool steps_limit(mca_steps*steps,const mca_steps*limit){
+	mca_steps merged={0};
+	for(int a=0,b=0;a<steps->count&&b<limit->count;){
+		int32_t mv=MIN(steps->mv[a],limit->mv[b]),ma=MIN(steps->ma[a],limit->ma[b]);
+		if(!merged.count||merged.ma[merged.count-1]!=ma){
+			if(merged.count==MCA_STEPS_MAX)return false;
+			merged.ma[merged.count++]=ma;
+		}
+		merged.mv[merged.count-1]=mv;
+		if(steps->mv[a]==mv)a++;
+		if(limit->mv[b]==mv)b++;
 	}
-	band->float_mv=MIN(band->float_mv,mv[count-1]);
-	band->first_ma=MIN(band->first_ma,ma[0]);
-	if(count>1){
-		band->first_mv=mv[0];
-		band->second_ma=MIN(band->first_ma,ma[1]);
-	}
-	if(count>2){
-		band->second_mv=mv[1];
-		band->third_ma=MIN(band->second_ma,ma[2]);
-	}
+	*steps=merged;
 	return true;
+}
+
+static bool band_limit(mca_band*band,int32_t mv,int32_t ma){
+	return steps_limit(&band->steps,&(mca_steps){.count=1,.mv={mv},.ma={ma}});
+}
+
+static int32_t band_float(const mca_band*band){
+	return band->steps.mv[band->steps.count-1];
+}
+
+/* Steps are "up to mV, mA" in jeita tables and "up to mV, from mA, to mA" in quick charging ones. */
+static bool band_add_steps(const void*fdt,int node,const char*name,int columns,mca_band*band){
+	mca_steps steps={.count=table_rows(fdt,node,name,columns)};
+	int32_t row[2];
+	if(steps.count<1||steps.count>MCA_STEPS_MAX)return false;
+	for(int i=0;i<steps.count;i++){
+		if(!table_numbers(fdt,node,name,i*columns,row,2)||row[0]<=0||row[1]<=0)return false;
+		steps.mv[i]=row[0];
+		steps.ma[i]=row[1];
+		if(i&&(row[0]<=steps.mv[i-1]||row[1]>steps.ma[i-1]))return false;
+	}
+	return steps_limit(&band->steps,&steps);
 }
 
 static const char*table_steps(const void*fdt,int node,const char*name,int index){
@@ -139,7 +155,7 @@ static bool bands_read_jeita(const void*fdt,int node,mca_bands*bands){
 		if(!table_numbers(fdt,node,name,i*JEITA_COLUMNS,v,ARRAY_SIZE(v)))return false;
 		*band=(mca_band){
 			.low=v[0]==-MCA_OPEN_END?MCA_TEMP_MIN:v[0],.high=v[1]==MCA_OPEN_END?MCA_TEMP_MAX:v[1],
-			.cold_hyst=v[2],.hot_hyst=v[3],.first_ma=v[4],.float_mv=v[5],
+			.cold_hyst=v[2],.hot_hyst=v[3],.steps={.count=1,.mv={v[5]},.ma={v[4]}},
 		};
 		const char*steps=table_steps(fdt,node,name,i*JEITA_COLUMNS+JEITA_COLUMNS-1);
 		if(!steps||(strcmp(steps,MCA_NO_TABLE)&&!band_add_steps(fdt,node,steps,2,band)))return false;
@@ -160,9 +176,7 @@ static bool bands_limit_quick(const void*fdt,int node,const char*name,mca_bands*
 		if(!v[4])continue;
 		for(size_t at=0;at<bands->count&&!band;at++)
 			if(bands->band[at].low==v[0]&&bands->band[at].high==v[1])band=&bands->band[at];
-		if(!band)return false;
-		band->first_ma=MIN(band->first_ma,v[4]);
-		band->float_mv=MIN(band->float_mv,v[5]);
+		if(!band||!band_limit(band,v[5],v[4]))return false;
 		const char*steps=table_steps(fdt,node,name,i*QUICK_COLUMNS+7);
 		if(!steps||(strcmp(steps,MCA_NO_TABLE)&&!band_add_steps(fdt,node,steps,3,band)))return false;
 	}
@@ -173,14 +187,15 @@ static bool bands_limit_quick(const void*fdt,int node,const char*name,mca_bands*
  * The vendor floats a cold cell higher than a warm one. No band here goes
  * above the one that charges the hardest, which is the one at room temperature.
  */
-static void bands_cap_float(mca_bands*bands){
+static bool bands_cap_float(mca_bands*bands){
 	const mca_band*peak=&bands->band[0];
 	for(size_t i=1;i<bands->count;i++){
 		const mca_band*b=&bands->band[i];
-		if(b->first_ma>peak->first_ma||(b->first_ma==peak->first_ma&&b->float_mv<peak->float_mv))peak=b;
+		if(b->steps.ma[0]>peak->steps.ma[0]||(b->steps.ma[0]==peak->steps.ma[0]&&band_float(b)<band_float(peak)))peak=b;
 	}
-	int32_t limit=peak->float_mv;
-	for(size_t i=0;i<bands->count;i++)bands->band[i].float_mv=MIN(bands->band[i].float_mv,limit);
+	int32_t limit=band_float(peak);
+	for(size_t i=0;i<bands->count;i++)if(!band_limit(&bands->band[i],limit,INT32_MAX))return false;
+	return true;
 }
 
 /* Past the band that charges the hardest, heat only ever lowers the limits. */
@@ -188,9 +203,9 @@ static bool bands_derate(const mca_bands*bands){
 	bool falling=false;
 	for(size_t i=1;i<bands->count;i++){
 		const mca_band*b=&bands->band[i],*cooler=b-1;
-		if(b->first_ma<cooler->first_ma)falling=true;
-		else if(falling&&b->first_ma>cooler->first_ma)return false;
-		if(falling&&b->first_ma&&b->float_mv>cooler->float_mv)return false;
+		if(b->steps.ma[0]<cooler->steps.ma[0])falling=true;
+		else if(falling&&b->steps.ma[0]>cooler->steps.ma[0])return false;
+		if(falling&&b->steps.ma[0]&&band_float(b)>band_float(cooler))return false;
 	}
 	return true;
 }
@@ -204,12 +219,11 @@ static bool bands_valid(const mca_bands*bands){
 		if(b->low<MCA_TEMP_MIN||b->high>MCA_TEMP_MAX||b->low>=b->high||(i&&b->low!=bands->band[i-1].high))return false;
 		if(b->cold_hyst<0||b->cold_hyst>MCA_HYST_MAX||b->hot_hyst<0||b->hot_hyst>MCA_HYST_MAX)return false;
 		if(b->cold_hyst>b->high-b->low||b->hot_hyst>b->high-b->low)return false;
-		if(b->float_mv<MCA_FLOAT_MIN||b->float_mv>MCA_FLOAT_MAX||b->first_ma<0||b->first_ma>MCA_CURRENT_MAX)return false;
-		if(b->first_mv>=b->float_mv||b->second_mv>=b->float_mv)return false;
-		if(b->first_ma)charges=true;
+		if(band_float(b)<MCA_FLOAT_MIN||band_float(b)>MCA_FLOAT_MAX||b->steps.ma[0]<0||b->steps.ma[0]>MCA_CURRENT_MAX)return false;
+		if(b->steps.ma[0])charges=true;
 	}
 	/* The ends cover every temperature there is, and do not charge. */
-	return charges&&first->low==MCA_TEMP_MIN&&last->high==MCA_TEMP_MAX&&!first->first_ma&&!last->first_ma;
+	return charges&&first->low==MCA_TEMP_MIN&&last->high==MCA_TEMP_MAX&&!first->steps.ma[0]&&!last->steps.ma[0];
 }
 
 /* The table that quick charging keeps for the cell code. */
@@ -318,9 +332,10 @@ static void add_bands(aml_bytes*properties,const mca_bands*bands){
 	aml_bytes_init(&members);
 	for(size_t i=0;i<bands->count;i++){
 		const mca_band*b=&bands->band[i];
+		const mca_steps*s=&b->steps;
 		const int32_t values[MCA_BAND_FIELDS]={
-			b->low,b->high,b->cold_hyst,b->hot_hyst,b->float_mv,
-			b->first_ma,b->first_mv,b->second_ma,b->second_mv,b->third_ma,
+			b->low,b->high,b->cold_hyst,b->hot_hyst,band_float(b),
+			s->ma[0],s->count>1?s->mv[0]:0,s->ma[1],s->count>2?s->mv[1]:0,s->ma[2],
 		};
 		/* Negative temperatures go out as their 32-bit two's complement. */
 		for(size_t at=0;at<ARRAY_SIZE(values);at++)aml_gen_integer(&members,(uint32_t)values[at]);
@@ -343,8 +358,7 @@ static size_t add_cell(aml_bytes*properties,const void*fdt){
 	size_t maker_count=cell_names(description,"auxiliaryos,cell-maker",makers);
 	if(!model_count||!maker_count||!(quick=quick_table(fdt,tables.quick,tables.cell))||
 		!bands_read_jeita(fdt,tables.jeita,&bands)||!bands_limit_quick(fdt,tables.quick,quick,&bands))goto unusable;
-	bands_cap_float(&bands);
-	if(!bands_valid(&bands))goto unusable;
+	if(!bands_cap_float(&bands)||!bands_valid(&bands))goto unusable;
 	add_bands(properties,&bands);
 	add_names(properties,MCA_MODEL_PROPERTY,models,model_count);
 	add_names(properties,MCA_MAKER_PROPERTY,makers,maker_count);
