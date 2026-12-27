@@ -706,9 +706,11 @@ int fstatat(int dirfd,const char*path,struct stat*st,int flags){
 }
 
 int ioctl(int fd,unsigned long action,...){
-	va_list va;uintn_t arg;
+	va_list va;uintn_t arg;intn_t r;
 	va_start(va,action);arg=va_arg(va,uintn_t);va_end(va);
-	return (int)sysret(syscall(SYS_ioctl,(uintn_t)(intn_t)fd,(uintn_t)action,arg));
+	r=syscall(SYS_ioctl,(uintn_t)(intn_t)fd,(uintn_t)action,arg);
+	// A device may give a negative number of its own, as FastRPC does with an error of the DSP
+	return (int)(r<-4095?r:sysret(r));
 }
 
 int perf_event_open(

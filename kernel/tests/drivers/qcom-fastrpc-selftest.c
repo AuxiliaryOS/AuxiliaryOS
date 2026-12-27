@@ -1075,6 +1075,9 @@ static int qcom_fastrpc_selftest(void)
 			      &ioctl_result) == EOPNOTSUPP &&
 			  fastrpc_remote_result(INT32_MIN, &ioctl_result) == EIO,
 		      "deliver positive results and map negative status to errno");
+	/* The program gets -0x7ffffbf2, which is 0x8000040e again: no errno has such a number. */
+	check(fastrpc_remote_result((int32_t)0x8000040eU, &ioctl_result) == 0x7ffffbf2,
+	      "keep the number of an error of the DSP's own");
 	size_t array_size = 0;
 
 	check(fastrpc_user_range_valid(VIRT_USER_START, 1) &&
