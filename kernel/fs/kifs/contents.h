@@ -150,6 +150,10 @@ KIFS_BIN(confctl,confctl)
 #ifdef KIFS_USERDATA_RESIZE
 KIFS_BIN(userdata_resize,userdata-resize)
 #endif
+#ifdef KIFS_DSPFILES_PROBE
+KIFS_BIN(dspfiles_probe,dspfiles-probe)
+KIFS_UNIT(unit_dspfiles_probe,dspfiles-probe)
+#endif
 KIFS_BIN(vhdmap,vhdmap)
 KIFS_BIN(alarmd,alarmd)
 KIFS_APP(sshd,nettools)

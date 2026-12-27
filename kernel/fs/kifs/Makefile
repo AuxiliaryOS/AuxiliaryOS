@@ -71,6 +71,13 @@ ifeq ($(CONFIG_MODULE_SELFTEST),y)
 kifs-test-programs += module-commands
 kifs-test-units += test-module-commands
 endif
+# Only for the first step of docs/design/adsp-sensor-files.md, by hand.
+DSPFILES_PROBE ?=
+ifeq ($(DSPFILES_PROBE),1)
+kifs-programs += dspfiles-probe
+kifs-units += dspfiles-probe
+target-flags-kernel-fs-kifs += -DKIFS_DSPFILES_PROBE
+endif
 ifeq ($(TEST_PROVIDERS),1)
 kifs-programs += test-provider
 kifs-units += test-provider-display test-provider-topology test-provider-policy test-provider-input
@@ -89,7 +96,7 @@ $(kifs-options-stamp): .FORCE
 	@mkdir -p $(@D)
 	@printf '%s\n' 'ADB_KEYS=$(ADB_KEYS)' 'TEST_FIXTURES=$(TEST_FIXTURES)' \
 		'TEST_PROVIDERS=$(TEST_PROVIDERS)' 'INSTALL_WIMLIB=$(INSTALL_WIMLIB)' > $@.new
-	@printf '%s\n' 'XML_APPS=$(XML_APPS)' >> $@.new
+	@printf '%s\n' 'XML_APPS=$(XML_APPS)' 'DSPFILES_PROBE=$(DSPFILES_PROBE)' >> $@.new
 	@printf '%s\n' 'MAC_POLICY_PUBLIC_KEY=$(MAC_POLICY_PUBLIC_KEY)' >> $@.new
 	@printf '%s\n' 'MAC_POLICY_TEST_KEY=$(MAC_POLICY_TEST_KEY)' >> $@.new
 	@if [ -f $@ ]&&cmp -s $@.new $@;then rm -f $@.new;else mv -f $@.new $@;fi
@@ -204,6 +211,9 @@ kifs-manifest-flags += -DKIFS_INSTALL_WIMLIB
 endif
 ifeq ($(TEST_PROVIDERS),1)
 kifs-manifest-flags += -DKIFS_TEST_PROVIDERS
+endif
+ifeq ($(DSPFILES_PROBE),1)
+kifs-manifest-flags += -DKIFS_DSPFILES_PROBE
 endif
 ifeq ($(TEST_FIXTURES),1)
 kifs-manifest-flags += -DKIFS_TEST_CONTENTS
