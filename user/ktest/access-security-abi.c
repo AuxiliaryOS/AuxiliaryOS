@@ -353,10 +353,16 @@ static void mac_services_live(void)
 	static const char content[]="system_u:object_r:httpd_content_t:s0";
 	ktest_check(getxattr("/usr/share/httpd/www/index.html","security.auxlabel",context,sizeof(context))==sizeof(content)-1&&
 		!memcmp(context,content,sizeof(content)-1),"MAC services: the initramfs labels packaged HTTP content");
+	/* The loader is started by the second name, which leads to the third and from there to the first. */
 	static const char library[]="system_u:object_r:lib_t:s0";
-	ktest_check(getxattr("/kifs/lib/ld.so","security.auxlabel",context,sizeof(context))==sizeof(library)-1&&
-		!memcmp(context,library,sizeof(library)-1),"MAC services: the libraries of the image have a label of their own");
-	static const char *const domains[]={"system_u:system_r:httpd_t:s0","system_u:system_r:logd_t:s0",
+	static const char *const loaders[]={"/kifs/lib/ld.so","/lib/ld.so","/usr/lib/ld.so"};
+	for(size_t i=0;i<sizeof(loaders)/sizeof(*loaders);i++)
+		ktest_check(getxattr(loaders[i],"security.auxlabel",context,sizeof(context))==sizeof(library)-1&&
+			!memcmp(context,library,sizeof(library)-1),"MAC services: the libraries of the image have a label of their own");
+	/* All but adb_shell_t, which only the kernel may enter. */
+	static const char *const domains[]={"system_u:system_r:confd_t:s0","system_u:system_r:sshd_t:s0",
+		"system_u:system_r:netd_t:s0","system_u:system_r:dhcpd_t:s0","system_u:system_r:dnsd_t:s0",
+		"system_u:system_r:httpd_t:s0","system_u:system_r:logd_t:s0",
 		"system_u:system_r:storaged_t:s0","system_u:system_r:user_t:s0"};
 	for(size_t i=0;i<sizeof(domains)/sizeof(*domains);i++)
 		ktest_check(library_probe(domains[i]),"MAC services: a confined program gets its libraries");
