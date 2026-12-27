@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Copyright (c) 2009-2017, 2021 The Linux Foundation. All rights reserved.
+#
+# The names of the numbers for the board in Qualcomm's socinfo, spelled as in
+# hw_platform[], hw_platform_subtype[] and qrd_hw_platform_subtype[] of
+# drivers/soc/qcom/socinfo.c in the kernel that Xiaomi published for the
+# Xiaomi Pad 8 Pro (Xiaomi_Kernel_OpenSource, 45fb9bd6ae5b).
+#
+# One name a line: the table, the number, the name. A QRD has subtypes of its own.
+hw_platform 0 Unknown
+hw_platform 1 Surf
+hw_platform 2 FFA
+hw_platform 3 Fluid
+hw_platform 4 SVLTE_FFA
+hw_platform 5 SLVTE_SURF
+hw_platform 7 MDM_MTP_NO_DISPLAY
+hw_platform 8 MTP
+hw_platform 9 Liquid
+hw_platform 10 Dragon
+hw_platform 11 QRD
+hw_platform 13 HRD
+hw_platform 14 DTV
+hw_platform 21 RCM
+hw_platform 23 STP
+hw_platform 24 SBC
+hw_platform 25 ADP
+hw_platform 31 HDK
+hw_platform 33 ATP
+hw_platform 34 IDP
+hw_platform 36 WDP
+hw_platform 40 CRD
+platform_subtype 0 Unknown
+platform_subtype 1 charm
+platform_subtype 2 strange
+platform_subtype 3 strange_2a
+qrd_platform_subtype 0 QRD
+qrd_platform_subtype 1 SKUAA
+qrd_platform_subtype 2 SKUF
+qrd_platform_subtype 3 SKUAB
+qrd_platform_subtype 5 SKUG

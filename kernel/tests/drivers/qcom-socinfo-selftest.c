@@ -5,8 +5,10 @@
 #include <errno.h>
 #include <string.h>
 #include <kernel/core/log.h>
+#include <kernel/fs/filesystem.h>
 #include <kernel/soc/qcom/smem.h>
 #include <kernel/tests/selftest.h>
+#include <stdio.h>
 
 static unsigned int passed, failed;
 
@@ -72,11 +74,186 @@ static void test_code(void)
 	      "reject a missing output");
 }
 
+/* The names in /sys/devices/soc0, in the order that the layout grew. */
+static const struct soc0_file {
+	const char *name;
+	uint32_t version;
+	size_t size;
+	const char *text;
+} soc0_files[] = {
+	{"family", 1, 8, "Snapdragon\n"},
+	{"soc_id", 1, 8, "639\n"},
+	{"revision", 1, 12, "2.0\n"},
+	{"hw_platform", 3, 56, "QRD\n"},
+	{"platform_version", 4, 60, "131072\n"},
+	{"platform_subtype_id", 6, 68, "0\n"},
+	{"platform_subtype", 6, 68, "QRD\n"},
+};
+
+/* What a Y700 of the fourth generation tells, but for the version. */
+static void fill_socinfo(uint8_t info[184], uint32_t version)
+{
+	memset(info, 0, 184);
+	put_le32(info, version);
+	put_le32(info + 4, 639);
+	put_le32(info + 8, 0x20000);
+	put_le32(info + 52, 11);
+	put_le32(info + 56, 131072);
+	put_le32(info + 96, 0x12345678);
+}
+
+static bool soc0_is(const void *info, size_t size, const char *name, const char *want)
+{
+	qcom_soc0 *soc0 = qcom_soc0_describe(info, size);
+	const char *text = qcom_soc0_text(soc0, name);
+	bool same = want ? text && !strcmp(text, want) : soc0 && !text;
+
+	qcom_soc0_free(soc0);
+	return same;
+}
+
+static void test_soc0_layouts(void)
+{
+	uint8_t info[184];
+	bool versions = true, lengths = true;
+
+	for (uint32_t version = 1; version <= 23; version++) {
+		fill_socinfo(info, version);
+		for (size_t i = 0; i < ARRAY_SIZE(soc0_files); i++) {
+			const struct soc0_file *file = &soc0_files[i];
+
+			versions &= soc0_is(info, sizeof(info), file->name,
+					    version >= file->version ? file->text : NULL);
+		}
+	}
+	check(versions, "give each file from the version on that has its field");
+	fill_socinfo(info, 23);
+	for (size_t size = 8; size <= sizeof(info); size++)
+		for (size_t i = 0; i < ARRAY_SIZE(soc0_files); i++)
+			lengths &= soc0_is(info, size, soc0_files[i].name,
+					   size >= soc0_files[i].size ? soc0_files[i].text : NULL);
+	check(lengths, "give no file whose field is cut off");
+	check(soc0_is(info, sizeof(info), "serial_number", NULL),
+	      "keep the serial number to the kernel");
+	check(soc0_is(info, sizeof(info), "machine", NULL),
+	      "leave out the name of Linux's table that is not ours");
+}
+
+static void test_soc0_refused(void)
+{
+	uint8_t info[184];
+
+	fill_socinfo(info, 23);
+	check(!qcom_soc0_describe(NULL, sizeof(info)), "refuse no item");
+	check(!qcom_soc0_describe(info, 0), "refuse an empty item");
+	check(!qcom_soc0_describe(info, 7), "refuse an item without a whole chip ID");
+	put_le32(info, 0);
+	check(!qcom_soc0_describe(info, sizeof(info)), "refuse an item nobody filled");
+	put_le32(info, 0x10017);
+	check(!qcom_soc0_describe(info, sizeof(info)), "refuse a layout that is not known");
+	check(!qcom_soc0_text(NULL, "soc_id"), "find no text without a chip");
+}
+
+static void test_soc0_names(void)
+{
+	uint8_t info[184];
+
+	fill_socinfo(info, 23);
+	put_le32(info + 52, 7);
+	check(soc0_is(info, sizeof(info), "hw_platform", "MDM_MTP_NO_DISPLAY\n"),
+	      "give the longest name whole");
+	put_le32(info + 52, 8);
+	put_le32(info + 64, 3);
+	check(soc0_is(info, sizeof(info), "hw_platform", "MTP\n") &&
+	      soc0_is(info, sizeof(info), "platform_subtype", "strange_2a\n"),
+	      "name the subtype of a board that is no QRD");
+	put_le32(info + 52, 11);
+	check(soc0_is(info, sizeof(info), "platform_subtype", "SKUAB\n"),
+	      "name the subtype of a QRD");
+	put_le32(info + 64, 4);
+	check(soc0_is(info, sizeof(info), "platform_subtype", NULL) &&
+	      soc0_is(info, sizeof(info), "platform_subtype_id", "4\n"),
+	      "give a subtype without a name as its number only");
+	put_le32(info + 52, 12);
+	check(soc0_is(info, sizeof(info), "hw_platform", NULL),
+	      "invent no name for a gap in the table");
+	put_le32(info + 52, 1100);
+	check(soc0_is(info, sizeof(info), "hw_platform", NULL),
+	      "compare whole numbers, not how they begin");
+	put_le32(info + 52, 41);
+	check(soc0_is(info, sizeof(info), "hw_platform", NULL),
+	      "invent no name behind the end of the table");
+	put_le32(info + 52, UINT32_MAX);
+	check(soc0_is(info, sizeof(info), "hw_platform", NULL),
+	      "invent no name for the greatest number");
+	put_le32(info + 8, UINT32_MAX);
+	check(soc0_is(info, sizeof(info), "revision", "65535.65535\n"),
+	      "give the greatest revision whole");
+}
+
+static void test_soc0_sysfs(void)
+{
+	uint8_t info[184];
+	qcom_soc0 *soc0, *second;
+	bool same = true;
+	file *opened;
+	int r;
+
+	fill_socinfo(info, 23);
+	soc0 = qcom_soc0_describe(info, sizeof(info));
+	second = qcom_soc0_describe(info, sizeof(info));
+	memset(info, 0xff, sizeof(info));
+	r = qcom_soc0_publish(soc0);
+	if (r == EEXIST) {
+		log_info("this machine has a soc0 of its own, its files are not replaced");
+		goto done;
+	}
+	check(!r, "publish the files of a chip");
+	for (size_t i = 0; i < ARRAY_SIZE(soc0_files); i++) {
+		char path[64], text[40] = {0};
+		size_t length = 0;
+
+		opened = NULL;
+		snprintf(path, sizeof(path), "/sys/devices/soc0/%s", soc0_files[i].name);
+		if (file_open(NULL, &opened, path, FILE_READ)) {
+			same = false;
+			continue;
+		}
+		same &= !file_read(opened, text, sizeof(text) - 1, &length) &&
+			length == strlen(soc0_files[i].text) && !strcmp(text, soc0_files[i].text);
+		file_unref(opened);
+	}
+	check(same, "read each file as it was when the item was described");
+	opened = NULL;
+	check(file_open(NULL, &opened, "/sys/devices/soc0/serial_number", FILE_READ) == ENOENT,
+	      "have no file with the serial number");
+	check(qcom_soc0_publish(soc0) == EALREADY, "publish a chip once");
+	check(qcom_soc0_publish(second) == EEXIST, "refuse a second chip");
+	qcom_soc0_free(second);
+	second = NULL;
+	check(!file_open(NULL, &opened, "/sys/devices/soc0/soc_id", FILE_READ),
+	      "keep the first chip when the second goes");
+	if (opened)
+		file_unref(opened);
+	qcom_soc0_free(soc0);
+	soc0 = NULL;
+	opened = NULL;
+	check(file_open(NULL, &opened, "/sys/devices/soc0/soc_id", FILE_READ) == ENOENT,
+	      "leave no file behind");
+done:
+	qcom_soc0_free(second);
+	qcom_soc0_free(soc0);
+}
+
 static int qcom_socinfo_test(void)
 {
 	passed = failed = 0;
 	test_names();
 	test_code();
+	test_soc0_layouts();
+	test_soc0_refused();
+	test_soc0_names();
+	test_soc0_sysfs();
 	log_info("Qualcomm SoC ID: %u passed, %u failed", passed, failed);
 	return failed ? EIO : 0;
 }

@@ -21,4 +21,11 @@ extern int qcom_socinfo_parse_code(const void*info,size_t size,uint32_t*code);
 extern const char*qcom_soc_id_name(uint32_t id);
 extern const char*qcom_soc_product_name(const void*fdt,uint32_t id);
 
+/* The files of /sys/devices/soc0 from a socinfo item, which is not used after. NULL with errno if it tells no chip. */
+typedef struct qcom_soc0 qcom_soc0;
+extern qcom_soc0*qcom_soc0_describe(const void*info,size_t size);
+extern const char*qcom_soc0_text(const qcom_soc0*soc0,const char*name);
+extern int qcom_soc0_publish(qcom_soc0*soc0);
+extern void qcom_soc0_free(qcom_soc0*soc0);
+
 #endif

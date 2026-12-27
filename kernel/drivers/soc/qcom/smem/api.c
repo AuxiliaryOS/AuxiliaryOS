@@ -491,6 +491,7 @@ static int qcom_smem_probe(device*dev){
 		dev,"Qualcomm SMEM v%u, %u items, %u regions",
 		version>>16,smem->item_count,smem->region_count
 	);
+	smem_soc0_add(smem);
 	return 0;
 unlock_fail:
 	if(smem->hwlock)hwspin_unlock_irqrestore(smem->hwlock,flags);
@@ -527,6 +528,7 @@ static int qcom_smem_remove(device*dev){
 		return r;
 	}
 	smem->hwlock=NULL;
+	smem_soc0_remove(smem);
 	smem_unmap_regions(smem);
 	smem->ptable=NULL;
 	smem->ptable_entries=0;

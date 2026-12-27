@@ -145,6 +145,7 @@ typedef struct qcom_smem{
 	unsigned api_users;
 	bool ready;
 	bool removing;
+	qcom_soc0*soc0;
 }qcom_smem;
 
 extern spinlock smem_registry_lock;
@@ -164,5 +165,7 @@ extern void smem_unmap_regions(qcom_smem*smem);
 extern int smem_parse_ptable(qcom_smem*smem);
 extern int smem_read_item_count(qcom_smem*smem,uint32_t*count);
 extern int smem_private_find(const smem_partition*partition,unsigned item,void**pointer,size_t*item_size);
+extern void smem_soc0_add(qcom_smem*smem);
+extern void smem_soc0_remove(qcom_smem*smem);
 
 #endif
