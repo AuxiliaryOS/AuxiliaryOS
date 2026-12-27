@@ -327,6 +327,18 @@ static int32_t on_get(int b,ipcbus_call*call,const ipcbus_message*msg,void*ud){
 	ipcbus_write_bool(&w,u->wanted);
 	ipcbus_write_key(&w,"restarting");
 	ipcbus_write_bool(&w,u->restarting);
+	// said only of one that has something to say, as status shows every key there is
+	bool stalled=unit_stalled(u);
+	if(stalled||u->failed_starts){
+		ipcbus_write_key(&w,"stalled");
+		ipcbus_write_bool(&w,stalled);
+		ipcbus_write_key(&w,"failed-starts");
+		ipcbus_write_int(&w,u->failed_starts);
+	}
+	if(u->restarting){
+		ipcbus_write_key(&w,"restart-delay-ms");
+		ipcbus_write_int(&w,(int64_t)u->restart_wait);
+	}
 	ipcbus_write_key(&w,"deps");
 	ipcbus_write_map_begin(&w);
 	write_deps(&w,u,"after",DEP_AFTER,false);
@@ -364,6 +376,18 @@ static int32_t on_test_drop_bounding(int b,ipcbus_call*call,
 	if(prctl(PR_CAPBSET_DROP,(unsigned long)cap,0,0,0)<0)
 		return reply_error(call,errno,NULL);
 	return 0;
+}
+
+// a test boot ages a unit's starting series, rather than wait until it counts as stalled
+static int32_t on_test_age_series(int b,ipcbus_call*call,
+	const ipcbus_message*msg,void*ud){
+	const char*name;
+	unit*u;
+	int e;
+	(void)b;(void)ud;
+	if(!from_root(call,msg)||!(u=request_unit(call,msg,&name)))return 0;
+	e=unit_test_age_series(u);
+	return e?reply_error(call,e,NULL):0;
 }
 
 /*
@@ -1272,6 +1296,8 @@ int bus_init(void){
 		e=method("TestDropBounding",on_test_drop_bounding,NULL);
 		if(e)goto fail;
 		e=method("TestFdUsage",on_test_fd_usage,NULL);
+		if(e)goto fail;
+		e=method("TestStallAge",on_test_age_series,NULL);
 		if(e)goto fail;
 	}
 	if((e=sessions_init(bus)))goto fail;

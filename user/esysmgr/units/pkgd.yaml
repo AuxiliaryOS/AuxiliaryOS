@@ -4,6 +4,8 @@ description: Signed extension package management
 requires: [confd, desktop-tasks]
 after: [confd, desktop-tasks]
 require-by: [core]
+# without it no package is installed, granted anything or launched
+skip-when-stalled: true
 restart:
   mode: always
   delay: 1

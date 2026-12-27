@@ -1,5 +1,6 @@
 name: confd
 type: service
+# no skip-when-stalled: it loads the installed MAC policy and holds the lock settings
 description: Typed configuration on the system bus
 require-by:
   - core

@@ -254,6 +254,8 @@ struct unit{
 	char**cond_bus_object;
 	uint64_t condition_retry;
 	bool condition_block_event;
+	// a group need not wait for it while it is stalled
+	bool skip_when_stalled;
 	// what enable links it into
 	char**install_wanted_by;
 	char**install_required_by;
@@ -284,6 +286,20 @@ struct unit{
 	mgr_timer restart_timer;
 	mgr_timer timeout_timer;
 	mgr_timer condition_timer;
+	// starting, and not ready yet in this run
+	bool unready;
+	// runs in a row that failed without ever becoming ready
+	unsigned failed_starts;
+	// monotonic milliseconds of the first start since it was last ready or given up, 0 for none
+	uint64_t series_since;
+	mgr_timer stall_timer;
+	// the delay the restart due was armed with
+	uint64_t restart_wait;
+	// a group's: whom it went on without when it last started
+	char**passed;
+	// unit.c's walk over stalled units, and what it found of passing this one
+	unsigned stall_walk;
+	bool passable;
 	// staged by a reload, put in place while the unit is inactive
 	unit*pending;
 	// seen in the latest load
@@ -330,6 +346,10 @@ extern void unit_stop_all(void);
  */
 extern int unit_activate(unit*u,bool*started);
 extern int unit_reload(unit*u);
+// failing to become ready too often or for too long, or waiting for a unit that is
+extern bool unit_stalled(unit*u);
+// age the starting series past the stall time, for the tests; EAGAIN when there is none
+extern int unit_test_age_series(unit*u);
 // from a type: starting is done (RUNNING or STARTED), or the unit is down with result
 extern void unit_set_active(unit*u,unit_status status);
 extern void unit_set_stopped(unit*u,unit_result result,const char*reason);

@@ -9,6 +9,20 @@ before probing. Core services may use kifs, /run, /dev, /proc, /sys and the
 boot serial console; they must not require an initramfs, unprobed hardware,
 or later groups.
 
+A unit is stalled once three starts in a row ended without it ever being ready,
+or once it has not become ready for 60 seconds since the first of them, or while
+it waits for a required unit that is stalled. A group, and only a group, goes on
+without a stalled unit that has `skip-when-stalled: true`, neither waiting to
+start after it nor for it as required, and is not stopped if that unit is given
+up on, before the group started or later. A unit skipped this way because of what it waits for is skipped
+only when those units say the same. A service keeps waiting for what it requires.
+The key is false unless set: leave it so for a unit whose absence would permit
+more, as one that loads security policy or holds a lock setting. The delay
+before a restart doubles with each such failed start, up to 60 seconds, and is
+the configured one again once the unit has been ready. What it grew by does not
+count towards the interval of the restart limit. `Get` reports `stalled`
+and `failed-starts`.
+
 After core starts, PID 1 calls `/kernel/boot` method `CoreReady`. Other PIDs
 receive `EPERM`. The kernel waits for this handshake before unpacking the
 optional initramfs and probing devices. After 30 seconds without CoreReady

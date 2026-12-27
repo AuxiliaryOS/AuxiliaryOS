@@ -18,6 +18,10 @@
  * takes down what requires it. A restart asked for is a stop and a start,
  * of what requires the unit too. Starting and running time out as the
  * unit says.
+ *
+ * A unit that keeps failing to become ready, or takes too long to, is
+ * stalled. A group need not wait for a stalled unit that says so with
+ * skip-when-stalled, and is not stopped when that one is given up on.
  */
 #include<errno.h>
 #include<stdarg.h>
@@ -37,6 +41,11 @@ void(*unit_on_change)(unit*u);
 #define FLAG_ALONE 0x2
 // the least time before a restart, whatever the unit says: one failing at once is not run in a spin
 #define RESTART_DELAY_MIN 100
+// what the delay grows to at most while starts keep failing, unless the unit's own is longer
+#define RESTART_DELAY_MAX 60000
+// stalled: this many starts in a row never ready, or this long not ready since the first of them
+#define STALL_FAILURES 3
+#define STALL_MS 60000
 
 static const char*const type_names[UNIT_TYPES]={
 	[UNIT_GATE]="gate",
@@ -254,6 +263,12 @@ void unit_set_reason(unit*u,const char*fmt,...){
 	u->reason=strdup(buf);
 }
 
+// a starting series ends when the unit is ready, or down and not coming back
+static void series_end(unit*u){
+	u->series_since=0;
+	timer_cancel(&u->stall_timer);
+}
+
 static void set_status(unit*u,unit_status status){
 	bool was_active=unit_active(u),up,down;
 	if(u->status==status)return;
@@ -264,6 +279,7 @@ static void set_status(unit*u,unit_status status){
 	down=status==STAT_STOPPED;
 	if(up)u->active_enter=u->since;
 	if(down)u->inactive_enter=u->since;
+	if(down&&!u->restarting&&!u->restart_after_stop)series_end(u);
 	// a ring it was found in is a thing of the status it left
 	u->scc=0;
 	/*
@@ -283,6 +299,7 @@ static void set_status(unit*u,unit_status status){
 }
 
 static void restart_fire(mgr_timer*t);
+static void stall_fire(mgr_timer*t);
 static void timeout_fire(mgr_timer*t);
 // a unit that is gone from the files goes once it is down
 static void forget(unit*u);
@@ -296,6 +313,8 @@ static void unit_timers(unit*u){
 	u->timeout_timer.ctx=u;
 	u->condition_timer.fn=condition_fire;
 	u->condition_timer.ctx=u;
+	u->stall_timer.fn=stall_fire;
+	u->stall_timer.ctx=u;
 }
 
 static void mark_start(unit*u,unsigned depth,unit_start_origin origin);
@@ -337,6 +356,7 @@ static void mark_stop(unit*u,unsigned flags,unsigned depth,unit_start_origin ori
 	if(u->restarting){
 		u->restarting=false;
 		timer_cancel(&u->restart_timer);
+		if(u->status==STAT_STOPPED)series_end(u);
 		// down and no longer coming back: who waits for it to serve hears so now
 		if(u->status==STAT_STOPPED&&unit_on_change)unit_on_change(u);
 	}
@@ -405,6 +425,8 @@ static void mark_start(unit*u,unsigned depth,unit_start_origin origin){
 	u->result=RES_NONE;
 	free(u->reason);
 	u->reason=NULL;
+	// started anew once given up on or stopped, it gets as many tries as before
+	if(!u->series_since)u->failed_starts=0;
 	set_status(u,STAT_START_WAITING);
 	FOR_LINKS(other,u,DEP_REQUIRES,false)mark_start(other,depth+1,origin);
 	FOR_LINKS(other,u,DEP_WANTS,false)mark_start(other,depth+1,origin);
@@ -572,6 +594,82 @@ static int required_state(unit*t){
 	}
 }
 
+// each question of whether a unit is stalled, or may be gone on without, is a walk of its own
+static unsigned stall_serial;
+
+static void stall_walk_begin(void){
+	if(!++stall_serial)stall_serial=1;
+}
+
+static bool stalled_itself(const unit*u){
+	return !unit_active(u)&&(u->failed_starts>=STALL_FAILURES||(u->series_since&&now_ms()-u->series_since>=STALL_MS));
+}
+
+// stalled itself, or waiting for a unit that is, however far down
+static bool stalled_in(unit*u,unsigned depth){
+	if(stalled_itself(u))return true;
+	if(u->status!=STAT_START_WAITING||depth>64||u->stall_walk==stall_serial)return false;
+	u->stall_walk=stall_serial;
+	FOR_LINKS(other,u,DEP_REQUIRES,false)if(stalled_in(other,depth+1))return true;
+	return false;
+}
+
+bool unit_stalled(unit*u){
+	stall_walk_begin();
+	return stalled_in(u,0);
+}
+
+/*
+ * Whether a group need not wait for u: u says so and is stalled, and all u
+ * itself still waits for may be gone on without too. A unit that does not
+ * say so is waited for even when only another unit requires it, and
+ * given up on it fails who requires it as it always did. One that does is
+ * gone on without then too: the group may still be waiting for another.
+ */
+static bool passable_in(unit*u,unsigned depth){
+	bool behind=false;
+	if(!u->skip_when_stalled||u->missing||depth>64)return false;
+	// met again in the same walk: what was found, no for one still being looked at
+	if(u->stall_walk==stall_serial)return u->passable;
+	u->stall_walk=stall_serial;
+	u->passable=false;
+	FOR_LINKS(other,u,DEP_REQUIRES,false){
+		if(required_state(other)>0)continue;
+		if(!passable_in(other,depth+1))return false;
+		behind=true;
+	}
+	return u->passable=stalled_itself(u)||(behind&&
+		(u->status==STAT_START_WAITING||(u->status==STAT_STOPPED&&u->result==RES_FAILED)));
+}
+
+// only a group goes on without: what a service requires, it needs
+static bool group_passes(const unit*u,unit*other){
+	if(u->type!=UNIT_GROUP)return false;
+	stall_walk_begin();
+	return passable_in(other,0);
+}
+
+static void go_without(unit*u,const unit*other){
+	if(strv_has(u->passed,other->name))return;
+	// out of memory empties it: the group then stops with what it requires, as before
+	u->passed=strv_add(u->passed,other->name);
+	if(other->failed_starts>=STALL_FAILURES)
+		mgr_log(LOG_WARN,"%s: goes on without %s, stalled after %u failed starts",u->name,other->name,other->failed_starts);
+	else if(stalled_itself(other))mgr_log(LOG_WARN,"%s: goes on without %s, not ready after %llu ms",
+		u->name,other->name,(unsigned long long)(now_ms()-other->series_since));
+	else mgr_log(LOG_WARN,"%s: goes on without %s, which waits for a stalled unit",u->name,other->name);
+}
+
+// a group starting notes whom it did not wait for, once it does move
+static void note_passed(unit*u){
+	strv_free(u->passed);
+	u->passed=NULL;
+	if(u->type!=UNIT_GROUP)return;
+	FOR_LINKS(other,u,DEP_REQUIRES,false)if(required_state(other)!=1&&group_passes(u,other))go_without(u,other);
+	FOR_LINKS(other,u,DEP_AFTER,false)
+		if((other->status==STAT_STARTING||other->status==STAT_START_WAITING)&&group_passes(u,other))go_without(u,other);
+}
+
 /*
  * Units that wait on each other, through what they require or come after
  * when starting, or what requires them or comes after them when stopping,
@@ -694,6 +792,7 @@ static bool try_start(unit*u){
 	}
 	FOR_LINKS(other,u,DEP_REQUIRES,false){
 		int s=required_state(other);
+		if(s<1&&group_passes(u,other))continue;
 		if(s<0){
 			unit_set_reason(u,"requires %s, which %s",other->name,other->result==RES_FAILED?"failed":"is not up");
 			unit_set_stopped(u,RES_FAILED,NULL);
@@ -702,7 +801,8 @@ static bool try_start(unit*u){
 		if(!s&&!(other->status==STAT_START_WAITING&&ring_goes(u,other)))return false;
 	}
 	FOR_LINKS(other,u,DEP_AFTER,false)
-		if(other->status==STAT_STARTING||(other->status==STAT_START_WAITING&&!ring_goes(u,other)))return false;
+		if((other->status==STAT_STARTING||(other->status==STAT_START_WAITING&&!ring_goes(u,other)))&&
+			!group_passes(u,other))return false;
 	// what it conflicts with is all the way down first, whichever names the other
 	FOR_LINKS(other,u,DEP_CONFLICTS,false)if(stopping(other))return false;
 	FOR_LINKS(other,u,DEP_CONFLICTS,true)if(stopping(other))return false;
@@ -718,6 +818,12 @@ static bool try_start(unit*u){
 	}
 	timer_cancel(&u->condition_timer);
 	ring_said(u);
+	note_passed(u);
+	u->unready=true;
+	if(!u->series_since){
+		u->series_since=now_ms();
+		timer_arm(&u->stall_timer,u->series_since+STALL_MS);
+	}
 	set_status(u,STAT_STARTING);
 	if(u->timeout_start)timer_arm_in(&u->timeout_timer,u->timeout_start);
 	{
@@ -793,6 +899,9 @@ void unit_dispatch(void){
 void unit_set_active(unit*u,unit_status status){
 	if(u->status!=STAT_STARTING)return;
 	timer_cancel(&u->timeout_timer);
+	u->unready=false;
+	u->failed_starts=0;
+	series_end(u);
 	set_status(u,status);
 	if(u->result==RES_NONE)u->result=RES_SUCCESS;
 	if(u->timeout_running)timer_arm_in(&u->timeout_timer,u->timeout_running);
@@ -817,13 +926,33 @@ static bool restart_due(unit*u,unit_result result){
 	}
 	if(!u->restart_limit)return true;
 	for(unsigned i=0;i<u->restart_count&&i<RESTART_LIMIT_MAX;i++)
-		if(now-u->restart_times[i]<u->restart_interval)recent++;
+		if(now<u->restart_times[i]+u->restart_interval)recent++;
 	if(recent>=u->restart_limit){
 		unit_set_reason(u,"restarted %u times within %llu ms, given up",recent,(unsigned long long)u->restart_interval);
 		return false;
 	}
 	u->restart_times[u->restart_count++%RESTART_LIMIT_MAX]=now;
 	return true;
+}
+
+/*
+ * What the delay grew by is no part of the interval the restarts are
+ * counted in: one that was given up on before the delays grew still is.
+ */
+static void restart_times_shift(unit*u,uint64_t ms){
+	for(unsigned i=0;i<u->restart_count&&i<RESTART_LIMIT_MAX;i++)u->restart_times[i]+=ms;
+}
+
+static uint64_t restart_delay_base(const unit*u){
+	return u->restart_delay>RESTART_DELAY_MIN?u->restart_delay:RESTART_DELAY_MIN;
+}
+
+// the delay before a restart, doubled for each start in a row before this one that never got ready
+static uint64_t restart_wait(const unit*u){
+	uint64_t ms=restart_delay_base(u);
+	uint64_t max=ms>RESTART_DELAY_MAX?ms:RESTART_DELAY_MAX;
+	for(unsigned i=1;i<u->failed_starts&&ms<max;i++)ms*=2;
+	return ms<max?ms:max;
 }
 
 void unit_set_stopped(unit*u,unit_result result,const char*reason){
@@ -834,6 +963,9 @@ void unit_set_stopped(unit*u,unit_result result,const char*reason){
 	if(reason)unit_set_reason(u,"%s",reason);
 	u->failing=false;
 	u->result=failing?RES_FAILED:result;
+	// a run that failed by itself before it was ready, not one a stop cut short
+	if(u->unready&&u->result==RES_FAILED&&(failing||(!u->stop_asked&&!u->restart_after_stop)))u->failed_starts++;
+	u->unready=false;
 	/*
 	 * Whether it comes back is settled before anyone hears it is down, so
 	 * that one waiting for it to serve, as a bus activation, sees it is
@@ -864,15 +996,19 @@ void unit_set_stopped(unit*u,unit_result result,const char*reason){
 		unit_dispatch();
 		return;
 	}
-	if(restart)timer_arm_in(&u->restart_timer,u->restart_delay>RESTART_DELAY_MIN?u->restart_delay:RESTART_DELAY_MIN);
-	else{
+	if(restart){
+		u->restart_wait=restart_wait(u);
+		restart_times_shift(u,u->restart_wait-restart_delay_base(u));
+		timer_arm_in(&u->restart_timer,u->restart_wait);
+	}else{
 		/*
 		 * What requires it cannot go on without it once it failed. One that
 		 * ended well by itself, as a timer with no time left, leaves them
-		 * be; a stop asked for took them down with it already.
+		 * be; a stop asked for took them down with it already. A group
+		 * that went on without it stays.
 		 */
 		if(u->result==RES_FAILED)FOR_LINKS(other,u,DEP_REQUIRES,true)
-			if(other->status==STAT_STARTING||unit_active(other))
+			if((other->status==STAT_STARTING||unit_active(other))&&!strv_has(other->passed,u->name))
 				mark_stop(other,0,0,UNIT_START_EXTERNAL);
 	}
 	if(!u->loaded){
@@ -889,6 +1025,20 @@ static void restart_fire(mgr_timer*t){
 	mgr_log(LOG_INFO,"%s: restarting",u->name);
 	mark_start(u,0,UNIT_START_RESTART);
 	unit_dispatch();
+}
+
+// not ready for so long: a group waiting for it may go on now
+static void stall_fire(mgr_timer*t){
+	(void)t;
+	unit_dispatch();
+}
+
+// for the tests: the series began that much longer ago, rather than a wait for it
+int unit_test_age_series(unit*u){
+	if(!u->series_since)return EAGAIN;
+	u->series_since-=STALL_MS;
+	timer_arm(&u->stall_timer,u->series_since+STALL_MS);
+	return 0;
 }
 
 static void timeout_fire(mgr_timer*t){
@@ -942,6 +1092,8 @@ void unit_free(unit*u){
 	timer_cancel(&u->restart_timer);
 	timer_cancel(&u->timeout_timer);
 	timer_cancel(&u->condition_timer);
+	timer_cancel(&u->stall_timer);
+	strv_free(u->passed);
 	free_definition(u);
 	if(u->pending)unit_free(u->pending);
 	unit_links_free(u);
@@ -981,6 +1133,7 @@ void unit_apply_pending(unit*u){
 	u->cond_directory=fresh->cond_directory;
 	u->cond_bus_object=fresh->cond_bus_object;
 	u->condition_retry=fresh->condition_retry;
+	u->skip_when_stalled=fresh->skip_when_stalled;
 	u->install_wanted_by=fresh->install_wanted_by;
 	u->install_required_by=fresh->install_required_by;
 	u->data=fresh->data;

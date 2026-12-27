@@ -1846,6 +1846,151 @@ static void test_ending(void){
 	check(!call("DaemonReload",NULL),"its fixtures are removed");
 }
 
+// a service that ends without ever saying it is ready, restarted as restart says
+#define STALL_SERVICE(name,extra,restart,command) \
+	"  - name: " name "\n    type: service\n" extra \
+	"    restart: " restart "\n" \
+	"    service:\n      mode: foreground\n      startup-pipe: true\n" \
+	"      actions:\n        start:\n          command: " command "\n"
+#define STALL_FOREVER "{mode: always, delay: 0.1, limit: 0}"
+#define STALL_SKIP "    skip-when-stalled: true\n"
+#define STALL_GROUP(name,required) "  - name: " name "\n    type: group\n    requires: [" required "]\n"
+
+static bool number_reaches(const char*name,const char*field,long want,int timeout_ms){
+	char got[32];
+	for(uint64_t end=now_ms()+(uint64_t)timeout_ms;;){
+		get_field(name,field,got,sizeof(got));
+		if(got[0]&&atol(got)>=want)return true;
+		if(now_ms()>=end){
+			printf("  %s %s is %s, not %ld\n",name,field,got,want);
+			return false;
+		}
+		sleep_ms(20);
+	}
+}
+
+static bool stall_load(const char*units){
+	// units.yaml is what a folder lists several units in
+	mkdir("/run/esysmgr",0755);
+	return !write_file("/run/esysmgr/units.yaml",units)&&!call("DaemonReload",NULL);
+}
+
+static void stall_stop(const char*const*names,size_t count){
+	for(size_t i=0;i<count;i++){
+		// one not loaded now has nothing to wait for
+		if(!call("Stop",names[i]))(void)unit_reaches(names[i],"stopped",5000);
+	}
+}
+
+static void test_stall(void){
+	static const char*const names[]={
+		"test-stall-group","test-stall-user-group","test-stall-deep","test-stall-over",
+		"test-stall-keep-group","test-stall-slow-group","test-stall-few-group",
+		"test-stall-user","test-stall-mid","test-stall-marked","test-stall",
+		"test-stall-both","test-stall-keep","test-stall-slow","test-stall-few",
+		"test-stall-gone","test-stall-limit","test-stall-late",
+	};
+	check(stall_load("units:\n"
+		STALL_SERVICE("test-stall",STALL_SKIP,STALL_FOREVER,"/bin/true")
+		STALL_SERVICE("test-stall-keep","",STALL_FOREVER,"/bin/true")
+		STALL_SERVICE("test-stall-slow",STALL_SKIP,"none","/bin/sleep 1000")
+		STALL_SERVICE("test-stall-few",STALL_SKIP,"{mode: always, delay: 0.1, limit: 4, interval: 60}","/bin/true")
+		STALL_SERVICE("test-stall-gone",STALL_SKIP,"{mode: always, delay: 0.1, limit: 4, interval: 60}","/bin/true")
+		STALL_SERVICE("test-stall-limit","","{mode: always, delay: 0.5, limit: 3, interval: 3.4}","/bin/true")
+		STALL_GROUP("test-stall-both","test-stall-gone, test-stall-slow")
+		"  - name: test-stall-user\n    type: service\n    requires: [test-stall]\n"
+		"    service:\n      actions:\n        start:\n          command: /bin/sleep 1000\n"
+		"  - name: test-stall-mid\n    type: service\n    requires: [test-stall]\n" STALL_SKIP
+		"    service:\n      actions:\n        start:\n          command: /bin/sleep 1000\n"
+		"  - name: test-stall-marked\n    type: service\n    requires: [test-stall-keep]\n" STALL_SKIP
+		"    service:\n      actions:\n        start:\n          command: /bin/sleep 1000\n"
+		STALL_GROUP("test-stall-group","test-stall")
+		STALL_GROUP("test-stall-user-group","test-stall-user")
+		STALL_GROUP("test-stall-deep","test-stall-mid")
+		STALL_GROUP("test-stall-over","test-stall-marked")
+		STALL_GROUP("test-stall-keep-group","test-stall-keep")
+		STALL_GROUP("test-stall-slow-group","test-stall-slow")
+		STALL_GROUP("test-stall-few-group","test-stall-few")),
+		"the fixtures of services that never become ready load");
+
+	check(!call("Start","test-stall-group")&&reaches("test-stall-group","started",5000)&&
+		number_reaches("test-stall","failed-starts",3,1000)&&field_is("test-stall","stalled","true"),
+		"a group goes on without a service that keeps failing to become ready");
+	check(!call("Start","test-stall-user")&&number_reaches("test-stall","restart-delay-ms",800,10000),
+		"and the delay before its restarts grows");
+	check(field_is("test-stall-user","status","start-waiting")&&field_is("test-stall-user","stalled","true"),
+		"a service that requires it goes on waiting");
+	check(!call("Start","test-stall-user-group")&&field_is("test-stall-user-group","status","start-waiting"),
+		"as does a group for a waiting service that does not say it may be skipped");
+	check(!call("Start","test-stall-deep")&&reaches("test-stall-deep","started",10000)&&
+		field_is("test-stall-mid","status","start-waiting"),
+		"a group goes on without one that says so and waits for a stalled one");
+
+	check(!call("Start","test-stall-keep-group")&&!call("Start","test-stall-over")&&
+		number_reaches("test-stall-keep","failed-starts",4,10000)&&
+		field_is("test-stall-keep-group","status","start-waiting")&&
+		field_is("test-stall-keep-group","stalled","true"),
+		"a group waits for a stalled unit that does not say it may be skipped");
+	check(field_is("test-stall-over","status","start-waiting"),
+		"and for one that says so but waits for such a unit");
+	stall_stop(names,sizeof(names)/sizeof(*names));
+
+	check(!call("Start","test-stall-slow-group")&&reaches("test-stall-slow","starting",2000)&&
+		field_is("test-stall-slow-group","status","start-waiting"),
+		"a group waits for a service still starting");
+	check(!call("TestStallAge","test-stall-slow")&&reaches("test-stall-slow-group","started",3000)&&
+		field_is("test-stall-slow","status","starting")&&field_is("test-stall-slow","stalled","true")&&
+		field_is("test-stall-slow","failed-starts","0"),
+		"and goes on once it has not become ready for a minute");
+
+	check(!call("Start","test-stall-few-group")&&reaches("test-stall-few-group","started",5000),
+		"a group goes on without a service with a restart limit");
+	test_wait_while(!field_has("test-stall-few","reason","given up"))sleep_ms(20);
+	check(reaches("test-stall-few","stopped",3000)&&field_is("test-stall-few-group","status","started"),
+		"and is not stopped when that one is given up on");
+	check(!call("Start","test-stall-few"),"started again after that");
+	test_wait_while(!field_has("test-stall-few","reason","given up"))sleep_ms(20);
+	check(reaches("test-stall-few","stopped",3000)&&field_is("test-stall-few","failed-starts","1"),
+		"its failed starts are counted anew");
+
+	check(!call("Stop","test-stall-slow")&&reaches("test-stall-slow","stopped",5000)&&
+		!call("Start","test-stall-both"),"a group requires one that is given up on and one that is slow");
+	test_wait_while(!field_has("test-stall-gone","reason","given up"))sleep_ms(20);
+	check(reaches("test-stall-gone","stopped",3000)&&field_is("test-stall-both","status","start-waiting"),
+		"and still waits for the slow one after the other was given up on");
+	check(!call("TestStallAge","test-stall-slow")&&reaches("test-stall-both","started",3000),
+		"then goes on without either");
+
+	check(!call("Start","test-stall-limit"),"a service whose delays grow past the interval of its limit");
+	test_wait_while(!field_has("test-stall-limit","reason","given up"))sleep_ms(20);
+	check(reaches("test-stall-limit","stopped",3000)&&field_is("test-stall-limit","failed-starts","4"),
+		"is given up on after as many restarts as without");
+	stall_stop(names,sizeof(names)/sizeof(*names));
+
+	check(stall_load("units:\n"
+		STALL_SERVICE("test-stall-late",STALL_SKIP,"{mode: always, delay: 0.5, limit: 0}","/bin/true"))&&
+		!call("Start","test-stall-late")&&number_reaches("test-stall-late","failed-starts",3,10000),
+		"a service fails to become ready three times");
+	check(stall_load("units:\n"
+		STALL_SERVICE("test-stall-late",STALL_SKIP,"{mode: always, delay: 0.5, limit: 0}",
+			"/bin/ktests ktest --esysmgr-ready"))&&
+		reaches("test-stall-late","running",20000)&&field_is("test-stall-late","failed-starts","")&&
+		field_is("test-stall-late","stalled",""),
+		"once ready, its failed starts count from none again");
+	{
+		pid_t pid=main_pid("test-stall-late");
+		char delay[32]="";
+		check(pid>1&&!kill(pid,SIGKILL),"and it is killed");
+		// there only until it is restarted: looked at once
+		for(uint64_t end=now_ms()+3000;!delay[0]&&now_ms()<end;sleep_ms(10))
+			get_field("test-stall-late","restart-delay-ms",delay,sizeof(delay));
+		check(!strcmp(delay,"500"),"a restart after a crash waits only the configured delay");
+	}
+	stall_stop(names,sizeof(names)/sizeof(*names));
+	unlink("/run/esysmgr/units.yaml");
+	check(!call("DaemonReload",NULL),"the stall fixtures are removed");
+}
+
 static void test_timer(void){
 	unlink("/run/test-timed");
 	check(!call("Start","test-timer")&&appears("/run/test-timed",3000)&&reaches("test-timed","started",1000),
@@ -4047,6 +4192,7 @@ void test_esysmgr(void){
 	test_ready_watch_failure();
 	test_requires();
 	test_ending();
+	test_stall();
 	test_timer();
 	test_socket();
 	test_listeners();

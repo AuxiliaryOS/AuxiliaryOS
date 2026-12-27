@@ -1,5 +1,7 @@
 name: storaged
 type: service
+# without it no volume is mounted: core need not wait while it cannot start
+skip-when-stalled: true
 description: Keeps the volumes of the system in order, mounted and formatted
 require-by:
   - core

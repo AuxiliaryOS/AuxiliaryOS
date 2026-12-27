@@ -206,7 +206,7 @@ static int add_dep(list_queue*q,const char*from,const char*to,dep_kind kind,bool
 #define FAIL(...) do{snprintf(ld->error,ld->len,__VA_ARGS__);goto fail;}while(0)
 
 static bool common_key(const char*key,unit_type type){
-	static const char*const keys[]={"name","type","description","restart","timeout","conditions","install"};
+	static const char*const keys[]={"name","type","description","restart","timeout","conditions","install","skip-when-stalled"};
 	dep_kind kind;
 	bool reverse;
 	for(size_t i=0;i<sizeof(keys)/sizeof(*keys);i++)if(!strcmp(key,keys[i]))return true;
@@ -344,6 +344,8 @@ static int parse_unit(loading*ld,const cfg*map,const char*source,const char*name
 		r=ENOMEM;
 		FAIL("out of memory");
 	}
+	if(cfg_get(map,"skip-when-stalled")&&!cfg_bool(cfg_get(map,"skip-when-stalled"),&u->skip_when_stalled))
+		FAIL("%s: %s: skip-when-stalled is true or false",source,name);
 	if(parse_restart(u,cfg_get(map,"restart"),ld)||parse_timeout(u,cfg_get(map,"timeout"),ld)||
 		parse_conditions(u,cfg_get(map,"conditions"),ld)||parse_install(u,cfg_get(map,"install"),ld))goto fail;
 	if(u->ops->parse&&(r=u->ops->parse(u,cfg_get(map,unit_type_name(t)),ld->error,ld->len)))goto fail;
