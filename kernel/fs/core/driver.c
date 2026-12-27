@@ -3560,6 +3560,7 @@ static int filesystem_mount_ex_ns(
 		flags|=MS_RDONLY;
 		readonly_fixed=true;
 	}else if(explicit_ro||(gated_block_backed&&!explicit_rw))flags|=MS_RDONLY;
+	if(block_backed&&blk_disk_is_registered(userdata))blk_wait_rescan(userdata);
 	requested_write=!(flags&MS_RDONLY);
 	if(unlikely(!(e=mount_entry_new())))RET(ENOMEM);
 	if(unlikely(!file_get_path(at,e->path,sizeof(e->path)))){

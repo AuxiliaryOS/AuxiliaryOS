@@ -70,8 +70,9 @@ static int attach_root(filesystem*fs,const blk_disk_record*record,bool creator,b
 	root->fs=fs;
 	root->type=FILE_FOLDER;
 	root->flags=probe||fs->mount_flags&MS_RDONLY?FILE_READ:FILE_RW;
-	int r=fs->drv->fs_mount(fs,root);
 	gendisk*disk=fs->source;
+	if(creator&&!probe)blk_wait_rescan(disk);
+	int r=fs->drv->fs_mount(fs,root);
 	if(!r&&!blk_disk_media_present(disk))r=ENOMEDIUM;
 	if(!r&&blk_disk_media_generation(disk)!=record->generation)r=ESTALE;
 	if(!r&&!(fs->request_flags&MS_RDONLY)&&!(fs->mount_flags&MS_RDONLY)){

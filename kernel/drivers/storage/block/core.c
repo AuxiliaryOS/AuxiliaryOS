@@ -1934,6 +1934,8 @@ static int claim_range(gendisk*d,void*holder,sector_t start,sector_t count,bool 
 	end=start+count;
 	if(unlikely(!(claim=malloc(sizeof(*claim)))))RET(ENOMEM);
 	spinlock_lock(&root->claim_lock);
+	const char*user=root->rescan_active?"a partition rescan":root->raw_owner?"a raw writer":
+		root->claim_holder?"a claim on the whole disk":"another claim";
 	if(root->rescan_active||root->raw_owner||
 	   (root->claim_holder&&(shared||root->claim_holder!=holder))||
 	   (!shared&&root->shared_claim_count))r=EBUSY;
@@ -1955,7 +1957,10 @@ static int claim_range(gendisk*d,void*holder,sector_t start,sector_t count,bool 
 		root->range_claims=claim;
 	}
 	spinlock_unlock(&root->claim_lock);
-	if(r)free(claim);
+	if(r){
+		log_debug("%s: %s claim refused, busy with %s",d->name,shared?"shared":"exclusive",user);
+		free(claim);
+	}
 	return r;
 }
 

@@ -505,3 +505,17 @@ free_scan:
 int blk_rescan_partitions(gendisk*disk){
 	return blk_rescan_partitions_owner(disk,NULL);
 }
+
+/*
+ * A rescan announces its new partitions before it admits claims again. Like
+ * an open in Linux, a mount waits for it to end instead of failing as busy.
+ */
+void blk_wait_rescan(gendisk*disk){
+	if(unlikely(!disk))return;
+	while(disk->parent)disk=disk->parent;
+	spinlock_lock(&disk->claim_lock);
+	bool active=disk->rescan_active;
+	spinlock_unlock(&disk->claim_lock);
+	if(!active||partition_owned(disk)||mutex_lock(&disk->partition_lock))return;
+	mutex_unlock(&disk->partition_lock);
+}

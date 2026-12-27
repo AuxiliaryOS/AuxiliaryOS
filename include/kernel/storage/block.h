@@ -658,6 +658,7 @@ extern bool blk_claimed(gendisk*disk);
 extern bool blk_range_claimed(gendisk*disk,sector_t start,sector_t count);
 extern bool blk_range_exclusively_claimed(gendisk*disk,sector_t start,sector_t count);
 extern int blk_rescan_partitions(gendisk*disk);
+extern void blk_wait_rescan(gendisk*disk);
 #ifdef CONFIG_FULL_SELFTEST
 typedef void(*blk_rescan_test_hook)(gendisk*disk,void*private);
 extern void blk_rescan_test_set_hook(blk_rescan_test_hook hook,void*private);

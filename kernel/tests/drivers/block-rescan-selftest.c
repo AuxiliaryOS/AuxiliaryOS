@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include<crc.h>
 #include<kernel/core/log.h>
+#include<kernel/fs/block-volume.h>
 #include<kernel/fs/tmpfs.h>
 #include<kernel/storage/block.h>
 #include<kernel/storage/block-registry.h>
@@ -99,6 +100,49 @@ out:
 	return r;
 }
 
+typedef struct rescan_mount{
+	gendisk*part;
+	/* Mounted here, or opened as an unnamed volume without one. */
+	file*folder,*root;
+	int result;
+	bool done;
+}rescan_mount;
+
+static int mount_during_rescan(void*data){
+	rescan_mount*mount=data;
+	mount->result=mount->folder?filesystem_mount(mount->folder,"fat","rescan-fat-mount",mount->part,NULL):
+		file_open_block_volume(fs_driver_lookup("fat"),mount->part->registry_id,true,&mount->root);
+	__atomic_store_n(&mount->done,true,__ATOMIC_RELEASE);
+	return 0;
+}
+
+/* Both ways to mount a partition wait for a rescan of its disk; folder stays mounted. */
+static bool mounts_wait_for_rescan(gendisk*disk,gendisk*part,file*folder,bool*mounted){
+	rescan_mount mounts[2]={{.part=part,.folder=folder},{.part=part}};
+	task*workers[2]={0};
+	bool ok=true;
+	if(mutex_lock(&disk->partition_lock))return false;
+	spinlock_lock(&disk->claim_lock);
+	disk->rescan_active=true;
+	spinlock_unlock(&disk->claim_lock);
+	for(unsigned i=0;i<2;i++){
+		workers[i]=task_create_kernel_ex("rescan-mount",mount_during_rescan,&mounts[i],TASK_PRIORITY_DEFAULT,false);
+		if(workers[i]&&task_start(workers[i])){task_free(workers[i]);workers[i]=NULL;}
+	}
+	task_msleep(50);
+	for(unsigned i=0;i<2;i++)
+		if(!workers[i]||__atomic_load_n(&mounts[i].done,__ATOMIC_ACQUIRE))ok=false;
+	spinlock_lock(&disk->claim_lock);
+	disk->rescan_active=false;
+	spinlock_unlock(&disk->claim_lock);
+	mutex_unlock(&disk->partition_lock);
+	for(unsigned i=0;i<2;i++)
+		if(!workers[i]||task_join(workers[i],NULL)||mounts[i].result)ok=false;
+	*mounted=workers[0]&&!mounts[0].result;
+	if(mounts[1].root)file_unref(mounts[1].root);
+	return ok;
+}
+
 static bool mounted_partition_test(void){
 	fat_test_disk*image=zalloc(sizeof(*image));
 	gendisk *disk=NULL,*part;
@@ -113,9 +157,11 @@ static bool mounted_partition_test(void){
 	if(blk_parse_partitions(disk)||!(part=disk->partitions[0])||
 	   file_open(NULL,&editor,"/dev/rescan-fat",FILE_RW)||
 	   file_open(NULL,&node,"/dev/rescan-fat1",FILE_READ|FILE_PATH)||
-	   file_mkdir(filesystem_get_root(),&folder,"rescan-fat-mount",0755)||
-	   filesystem_mount(folder,"fat","rescan-fat-mount",part,NULL))goto out;
-	mounted=true;
+	   file_mkdir(filesystem_get_root(),&folder,"rescan-fat-mount",0755))goto out;
+	if(!mounts_wait_for_rescan(disk,part,folder,&mounted)){
+		log_error("a mount did not wait for the rescan of its disk");
+		goto out;
+	}
 	inode=node->ino;
 	if(blk_partition_edit(editor,true)!=EBUSY||
 	   write_mounted_table(disk,true)||blk_rescan_partitions(disk)!=EBUSY||
@@ -329,7 +375,7 @@ static int block_rescan_selftest(void){
 	}
 	CHECK(!write_table(disk,5)&&!blk_rescan_partitions(disk)&&!disk->partitions[0],
 		"remove the final partition when the GPT is empty");
-	CHECK(mounted_partition_test(),"reject shrinking an actually mounted FAT partition without changing its node");
+	CHECK(mounted_partition_test(),"mount during a rescan, then reject shrinking an actually mounted FAT partition without changing its node");
 out:
 	if(first)blk_disk_put(first);
 	(void)del_disk(disk);
