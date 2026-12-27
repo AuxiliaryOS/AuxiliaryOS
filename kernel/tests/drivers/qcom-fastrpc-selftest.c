@@ -22,43 +22,78 @@
 #include <kernel/task/fd.h>
 #include <kernel/task/task.h>
 #include <kernel/tests/selftest.h>
+#include "../../security/mac/mac-private.h"
 
 extern int fastrpc_test_context_lifetime(void);
 extern int fastrpc_test_user_ref_lifetime(void);
 extern int fastrpc_test_remove_drain(void);
-extern int fastrpc_test_register_node(const char *name, dev_t devt, bool secure);
+extern int fastrpc_test_register_node(const char *name, dev_t devt,
+				      fastrpc_domain domain, bool secure);
 
-static bool fastrpc_node_permissions(void)
+/* Whether a process of that group alone may read and write the node, or do neither. */
+static bool fastrpc_group_access(file *node, gid_t group, bool allowed)
 {
-	const char *name = "fastrpc-permission-selftest";
-	dev_t devt = makedev(246, 255);
-	perm_cred unprivileged = {.uid = 1000, .gid = 1000};
-	perm_cred member = {.uid = 1000, .gid = 1000, .ngroups = 1,
-			    .groups = {DEVICE_GID_FASTRPC}};
+	perm_cred cred = {.uid = 1000, .gid = 1000, .ngroups = group ? 1 : 0,
+			  .groups = {group}};
+	const int expected = allowed ? 0 : EACCES;
+
+	security_subject_capture(NULL, &cred.security);
+	return file_permission_cred(node, &cred, PERM_READ) == expected &&
+	       file_permission_cred(node, &cred, PERM_WRITE) == expected;
+}
+
+static bool fastrpc_node_labelled(file *node, const char *context, bool open)
+{
+	uint32_t sid, expected, user, confd;
+
+	if (!mac_active_serial())
+		return true;
+	return !mac_file_sid(node, &sid) &&
+	       !mac_context_to_sid(context, &expected) && sid == expected &&
+	       (open ||
+		(!mac_context_to_sid("system_u:system_r:user_t:s0", &user) &&
+		 !mac_context_to_sid("system_u:system_r:confd_t:s0", &confd) &&
+		 !mac_allowed(user, sid, "chr_file", "read") &&
+		 !mac_allowed(confd, sid, "chr_file", "read") &&
+		 !mac_allowed(MAC_SID_INIT, sid, "chr_file", "link") &&
+		 !mac_allowed(MAC_SID_INIT, sid, "chr_file", "relabelfrom") &&
+		 mac_allowed(MAC_SID_INIT, sid, "chr_file", "read")));
+}
+
+/* A node as a probe makes it, by the rules that a kernel starts with. */
+static bool fastrpc_node_permissions(const char *name, fastrpc_domain domain,
+				     bool secure, uint32_t mode, gid_t group,
+				     const char *context)
+{
+	const dev_t devt = makedev(246, 255);
+	const bool sensors = group == DEVICE_GID_FASTRPC_SENSORS;
+	char path[64];
 	file *node = NULL;
 	file_perm perm;
 	bool valid;
+	int r = fastrpc_test_register_node(name, devt, domain, secure);
 
-	security_subject_capture(NULL,&unprivileged.security);
-	member.security=unprivileged.security;
-	if (fastrpc_test_register_node(name, devt, false))
+	/* That of a DSP which is there will do as well. */
+	if (r && r != EEXIST)
 		return false;
-	valid = file_open(NULL, &node, "/dev/fastrpc-permission-selftest", FILE_PATH) == 0;
+	snprintf(path, sizeof(path), "/dev/%s", name);
+	valid = file_open(NULL, &node, path, FILE_PATH) == 0;
 	if (valid) {
 		valid = file_get_perm(node, &perm) == 0;
 		if (valid) {
-			valid = !perm.uid && perm.gid == DEVICE_GID_FASTRPC &&
-				(perm.mode & 0777) == 0660;
+			valid = !perm.uid && perm.gid == group &&
+				(perm.mode & 0777) == mode;
 			file_perm_fini(&perm);
 		}
-		valid = valid &&
-			file_permission_cred(node, &unprivileged, PERM_READ) == EACCES &&
-			file_permission_cred(node, &unprivileged, PERM_WRITE) == EACCES &&
-			file_permission_cred(node, &member, PERM_READ) == 0 &&
-			file_permission_cred(node, &member, PERM_WRITE) == 0;
+		valid = valid && fastrpc_group_access(node, 0, false) &&
+			fastrpc_group_access(node, DEVICE_GID_FASTRPC,
+					     group == DEVICE_GID_FASTRPC) &&
+			fastrpc_group_access(node, DEVICE_GID_FASTRPC_SENSORS,
+					     sensors) &&
+			fastrpc_node_labelled(node, context, !sensors);
 		file_unref(node);
 	}
-	return devfs_unregister(name, FILE_CHAR, devt) == 0 && valid;
+	return (r || devfs_unregister(name, FILE_CHAR, devt) == 0) && valid;
 }
 extern int fastrpc_test_fixed_pool_allocation(void);
 extern int fastrpc_test_pool_release_failure(void);
@@ -1042,12 +1077,27 @@ static int qcom_fastrpc_selftest(void)
 			  !fastrpc_ioctl_supported(_IO('R', 11)) &&
 			  !fastrpc_ioctl_supported(_IO('R', 12)),
 		      "expose no unsupported create or mapping ioctls");
-	check(fastrpc_node_permissions(),
+	check(fastrpc_node_permissions(
+		  "fastrpc-permission-selftest", FASTRPC_DOMAIN_CDSP, false,
+		  0660, DEVICE_GID_FASTRPC, "system_u:object_r:device_t:s0"),
 	      "restrict synthetic FastRPC node to its group");
-	check(fastrpc_device_mode(true) == 0600 &&
-			  !(fastrpc_device_mode(true) & 0077) &&
-			  fastrpc_device_mode(false) == 0660,
-		      "restrict FastRPC channel modes");
+	check(fastrpc_node_permissions(
+		  "fastrpc-selftest-secure", FASTRPC_DOMAIN_CDSP, true, 0600, 0,
+		  "system_u:object_r:device_t:s0"),
+	      "leave a secure node to root");
+	/* A DSP that starts anew makes it a second time. */
+	for (unsigned int i = 0; i < 2; i++)
+		check(fastrpc_node_permissions(
+			  "fastrpc-adsp-secure", FASTRPC_DOMAIN_ADSP, true,
+			  0660, DEVICE_GID_FASTRPC_SENSORS,
+			  "system_u:object_r:fastrpc_adsp_secure_device_t:s0"),
+		      "give the secure node of the ADSP to the sensors' group alone");
+	check(fastrpc_device_mode(FASTRPC_DOMAIN_SDSP, true) == 0600 &&
+		  !fastrpc_device_gid(FASTRPC_DOMAIN_SDSP, true) &&
+		  fastrpc_device_mode(FASTRPC_DOMAIN_ADSP, false) == 0660 &&
+		  fastrpc_device_gid(FASTRPC_DOMAIN_ADSP, false) ==
+		      DEVICE_GID_FASTRPC,
+	      "restrict FastRPC channel modes");
 	uint32_t info_value, info_length, info_output;
 
 	check(!fastrpc_dsp_info_lengths(FASTRPC_MAX_DSP_ATTRIBUTES,

@@ -4,8 +4,11 @@
 /* Device gids are reserved here and generate the kifs group entries.
  * disk keeps Debian's gid 6; input and fastrpc use 998 and 997, above
  * the existing service gids 991-993, since no local convention exists.
+ * fastrpc-sensors, below those of the services, is for the one node that
+ * leads to the sensors of the ADSP, and only for what serves them.
  */
 #define DEVICE_GID_DISK 6
+#define DEVICE_GID_FASTRPC_SENSORS 985
 #define DEVICE_GID_FASTRPC 997
 #define DEVICE_GID_INPUT 998
 

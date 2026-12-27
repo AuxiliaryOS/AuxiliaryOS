@@ -17,6 +17,7 @@
 /dev/mmcblk*                -     -    -        block_device_t         block
 /dev/nvme*                  -     -    -        block_device_t         block
 /dev/dri/card*              0660  -    -        gpu_device_t           gpu
+/dev/fastrpc-adsp-secure    0660  0    fastrpc-sensors fastrpc_adsp_secure_device_t fastrpc
 /dev/fastrpc-*-secure       0600  -    -        fastrpc_device_t       fastrpc
 /dev/fastrpc-*              -     -    -        fastrpc_device_t       fastrpc
 /dev/tpm*                   0660  -    -        tpm_device_t           tpm

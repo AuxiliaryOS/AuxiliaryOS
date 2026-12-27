@@ -17,9 +17,13 @@ extern void ktest_check(bool ok, const char *what);
 
 _Static_assert(DEVICE_GID_DISK != DEVICE_GID_INPUT &&
 	       DEVICE_GID_DISK != DEVICE_GID_FASTRPC &&
-	       DEVICE_GID_INPUT != DEVICE_GID_FASTRPC, "device gid collision");
+	       DEVICE_GID_INPUT != DEVICE_GID_FASTRPC &&
+	       DEVICE_GID_FASTRPC_SENSORS != DEVICE_GID_DISK &&
+	       DEVICE_GID_FASTRPC_SENSORS != DEVICE_GID_INPUT &&
+	       DEVICE_GID_FASTRPC_SENSORS != DEVICE_GID_FASTRPC, "device gid collision");
 _Static_assert((DEVICE_GID_DISK < 991 || DEVICE_GID_DISK > 993) &&
 	       (DEVICE_GID_FASTRPC < 991 || DEVICE_GID_FASTRPC > 993) &&
+	       (DEVICE_GID_FASTRPC_SENSORS < 986 || DEVICE_GID_FASTRPC_SENSORS > 996) &&
 	       (DEVICE_GID_INPUT < 991 || DEVICE_GID_INPUT > 993),
 	       "device gid collides with a service gid");
 
@@ -143,6 +147,8 @@ static void test_access_devnode(void)
 	    {"/dev/sda", 0660, DEVICE_GID_DISK, "raw storage devices"},
 	    {"/dev/sda1", 0660, DEVICE_GID_DISK, "storage partitions"},
 	    {"/dev/mmcblk0", 0660, DEVICE_GID_DISK, "raw MMC devices"},
+	    {"/dev/fastrpc-adsp-secure", 0660, DEVICE_GID_FASTRPC_SENSORS, "the way to the ADSP's sensors"},
+	    {"/dev/fastrpc-cdsp-secure", 0600, 0, "the secure way to the CDSP"},
 	};
 	struct stat st;
 	test_usb_nodes();
@@ -186,6 +192,8 @@ static void test_access_devnode(void)
 	ktest_check(count >= 0 &&
 			strstr(groups, "disk:x:" DEVICE_GROUP_STRING(DEVICE_GID_DISK) ":") &&
 			strstr(groups, "fastrpc:x:" DEVICE_GROUP_STRING(DEVICE_GID_FASTRPC) ":") &&
+			strstr(groups, "fastrpc-sensors:x:"
+				       DEVICE_GROUP_STRING(DEVICE_GID_FASTRPC_SENSORS) ":\n") &&
 			strstr(groups, "input:x:" DEVICE_GROUP_STRING(DEVICE_GID_INPUT) ":"),
 		    "device ownership matches the published group identities");
 }

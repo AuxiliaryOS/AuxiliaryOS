@@ -3500,18 +3500,20 @@ static const file_operations fastrpc_device_ops = {
 	.ioctl = fastrpc_device_ioctl,
 };
 
-static int fastrpc_register_node(const char *name, dev_t devt, bool secure,
-				 void *data)
+static int fastrpc_register_node(const char *name, dev_t devt,
+				 fastrpc_domain domain, bool secure, void *data)
 {
-	return devfs_register_owned(name, FILE_CHAR, devt, fastrpc_device_mode(secure),
+	return devfs_register_owned(name, FILE_CHAR, devt,
+				    fastrpc_device_mode(domain, secure),
 				    &fastrpc_device_ops, data, 0,
-				    secure ? 0 : DEVICE_GID_FASTRPC);
+				    fastrpc_device_gid(domain, secure));
 }
 
 #ifdef CONFIG_FULL_SELFTEST
-int fastrpc_test_register_node(const char *name, dev_t devt, bool secure)
+int fastrpc_test_register_node(const char *name, dev_t devt,
+			       fastrpc_domain domain, bool secure)
 {
-	return fastrpc_register_node(name, devt, secure, NULL);
+	return fastrpc_register_node(name, devt, domain, secure, NULL);
 }
 #endif
 
@@ -3600,6 +3602,7 @@ static int fastrpc_rpmsg_probe(rpmsg_device *rpdev)
 		    &direct);
 	}
 	r = fastrpc_register_node(channel->node_name, channel->devt,
+				  channel->domain.domain,
 				  channel->domain.secure, channel);
 	if (r)
 		goto detach;

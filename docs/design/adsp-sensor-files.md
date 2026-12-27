@@ -135,7 +135,11 @@ this service. They come first, in this order.
    is not the ADSP, and not this service. `INIT_ATTACH`, the root domain, stays
    as it is, with or without an IOMMU, for the users it has.
 6. **A label for the secure node of the ADSP.** All FastRPC nodes are
-   `fastrpc_device_t` now. This one gets `fastrpc_adsp_secure_device_t`.
+   `fastrpc_device_t` now. This one gets `fastrpc_adsp_secure_device_t`. Until
+   the program is there, only `kernel_t`, `init_t` and `sysadm_t` may open it,
+   and a `neverallow` says so. The commit with the program adds `dspfiles_t` to
+   both, and takes `init_t` and `sysadm_t` out. Without that the group is of no
+   use to the program.
 7. **A group for it.** The kernel makes secure nodes with `0:0` and `0600`. This
    one is made with `0:DEVICE_GID_FASTRPC_SENSORS` and `0660`, a fixed number in
    `device-groups.h` like the group of the other nodes, which is the group of

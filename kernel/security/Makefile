@@ -29,7 +29,8 @@ production-mac-policy-sources := $(TOPDIR)/data/security/00-classes.te \
 	$(TOPDIR)/data/security/policy/50-sshd.te \
 	$(TOPDIR)/data/security/policy/60-httpd.te \
 	$(TOPDIR)/data/security/policy/70-adb.te \
-	$(TOPDIR)/data/security/policy/80-logd.te
+	$(TOPDIR)/data/security/policy/80-logd.te \
+	$(TOPDIR)/data/security/policy/85-dspfiles.te
 mac-policy-sources := $(production-mac-policy-sources)
 ifeq ($(TEST_FIXTURES),1)
 mac-policy-sources += $(TOPDIR)/data/security/policy/90-test-fixtures.te

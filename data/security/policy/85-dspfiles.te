@@ -1,0 +1,10 @@
+# The way to the domains of the ADSP, the sensors' among them. As the stores of
+# confd and sshd it is no object_type, so that no rule for all objects gives it.
+type fastrpc_adsp_secure_device_t;
+device_context "/dev/fastrpc-adsp-secure" system_u:object_r:fastrpc_adsp_secure_device_t:s0
+allow { kernel_t init_t sysadm_t } fastrpc_adsp_secure_device_t:chr_file { getattr open read write ioctl };
+# The kernel makes the node and takes it away, whoever starts the DSP.
+allow kernel_t fastrpc_adsp_secure_device_t:chr_file { create setattr unlink };
+neverallow ~{ kernel_t init_t sysadm_t } fastrpc_adsp_secure_device_t:chr_file { open read write ioctl };
+neverallow ~kernel_t fastrpc_adsp_secure_device_t:chr_file { create setattr unlink };
+neverallow domain fastrpc_adsp_secure_device_t:chr_file { link rename relabelfrom relabelto mounton };

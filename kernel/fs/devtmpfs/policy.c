@@ -43,6 +43,8 @@ static const devfs_policy_rule default_rules[]={
 	{"/dev/mmcblk*",0,0,0,"block","block_device_t",false,false,false},
 	{"/dev/nvme*",0,0,0,"block","block_device_t",false,false,false},
 	{"/dev/dri/card*",0660,0,0,"gpu","gpu_device_t",true,false,false},
+	/* Before those of all other DSPs: the first rule that matches counts. */
+	{"/dev/fastrpc-adsp-secure",0660,0,DEVICE_GID_FASTRPC_SENSORS,"fastrpc","fastrpc_adsp_secure_device_t",true,true,true},
 	{"/dev/fastrpc-*-secure",0600,0,0,"fastrpc","fastrpc_device_t",true,true,true},
 	{"/dev/fastrpc-*",0,0,0,"fastrpc","fastrpc_device_t",false,false,false},
 	{"/dev/tpm*",0660,0,0,"tpm","tpm_device_t",true,false,false},
@@ -174,6 +176,11 @@ static int parse_gid(const char*text,uint32_t*value,bool*present){
 	}
 	if(!strcmp(text,"fastrpc")){
 		*value=DEVICE_GID_FASTRPC;
+		*present=true;
+		return 0;
+	}
+	if(!strcmp(text,"fastrpc-sensors")){
+		*value=DEVICE_GID_FASTRPC_SENSORS;
 		*present=true;
 		return 0;
 	}

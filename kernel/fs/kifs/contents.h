@@ -388,6 +388,7 @@ KIFS_TEXT(group,"/etc/group","root:x:0:\n" KIFS_TEST_GROUP
 	"shell:x:" STRINGIFY(ADB_SHELL_GID) ":\n"
 	"disk:x:" DEVICE_GROUP_STRING(DEVICE_GID_DISK) ":\n"
 	"fastrpc:x:" DEVICE_GROUP_STRING(DEVICE_GID_FASTRPC) ":\n"
+	"fastrpc-sensors:x:" DEVICE_GROUP_STRING(DEVICE_GID_FASTRPC_SENSORS) ":\n"
 	"input:x:" DEVICE_GROUP_STRING(DEVICE_GID_INPUT) ":\n"
 	"dvfs:x:" STRINGIFY(AUX_DVFS_GID) ":\n"
 	"backlight:x:" STRINGIFY(AUX_BACKLIGHT_GID) ":\n"

@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <kernel/core/of.h>
+#include <kernel/fs/device-groups.h>
 #include <kernel/mm/vma.h>
 #include <kernel/uapi/fastrpc.h>
 
@@ -275,10 +276,20 @@ static inline bool fastrpc_ioctl_supported(uint64_t command)
 	}
 }
 
-/* Secure channels use Linux's root-only misc-device permissions. */
-static inline uint32_t fastrpc_device_mode(bool secure)
+/*
+ * Secure channels use Linux's root-only misc-device permissions, but that of
+ * the ADSP: it leads to the sensors, and there is a group for who serves them.
+ */
+static inline uint32_t fastrpc_device_mode(fastrpc_domain domain, bool secure)
 {
-	return secure ? 0600 : 0660;
+	return secure && domain != FASTRPC_DOMAIN_ADSP ? 0600 : 0660;
+}
+
+static inline uint32_t fastrpc_device_gid(fastrpc_domain domain, bool secure)
+{
+	if (!secure)
+		return DEVICE_GID_FASTRPC;
+	return domain == FASTRPC_DOMAIN_ADSP ? DEVICE_GID_FASTRPC_SENSORS : 0;
 }
 
 static inline int fastrpc_dsp_info_lengths(uint32_t entries,
