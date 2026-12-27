@@ -172,6 +172,11 @@ extern int f2fs_ns_recover_dentry(struct optical_super*super,struct f2fs_tx*tx,
  * only place where fscrypt filename encryption and directory hashing enter. */
 extern int f2fs_ns_lookup(const f2fs_ns_store_ops*ops,uint32_t dir,
 	const uint8_t*name,size_t length,f2fs_ns_entry*entry);
+/* The same, and the name as it is stored, which may be another spelling in a
+ * casefolded directory.  Without the key it is the name which was given. */
+extern int f2fs_ns_lookup_stored(const f2fs_ns_store_ops*ops,uint32_t dir,
+	const uint8_t*name,size_t length,f2fs_ns_entry*entry,
+	char stored[F2FS_NS_NAME_MAX+1U]);
 extern int f2fs_ns_readdir(const f2fs_ns_store_ops*ops,uint32_t dir,
 	size_t index,char*name,size_t capacity,file_dirent_info*dirent);
 extern int f2fs_ns_create(const f2fs_ns_store_ops*ops,uint32_t parent,

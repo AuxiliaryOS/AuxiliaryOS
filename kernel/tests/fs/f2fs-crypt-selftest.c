@@ -6,12 +6,14 @@
  *  - f2fs_prepare_contents() error cleanup (no fscrypt_lock deadlock)
  *  - negative EIO injection at every write, flush, and tail-read point
  *  - concurrent f2fs_fscrypt_key_remove() vs active encrypted transactions
+ *  - names of a casefolded directory, on the same disk
  */
 
 #include "../../fs/f2fs/writer-private.h"
 #include <kernel/core/log.h>
 #include <kernel/core/spinlock.h>
 #include <kernel/crypt/crypto.h>
+#include <kernel/fs/dentry.h>
 #include <kernel/fs/f2fs-namespace.h>
 #include <kernel/storage/block.h>
 #include <kernel/task/task-api.h>
@@ -1205,6 +1207,66 @@ out:
 	#undef check
 }
 
+/* The lower case names already in the root hash the same with casefolding as without. */
+static void ct_disk_casefold(f2fs_ct_disk*g){
+	uint8_t*s=g->super[0]+F2FS_SUPER_OFFSET;
+	ct_le32(s+2180,F2FS_FEATURE_SB_CHKSUM|F2FS_FEATURE_ENCRYPT|F2FS_FEATURE_CASEFOLD);
+	ct_le16(s+F2FS_SUPER_ENCODING_OFFSET,F2FS_ENCODING_UTF8_12_1);
+	ct_le32(s+F2FS_SUPER_CRC_OFFSET,f2fs_crc32(F2FS_MAGIC,s,F2FS_SUPER_CRC_OFFSET));
+	memcpy(g->super[1],g->super[0],F2FS_BLOCK_SIZE);
+	ct_le32(g->root+80,F2FS_CASEFOLD_FL);
+}
+
+/* A lookup of name gives a handle of the dentry of made, which has the name as stored. */
+static bool ct_finds(file*root,const char*name,file*made,const char*stored){
+	file*found=NULL;
+	const bool same=!file_lookup(root,&found,name,FILE_READ)&&found->dentry==made->dentry&&
+		!strcmp(found->name,stored)&&!strcmp(found->dentry->name,stored);
+	file_unref(found);
+	return same;
+}
+
+static void ct_test_casefold_names(const uint8_t key_id[FSCRYPT_KEY_IDENTIFIER_SIZE],
+	unsigned*passed,unsigned*failed){
+	#define check(c,w) do{if(c)(*passed)++;else{(*failed)++;log_error("FAIL (casefold): %s",w);}}while(0)
+	f2fs_ct_disk*g=zalloc(sizeof(*g));
+	filesystem*fs=NULL;
+	file*root=NULL,*made=NULL,*accent=NULL,*gone=NULL;
+	int r;
+	if(!g){check(false,"allocate a disk");goto out;}
+	if((r=ct_disk_init(g,key_id))){check(false,"initialize a disk");goto out;}
+	ct_disk_casefold(g);
+	if((r=ct_mount(g,false,&fs,&root,NULL))){check(false,"mount a casefolded disk RW");goto out;}
+	fs->anonymous=true;
+	if((r=file_create(root,&made,"Foo",FILE_RW,0600))||
+		(r=file_create(root,&accent,"\xc3\x84rger",FILE_RW,0600))){
+		check(false,"make files in a casefolded directory");
+		goto out;
+	}
+	check(ct_finds(root,"Foo",made,"Foo")&&ct_finds(root,"fOO",made,"Foo"),
+		"one name has one dentry in any case");
+	check(ct_finds(root,"\xc3\xa4RGER",accent,"\xc3\x84rger")&&
+		ct_finds(root,"a\xcc\x88rger",accent,"\xc3\x84rger"),
+		"and for what is not ASCII, composed or not");
+	check(file_remove_at(accent,root,"foo")==ENOENT,"a name is not that of another file");
+	check(!file_rename_at(made,root,"foo",root,"FOO",0)&&ct_finds(root,"foo",made,"Foo"),
+		"a rename which changes the case alone does nothing, as with Linux");
+	check(!file_rename_at(made,root,"FOO",root,"Bar",0)&&ct_finds(root,"bAR",made,"Bar")&&
+		file_lookup(root,&gone,"Foo",FILE_READ)==ENOENT,"a file is renamed by any case of its name");
+	check(!file_rename_at(accent,root,"\xc3\xa4rger",root,"bar",0)&&ct_finds(root,"BAR",accent,"bar")&&
+		!made->dentry->hashed&&made->dentry->deleted,
+		"and over a name which has another case");
+	check(file_remove_at(made,root,"bar")==ENOENT&&!file_remove_at(accent,root,"BAR")&&
+		file_lookup(root,&gone,"bar",FILE_READ)==ENOENT,"and removed by any");
+out:
+	file_unref(gone);
+	file_unref(accent);
+	file_unref(made);
+	ct_unmount(&fs,&root,NULL);
+	if(g){ct_disk_fini(g);free(g);}
+	#undef check
+}
+
 static int f2fs_crypt_selftest(void){
 	unsigned passed=0,failed=0;
 	uint8_t sw_key[64],wrapped_raw[68],key_id[FSCRYPT_KEY_IDENTIFIER_SIZE];
@@ -1224,6 +1286,7 @@ static int f2fs_crypt_selftest(void){
 	ct_test_eio_points(true,sw_key,&hw_key,key_id,&passed,&failed);
 	ct_test_key_remove_stress(false,sw_key,&hw_key,key_id,&passed,&failed);
 	ct_test_key_remove_stress(true,sw_key,&hw_key,key_id,&passed,&failed);
+	ct_test_casefold_names(key_id,&passed,&failed);
 	crypto_memzero(&hw_key,sizeof(hw_key));
 	crypto_memzero(sw_key,sizeof(sw_key));
 	crypto_memzero(wrapped_raw,sizeof(wrapped_raw));

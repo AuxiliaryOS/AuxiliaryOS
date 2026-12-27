@@ -195,7 +195,22 @@ static int name_left(file*fo,file*folder,const char*name){
 	if(!folder||folder->fs!=fo->fs)return ENOENT;
 	struct fs_dentry*d=dentry_of(fo),*up=dentry_of(folder);
 	if(unlikely(!d||!up))return ENOMEM;
-	return dentry_named(d,up,name)?0:ENOENT;
+	if(dentry_named(d,up,name))return 0;
+	fs_driver*drv=fo->fs->drv;
+	if(!drv||!drv->fs_same_name)return ENOENT;
+	char now[FILE_NAME_MAX];
+	dentry_name(d,now);
+	// the driver answers with no lock on the dentry, which may have moved since
+	return drv->fs_same_name(folder,now,name)&&dentry_named(d,up,now)?0:ENOENT;
+}
+
+/* Whether fo has its name in this very spelling; the one in its handle may be an old one. */
+static bool name_spelled(file*fo,const char*name){
+	char now[FILE_NAME_MAX];
+	struct fs_dentry*d=dentry_of(fo);
+	if(unlikely(!d))return false;
+	dentry_name(d,now);
+	return !strcmp(now,name);
 }
 
 /*
@@ -580,7 +595,7 @@ again:
 		if(file_is_extent_pinned(target)){r=ETXTBSY;goto done;}
 		if(flags&FILE_RENAME_NOREPLACE){r=EEXIST;goto done;}
 		if((flags&FILE_RENAME_TARGET_DIR)&&target->type!=FILE_FOLDER){r=ENOTDIR;goto done;}
-		if(file_same_inode(fo,target)&&(!drv->fs_rename_case||exchange||!strcmp(fo->name,name))){r=0;goto done;}
+		if(file_same_inode(fo,target)&&(!drv->fs_rename_case||exchange||name_spelled(fo,name))){r=0;goto done;}
 	}
 	cross=!file_same_inode(from,folder);
 	if((r=file_may_delete(from,fo)))goto done;

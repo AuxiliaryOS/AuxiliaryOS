@@ -422,6 +422,12 @@ struct fs_driver{
 		file*folder,const char*name,file*target,unsigned flags);
 	/* Case-only renames must reach the driver even for the same inode. */
 	bool fs_rename_case;
+	/*
+	 * Whether two spellings are one name, for a driver where that is up to the
+	 * folder. fs_open then gives its file the name as it is stored, so that one
+	 * name has one dentry. Asked with and without the mutation lock.
+	 */
+	bool(*fs_same_name)(file*folder,const char*a,const char*b);
 	int(*fs_map)(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag);
 	/* Map a page and retain its reference under the filesystem lock. */
 	int(*fs_map_ref)(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag,struct page**ref);

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+#include <ctype.h>
 #include <errno.h>
 #include <string.h>
 #include <kernel/core/log.h>
@@ -602,6 +603,91 @@ static void tree_lookup_race(filesystem *fs, file *root)
 	file_unref(made);
 }
 
+/* The driver of a folder where case does not count, though it does for the core, as with f2fs. */
+static int spelled_open(file *parent, file **out, const char *name, file_flag flags)
+{
+	char other[FILE_NAME_MAX];
+	int r = closing_driver->fs_open(parent, out, name, flags);
+
+	for (unsigned upper = 0; r == ENOENT && upper < 2; upper++) {
+		size_t i = 0;
+
+		for (; name[i]; i++)
+			other[i] = (char)(upper ? toupper((unsigned char)name[i]) : tolower((unsigned char)name[i]));
+		other[i] = 0;
+		r = closing_driver->fs_open(parent, out, other, flags);
+	}
+	return r;
+}
+
+static bool spelled_same(file *folder, const char *a, const char *b)
+{
+	(void)folder;
+	return !strcasecmp(a, b);
+}
+
+/* tmpfs knows the name as it is stored only, which the dentry has. */
+static int spelled_remove(file *fo, file *folder, const char *name)
+{
+	char stored[FILE_NAME_MAX];
+
+	dentry_name(fo->dentry, stored);
+	return strcasecmp(stored, name) ? ENOENT : closing_driver->fs_remove(fo, folder, stored);
+}
+
+static int spelled_rename(file *fo, file *from, const char *from_name, file *folder, const char *name,
+			  file *target, unsigned int flags)
+{
+	char stored[FILE_NAME_MAX];
+	int r = target ? spelled_remove(target, folder, name) : 0;
+
+	dentry_name(fo->dentry, stored);
+	if (r || strcasecmp(stored, from_name))
+		return r ?: ENOENT;
+	return closing_driver->fs_rename(fo, from, stored, folder, name, NULL, flags);
+}
+
+/* One name has one dentry whatever the spelling it is asked for by, and is renamed and removed by any. */
+static void tree_spelling(filesystem *fs, file *root)
+{
+	fs_driver *driver = fs->drv, spelled = *fs->drv;
+	file *big = NULL, *small = NULL, *again = NULL, *now = NULL;
+
+	if (!check(!file_create(root, &big, "BIG", FILE_RW, 0600) &&
+			   !file_create(root, &small, "small", FILE_RW, 0600),
+		   "make files of two spellings"))
+		goto out;
+	closing_driver = driver;
+	spelled.fs_open = spelled_open;
+	spelled.fs_remove = spelled_remove;
+	spelled.fs_rename = spelled_rename;
+	spelled.fs_same_name = spelled_same;
+	dcache_invalidate(fs);
+	fs->drv = &spelled;
+	check(!file_lookup(root, &again, "big", FILE_RW) && again->dentry == big->dentry &&
+		      !strcmp(again->name, "BIG"),
+	      "another spelling finds the dentry of the name");
+	check(file_remove_at(small, root, "big") == ENOENT && file_rename_at(small, root, "Big", root, "x", 0) == ENOENT,
+	      "it does not stand for another file");
+	check(!file_rename_at(big, root, "Big", root, "big", 0) && !strcmp(big->dentry->name, "BIG"),
+	      "a rename to another spelling of the name does nothing");
+	check(!file_rename_at(big, root, "big", root, "moved", 0) && found(root, "moved", big->dentry),
+	      "the file is renamed by any spelling");
+	check(!file_rename_at(small, root, "SMALL", root, "MOVED", 0) && found(root, "MOVED", small->dentry) &&
+		      !big->dentry->hashed && big->dentry->deleted,
+	      "the name renamed over is gone though it was spelled another way");
+	check(file_remove_at(big, root, "moved") == ENOENT, "and its file does not remove the new one");
+	check(!file_remove_at(small, root, "moved") && file_lookup(root, &now, "MOVED", FILE_READ) == ENOENT,
+	      "the file is removed by any spelling");
+	dcache_invalidate(fs);
+	fs->drv = driver;
+out:
+	file_unref(now);
+	file_unref(again);
+	file_unref(small);
+	file_unref(big);
+}
+
 /* The longest path there is room for, and one which is longer. */
 static void tree_deep(file *root)
 {
@@ -685,6 +771,7 @@ static int dentry_selftest(void)
 	tree_move_over(fs, root);
 	tree_move_same(fs, root);
 	tree_lookup_race(fs, root);
+	tree_spelling(fs, root);
 	tree_deep(root);
 	tree_nomem(fs, root);
 	(void)writeback_global_sync_scope(fs);

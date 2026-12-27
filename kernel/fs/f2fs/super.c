@@ -454,7 +454,7 @@ static fs_driver f2fs_driver={
 	.fs_open=f2fs_file_open,.fs_close=f2fs_file_close,.fs_readdir=f2fs_file_readdir,
 	.fs_create=f2fs_file_create,.fs_symlink=f2fs_file_symlink,
 	.fs_remove=f2fs_file_remove,.fs_link=f2fs_file_link,.fs_get_nlink=f2fs_file_get_nlink,
-	.fs_rename=f2fs_file_rename,
+	.fs_rename=f2fs_file_rename,.fs_same_name=f2fs_file_same_name,
 	.fs_read=f2fs_file_read,.fs_write=f2fs_file_write,.fs_get_size=f2fs_file_size,
 	.fs_truncate=f2fs_file_truncate,
 	.fs_sync=f2fs_sync_volume,.fs_get_metadata=f2fs_file_metadata,.fs_get_times=f2fs_file_times,

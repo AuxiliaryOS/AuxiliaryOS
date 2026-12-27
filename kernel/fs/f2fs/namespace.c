@@ -1810,24 +1810,58 @@ out:
 	return r;
 }
 
-int f2fs_ns_lookup(const f2fs_ns_store_ops*ops,uint32_t dir,
-	const uint8_t*name,size_t length,f2fs_ns_entry*entry){
+/* The name of an entry which name found, as readdir shows it. */
+static int ns_entry_stored(const f2fs_ns_store_ops*ops,uint32_t dir,
+	const f2fs_ns_name*name,const f2fs_ns_entry*entry,
+	char stored[F2FS_NS_NAME_MAX+1U]){
+	f2fs_inode_crypt_ref*ref=NULL;
+	const fs_unicode_map*unicode=NULL;
+	uint8_t plain[F2FS_NS_NAME_MAX];
+	size_t length=entry->name_length;
+	bool strict=false;
+	int r;
+	if((r=ns_name_crypto_ref(ops,dir,name,&ref,&unicode,&strict)))return r;
+	if(ref)r=fscrypt_fname_decrypt(ref->info,entry->name,entry->name_length,
+		plain,sizeof(plain),&length);
+	else memcpy(plain,entry->name,length);
+	if(!r&&ns_name_check(plain,length,false))r=EUCLEAN;
+	if(!r){
+		memcpy(stored,plain,length);
+		stored[length]=0;
+	}
+	crypto_memzero(plain,sizeof(plain));
+	if(ref)f2fs_inode_crypt_put(ref);
+	return r;
+}
+
+static int ns_lookup(const f2fs_ns_store_ops*ops,uint32_t dir,
+	const uint8_t*name,size_t length,f2fs_ns_entry*entry,char*stored){
 	f2fs_ns_name prepared;
+	int r;
+	if((r=ns_name(ops,dir,name,length,&prepared)))return r;
+	if((r=ns_dir_find_prepared(ops,dir,&prepared,entry))||!stored)return r;
+	if(prepared.casefolded)return ns_entry_stored(ops,dir,&prepared,entry,stored);
+	memcpy(stored,name,length);
+	stored[length]=0;
+	return 0;
+}
+
+int f2fs_ns_lookup_stored(const f2fs_ns_store_ops*ops,uint32_t dir,
+	const uint8_t*name,size_t length,f2fs_ns_entry*entry,
+	char stored[F2FS_NS_NAME_MAX+1U]){
 	bool transaction=false;
 	int r;
 	if(!ops||!ops->dir_info||!ops->dir_read||!entry)return EINVAL;
-	if(ops->begin){
-		if((r=ns_tx_begin(ops,&transaction)))return r;
-		if((r=ns_name(ops,dir,name,length,&prepared))){
-			ns_tx_abort(ops,transaction);
-			return r;
-		}
-		r=ns_dir_find_prepared(ops,dir,&prepared,entry);
-		ns_tx_abort(ops,transaction);
-		return r;
-	}
-	if((r=ns_name(ops,dir,name,length,&prepared)))return r;
-	return ns_dir_find_prepared(ops,dir,&prepared,entry);
+	if(!ops->begin)return ns_lookup(ops,dir,name,length,entry,stored);
+	if((r=ns_tx_begin(ops,&transaction)))return r;
+	r=ns_lookup(ops,dir,name,length,entry,stored);
+	ns_tx_abort(ops,transaction);
+	return r;
+}
+
+int f2fs_ns_lookup(const f2fs_ns_store_ops*ops,uint32_t dir,
+	const uint8_t*name,size_t length,f2fs_ns_entry*entry){
+	return f2fs_ns_lookup_stored(ops,dir,name,length,entry,NULL);
 }
 
 int f2fs_ns_readdir(const f2fs_ns_store_ops*ops,uint32_t dir,size_t index,
