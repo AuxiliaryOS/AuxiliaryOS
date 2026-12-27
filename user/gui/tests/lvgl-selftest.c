@@ -2078,6 +2078,79 @@ static const struct window_accessibility_node*published_node(const char*name,uin
 	return window_fake_accessibility_find(&mock,name,role);
 }
 
+static void sliding_animation(void*object,int32_t value){
+	lv_obj_set_x(object,value);
+}
+
+static int64_t test_ms_since(const struct timespec*from){
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC,&now);
+	return (int64_t)(now.tv_sec-from->tv_sec)*1000+(now.tv_nsec-from->tv_nsec)/1000000;
+}
+
+/* What moves is told of where it ends, but not kept back by the next that moves, nor by another window. */
+static __attribute__((noinline)) void test_accessibility_moving(aux_lv_window*window,lv_obj_t*screen,lv_obj_t*label){
+	struct aux_lv_window_create options={
+		.width=320,.height=240,.title="Beside",.ops=&window_fake_ops,.ops_opaque=&transient_child_mock,
+	};
+	const struct window_accessibility_node*node;
+	aux_lv_window*other;
+	lv_obj_t*slider=lv_label_create(screen);
+	lv_area_t place;
+	lv_anim_t moving;
+	struct timespec from;
+	uint32_t before;
+	lv_obj_add_flag(slider,LV_OBJ_FLAG_IGNORE_LAYOUT);
+	lv_label_set_text(slider,"Sliding");
+	check(aux_lv_window_poll(window,AUX_LV_TEST_SETTLE_MS)==0&&published_node("Sliding",GUI_ACCESSIBILITY_ROLE_LABEL),
+		"a label that is to move is published");
+	lv_anim_init(&moving);
+	lv_anim_set_var(&moving,slider);
+	lv_anim_set_exec_cb(&moving,sliding_animation);
+	lv_anim_set_values(&moving,0,40);
+	lv_anim_set_duration(&moving,300);
+	before=mock.accessibility_sets;
+	clock_gettime(CLOCK_MONOTONIC,&from);
+	lv_anim_start(&moving);
+	(void)aux_lv_window_poll(window,150);
+	/* A slow machine may be through with it already. */
+	check(test_ms_since(&from)>=300||mock.accessibility_sets==before,"not of a place it only passes");
+	for(unsigned i=0;i<100U&&lv_anim_get(slider,sliding_animation);i++)(void)aux_lv_window_poll(window,50);
+	(void)aux_lv_window_poll(window,AUX_LV_TEST_SETTLE_MS);
+	lv_obj_get_coords(slider,&place);
+	node=published_node("Sliding",GUI_ACCESSIBILITY_ROLE_LABEL);
+	check(!lv_anim_get(slider,sliding_animation)&&node&&node->x==place.x1&&lv_obj_get_x(slider)==40,
+		"but of the one where it ends");
+
+	/* Another starts as soon as the first is over, and takes a minute. */
+	lv_label_set_text(label,"Chained");
+	lv_anim_start(&moving);
+	for(unsigned i=0;i<100U&&lv_anim_get(slider,sliding_animation);i++)(void)aux_lv_window_poll(window,10);
+	lv_anim_set_duration(&moving,60000);
+	lv_anim_start(&moving);
+	check(aux_lv_window_poll(window,600)==0&&lv_anim_get(slider,sliding_animation)&&
+		published_node("Chained",GUI_ACCESSIBILITY_ROLE_LABEL),"one after another holds a change back only for so long");
+	lv_anim_delete(slider,sliding_animation);
+	(void)aux_lv_window_poll(window,AUX_LV_TEST_SETTLE_MS);
+
+	window_fake_init(&transient_child_mock,320,240);
+	other=aux_lv_window_create(&options);
+	check(other!=NULL,"a second window of the program opens");
+	if(other){
+		lv_anim_set_var(&moving,lv_label_create(aux_lv_window_screen(other)));
+		lv_anim_start(&moving);
+		lv_label_set_text(label,"Undisturbed");
+		clock_gettime(CLOCK_MONOTONIC,&from);
+		/* Held back it would be published after half a second all the same. */
+		check(aux_lv_window_poll(window,AUX_LV_TEST_SETTLE_MS)==0&&
+			(test_ms_since(&from)>=500||published_node("Undisturbed",GUI_ACCESSIBILITY_ROLE_LABEL)),
+			"what moves in another window holds nothing back in this one");
+		aux_lv_window_destroy(other);
+	}
+	window_fake_fini(&transient_child_mock);
+	lv_obj_delete(slider);
+}
+
 static void switch_changed(lv_event_t*event){
 	(void)event;
 	switch_changes++;
@@ -2232,6 +2305,7 @@ static __attribute__((noinline)) void test_accessibility_bridge(void){
 		check(aux_lv_window_poll(window,AUX_LV_TEST_SETTLE_MS)==0&&
 			published_node("Online",GUI_ACCESSIBILITY_ROLE_LABEL),"and published when that is over");
 	}
+	test_accessibility_moving(window,screen,label);
 	lv_anim_delete(screen,endless_animation);
 	aux_lv_window_destroy(window);
 }

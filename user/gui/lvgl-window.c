@@ -1780,22 +1780,30 @@ int aux_lv_window_refresh_rect(aux_lv_window*window,const gui_rect*rect){
 	return aux_lv_window_present(window);
 }
 
+/* Whether what is animated is in another window. All windows of a program have one list of animations. */
+static bool aux_lv_animation_elsewhere(const aux_lv_window*window,const lv_anim_t*animation){
+	/* It may be anything, and is an object only if one of the trees has it. */
+	return aux_lv_windows&&aux_lv_windows->next&&animation->var&&lv_obj_is_valid(animation->var)&&
+		lv_obj_get_display(animation->var)!=window->display;
+}
+
 /*
  * Whether something is on its way to another place or state. A blinking cursor
  * or a spinner is not: it never ends. Nor does the scrolling after a throw as
  * LVGL has it, but that is looked at apart.
  */
-static bool aux_lv_animation_settles(void){
+static bool aux_lv_animation_settles(const aux_lv_window*window){
 	const lv_anim_t*animation;
 	LV_LL_READ(&LV_GLOBAL_DEFAULT()->anim_state.anim_ll,animation)
-		if(animation->repeat_cnt!=LV_ANIM_REPEAT_INFINITE)return true;
+		if(animation->repeat_cnt!=LV_ANIM_REPEAT_INFINITE&&
+			!aux_lv_animation_elsewhere(window,animation))return true;
 	return false;
 }
 
 /* One animation after another may take long, so that they hold the tree back only for a while. */
 static bool aux_lv_animation_holds_accessibility(aux_lv_window*window){
 	uint64_t now;
-	if(!aux_lv_animation_settles()){
+	if(!aux_lv_animation_settles(window)){
 		window->accessibility_held=false;
 		return false;
 	}
