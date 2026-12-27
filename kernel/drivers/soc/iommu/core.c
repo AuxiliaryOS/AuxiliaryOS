@@ -1487,6 +1487,7 @@ int iommu_detach_device(device*consumer){
 	bool busy=false;
 	int r;
 	if(unlikely(!consumer))return EINVAL;
+	dma_free_orphans();
 	dma_strand_retry_device(consumer);
 	if((r=mutex_lock_uninterruptible(&iommu_lifecycle_lock))!=0)return r;
 	if(dma_device_has_mappings(consumer)){

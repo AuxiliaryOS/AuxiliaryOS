@@ -9,7 +9,9 @@
 #include <kernel/mm/page.h>
 #include <kernel/time/timer.h>
 #include <kernel/core/cmdline.h>
+#include <kernel/task/sync.h>
 #include <kernel/task/task.h>
+#include <kernel/task/workqueue.h>
 #include <kernel/soc/dma-buffer.h>
 
 static uint32_t dma_alloc_timing;
@@ -85,6 +87,10 @@ struct dma_coherent_mapping{
 	bool failed_alloc;
 	bool closing;
 	bool busy;
+	/* Its owner has let go of it: it is freed once nobody uses it any more. */
+	bool orphan;
+	/* The pass of dma_free_orphans() under way has yet to look at it. */
+	bool orphan_due;
 	unsigned int map_inflight;
 	/* dma_buffer_acquire() views: CPU page pins, not IOMMU map changes. */
 	unsigned int views;
@@ -441,6 +447,29 @@ static int dma_coherent_map_begin(device *dev, void *cpu, uint64_t physical,
 	return r;
 }
 
+static bool dma_coherent_in_use(const dma_coherent_mapping *mapping)
+{
+	return mapping->busy || mapping->map_inflight || mapping->views || mapping->aliases;
+}
+
+static void dma_orphans_work_fn(work_struct *work);
+static DECLARE_WORK(dma_orphans_work, dma_orphans_work_fn);
+static mutex dma_orphans_lock = mutex_initiator("dma-orphans");
+
+/*
+ * Every use of a mapping ends here, with dma_coherent_lock held, which this
+ * drops: the last one may be all that an orphan waits for. It may end where
+ * nothing can be unmapped, so that is left to a worker.
+ */
+static void dma_coherent_use_ended(dma_coherent_mapping *mapping, uintn_t flags)
+{
+	bool due = mapping->orphan && !dma_coherent_in_use(mapping);
+
+	spinlock_unlock_irqrestore(&dma_coherent_lock, flags);
+	if (due)
+		(void)schedule_work(&dma_orphans_work);
+}
+
 static void dma_coherent_map_end(dma_coherent_mapping *pin)
 {
 	uintn_t flags;
@@ -450,7 +479,7 @@ static void dma_coherent_map_end(dma_coherent_mapping *pin)
 	flags = spinlock_lock_irqsave(&dma_coherent_lock);
 	assert(pin->map_inflight);
 	pin->map_inflight--;
-	spinlock_unlock_irqrestore(&dma_coherent_lock, flags);
+	dma_coherent_use_ended(pin, flags);
 }
 
 static void dma_buffer_view_end(dma_coherent_mapping *owner)
@@ -462,7 +491,7 @@ static void dma_buffer_view_end(dma_coherent_mapping *owner)
 	flags = spinlock_lock_irqsave(&dma_coherent_lock);
 	assert(owner->views);
 	owner->views--;
-	spinlock_unlock_irqrestore(&dma_coherent_lock, flags);
+	dma_coherent_use_ended(owner, flags);
 }
 
 int dma_buffer_acquire(device*dev,void*cpu,dma_addr_t dma,size_t size,dma_buffer_view**out){
@@ -1608,7 +1637,7 @@ done:
 		return DMA_UNMAP_RETAINED;
 	}
 	dma_coherent_alias_drop(mapping, alias);
-	spinlock_unlock_irqrestore(&dma_coherent_lock, flags);
+	dma_coherent_use_ended(mapping, flags);
 	free(alias);
 	return DMA_UNMAP_DONE;
 }
@@ -2062,7 +2091,7 @@ static int dma_coherent_unmapped(dma_coherent_mapping *mapping)
 	}
 	dma_strand_remove(&mapping->strand, &note);
 	mapping->busy = false;
-	spinlock_unlock_irqrestore(&dma_coherent_lock, flags);
+	dma_coherent_use_ended(mapping, flags);
 	dma_strand_report(&note);
 	return 0;
 }
@@ -2124,7 +2153,7 @@ static int dma_noncontiguous_shutdown(device *dev)
 		} else {
 			flags = spinlock_lock_irqsave(&dma_coherent_lock);
 			mapping->busy = false;
-			spinlock_unlock_irqrestore(&dma_coherent_lock, flags);
+			dma_coherent_use_ended(mapping, flags);
 		}
 		if (r)
 			return r;
@@ -2372,7 +2401,7 @@ static bool dma_coherent_claim_stranded(dma_strand *s)
 {
 	dma_coherent_mapping *mapping = container_of(s, dma_coherent_mapping, strand);
 
-	if (mapping->busy || mapping->map_inflight || mapping->views || mapping->aliases)
+	if (dma_coherent_in_use(mapping))
 		return false;
 	mapping->closing = true;
 	mapping->busy = true;
@@ -2399,29 +2428,33 @@ void dma_coherent_retry_stranded(void)
 	}
 }
 
+static dma_coherent_mapping *dma_coherent_find_locked(device *dev, void *cpu, dma_addr_t dma)
+{
+	for (dma_range *range = dma_coherent_buffer_first(cpu); range;
+	     range = dma_coherent_buffer_next(range, cpu)) {
+		dma_coherent_mapping *mapping = range->owner;
+
+		if (mapping->dev == dev && mapping->cpu == cpu && mapping->dma == dma)
+			return mapping;
+	}
+	return NULL;
+}
+
 static int dma_coherent_free(device *dev, void *cpu, dma_addr_t dma, bool held)
 {
-	dma_coherent_mapping *mapping = NULL;
+	dma_coherent_mapping *mapping;
 	uintn_t flags;
 
 	if (!cpu)
 		return 0;
 	flags = spinlock_lock_irqsave(&dma_coherent_lock);
-	for (dma_range *range = dma_coherent_buffer_first(cpu); range;
-	     range = dma_coherent_buffer_next(range, cpu)) {
-		dma_coherent_mapping *m = range->owner;
-
-		if (m->dev == dev && m->cpu == cpu && m->dma == dma) {
-			mapping = m;
-			break;
-		}
-	}
+	mapping = dma_coherent_find_locked(dev, cpu, dma);
 	if (!mapping) {
 		spinlock_unlock_irqrestore(&dma_coherent_lock, flags);
 		return ENOENT;
 	}
 	mapping->closing = true;
-	if (mapping->busy || mapping->map_inflight || mapping->views || mapping->aliases) {
+	if (dma_coherent_in_use(mapping)) {
 		spinlock_unlock_irqrestore(&dma_coherent_lock, flags);
 		return EBUSY;
 	}
@@ -2434,6 +2467,75 @@ int dma_free_coherent_checked(device *dev, size_t size, void *cpu, dma_addr_t dm
 {
 	(void)size;
 	return dma_coherent_free(dev, cpu, dma, true);
+}
+
+/* Claimed. Its device is there for as long as it is, see iommu_detach_device(). */
+static void dma_coherent_free_orphan(dma_coherent_mapping *mapping)
+{
+	device *dev = mapping->dev;
+	int r = dma_coherent_retire(mapping, false);
+
+	/* EIO has it stranded, for the retries of that; nobody else has the others. */
+	if (r && r != EIO)
+		dev_warn(dev, "shared DMA memory stays until the device is detached: %s",
+			 strerror(r));
+}
+
+void dma_free_orphans(void)
+{
+	dma_coherent_mapping *mapping;
+	uintn_t flags;
+
+	/* Whoever detaches a device waits for a pass that may be at its memory. */
+	mutex_lock_uninterruptible(&dma_orphans_lock);
+	flags = spinlock_lock_irqsave(&dma_coherent_lock);
+	for (mapping = dma_coherent_mappings; mapping; mapping = mapping->next)
+		mapping->orphan_due = mapping->orphan && !mapping->strand.listed;
+	for (;;) {
+		for (mapping = dma_coherent_mappings; mapping; mapping = mapping->next)
+			if (mapping->orphan_due && !dma_coherent_in_use(mapping))
+				break;
+		if (!mapping)
+			break;
+		mapping->orphan_due = false;
+		mapping->busy = true;
+		spinlock_unlock_irqrestore(&dma_coherent_lock, flags);
+		dma_coherent_free_orphan(mapping);
+		flags = spinlock_lock_irqsave(&dma_coherent_lock);
+	}
+	spinlock_unlock_irqrestore(&dma_coherent_lock, flags);
+	mutex_unlock(&dma_orphans_lock);
+}
+
+static void dma_orphans_work_fn(work_struct *work)
+{
+	(void)work;
+	dma_free_orphans();
+}
+
+int dma_free_coherent_shared(device *dev, size_t size, void *cpu, dma_addr_t dma)
+{
+	dma_coherent_mapping *mapping;
+	uintn_t flags;
+	bool used;
+
+	(void)size;
+	if (!cpu)
+		return 0;
+	flags = spinlock_lock_irqsave(&dma_coherent_lock);
+	mapping = dma_coherent_find_locked(dev, cpu, dma);
+	if (!mapping || mapping->orphan) {
+		spinlock_unlock_irqrestore(&dma_coherent_lock, flags);
+		return ENOENT;
+	}
+	mapping->closing = mapping->orphan = true;
+	used = dma_coherent_in_use(mapping);
+	if (!used)
+		mapping->busy = true;
+	spinlock_unlock_irqrestore(&dma_coherent_lock, flags);
+	if (!used)
+		dma_coherent_free_orphan(mapping);
+	return 0;
 }
 
 int dma_cleanup_failed_coherent(device *dev)
@@ -2451,7 +2553,7 @@ int dma_cleanup_failed_coherent(device *dev)
 			spinlock_unlock_irqrestore(&dma_coherent_lock, flags);
 			return 0;
 		}
-		if (mapping->busy || mapping->map_inflight || mapping->views || mapping->aliases) {
+		if (dma_coherent_in_use(mapping)) {
 			spinlock_unlock_irqrestore(&dma_coherent_lock, flags);
 			return EBUSY;
 		}

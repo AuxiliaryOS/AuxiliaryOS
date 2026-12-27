@@ -105,6 +105,15 @@ extern void*dma_alloc_noncontiguous(device*dev,size_t size,dma_addr_t*dma);
 extern void*dma_alloc_noncontiguous_attrs(device*dev,size_t size,dma_addr_t*dma,unsigned attrs);
 /* Failed retirement retains the exact allocation for a checked retry. */
 extern int dma_free_coherent_checked(device *dev, size_t size, void *cpu, dma_addr_t dma);
+/*
+ * Lets go of memory others may still use, through a dma_buffer_view or a
+ * streaming mapping of a part of it: it is freed when the last use ends, and
+ * keeps its device's IOMMU domain attached until then. Fails only for what is
+ * no allocation; what cannot be unmapped is retried behind the caller's back.
+ */
+extern int dma_free_coherent_shared(device *dev, size_t size, void *cpu, dma_addr_t dma);
+/* Frees now what was let go of and is in use no more. */
+extern void dma_free_orphans(void);
 /* Retry allocations that returned no CPU address but retained live mappings. */
 extern int dma_cleanup_failed_coherent(device *dev);
 extern void dma_free_coherent(device*dev,size_t size,void*cpu,dma_addr_t dma);

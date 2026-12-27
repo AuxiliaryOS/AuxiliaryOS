@@ -24,6 +24,7 @@
 #include <kernel/task/task-api.h>
 #include "../../drivers/usb/dwc3/dwc3-gadget/gadget-controller.h"
 #include <kernel/task/sync.h>
+#include <kernel/task/workqueue.h>
 #include <kernel/time/timer.h>
 #include "../../drivers/base/dma/dma-private.h"
 #ifdef CONFIG_DISPLAY_ADRENO
@@ -2068,6 +2069,117 @@ out:
 	return r;
 }
 
+/* Memory its owner lets go of, in a domain whose unmaps can fail. */
+static int shared_free_case(struct coherent_test *test)
+{
+	device *dev = test->consumer_dev;
+	dma_buffer_view *view = NULL;
+	dma_addr_t alias = UINT64_MAX;
+	size_t bytes;
+	int r = EIO;
+
+	/* Either use may be the last. */
+	for (unsigned int last = 0; last < 2; last++) {
+		test->size = PAGE_SIZE;
+		test->cpu = dma_alloc_coherent(dev, test->size, &test->dma);
+		require(test, test->cpu, "allocate memory to share");
+		require(test, !dma_buffer_acquire(dev, test->cpu, test->dma, test->size, &view),
+			"take a view of it");
+		alias = dma_map_single(dev, test->cpu, 64, DMA_TO_DEVICE);
+		require(test, alias != UINT64_MAX, "map a part of it");
+		require(test, !dma_free_coherent_shared(dev, test->size, test->cpu, test->dma),
+			"the owner lets go of memory with a view and a mapping");
+		test->cpu = NULL;
+		if (last) {
+			dma_unmap_single(dev, alias, 64, DMA_TO_DEVICE);
+			alias = UINT64_MAX;
+		} else {
+			dma_buffer_put(view);
+			view = NULL;
+		}
+		flush_workqueue(system_wq);
+		require(test, dma_is_coherent_allocation(dev, test->dma, 1) &&
+			iommu_detach_device(dev) == EBUSY,
+			"one use of the two keeps the memory and the domain");
+		if (last) {
+			dma_buffer_put(view);
+			view = NULL;
+		} else {
+			dma_unmap_single(dev, alias, 64, DMA_TO_DEVICE);
+			alias = UINT64_MAX;
+		}
+		flush_workqueue(system_wq);
+		require(test, !dma_device_has_mappings(dev), "the last use frees the memory");
+	}
+
+	/* Only a mapping, no view. */
+	test->cpu = dma_alloc_coherent(dev, test->size, &test->dma);
+	require(test, test->cpu, "allocate memory to map");
+	alias = dma_map_single(dev, test->cpu, 64, DMA_TO_DEVICE);
+	require(test, alias != UINT64_MAX, "map a part of memory without a view");
+	require(test, !dma_free_coherent_shared(dev, test->size, test->cpu, test->dma) &&
+		dma_free_coherent_shared(dev, test->size, test->cpu, test->dma) == ENOENT,
+		"the owner lets go of mapped memory, once");
+	test->cpu = NULL;
+	dma_unmap_single(dev, alias, 64, DMA_TO_DEVICE);
+	alias = UINT64_MAX;
+	flush_workqueue(system_wq);
+	require(test, !dma_device_has_mappings(dev), "the mapping's end frees the memory");
+
+	/* The first unmap fails: with a view it is the worker's, without the caller's. */
+	for (unsigned int shared = 0; shared < 2; shared++) {
+		test->cpu = dma_alloc_coherent(dev, test->size, &test->dma);
+		require(test, test->cpu, "allocate memory that will not unmap");
+		if (shared)
+			require(test, !dma_buffer_acquire(dev, test->cpu, test->dma,
+							  test->size, &view), "take a view");
+		test->deny_unmap = true;
+		require(test, !dma_free_coherent_shared(dev, test->size, test->cpu, test->dma),
+			"the owner lets go of memory whose unmap fails");
+		test->cpu = NULL;
+		if (shared) {
+			dma_buffer_put(view);
+			view = NULL;
+			flush_workqueue(system_wq);
+		}
+		require(test, dma_strand_test_stats(&bytes) == 1 && bytes == test->size &&
+			dma_is_coherent_allocation(dev, test->dma, 1),
+			"what the device still reaches is stranded, not freed");
+		test->deny_unmap = false;
+		dma_strand_test_round();
+		require(test, !dma_strand_test_stats(&bytes) && !dma_device_has_mappings(dev),
+			"the retries in the background free it");
+	}
+
+	/* The device goes: not before the last use has ended, and then at once. */
+	test->cpu = dma_alloc_coherent(dev, test->size, &test->dma);
+	require(test, test->cpu, "allocate memory of a device that goes");
+	require(test, !dma_buffer_acquire(dev, test->cpu, test->dma, test->size, &view),
+		"take a view of a device's memory");
+	require(test, !dma_free_coherent_shared(dev, test->size, test->cpu, test->dma),
+		"the owner lets go before its device goes");
+	test->cpu = NULL;
+	require(test, iommu_detach_device(dev) == EBUSY &&
+		dma_is_coherent_allocation(dev, test->dma, 1),
+		"a device stays while its shared memory is in use");
+	dma_buffer_put(view);
+	view = NULL;
+	/* The worker may not have run. */
+	require(test, !iommu_detach_device(dev) && !dma_device_has_mappings(dev),
+		"a device's detach frees what it has left");
+	require(test, !iommu_attach_device(dev), "attach the device again");
+	r = 0;
+out:
+	test->deny_unmap = false;
+	if (alias != UINT64_MAX)
+		dma_unmap_single(dev, alias, 64, DMA_TO_DEVICE);
+	if (view)
+		dma_buffer_put(view);
+	flush_workqueue(system_wq);
+	dma_strand_retry_device(dev);
+	return r;
+}
+
 /* A domain with stranded pages takes no new mapping until every one is unmapped. */
 static int streaming_stranded_case(struct coherent_test *test)
 {
@@ -3961,6 +4073,8 @@ static int coherent_run(unsigned int mode)
 #endif
 	if (mode == 22) {
 		r = buffer_view_case(test);
+		if (!r)
+			r = shared_free_case(test);
 		goto out;
 	}
 #ifdef CONFIG_DISPLAY_ADRENO
@@ -4213,6 +4327,44 @@ static int streaming_direct(void)
 	return good ? 0 : EIO;
 }
 
+/* Memory its owner lets go of stays as long as somebody has a view of it. */
+static int shared_free(void)
+{
+	device dev = {.dma_mask = UINT64_MAX, .coherent_dma_mask = UINT64_MAX};
+	dma_buffer_view *view = NULL, *late = NULL;
+	dma_addr_t address = 0;
+	void *cpu = dma_alloc_coherent(&dev, PAGE_SIZE, &address);
+	bool good;
+
+	if (!cpu)
+		return ENOMEM;
+	good = !dma_free_coherent_shared(&dev, PAGE_SIZE, cpu, address) && !dma_device_has_mappings(&dev);
+	if (!good)
+		log_error("FAIL: memory nobody shares must be freed at once");
+	cpu = dma_alloc_coherent(&dev, PAGE_SIZE, &address);
+	if (!cpu)
+		return ENOMEM;
+	if (dma_buffer_acquire(&dev, cpu, address, PAGE_SIZE, &view)) {
+		dma_free_coherent(&dev, PAGE_SIZE, cpu, address);
+		return EIO;
+	}
+	*(volatile uint32_t *)cpu = 0x5a5aa5a5U;
+	if (dma_free_coherent_shared(&dev, PAGE_SIZE, cpu, address) || !dma_device_has_mappings(&dev) ||
+	    *(volatile uint32_t *)view->cpu != 0x5a5aa5a5U ||
+	    !dma_buffer_acquire(&dev, cpu, address, PAGE_SIZE, &late)) {
+		log_error("FAIL: shared memory must stay for who has it, and for nobody else");
+		good = false;
+	}
+	dma_buffer_put(late);
+	dma_buffer_put(view);
+	flush_workqueue(system_wq);
+	if (dma_device_has_mappings(&dev)) {
+		log_error("FAIL: shared memory must be freed with its last view");
+		good = false;
+	}
+	return good ? 0 : EIO;
+}
+
 static int dma_coherent_free_selftest(void)
 {
 	bool expected = false;
@@ -4230,6 +4382,8 @@ static int dma_coherent_free_selftest(void)
 	}
 	if (!r)
 		r = streaming_direct();
+	if (!r)
+		r = shared_free();
 	dma_strand_test_hold(false);
 	__atomic_store_n(&coherent_running, false, __ATOMIC_RELEASE);
 	return r;

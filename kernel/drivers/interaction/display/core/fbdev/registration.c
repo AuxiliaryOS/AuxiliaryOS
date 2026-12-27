@@ -23,12 +23,9 @@
 #include<kernel/mm/fault.h>
 #include<kernel/soc/dma.h>
 #include<kernel/video/screen.h>
-#include<kernel/task/task-api.h>
 #include<kernel/interaction/display/gfx2d.h>
 #include "fbdev.h"
 #include<kernel/fs/devtmpfs.h>
-
-#define FBDEV_FREE_TRIES 100U
 
 static fbdev*framebuffers[FB_MAX];
 static spinlock fbdev_registry_lock=spinlock_initiator;
@@ -82,16 +79,13 @@ static bool fbdev_unregister_index(fbdev*fb){
 
 /* A 2D engine lets go of what it has read a while after the layer is gone. */
 static void fbdev_free_memory(device*dma_dev,size_t size,void*allocation,dma_addr_t address,bool dma){
-	int r=EBUSY;
+	int r;
 	if(!dma){
 		vfree(allocation);
 		return;
 	}
-	for(unsigned i=0;r==EBUSY&&i<FBDEV_FREE_TRIES;i++){
-		if(i)task_msleep(10);
-		r=dma_free_coherent_checked(dma_dev,size,allocation,address);
-	}
-	if(r)dev_warn(dma_dev,"the memory of a framebuffer stays: %s",strerror(r));
+	r=dma_free_coherent_shared(dma_dev,size,allocation,address);
+	if(r)dev_warn(dma_dev,"no memory of a framebuffer to free: %s",strerror(r));
 }
 
 /* With an engine that cannot read what is under the windows, the CPU would draw all of them wherever it shows. */
