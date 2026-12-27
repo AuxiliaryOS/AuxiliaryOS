@@ -17,8 +17,8 @@ static void check(bool good,const char*message){
 	}
 }
 
-static int add_channel(void*tree,const char*name,uint32_t reg,bool gen4){
-	int node=fdt_add_subnode(tree,0,name);
+static int add_channel(void*tree,int parent,const char*name,uint32_t reg,bool gen4){
+	int node=parent<0?parent:fdt_add_subnode(tree,parent,name);
 	if(node<0)return node;
 	if(fdt_setprop_u32(tree,node,"reg",reg))return -1;
 	if(fdt_setprop_string(tree,node,"label",name))return -1;
@@ -57,15 +57,31 @@ static void test_channel(void*tree,const char*name,unsigned int want_elements,bo
 
 static int qcom_adc_acpi_selftest(void){
 	uint8_t tree[1024] __attribute__((aligned(8)));
+	aml_bytes bytes;
+	int adc;
 	passed=failed=0;
 	if(fdt_create_empty_tree(tree,sizeof(tree))||
-	   add_channel(tree,"gen4_therm",0x74b,true)||
-	   add_channel(tree,"gen3_therm",0x46,false)){
+	   add_channel(tree,0,"gen4_therm",0x74b,true)||
+	   add_channel(tree,0,"gen3_therm",0x46,false)||
+	   (adc=fdt_add_subnode(tree,0,"adc"))<0||
+	   fdt_setprop_string(tree,adc,"compatible","qcom,spmi-adc5-gen4")||
+	   add_channel(tree,fdt_path_offset(tree,"/adc"),"therm",0x2744,false)||
+	   add_channel(tree,fdt_path_offset(tree,"/adc"),"iin",0x2717,false)){
 		log_error("cannot build the device tree");
 		return EIO;
 	}
 	test_channel(tree,"/gen4_therm",13,true,"a gen4 thermistor carries its 16-bit ratiometric full scale");
 	test_channel(tree,"/gen3_therm",12,false,"a gen3 thermistor keeps the shared full scale");
+	test_channel(tree,"/adc/therm",12,false,"a gen4 ADC's own thermistor shares its full scale");
+	aml_bytes_init(&bytes);
+	check(!qcom_adc_acpi_gen_channel(&bytes,tree,fdt_path_offset(tree,"/adc/iin"))&&!bytes.size,
+		"a gen4 current is not published as a voltage");
+	aml_bytes_free(&bytes);
+	aml_bytes_init(&bytes);
+	check(qcom_adc_acpi_gen_channel(&bytes,tree,fdt_path_offset(tree,"/adc/therm"))&&bytes.size>6&&
+		memmem(bytes.data,bytes.size,(const uint8_t[]){0x0a,0x27},2),
+		"a gen4 SID keeps the SPMI bus");
+	aml_bytes_free(&bytes);
 	log_info("Qualcomm ADC ACPI self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }

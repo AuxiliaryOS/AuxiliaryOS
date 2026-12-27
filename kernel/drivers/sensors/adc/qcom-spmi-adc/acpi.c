@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
-/* PMIC ADC5 Gen3 voltage ADCs (ADCn) and their die temperature zones (TZVn). */
+/* PMIC ADC5 Gen3 and Gen4 voltage ADCs (ADCn) and their die temperature zones (TZVn). */
 
 #include<kernel/soc/qcom/acpi.h>
 #include<stdio.h>
@@ -35,9 +35,13 @@
 #define ADC_CHANNEL_MASK 0xFF
 #define ADC_SID_SHIFT 8
 #define ADC_SID_MASK 0xF
+/* The SPMI bus above a five-bit SID, as the SID register takes them. */
+#define ADC_GEN4_SID_MASK 0x7F
 #define ADC_CHANNEL_DIE_TEMP 0x03
 #define ADC_CHANNEL_THM_MIN 0x44
 #define ADC_CHANNEL_THM_MAX 0x4D
+#define ADC_GEN3_COMPATIBLE "qcom,spmi-adc5-gen3"
+#define ADC_GEN4_COMPATIBLE "qcom,spmi-adc5-gen4"
 
 #define ADC_CAL_RATIOMETRIC 1
 #define ADC_CAL_ABSOLUTE 2
@@ -172,11 +176,27 @@ static void adc_gen_integers(aml_bytes*package,const uint64_t*values,size_t coun
 	aml_bytes_free(&members);
 }
 
+/*
+ * A gen4 tree leaves out what follows from the channel. Currents and the
+ * charger's own temperature have no method that scales them.
+ */
+static bool adc_gen4_channel(uint32_t channel,uint32_t*denominator,bool*thermistor,bool*die){
+	switch(channel){
+		case 0x00:case 0x01:case 0x02:return true;
+		case ADC_CHANNEL_DIE_TEMP:case 0x18:*die=true;return true;
+		case 0x8e:case 0x8f:*denominator=3;return true;
+		case 0x5e:*thermistor=true;return true;
+		default:return *thermistor;
+	}
+}
+
 bool qcom_adc_acpi_gen_channel(aml_bytes*channels,const void*fdt,int child){
 	aml_bytes members;
-	bool gen4;
+	bool gen4_adc=acpi_dt_is_compatible(fdt,acpi_dt_parent(fdt,child),ADC_GEN4_COMPATIBLE);
+	bool gen4=gen4_adc?!fdt_getprop(fdt,child,"qcom,adc5-gen3",NULL):fdt_getprop(fdt,child,"qcom,adc5-gen4",NULL)!=NULL;
+	bool own_ratio,thermistor,die;
 	const char*label;
-	uint32_t reg,channel,value,numerator=1,denominator=1;
+	uint32_t sid,reg,channel,value,numerator=1,denominator=1;
 	uint32_t settle=0,average=0,decimation=ADC_DECIMATION_MEDIUM;
 	uint32_t scaling=ADC_SCALE_MILLIVOLTS,calibration=ADC_CAL_ABSOLUTE,pull_up=0;
 	const char*table=ADC_TABLE_NONE;
@@ -184,7 +204,14 @@ bool qcom_adc_acpi_gen_channel(aml_bytes*channels,const void*fdt,int child){
 	label=fdt_getprop(fdt,child,"label",NULL);
 	if(!label)label=fdt_get_name(fdt,child,NULL);
 	channel=reg&ADC_CHANNEL_MASK;
-	if(channel>=ADC_CHANNEL_THM_MIN&&channel<=ADC_CHANNEL_THM_MAX){
+	sid=(reg>>ADC_SID_SHIFT)&(gen4_adc?ADC_GEN4_SID_MASK:ADC_SID_MASK);
+	thermistor=channel>=ADC_CHANNEL_THM_MIN&&channel<=ADC_CHANNEL_THM_MAX;
+	die=channel==ADC_CHANNEL_DIE_TEMP;
+	if(gen4_adc&&!adc_gen4_channel(channel,&denominator,&thermistor,&die)){
+		acpi_dt_info("%s (0x%x) has no scaling; not published",label,(unsigned)reg);
+		return false;
+	}
+	if(thermistor){
 		calibration=ADC_CAL_RATIOMETRIC;
 		scaling=ADC_SCALE_THERMISTOR;
 		pull_up=ADC_THERMISTOR_PULL_UP;
@@ -202,7 +229,7 @@ bool qcom_adc_acpi_gen_channel(aml_bytes*channels,const void*fdt,int child){
 		average=adc_index_of(adc_average_samples,ARRAY_SIZE(adc_average_samples),value,0);
 	if(adc_get_u32(fdt,child,"qcom,decimation",0,&value))
 		decimation=adc_index_of(adc_decimations,ARRAY_SIZE(adc_decimations),value,ADC_DECIMATION_MEDIUM);
-	if(channel==ADC_CHANNEL_DIE_TEMP){
+	if(die){
 		scaling=ADC_SCALE_INTERPOLATE_UV;
 		table=ADC_TABLE_DIE_TEMP;
 	}
@@ -216,16 +243,17 @@ bool qcom_adc_acpi_gen_channel(aml_bytes*channels,const void*fdt,int child){
 	aml_gen_integer(&members,numerator);
 	aml_gen_integer(&members,denominator);
 	aml_gen_integer(&members,scaling);
-	aml_gen_integer(&members,(reg>>ADC_SID_SHIFT)&ADC_SID_MASK);
+	aml_gen_integer(&members,sid);
 	aml_gen_integer(&members,pull_up);
 	aml_gen_string(&members,table);
-	gen4=calibration==ADC_CAL_RATIOMETRIC&&fdt_getprop(fdt,child,"qcom,adc5-gen4",NULL);
-	if(gen4)aml_gen_integer(&members,ADC_GEN4_FULLRATIOMETRIC_CODE);
-	aml_gen_package(channels,gen4?13:12,&members);
+	/* Only where it is not the ADC's own. */
+	own_ratio=calibration==ADC_CAL_RATIOMETRIC&&gen4!=gen4_adc;
+	if(own_ratio)aml_gen_integer(&members,gen4?ADC_GEN4_FULLRATIOMETRIC_CODE:ADC_FULLRATIOMETRIC_CODE);
+	aml_gen_package(channels,own_ratio?13:12,&members);
 	aml_bytes_free(&members);
 	acpi_dt_info(
 		"%s sid %u ch 0x%x scale %u/%u method %u",
-		label,(unsigned)((reg>>ADC_SID_SHIFT)&ADC_SID_MASK),(unsigned)channel,
+		label,(unsigned)sid,(unsigned)channel,
 		(unsigned)numerator,(unsigned)denominator,(unsigned)scaling
 	);
 	return true;
@@ -288,7 +316,7 @@ static size_t adc_gen_config(aml_bytes*config,const void*fdt,int node,bool uses_
 	values[0]=uses_interrupts?1:0;
 	values[1]=ADC_FULLSCALE_CODE;
 	values[2]=ADC_FULLSCALE_UV;
-	values[3]=ADC_FULLRATIOMETRIC_CODE;
+	values[3]=acpi_dt_is_compatible(fdt,node,ADC_GEN4_COMPATIBLE)?ADC_GEN4_FULLRATIOMETRIC_CODE:ADC_FULLRATIOMETRIC_CODE;
 	values[4]=ADC_READ_TIMEOUT_US;
 	values[5]=ADC_LDO_SETTLING_US;
 	values[6]=0;
@@ -413,7 +441,7 @@ static void adc_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t inde
 	int pmic,spmi;
 	uint32_t reg,slave_id;
 	size_t channels,interrupts;
-	if(!acpi_dt_is_compatible(fdt,node,"qcom,spmi-adc5-gen3"))return;
+	if(!acpi_dt_is_compatible(fdt,node,ADC_GEN3_COMPATIBLE)&&!acpi_dt_is_compatible(fdt,node,ADC_GEN4_COMPATIBLE))return;
 	pmic=acpi_dt_parent(fdt,node);
 	spmi=pmic>=0?acpi_dt_parent(fdt,pmic):-1;
 	dependencies[0]=spmi>=0?acpi_namespace_lookup(&context->namespace,spmi):NULL;
