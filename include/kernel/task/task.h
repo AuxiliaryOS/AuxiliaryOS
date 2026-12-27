@@ -383,6 +383,8 @@ struct task{
 	struct mm_struct*mm;
 	// its last fault was one the protection of the memory did not allow
 	bool fault_refused;
+	// it reads in what a fault needs, which only SIGKILL interrupts
+	bool fault_reading;
 	/* Default NUMA memory policy for allocations made by this thread. */
 	mempolicy_t*mempolicy;
 	spinlock mempolicy_lock;

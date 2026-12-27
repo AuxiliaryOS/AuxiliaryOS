@@ -377,6 +377,24 @@ static int file_fault_read_prepare(file*backing,vm_area*a,uintn_t addr,file_faul
 	return 0;
 }
 
+/* Reading a file for a fault, by an access of the program or of the kernel for it. */
+static bool fault_reading_begin(void){
+	task*t=task_current();
+	bool before=t&&t->fault_reading;
+	if(t)t->fault_reading=true;
+	return before;
+}
+
+static void fault_reading_end(bool before){
+	task*t=task_current();
+	if(t)t->fault_reading=before;
+}
+
+/* Nothing is wrong with the access of a task that is killed while it waits. */
+static bool fault_settled(int r){
+	return r==0||r==ENOMEM||(r==EINTR&&signal_pending_fatal(task_current()));
+}
+
 static int file_fault_read_do(file_fault_read*read){
 	int r;
 	size_t got=0;
@@ -388,9 +406,11 @@ static int file_fault_read_do(file_fault_read*read){
 	* and dragging that position around on every fault would be visible.
 	*/
 	might_sleep();
-	if((r=file_read_at(read->backing,(off_t)read->offset,
-		page_to_virt(read->page),PAGE_SIZE,&got))!=0)
-		return r;
+	bool reading=fault_reading_begin();
+	r=file_read_at(read->backing,(off_t)read->offset,
+		page_to_virt(read->page),PAGE_SIZE,&got);
+	fault_reading_end(reading);
+	if(r)return r;
 	if(got>PAGE_SIZE)return EIO;
 	if(got<PAGE_SIZE)memzero(page_to_virt(read->page)+got,PAGE_SIZE-got);
 	read->got=got;
@@ -483,6 +503,7 @@ static int filemap_fault_user(mm_struct*mm,uintn_t addr,bool write){
 		off_t area_offset=a->offset;
 		uint32_t area_prot=a->prot,area_flags=a->flags;
 		spinlock_unlock(&mm->lock);
+		bool reading=fault_reading_begin();
 		int r=down_read(&m->invalidate_lock);
 		folio*f=NULL;
 		bool locked=!r;
@@ -500,6 +521,7 @@ static int filemap_fault_user(mm_struct*mm,uintn_t addr,bool write){
 		}
 		if(f){folio_unlock(f);folio_put(f);}
 		if(locked)up_read(&m->invalidate_lock);
+		fault_reading_end(reading);
 		file_unref(backing);
 		if(r==EAGAIN)continue;
 		return r;
@@ -529,6 +551,7 @@ static int direct_file_fault_user(mm_struct*mm,uintn_t addr){
 		off_t area_offset=a->offset;
 		uint32_t area_prot=a->prot,area_flags=a->flags;
 		spinlock_unlock(&mm->lock);
+		bool reading=fault_reading_begin();
 		int r=down_read(&m->invalidate_lock);
 		if(!r){
 			spinlock_lock(&mm->lock);
@@ -543,6 +566,7 @@ static int direct_file_fault_user(mm_struct*mm,uintn_t addr){
 			spinlock_unlock(&mm->lock);
 			up_read(&m->invalidate_lock);
 		}
+		fault_reading_end(reading);
 		file_unref(backing);
 		if(r==EAGAIN)continue;
 		return r;
@@ -1205,7 +1229,7 @@ bool mm_user_fault(fault_info*fi){
 			signal_raise(SIGBUS,BUS_ADRERR,fi->addr);
 			return true;
 		}
-		return r==0||r==ENOMEM;
+		return fault_settled(r);
 	}
 	if(a&&a->backing&&vma_file_mapping(a)&&
 		has_bit(a->flags,VM_SHARED)&&file_mapping_supported(a->backing)){
@@ -1219,7 +1243,7 @@ bool mm_user_fault(fault_info*fi){
 			signal_raise(SIGBUS,BUS_ADRERR,fi->addr);
 			return true;
 		}
-		return r==0||r==ENOMEM;
+		return fault_settled(r);
 	}
 	spinlock_unlock(&mm->lock);
 	retry_fault:
@@ -1268,7 +1292,10 @@ bool mm_user_fault(fault_info*fi){
 				goto out;
 			}
 			spinlock_unlock(&mm->lock);
-			if((r=file_fault_read_do(&read)))goto read_done;
+			if((r=file_fault_read_do(&read))){
+				handled=fault_settled(r);
+				goto read_done;
+			}
 			continue;
 		}
 		if(read.prepared&&!file_fault_read_match(&read,a,fi->addr)){
