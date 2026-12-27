@@ -72,5 +72,9 @@ extern mm_pinned_region*kexec_alloc_outside_targets(const kexec_plan*plan,unsign
 extern void kexec_plan_discard_resources(kexec_plan*plan);
 extern int kexec_plan_claim(kexec_plan*plan);
 extern void kexec_plan_unclaim(kexec_plan*plan);
+#if defined(CONFIG_SELFTEST)&&CONFIG_SELFTEST
+// take back a reservation a test made: ENOENT if there is none of just this range
+extern int kexec_test_unreserve_physical(uint64_t base,uint64_t size);
+#endif
 
 #endif

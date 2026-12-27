@@ -301,6 +301,7 @@ static void reserved_range(void){
 	memory_map range;
 	if(!mm_get_phy_map_item(&range,MEM_HEAP,0)||!range.size||range.size<PAGE_SIZE*2)return;
 	uint64_t base=range.base;
+	bool before=kexec_physical_reserved(base+PAGE_SIZE);
 	check(!kexec_reserve_physical(base+PAGE_SIZE,PAGE_SIZE),"reserve one physical page for the relocation guard");
 	check(!kexec_physical_reserved_range(base,PAGE_SIZE),"outside reservations remains writable destination space");
 	check(kexec_physical_reserved_range(base+PAGE_SIZE/2,PAGE_SIZE),"partial overlap is rejected");
@@ -314,6 +315,9 @@ static void reserved_range(void){
 			"the staging API rejects a reserved relocation destination");
 		check(!kexec_plan_destroy(plan),"release the reserved destination plan");
 	}
+	/* The page is in use by whoever has it, and later by others. */
+	if(!before)check(!kexec_test_unreserve_physical(base+PAGE_SIZE,PAGE_SIZE)&&!kexec_physical_reserved(base+PAGE_SIZE),
+		"nothing stays reserved for the relocation guard");
 }
 
 static void control_exclusion(void){
@@ -456,6 +460,9 @@ static void layout_reservation(void){
 	error=kexec_linux_find_layout(&header,0,PAGE_SIZE,&next);
 	check(!error&&next.kernel!=first.kernel,"relayout around an independently reserved target page");
 	check(!layout_overlaps_reservation(&next),"the replacement layout avoids every physical reservation");
+	/* It was free of reservations, or no layout would have been put there. */
+	check(!kexec_test_unreserve_physical(first.kernel,PAGE_SIZE)&&!kexec_physical_reserved(first.kernel),
+		"the first layout's target is not left reserved");
 }
 
 static int selftest(void){

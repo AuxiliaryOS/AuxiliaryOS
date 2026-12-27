@@ -60,6 +60,25 @@ out:
 	return error;
 }
 
+#if defined(CONFIG_SELFTEST)&&CONFIG_SELFTEST
+/* Hardware never lets go of a range, but a test does not own the pages it tries this on. */
+int kexec_test_unreserve_physical(uint64_t base, uint64_t size)
+{
+	int error = ENOENT;
+	uintn_t flags = spinlock_lock_irqsave(&reserved_lock);
+
+	for (size_t i = 0; i < reserved_count; i++)
+		if (reserved[i].base == base && reserved[i].size == size) {
+			reserved[i] = reserved[--reserved_count];
+			reserved_generation++;
+			error = 0;
+			break;
+		}
+	spinlock_unlock_irqrestore(&reserved_lock, flags);
+	return error;
+}
+#endif
+
 int kexec_reserved_seal(const kexec_reserved_range*ranges,size_t count,const uint64_t*generation)
 {
 	int error = 0;
