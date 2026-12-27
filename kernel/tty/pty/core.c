@@ -139,10 +139,13 @@ bool pty_slave_read_ready(const pty_pair*p){
 	return pty_input_canonical_ready(p)||!p->master_live;
 }
 
-/* As Linux FIONREAD: every complete line in canonical mode, and never the end-of-file marks between them. */
+/*
+ * As Linux FIONREAD: every complete line in canonical mode, and never the
+ * end-of-file marks between them. Otherwise all there is: none is a mark then.
+ */
 size_t pty_input_readable(const pty_pair*p){
-	bool canonical=has_bit(p->termios.c_lflag,ICANON);
 	size_t i,bytes=0,complete=0;
+	if(!has_bit(p->termios.c_lflag,ICANON))return p->input_count;
 	for(i=0;i<p->input_count;i++){
 		const pty_input_event*event=&p->input[
 			(p->input_head+i)%PTY_INPUT_SIZE
@@ -150,7 +153,25 @@ size_t pty_input_readable(const pty_pair*p){
 		if(!event->eof)bytes++;
 		if(event->eof||event->eol||event->push)complete=bytes;
 	}
-	return canonical?complete:bytes;
+	return complete;
+}
+
+/*
+ * ICANON was switched: as in Linux, no line or end of file from before stays
+ * one, a mark becoming the NUL it is queued as. What is there when lines come
+ * back is one line, and a NUL at its end is an end of file.
+ */
+void pty_input_mode_changed(pty_pair*p){
+	size_t i;
+	for(i=0;i<p->input_count;i++){
+		pty_input_event*event=pty_input_at(p,i);
+		event->eof=event->eol=event->push=false;
+	}
+	if(p->input_count&&has_bit(p->termios.c_lflag,ICANON)){
+		pty_input_event*last=pty_input_at(p,p->input_count-1);
+		if(last->value)last->push=true;
+		else last->eof=true;
+	}
 }
 
 static size_t pty_output_tail(const pty_pair*p){
@@ -188,6 +209,16 @@ static bool pty_input_erase(pty_pair*p){
 	return true;
 }
 
+/* Whether value is what c_cc[index] says; 0 there is for none. */
+static bool pty_is_cc(const pty_pair*p,uint8_t value,unsigned index){
+	return value&&value==p->termios.c_cc[index];
+}
+
+static bool pty_ends_line(const pty_pair*p,uint8_t value){
+	return value=='\n'||pty_is_cc(p,value,VEOL)||
+		(has_bit(p->termios.c_lflag,IEXTEN)&&pty_is_cc(p,value,VEOL2));
+}
+
 /* Return false only when this byte needs an input slot and none is free. */
 static bool pty_receive_char_locked(
 	pty_pair*p,uint8_t value,pid_t*signal_group,int*signal_number,
@@ -200,8 +231,8 @@ static bool pty_receive_char_locked(
 		if(has_bit(iflag,ICRNL))value='\n';
 	}else if(value=='\n'&&has_bit(iflag,INLCR))value='\r';
 	if(has_bit(lflag,ISIG)&&(
-		value==p->termios.c_cc[VINTR]||value==p->termios.c_cc[VQUIT]||
-		value==p->termios.c_cc[VSUSP]
+		pty_is_cc(p,value,VINTR)||pty_is_cc(p,value,VQUIT)||
+		pty_is_cc(p,value,VSUSP)
 	)){
 		*signal_number=value==p->termios.c_cc[VINTR]?SIGINT:
 			(value==p->termios.c_cc[VQUIT]?SIGQUIT:SIGTSTP);
@@ -218,7 +249,7 @@ static bool pty_receive_char_locked(
 		}
 		return true;
 	}
-	if(canonical&&(value==p->termios.c_cc[VERASE]||value==8)){
+	if(canonical&&(pty_is_cc(p,value,VERASE)||value==8)){
 		if(pty_input_erase(p)){
 			*input_changed=true;
 			if(echo&&has_bit(lflag,ECHOE)){
@@ -228,7 +259,7 @@ static bool pty_receive_char_locked(
 		}
 		return true;
 	}
-	if(canonical&&value==p->termios.c_cc[VKILL]){
+	if(canonical&&pty_is_cc(p,value,VKILL)){
 		bool erased=false;
 		while(pty_input_erase(p)){
 			erased=true;
@@ -244,7 +275,7 @@ static bool pty_receive_char_locked(
 		}
 		return true;
 	}
-	if(canonical&&value==p->termios.c_cc[VEOF]){
+	if(canonical&&pty_is_cc(p,value,VEOF)){
 		if(p->input_count>=PTY_INPUT_SIZE&&!pty_input_canonical_ready(p))
 			p->input_count--;
 		if(!pty_input_put(p,0,true,false))return false;
@@ -253,7 +284,7 @@ static bool pty_receive_char_locked(
 	}
 	if(canonical&&p->input_count>=PTY_INPUT_SIZE-1&&
 		!pty_input_canonical_ready(p)){
-		if(value=='\n'){
+		if(pty_ends_line(p,value)){
 			if(p->input_count>=PTY_INPUT_SIZE)p->input_count--;
 		}else{
 			if(echo){
@@ -263,7 +294,7 @@ static bool pty_receive_char_locked(
 			return true;
 		}
 	}
-	if(!pty_input_put(p,value,false,canonical&&value=='\n'))return false;
+	if(!pty_input_put(p,value,false,canonical&&pty_ends_line(p,value)))return false;
 	*input_changed=true;
 	if(echo){
 		pty_output_echo(p,value);

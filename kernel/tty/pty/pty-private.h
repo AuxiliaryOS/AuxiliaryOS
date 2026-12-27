@@ -71,6 +71,7 @@ extern void pty_pair_put(pty_pair*p);
 extern bool pty_input_canonical_ready(const pty_pair*p);
 extern bool pty_slave_read_ready(const pty_pair*p);
 extern size_t pty_input_readable(const pty_pair*p);
+extern void pty_input_mode_changed(pty_pair*p);
 extern int pty_stream_pos(file*fo,off_t pos);
 extern int pty_stream_get_pos(file*fo,off_t*pos);
 extern int pty_stream_get_size(file*fo,size_t*size);

@@ -131,6 +131,8 @@ static_assert(sizeof(struct winsize)==8,"aarch64 winsize ABI size mismatch");
 #define VSTART   8
 #define VSTOP    9
 #define VSUSP   10
+#define VEOL    11
+#define VEOL2   16
 
 #ifdef USER
 extern speed_t cfgetispeed(const struct termios*t);

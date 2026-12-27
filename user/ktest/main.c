@@ -360,6 +360,7 @@ extern void test_user_limits(void);
 extern void test_user_cache(void);
 #endif
 extern void test_tty_jobs(void);
+extern void test_pty_lines(void);
 extern void test_restart(void);
 extern void test_restart_timed(void);
 extern void test_transfer(void);
@@ -20792,6 +20793,7 @@ int main(int argc,char**argv){
 			{"user-cache",test_user_cache},
 #endif
 			{"tty-jobs",test_tty_jobs},
+			{"pty-lines",test_pty_lines},
 			{"restart",test_restart},
 			{"restart-timed",test_restart_timed},
 			{"transfer",test_transfer},
@@ -21059,6 +21061,7 @@ int main(int argc,char**argv){
 	RUN_TEST(test_user_cache);
 #endif
 	RUN_TEST(test_tty_jobs);
+	RUN_TEST(test_pty_lines);
 	RUN_TEST(test_restart);
 	RUN_TEST(test_restart_timed);
 	RUN_TEST(test_transfer);

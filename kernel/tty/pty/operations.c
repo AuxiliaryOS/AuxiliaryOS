@@ -96,7 +96,7 @@ static int pty_ioctl(
 	unsigned number;
 	int integer,r=0;
 	size_t queued;
-	bool wake_input=false,wake_output=false;
+	bool wake_input=false,wake_output=false,mode_changed;
 	if(unlikely(!p||!result))RET(EINVAL);
 	switch(action){
 		case TCGETS:
@@ -110,16 +110,10 @@ static int pty_ioctl(
 				mm,&termios,value,sizeof(termios)
 			)!=0)RET(EFAULT);
 			spinlock_lock(&p->lock);
-			if(has_bit(termios.c_lflag,ICANON)&&
-				!has_bit(p->termios.c_lflag,ICANON)&&
-				p->input_count){
-				pty_input_event*event=&p->input[
-					(p->input_head+p->input_count-1)%PTY_INPUT_SIZE
-				];
-				event->push=true;
-			}
+			mode_changed=(termios.c_lflag^p->termios.c_lflag)&ICANON;
 			p->termios=termios;
 			if(action==TCSETSF)p->input_head=p->input_count=0;
+			else if(mode_changed)pty_input_mode_changed(p);
 			wake_input=pty_slave_read_ready(p);
 			spinlock_unlock(&p->lock);
 			if(wake_input)wait_queue_wake_all(&p->input_wait);
