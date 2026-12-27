@@ -115,6 +115,8 @@ typedef struct scsi_result{
 struct scsi_host_template{
 	/* UFS requires MODE SENSE(10), while older transports use (6) first. */
 	bool use_10_for_ms;
+	/* As Linux with USB: many targets fail on page 8 alone, so all pages are asked for. */
+	bool skip_ms_page_8;
 	/* Optional transport query after both MODE SENSE forms fail. */
 	int(*write_protected)(scsi_device*device,bool*protected);
 	/* Save transport state before another command can replace a failed response. */
@@ -182,6 +184,11 @@ struct scsi_device{
 	uint8_t ufs_boot_lun;
 	uint32_t ufs_device_descriptor_crc;
 	uint32_t ufs_unit_descriptor_crc;
+	/* What the caching page said last, and DPOFUA with it. */
+	bool write_cache;
+	bool fua;
+	/* The target said since that it was reset, or its medium or mode pages changed. */
+	bool cache_stale;
 	bool discard_supported;
 	bool discard_zeroes;
 	bool lbpme;
@@ -270,6 +277,8 @@ extern int scsi_normalize_unit_serial(
 extern int scsi_read_capacity(scsi_device*device,uint64_t*blocks,
 	uint32_t*sector_size,uint32_t*physical_block_size);
 extern int scsi_mode_sense_write_protected(scsi_device*device,bool*protected);
+/* WCE of the caching page and DPOFUA. An error leaves both as they were. */
+extern int scsi_mode_sense_cache(scsi_device*device,bool*write_cache,bool*fua);
 extern int scsi_probe_discard(scsi_device*device);
 extern int scsi_unmap(scsi_device*device,uint64_t lba,uint32_t blocks);
 extern int scsi_read_blocks(scsi_device*device,uint64_t lba,uint32_t blocks,void*data);

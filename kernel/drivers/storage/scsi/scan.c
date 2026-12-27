@@ -21,8 +21,6 @@
 #include"scsi-internal.h"
 
 #define SCSI_SCAN_READY_RETRIES 5U
-#define SCSI_SENSE_KEY_NOT_READY 0x02U
-#define SCSI_SENSE_KEY_UNIT_ATTENTION 0x06U
 
 #ifdef CONFIG_FULL_SELFTEST
 static unsigned int scsi_scan_state_allocations;
@@ -64,24 +62,9 @@ void scsi_test_fail_next_scan_lock(scsi_host *host)
 }
 #endif
 
-static bool scsi_scan_decode_sense(const uint8_t*sense,unsigned*key,unsigned*asc){
-	unsigned response=sense[0]&0x7fU;
-	if(response==0x70U||response==0x71U){
-		*key=sense[2]&0x0fU;
-		*asc=sense[12];
-		return true;
-	}
-	if(response==0x72U||response==0x73U){
-		*key=sense[1]&0x0fU;
-		*asc=sense[2];
-		return true;
-	}
-	return false;
-}
-
 static bool scsi_scan_retry_sense(const uint8_t*sense){
 	unsigned key,asc;
-	if(!scsi_scan_decode_sense(sense,&key,&asc))return false;
+	if(!scsi_decode_sense(sense,&key,&asc))return false;
 	return key==SCSI_SENSE_KEY_UNIT_ATTENTION||(key==SCSI_SENSE_KEY_NOT_READY&&asc==0x04U);
 }
 
@@ -280,6 +263,7 @@ static int scsi_scan_target_do(scsi_scan_target_state*state){
 		if(d->ufs_info_valid)state->known=true;
 		d->write_protected=state->write_protected;
 		d->write_protected_known=state->known;
+		scsi_disk_read_cache(d,d->write_protected);
 		if(unlikely((state->r=scsi_disk_add(d))!=0))goto fail;
 	}
 	d->next=state->host->devices,state->host->devices=d,state->host->device_count++;
@@ -430,6 +414,7 @@ int scsi_rescan_target(scsi_host*h,unsigned target,unsigned lun){
 	d->disk.lun_valid=d->ufs_info_valid;
 	d->disk.lun=(uint8_t)d->lun;
 	spinlock_unlock(&d->disk.lifetime_lock);
+	scsi_disk_read_cache(d,write_protected);
 	scsi_disk_update_policy(d,write_protected,known);
 	scsi_disk_update_capacity(d,capacity,sector_size,physical_block_size);
 unlock_raw_io:

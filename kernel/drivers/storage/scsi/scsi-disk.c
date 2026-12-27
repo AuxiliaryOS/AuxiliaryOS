@@ -4,6 +4,7 @@
  * SCSI direct-access block devices
  */
 
+#define TAG "scsi-disk"
 #include<defines.h>
 #include<assert.h>
 #include<errno.h>
@@ -15,6 +16,7 @@
 #include<stdio.h>
 #include<string.h>
 #include<sys/stat.h>
+#include<kernel/core/log.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/core/of.h>
 #include<kernel/storage/scsi.h>
@@ -65,6 +67,26 @@ static void bio_copy(bio*b,size_t offset,void*buffer,size_t length,bool to_bio){
 	}
 }
 
+void scsi_disk_read_cache(scsi_device*d,bool write_protected){
+	bool write_cache=d->write_cache,fua=d->fua;
+	int r=ENOTSUP;
+	__atomic_store_n(&d->cache_stale,false,__ATOMIC_RELEASE);
+	if(d->type==SCSI_TYPE_DISK)r=scsi_mode_sense_cache(d,&write_cache,&fua);
+	log_debug("scsi%u:%u:%u: write cache %s, FUA %s%s%s",d->host->host_no,d->target,d->lun,
+		write_cache?"on":"off",fua?"on":"off",r?": not told, ":"",r?strerror(r):"");
+	d->write_cache=write_cache,d->fua=fua;
+	/* As sd.c, protected media are not flushed. */
+	__atomic_store_n(&d->disk.write_caching,write_cache&&!write_protected,__ATOMIC_RELAXED);
+	d->queue.limits.fua_supported=fua;
+}
+
+/* Before what depends on it, when the target said that the answer may be another. */
+static void scsi_disk_check_cache(scsi_device*d){
+	/* A read-only host counts its commands, and lets few through. */
+	if(d->host->readonly_policy&&d->host->readonly_policy->enabled)return;
+	if(__atomic_load_n(&d->cache_stale,__ATOMIC_ACQUIRE))scsi_disk_read_cache(d,d->write_protected);
+}
+
 static int scsi_disk_submit(gendisk*disk,bio*b){
 	scsi_device*d=disk?disk->private:NULL;
 	size_t offset=0,max_bytes,chunk;
@@ -72,6 +94,7 @@ static int scsi_disk_submit(gendisk*disk,bio*b){
 	uint8_t*bounce=NULL;
 	uint64_t ratio,lba,logical_blocks;
 	unsigned sector_size;
+	bool durable=false,fua=false;
 	int r=0;
 	if(unlikely(!d||!b||!d->online||!d->host->online)){
 		r=ENODEV;
@@ -129,6 +152,10 @@ static int scsi_disk_submit(gendisk*disk,bio*b){
 		r=ENOMEM;
 		goto out;
 	}
+	if(b->op==BIO_WRITE){
+		scsi_disk_check_cache(d);
+		durable=!!(b->opf&REQ_FUA),fua=durable&&d->fua;
+	}
 	while(offset<b->bytes){
 		uint32_t blocks;
 		chunk=MIN(b->bytes-offset,max_bytes);
@@ -144,7 +171,7 @@ static int scsi_disk_submit(gendisk*disk,bio*b){
 		}
 		if(b->op==BIO_WRITE){
 			bio_copy(b,offset,bounce,chunk,false);
-			r=scsi_write_blocks_crypt(d,lba,blocks,bounce,b->crypt_ctx?&crypt_ctx:NULL,b->crypt_keyslot);
+			r=scsi_write_blocks_fua(d,lba,blocks,bounce,b->crypt_ctx?&crypt_ctx:NULL,b->crypt_keyslot,fua);
 		}else{
 			r=scsi_read_blocks_crypt(d,lba,blocks,bounce,b->crypt_ctx?&crypt_ctx:NULL,b->crypt_keyslot);
 			if(!r)bio_copy(b,offset,bounce,chunk,true);
@@ -152,6 +179,8 @@ static int scsi_disk_submit(gendisk*disk,bio*b){
 		if(unlikely(r!=0))break;
 		offset+=chunk;
 	}
+	/* It took FUA when this was queued, and no more. */
+	if(!r&&durable&&!fua)r=scsi_synchronize_cache(d);
 out:
 	if(bounce&&b->crypt_ctx)explicit_bzero(bounce,MIN(b->bytes,max_bytes));
 	free(bounce);
@@ -514,6 +543,8 @@ int scsi_disk_add(scsi_device*d){
 	d->disk.readonly_policy=d->host?d->host->readonly_policy:NULL;
 	if(d->disk.readonly_policy&&d->disk.readonly_policy->enabled)
 		d->disk.read_only=d->disk.hardware_read_only=true;
+	d->disk.write_caching=d->write_cache&&!d->write_protected;
+	d->queue.limits.fua_supported=d->fua;
 	d->disk.queue=&d->queue,d->disk.ops=&scsi_disk_ops,d->disk.private=d;
 	d->disk.controller=d->host?d->host->dev:NULL;
 	scsi_disk_identity(d);

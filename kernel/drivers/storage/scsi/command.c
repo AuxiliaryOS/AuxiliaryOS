@@ -48,6 +48,21 @@ void scsi_put_be64(void*p,uint64_t v){
 	scsi_put_be32(b+4,(uint32_t)v);
 }
 
+bool scsi_decode_sense(const uint8_t*sense,unsigned*key,unsigned*asc){
+	unsigned response=sense[0]&0x7fU;
+	if(response==0x70U||response==0x71U){
+		*key=sense[2]&0x0fU;
+		*asc=sense[12];
+		return true;
+	}
+	if(response==0x72U||response==0x73U){
+		*key=sense[1]&0x0fU;
+		*asc=sense[2];
+		return true;
+	}
+	return false;
+}
+
 int scsi_test_unit_ready(scsi_device*d){
 	uint8_t cdb[6]={SCSI_OP_TEST_UNIT_READY};
 	return scsi_execute(d,cdb,sizeof(cdb),SCSI_DATA_NONE,NULL,0,NULL);
@@ -143,7 +158,7 @@ int scsi_read_capacity(scsi_device*d,uint64_t*blocks,uint32_t*sector_size,
 }
 
 static int scsi_rw(
-	scsi_device*d,uint64_t lba,uint32_t blocks,void*data,bool write,
+	scsi_device*d,uint64_t lba,uint32_t blocks,void*data,bool write,bool fua,
 	const bio_crypt_ctx*crypt_ctx,blk_crypto_keyslot*crypt_keyslot
 ){
 	uint8_t cdb[16]={0};
@@ -164,29 +179,37 @@ static int scsi_rw(
 		scsi_put_be32(cdb+10,blocks);
 		len=16;
 	}
+	if(fua)cdb[1]|=SCSI_RW_FUA;
 	return scsi_execute_crypt(d,cdb,len,write?SCSI_DATA_TO_DEVICE:SCSI_DATA_FROM_DEVICE,data,bytes,NULL,crypt_ctx,crypt_keyslot);
 }
 
 int scsi_read_blocks(scsi_device*d,uint64_t lba,uint32_t blocks,void*data){
-	return scsi_rw(d,lba,blocks,data,false,NULL,NULL);
+	return scsi_rw(d,lba,blocks,data,false,false,NULL,NULL);
 }
 
 int scsi_write_blocks(scsi_device*d,uint64_t lba,uint32_t blocks,const void*data){
-	return scsi_rw(d,lba,blocks,(void*)data,true,NULL,NULL);
+	return scsi_rw(d,lba,blocks,(void*)data,true,false,NULL,NULL);
 }
 
 int scsi_read_blocks_crypt(
 	scsi_device*d,uint64_t lba,uint32_t blocks,void*data,
 	const bio_crypt_ctx*crypt_ctx,blk_crypto_keyslot*crypt_keyslot
 ){
-	return scsi_rw(d,lba,blocks,data,false,crypt_ctx,crypt_keyslot);
+	return scsi_rw(d,lba,blocks,data,false,false,crypt_ctx,crypt_keyslot);
 }
 
 int scsi_write_blocks_crypt(
 	scsi_device*d,uint64_t lba,uint32_t blocks,const void*data,
 	const bio_crypt_ctx*crypt_ctx,blk_crypto_keyslot*crypt_keyslot
 ){
-	return scsi_rw(d,lba,blocks,(void*)data,true,crypt_ctx,crypt_keyslot);
+	return scsi_rw(d,lba,blocks,(void*)data,true,false,crypt_ctx,crypt_keyslot);
+}
+
+int scsi_write_blocks_fua(
+	scsi_device*d,uint64_t lba,uint32_t blocks,const void*data,
+	const bio_crypt_ctx*crypt_ctx,blk_crypto_keyslot*crypt_keyslot,bool fua
+){
+	return scsi_rw(d,lba,blocks,(void*)data,true,fua,crypt_ctx,crypt_keyslot);
 }
 
 int scsi_synchronize_cache(scsi_device*d){
@@ -287,6 +310,62 @@ int scsi_mode_sense_write_protected(scsi_device*d,bool*protected){
 		mode_sense_log_failure(d,cdb,second_len,sense,second_error?:first_error);
 	return second_error?:first_error;
 }
+
+static int mode_sense_page(
+	scsi_device*d,bool ten,bool no_descriptors,uint8_t page,uint8_t*data,size_t length,size_t*actual
+){
+	uint8_t cdb[10]={ten?SCSI_OP_MODE_SENSE_10:SCSI_OP_MODE_SENSE_6,no_descriptors?0x08U:0U,page};
+	if(ten)scsi_put_be16(cdb+7,(uint16_t)length);
+	else cdb[4]=(uint8_t)length;
+	memzero(data,length);
+	int r=scsi_execute_crypt_flags(d,cdb,ten?10U:6U,SCSI_DATA_FROM_DEVICE,
+		data,length,NULL,NULL,NULL,true,actual);
+	return !r&&*actual<(ten?8U:4U)?EPROTO:r;
+}
+
+/*
+ * As Linux sd_read_cache_type(): the header first, then as much as it says there
+ * is. A read-only host lets nothing but all pages without descriptors through,
+ * and refuses everything from then on after another command.
+ */
+int scsi_mode_sense_cache(scsi_device*d,bool*write_cache,bool*fua){
+	uint8_t data[192];
+	size_t actual=0,length,offset;
+	int r=EIO;
+	if(unlikely(!d||!d->host||!d->host->template||!write_cache||!fua))RET(EINVAL);
+	const scsi_host_template*t=d->host->template;
+	bool guarded=d->host->readonly_policy&&d->host->readonly_policy->enabled;
+	bool plain=guarded||t->use_10_for_ms,ten=t->use_10_for_ms;
+	uint8_t page=guarded||t->skip_ms_page_8?0x3fU:0x08U;
+	/* What cannot be asked for one page is not asked for a few bytes either. */
+	bool at_once=t->skip_ms_page_8&&!guarded;
+	for(unsigned attempt=0;attempt<2U;attempt++){
+		if(attempt)ten=!ten;
+		if(!(r=mode_sense_page(d,ten,plain,page,data,at_once?sizeof(data):ten?8U:4U,&actual)))break;
+	}
+	if(r)return r;
+	length=ten?scsi_get_be16(data)+2U:data[0]+1U;
+	if(!at_once&&length>actual){
+		length=MIN(length,sizeof(data));
+		if((r=mode_sense_page(d,ten,plain,page,data,length,&actual)))return r;
+	}
+	length=MIN(length,actual);
+	offset=ten?8U+scsi_get_be16(data+6):4U+data[3];
+	while(offset+2U<length){
+		const uint8_t*at=data+offset;
+		if((at[0]&0x7fU)==0x08U){
+			*write_cache=!!(at[2]&0x04U);
+			*fua=!!(data[ten?3:2]&0x10U);
+			return 0;
+		}
+		/* A subpage has two bytes of length. */
+		if(!(at[0]&0x40U))offset+=2U+at[1];
+		else if(offset+3U<length)offset+=4U+scsi_get_be16(at+2);
+		else break;
+	}
+	return ENOENT;
+}
+
 int scsi_probe_discard(scsi_device*d){
 	uint8_t lbp[8]={0},limits[32]={0},capacity[32]={0};
 	uint8_t cdb[12]={SCSI_OP_MAINTENANCE_IN,SCSI_MI_REPORT_SUPPORTED_OPCODES,

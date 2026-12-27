@@ -73,6 +73,14 @@ struct scsi_test_backend{
 	bool mode_sense_failure_seen;
 	unsigned rc16_calls;
 	unsigned commands;
+	/* The caching page, and what was sent since: W a write, F one with FUA, S a flush. */
+	bool caching_page;
+	bool write_cache;
+	bool dpofua;
+	uint8_t unit_attention;
+	unsigned caching_calls;
+	char order[16];
+	unsigned orders;
 };
 static struct scsi_test_backend backend;
 
@@ -88,6 +96,36 @@ static int test_rw(scsi_command*cmd,uint64_t lba,uint32_t blocks,bool write){
 	return 0;
 }
 
+static void test_order(char what){
+	if(backend.orders<sizeof(backend.order)-1U)backend.order[backend.orders++]=what;
+}
+
+/* Whether this asks for the caching page, not for write protection in the header alone. */
+static bool test_wants_caching(const scsi_command*cmd){
+	uint8_t page=cmd->cdb[2]&0x3fU;
+	return page==0x08U||(page==0x3fU&&cmd->data_len>8U);
+}
+
+/* Page 8, after another one when all are asked for. */
+static int test_caching(scsi_command*cmd){
+	bool ten=cmd->cdb[0]==SCSI_OP_MODE_SENSE_10,all=(cmd->cdb[2]&0x3fU)==0x3fU;
+	unsigned header=ten?8U:4U,at=header+(all?12U:0U);
+	size_t length=at+20U,asked=ten?scsi_get_be16(cmd->cdb+7):cmd->cdb[4];
+	uint8_t reply[8+12+20]={0};
+	if(!backend.caching_page)RET(ENOTSUP);
+	if(cmd->data_len!=asked)RET(EINVAL);
+	backend.caching_calls++;
+	if(ten)scsi_put_be16(reply,(uint16_t)(length-2U));
+	else reply[0]=(uint8_t)(length-1U);
+	reply[ten?3:2]=(uint8_t)((backend.write_protected?0x80U:0U)|(backend.dpofua?0x10U:0U));
+	if(all)reply[header]=0x01U,reply[header+1]=10U,reply[header+2]=0x04U;
+	reply[at]=0x08U,reply[at+1]=18U,reply[at+2]=backend.write_cache?0x04U:0U;
+	length=MIN(length,cmd->data_len);
+	memcpy(cmd->data,reply,length);
+	cmd->resid=cmd->data_len-length;
+	return 0;
+}
+
 static int test_queue(scsi_command*cmd){
 	uint8_t*data=cmd->data;
 	uint64_t lba;
@@ -97,7 +135,13 @@ static int test_queue(scsi_command*cmd){
 		(cmd->device->lun&&cmd->device->lun!=SCSI_WLUN_BOOT_FIRST)))RET(ENODEV);
 	backend.commands++;
 	switch(cmd->cdb[0]){
-		case SCSI_OP_TEST_UNIT_READY:return 0;
+		case SCSI_OP_TEST_UNIT_READY:
+			if(!backend.unit_attention)return 0;
+			cmd->sense[0]=0x70U,cmd->sense[2]=0x06U,cmd->sense[7]=10U;
+			cmd->sense[12]=backend.unit_attention,cmd->sense_len=18U;
+			backend.unit_attention=0;
+			cmd->status=SCSI_STATUS_CHECK_CONDITION,cmd->result=EIO;
+			return EIO;
 		case SCSI_OP_INQUIRY:
 			if(cmd->direction!=SCSI_DATA_FROM_DEVICE)RET(EINVAL);
 			if(cmd->cdb[1]&1U){
@@ -149,6 +193,7 @@ static int test_queue(scsi_command*cmd){
 			cmd->resid=0;
 			return 0;
 		case SCSI_OP_MODE_SENSE_6:
+			if(test_wants_caching(cmd))return test_caching(cmd);
 			backend.mode_sense_6_calls++;
 			if(backend.fail_mode_sense||backend.fail_mode_sense_6_only){
 				memzero(backend.mode_sense_response,sizeof(backend.mode_sense_response));
@@ -171,6 +216,7 @@ static int test_queue(scsi_command*cmd){
 			cmd->resid=0;
 			return 0;
 		case SCSI_OP_MODE_SENSE_10:
+			if(test_wants_caching(cmd))return test_caching(cmd);
 			backend.mode_sense_10_calls++;
 			if(backend.fail_mode_sense){
 				memzero(backend.mode_sense_response,sizeof(backend.mode_sense_response));
@@ -190,13 +236,16 @@ static int test_queue(scsi_command*cmd){
 			return 0;
 		case SCSI_OP_READ_10:case SCSI_OP_WRITE_10:
 			write=cmd->cdb[0]==SCSI_OP_WRITE_10;
+			if(write)test_order(cmd->cdb[1]&SCSI_RW_FUA?'F':'W');
 			lba=scsi_get_be32(cmd->cdb+2),blocks=scsi_get_be16(cmd->cdb+7);
 			return test_rw(cmd,lba,blocks,write);
 		case SCSI_OP_READ_16:case SCSI_OP_WRITE_16:
 			write=cmd->cdb[0]==SCSI_OP_WRITE_16;
 			lba=scsi_get_be64(cmd->cdb+2),blocks=scsi_get_be32(cmd->cdb+10);
 			return test_rw(cmd,lba,blocks,write);
-		case SCSI_OP_SYNCHRONIZE_CACHE:return backend.fail_io?EIO:0;
+		case SCSI_OP_SYNCHRONIZE_CACHE:
+			test_order('S');
+			return backend.fail_io?EIO:0;
 		case SCSI_OP_MAINTENANCE_IN:
 			if(!backend.rsoc_support||cmd->data_len<2U)RET(ENOTSUP);
 			memzero(data,cmd->data_len);
@@ -677,6 +726,76 @@ cleanup:
 	#undef vpd_check
 }
 
+/* Written with a flush before it and durable after it, as a journal does for its commit. */
+static bool scsi_test_commit(gendisk*disk,const char*order){
+	uint8_t data[BLOCK_SECTOR_SIZE]={0x5a};
+	backend.orders=0;
+	memzero(backend.order,sizeof(backend.order));
+	int r=blk_write_flags(disk,2,data,sizeof(data),REQ_PREFLUSH|REQ_FUA);
+	if(!r&&!strcmp(backend.order,order))return true;
+	log_error("a commit write sent %s in place of %s: %s",backend.order,order,strerror(r));
+	return false;
+}
+
+static void scsi_test_cache_page(unsigned int*passed,unsigned int*failed){
+	static scsi_host_template all_pages;
+	scsi_host*h=scsi_host_alloc(&test_template,0);
+	scsi_device*d=NULL;
+	gendisk*part;
+	#define cache_check(c,w) do{if(c)(*passed)++;else{(*failed)++;log_error("FAIL: %s",w);}}while(0)
+	backend.caching_page=false,backend.write_cache=true,backend.dpofua=false;
+	backend.write_protected=false,backend.unit_attention=0;
+	if(h)h->max_id=1,h->max_lun=1,h->max_sectors=8;
+	cache_check(h&&!scsi_add_host(h,NULL)&&!scsi_scan_host(h)&&(d=scsi_device_lookup(h,0,0)),
+		"scan a disk without a caching page");
+	if(!d)goto done;
+	cache_check(!blk_partition_add(&d->disk,0,0,8,"scsi-cache",NULL),"publish a partition of it");
+	part=d->disk.partitions[0];
+	cache_check(!blk_write_caching(&d->disk)&&!d->disk.read_only&&scsi_test_commit(&d->disk,"W"),
+		"a disk that does not tell is written through, and stays writable");
+	backend.caching_page=true;
+	cache_check(!scsi_rescan_target(h,0,0)&&blk_write_caching(&d->disk)&&
+		!d->queue.limits.fua_supported&&scsi_test_commit(&d->disk,"SWS"),
+		"WCE without DPOFUA: flush, write, flush");
+	cache_check(part&&blk_write_caching(part)&&scsi_test_commit(part,"SWS"),
+		"a partition made before follows its disk");
+	backend.dpofua=true;
+	cache_check(!scsi_rescan_target(h,0,0)&&d->queue.limits.fua_supported&&
+		scsi_test_commit(&d->disk,"SF"),"WCE with DPOFUA: flush, then one write with FUA");
+	backend.caching_page=false;
+	cache_check(!scsi_rescan_target(h,0,0)&&blk_write_caching(&d->disk)&&!d->disk.read_only&&
+		scsi_test_commit(&d->disk,"SF"),
+		"a page that cannot be read this time leaves what it said before");
+	backend.caching_page=true,backend.dpofua=false,backend.unit_attention=0x29U;
+	cache_check(scsi_test_unit_ready(d)==EIO&&scsi_test_commit(&d->disk,"SWS"),
+		"after a reset the page is read again, and a write that waited for FUA is flushed");
+	backend.write_cache=false,backend.unit_attention=0x2aU;
+	cache_check(scsi_test_unit_ready(d)==EIO&&!blk_write_flags(&d->disk,2,backend.data,
+		BLOCK_SECTOR_SIZE,0)&&!blk_write_caching(&d->disk)&&scsi_test_commit(&d->disk,"W"),
+		"a cache turned off by its target is not flushed any more");
+	backend.caching_calls=0,backend.unit_attention=0x25U;
+	cache_check(scsi_test_unit_ready(d)==EIO&&scsi_test_commit(&d->disk,"W")&&!backend.caching_calls,
+		"another unit attention asks for nothing");
+	backend.write_cache=true,backend.write_protected=true;
+	cache_check(!scsi_rescan_target(h,0,0)&&d->disk.read_only&&!blk_write_caching(&d->disk),
+		"a write-protected medium has nothing to flush");
+	backend.write_protected=false;
+	/* The same disk behind a host that must not be asked for page 8 alone. */
+	all_pages=test_template,all_pages.skip_ms_page_8=true;
+	d->host->template=&all_pages;
+	cache_check(!scsi_rescan_target(h,0,0)&&blk_write_caching(&d->disk)&&!d->queue.limits.fua_supported,
+		"find the caching page behind another one");
+	d->host->template=&test_template;
+done:
+	backend.caching_page=false,backend.write_cache=false,backend.dpofua=false;
+	if(d)scsi_device_put(d);
+	if(h){
+		cache_check(!scsi_remove_host(h),"remove the host of the caching page test");
+		scsi_host_free(h);
+	}
+	#undef cache_check
+}
+
 static void scsi_test_host_number(unsigned int *passed, unsigned int *failed)
 {
 	device parent = {0};
@@ -1059,6 +1178,7 @@ static int scsi_selftest(void){
 	scsi_test_vpd(&passed, &failed);
 	scsi_test_serial(&passed, &failed);
 	scsi_test_host_number(&passed, &failed);
+	scsi_test_cache_page(&passed, &failed);
 #ifdef CONFIG_FULL_SELFTEST
 	scsi_test_invalid_scan(&passed,&failed);
 #endif

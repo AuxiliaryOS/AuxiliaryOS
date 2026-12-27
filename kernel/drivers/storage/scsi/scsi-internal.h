@@ -10,6 +10,16 @@ static inline bool scsi_lun_allowed(scsi_host*host,unsigned lun){
 
 extern int scsi_disk_add(scsi_device*device);
 extern int scsi_disk_remove(scsi_device*device);
+/* Ask for the caching page; a disk that does not answer is as it was before. */
+extern void scsi_disk_read_cache(scsi_device*device,bool write_protected);
+extern bool scsi_decode_sense(const uint8_t*sense,unsigned*key,unsigned*asc);
+/* fua: the data are on the medium when it returns 0. */
+extern int scsi_write_blocks_fua(
+	scsi_device*device,uint64_t lba,uint32_t blocks,const void*data,
+	const bio_crypt_ctx*crypt_ctx,blk_crypto_keyslot*crypt_keyslot,bool fua
+);
+#define SCSI_SENSE_KEY_NOT_READY 0x02U
+#define SCSI_SENSE_KEY_UNIT_ATTENTION 0x06U
 extern scsi_device*scsi_device_lookup_locked(
 	scsi_host*host,unsigned target,unsigned lun
 );

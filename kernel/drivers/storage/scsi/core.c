@@ -359,6 +359,11 @@ static int scsi_execute_crypt_flags_timeout(
 	if(!r&&cmd.status==SCSI_STATUS_CHECK_CONDITION&&!cmd.sense_len&&cmd.cdb[0]!=SCSI_OP_REQUEST_SENSE)
 		scsi_request_sense_locked(&cmd);
 	mutex_unlock(&d->host->lock);
+	unsigned key,asc;
+	/* Medium changed, reset, and parameters changed: the caching page may be another now. */
+	if(cmd.sense_len&&scsi_decode_sense(cmd.sense,&key,&asc)&&
+		key==SCSI_SENSE_KEY_UNIT_ATTENTION&&asc>=0x28U&&asc<=0x2aU)
+		__atomic_store_n(&d->cache_stale,true,__ATOMIC_RELEASE);
 	if(!r)r=cmd.result;
 	if(!r&&cmd.resid&&!(short_ok&&dir==SCSI_DATA_FROM_DEVICE&&
 		(((const uint8_t*)cdb)[0]==SCSI_OP_INQUIRY||

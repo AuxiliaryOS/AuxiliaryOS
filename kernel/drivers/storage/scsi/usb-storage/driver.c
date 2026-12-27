@@ -269,6 +269,7 @@ static int usb_storage_queuecommand(scsi_command*command){
 
 static const scsi_host_template usb_storage_template={
 	.name="usb-storage",
+	.skip_ms_page_8=true,
 	.queuecommand=usb_storage_queuecommand,
 	.host_reset=usb_storage_host_reset,
 };
