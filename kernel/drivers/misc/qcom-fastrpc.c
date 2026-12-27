@@ -3820,9 +3820,11 @@ static void fastrpc_rpmsg_remove(rpmsg_device *rpdev)
 	(void)fastrpc_unregister_devfs(channel);
 	/*
 	 * The link goes first, and the DSP still runs then: it may write to
-	 * what it was given until it is stopped. If it cannot be, that stays.
+	 * what it was given until it is stopped. If it cannot be, that stays,
+	 * and only if there is nothing to stop is it let go of here.
 	 */
-	if (remoteproc_when_stopped(channel->edge, &channel->stopped))
+	if (!channel->edge ||
+	    remoteproc_when_stopped(channel->edge, &channel->stopped) == ENOENT)
 		fastrpc_channel_stopped(&channel->stopped);
 }
 
