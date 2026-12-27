@@ -12,6 +12,8 @@ extern int scsi_disk_add(scsi_device*device);
 extern int scsi_disk_remove(scsi_device*device);
 /* Ask for the caching page; a disk that does not answer is as it was before. */
 extern void scsi_disk_read_cache(scsi_device*device,bool write_protected);
+/* The caching page may be another now: it is asked for before the next write or flush. */
+extern void scsi_disk_cache_changed(scsi_device*device);
 extern bool scsi_decode_sense(const uint8_t*sense,unsigned*key,unsigned*asc);
 /* fua: the data are on the medium when it returns 0. */
 extern int scsi_write_blocks_fua(

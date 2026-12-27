@@ -75,6 +75,8 @@ struct scsi_test_backend{
 	unsigned commands;
 	/* The caching page, and what was sent since: W a write, F one with FUA, S a flush. */
 	bool caching_page;
+	bool caching_in_all_only;
+	bool no_flush;
 	bool write_cache;
 	bool dpofua;
 	uint8_t unit_attention;
@@ -112,7 +114,7 @@ static int test_caching(scsi_command*cmd){
 	unsigned header=ten?8U:4U,at=header+(all?12U:0U);
 	size_t length=at+20U,asked=ten?scsi_get_be16(cmd->cdb+7):cmd->cdb[4];
 	uint8_t reply[8+12+20]={0};
-	if(!backend.caching_page)RET(ENOTSUP);
+	if(!backend.caching_page||(backend.caching_in_all_only&&!all))RET(ENOTSUP);
 	if(cmd->data_len!=asked)RET(EINVAL);
 	backend.caching_calls++;
 	if(ten)scsi_put_be16(reply,(uint16_t)(length-2U));
@@ -245,7 +247,7 @@ static int test_queue(scsi_command*cmd){
 			return test_rw(cmd,lba,blocks,write);
 		case SCSI_OP_SYNCHRONIZE_CACHE:
 			test_order('S');
-			return backend.fail_io?EIO:0;
+			return backend.fail_io?EIO:backend.no_flush?ENOTSUP:0;
 		case SCSI_OP_MAINTENANCE_IN:
 			if(!backend.rsoc_support||cmd->data_len<2U)RET(ENOTSUP);
 			memzero(data,cmd->data_len);
@@ -776,7 +778,27 @@ static void scsi_test_cache_page(unsigned int*passed,unsigned int*failed){
 	backend.caching_calls=0,backend.unit_attention=0x25U;
 	cache_check(scsi_test_unit_ready(d)==EIO&&scsi_test_commit(&d->disk,"W")&&!backend.caching_calls,
 		"another unit attention asks for nothing");
-	backend.write_cache=true,backend.write_protected=true;
+	/* The block layer decides on the flags of a write before the disk asks again. */
+	backend.write_cache=true,backend.unit_attention=0x2aU;
+	cache_check(scsi_test_unit_ready(d)==EIO&&blk_write_caching(&d->disk)&&
+		scsi_test_commit(&d->disk,"SWS")&&blk_write_caching(&d->disk),
+		"the first write after its target turned a cache on is flushed");
+	backend.write_cache=false,backend.no_flush=true,backend.unit_attention=0x29U;
+	cache_check(scsi_test_unit_ready(d)==EIO&&scsi_test_commit(&d->disk,"SWS")&&
+		!blk_write_caching(&d->disk),
+		"a disk which may have a cache for a moment, but has none and no flush, is written");
+	backend.orders=0,memzero(backend.order,sizeof(backend.order));
+	cache_check(!blk_flush(&d->disk)&&!strcmp(backend.order,"S"),
+		"without a cache a flush is still sent, and its refusal is no error");
+	backend.write_cache=true;
+	cache_check(!scsi_rescan_target(h,0,0)&&blk_flush(&d->disk)==ENOTSUP,
+		"with a cache a refused flush is an error");
+	backend.no_flush=false,backend.write_cache=false;
+	cache_check(!scsi_rescan_target(h,0,0)&&!blk_write_caching(&d->disk),"turn the cache off again");
+	backend.write_cache=true,backend.caching_in_all_only=true;
+	cache_check(!scsi_rescan_target(h,0,0)&&blk_write_caching(&d->disk),
+		"a caching page told only among all the others is found");
+	backend.caching_in_all_only=false,backend.write_protected=true;
 	cache_check(!scsi_rescan_target(h,0,0)&&d->disk.read_only&&!blk_write_caching(&d->disk),
 		"a write-protected medium has nothing to flush");
 	backend.write_protected=false;
@@ -788,6 +810,7 @@ static void scsi_test_cache_page(unsigned int*passed,unsigned int*failed){
 	d->host->template=&test_template;
 done:
 	backend.caching_page=false,backend.write_cache=false,backend.dpofua=false;
+	backend.caching_in_all_only=false,backend.no_flush=false;
 	if(d)scsi_device_put(d);
 	if(h){
 		cache_check(!scsi_remove_host(h),"remove the host of the caching page test");

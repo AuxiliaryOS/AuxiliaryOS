@@ -1046,11 +1046,11 @@ bool blk_write_caching(const gendisk*d){
 }
 
 static int blk_flush_disk(gendisk*d){
+	int r=ENOTSUP;
 	if(unlikely(!d))RET(EINVAL);
-	if(d->ops&&d->ops->flush)return d->ops->flush(d);
-	/* A write-through device without a flush callback has nothing to flush. */
-	if(!blk_write_caching(d))return 0;
-	return ENOTSUP;
+	if(d->ops&&d->ops->flush)r=d->ops->flush(d);
+	/* A write-through device that cannot flush has nothing to flush: the flush may have found that out. */
+	return r==ENOTSUP&&!blk_write_caching(d)?0:r;
 }
 
 static void blk_finish_request(request*r,bool wake){

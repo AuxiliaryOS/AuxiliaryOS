@@ -363,7 +363,7 @@ static int scsi_execute_crypt_flags_timeout(
 	/* Medium changed, reset, and parameters changed: the caching page may be another now. */
 	if(cmd.sense_len&&scsi_decode_sense(cmd.sense,&key,&asc)&&
 		key==SCSI_SENSE_KEY_UNIT_ATTENTION&&asc>=0x28U&&asc<=0x2aU)
-		__atomic_store_n(&d->cache_stale,true,__ATOMIC_RELEASE);
+		scsi_disk_cache_changed(d);
 	if(!r)r=cmd.result;
 	if(!r&&cmd.resid&&!(short_ok&&dir==SCSI_DATA_FROM_DEVICE&&
 		(((const uint8_t*)cdb)[0]==SCSI_OP_INQUIRY||

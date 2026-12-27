@@ -67,24 +67,39 @@ static void bio_copy(bio*b,size_t offset,void*buffer,size_t length,bool to_bio){
 	}
 }
 
+/* A read-only host counts its commands, and lets few through. */
+static bool scsi_disk_asks_cache(const scsi_device*d){
+	return d->type==SCSI_TYPE_DISK&&!(d->host->readonly_policy&&d->host->readonly_policy->enabled);
+}
+
+/*
+ * The block layer drops PREFLUSH and FUA of a disk without a cache before the
+ * disk sees the write, so until the page is read again there may be one.
+ */
+void scsi_disk_cache_changed(scsi_device*d){
+	__atomic_store_n(&d->cache_stale,true,__ATOMIC_SEQ_CST);
+	if(scsi_disk_asks_cache(d))__atomic_store_n(&d->disk.write_caching,true,__ATOMIC_SEQ_CST);
+}
+
 void scsi_disk_read_cache(scsi_device*d,bool write_protected){
 	bool write_cache=d->write_cache,fua=d->fua;
 	int r=ENOTSUP;
-	__atomic_store_n(&d->cache_stale,false,__ATOMIC_RELEASE);
+	__atomic_store_n(&d->cache_stale,false,__ATOMIC_SEQ_CST);
 	if(d->type==SCSI_TYPE_DISK)r=scsi_mode_sense_cache(d,&write_cache,&fua);
 	log_debug("scsi%u:%u:%u: write cache %s, FUA %s%s%s",d->host->host_no,d->target,d->lun,
 		write_cache?"on":"off",fua?"on":"off",r?": not told, ":"",r?strerror(r):"");
 	d->write_cache=write_cache,d->fua=fua;
 	/* As sd.c, protected media are not flushed. */
-	__atomic_store_n(&d->disk.write_caching,write_cache&&!write_protected,__ATOMIC_RELAXED);
+	__atomic_store_n(&d->disk.write_caching,write_cache&&!write_protected,__ATOMIC_SEQ_CST);
+	/* It changed once more meanwhile, and this answer must not hide that. */
+	if(__atomic_load_n(&d->cache_stale,__ATOMIC_SEQ_CST))scsi_disk_cache_changed(d);
 	d->queue.limits.fua_supported=fua;
 }
 
 /* Before what depends on it, when the target said that the answer may be another. */
 static void scsi_disk_check_cache(scsi_device*d){
-	/* A read-only host counts its commands, and lets few through. */
-	if(d->host->readonly_policy&&d->host->readonly_policy->enabled)return;
-	if(__atomic_load_n(&d->cache_stale,__ATOMIC_ACQUIRE))scsi_disk_read_cache(d,d->write_protected);
+	if(scsi_disk_asks_cache(d)&&__atomic_load_n(&d->cache_stale,__ATOMIC_ACQUIRE))
+		scsi_disk_read_cache(d,d->write_protected);
 }
 
 static int scsi_disk_submit(gendisk*disk,bio*b){
@@ -154,7 +169,8 @@ static int scsi_disk_submit(gendisk*disk,bio*b){
 	}
 	if(b->op==BIO_WRITE){
 		scsi_disk_check_cache(d);
-		durable=!!(b->opf&REQ_FUA),fua=durable&&d->fua;
+		/* Without a cache after all, the write alone is durable. */
+		durable=(b->opf&REQ_FUA)&&blk_write_caching(disk),fua=durable&&d->fua;
 	}
 	while(offset<b->bytes){
 		uint32_t blocks;
@@ -193,6 +209,7 @@ static int scsi_disk_flush(gendisk*disk){
 	if(unlikely(!d||!d->online||!d->host->online))RET(ENODEV);
 	if(d->host->readonly_policy&&blk_readonly_window_open(d->host->readonly_policy)&&
 		!qcom_ufs_readonly_window_allows(disk))RET(EROFS);
+	scsi_disk_check_cache(d);
 	return scsi_synchronize_cache(d);
 }
 
@@ -543,7 +560,6 @@ int scsi_disk_add(scsi_device*d){
 	d->disk.readonly_policy=d->host?d->host->readonly_policy:NULL;
 	if(d->disk.readonly_policy&&d->disk.readonly_policy->enabled)
 		d->disk.read_only=d->disk.hardware_read_only=true;
-	d->disk.write_caching=d->write_cache&&!d->write_protected;
 	d->queue.limits.fua_supported=d->fua;
 	d->disk.queue=&d->queue,d->disk.ops=&scsi_disk_ops,d->disk.private=d;
 	d->disk.controller=d->host?d->host->dev:NULL;

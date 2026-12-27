@@ -323,22 +323,14 @@ static int mode_sense_page(
 	return !r&&*actual<(ten?8U:4U)?EPROTO:r;
 }
 
-/*
- * As Linux sd_read_cache_type(): the header first, then as much as it says there
- * is. A read-only host lets nothing but all pages without descriptors through,
- * and refuses everything from then on after another command.
- */
-int scsi_mode_sense_cache(scsi_device*d,bool*write_cache,bool*fua){
+/* The caching page of what page asks for, which is itself or all of them. */
+static int mode_sense_cache_in(
+	scsi_device*d,uint8_t page,bool plain,bool at_once,bool*write_cache,bool*fua
+){
 	uint8_t data[192];
 	size_t actual=0,length,offset;
 	int r=EIO;
-	if(unlikely(!d||!d->host||!d->host->template||!write_cache||!fua))RET(EINVAL);
-	const scsi_host_template*t=d->host->template;
-	bool guarded=d->host->readonly_policy&&d->host->readonly_policy->enabled;
-	bool plain=guarded||t->use_10_for_ms,ten=t->use_10_for_ms;
-	uint8_t page=guarded||t->skip_ms_page_8?0x3fU:0x08U;
-	/* What cannot be asked for one page is not asked for a few bytes either. */
-	bool at_once=t->skip_ms_page_8&&!guarded;
+	bool ten=d->host->template->use_10_for_ms;
 	for(unsigned attempt=0;attempt<2U;attempt++){
 		if(attempt)ten=!ten;
 		if(!(r=mode_sense_page(d,ten,plain,page,data,at_once?sizeof(data):ten?8U:4U,&actual)))break;
@@ -364,6 +356,24 @@ int scsi_mode_sense_cache(scsi_device*d,bool*write_cache,bool*fua){
 		else break;
 	}
 	return ENOENT;
+}
+
+/*
+ * As Linux sd_read_cache_type(): the header first, then as much as it says there
+ * is. A read-only host lets nothing but all pages without descriptors through,
+ * and refuses everything from then on after another command.
+ */
+int scsi_mode_sense_cache(scsi_device*d,bool*write_cache,bool*fua){
+	if(unlikely(!d||!d->host||!d->host->template||!write_cache||!fua))RET(EINVAL);
+	const scsi_host_template*t=d->host->template;
+	bool guarded=d->host->readonly_policy&&d->host->readonly_policy->enabled;
+	bool plain=guarded||t->use_10_for_ms;
+	/* What cannot be asked for one page is not asked for a few bytes either. */
+	if(guarded||t->skip_ms_page_8)
+		return mode_sense_cache_in(d,0x3fU,plain,!guarded,write_cache,fua);
+	int r=mode_sense_cache_in(d,0x08U,plain,false,write_cache,fua);
+	/* Some have the page and tell it only among all the others. */
+	return r&&d->online?mode_sense_cache_in(d,0x3fU,plain,true,write_cache,fua):r;
 }
 
 int scsi_probe_discard(scsi_device*d){

@@ -3628,6 +3628,7 @@ typedef struct block_flush_matrix_fixture{
 	gendisk disk;
 	request_queue queue;
 	unsigned submits,flushes;
+	int flush_status;
 }block_flush_matrix_fixture;
 
 static int block_flush_matrix_submit(gendisk*d,bio*b){
@@ -3642,7 +3643,7 @@ static int block_flush_matrix_flush(gendisk*d){
 	block_flush_matrix_fixture*test=d?d->private:NULL;
 	if(!test)return EINVAL;
 	test->flushes++;
-	return 0;
+	return test->flush_status;
 }
 
 static const block_device_operations block_no_flush_ops={
@@ -3702,6 +3703,15 @@ static __attribute__((noinline)) void block_test_flush_matrix(void){
 	check(blk_write_flags(&test->disk,0,data,sizeof(data),
 		REQ_SYNC|REQ_FUA)==0&&test->flushes==3&&test->submits==2,
 		"post-write FUA uses the single flush helper");
+	test->flushes=0,test->flush_status=ENOTSUP;
+	check(blk_flush(&test->disk)==ENOTSUP&&test->flushes==1,
+		"a flush refused by a disk with a cache fails");
+	test->disk.write_caching=false;
+	check(blk_flush(&test->disk)==0&&test->flushes==2,
+		"a flush refused by a disk without a cache succeeds, and was sent");
+	test->flush_status=EIO;
+	check(blk_flush(&test->disk)==EIO&&test->flushes==3,
+		"a flush that fails is an error with or without a cache");
 	check(!del_disk(&test->disk),"remove the flush matrix fixture");
 	free(test);
 }
