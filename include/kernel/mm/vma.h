@@ -232,6 +232,8 @@ struct mm_struct{
 	bool reclaiming;
 	// reclaimers that wait for every CPU to leave this address space, under sched_lock
 	unsigned reclaim_waiters;
+	// a switch claimed it for them, and none has taken that claim yet
+	bool reclaim_handed;
 	// one OOM event already selected this shared address space
 	bool oom_victim;
 	bool nondumpable;

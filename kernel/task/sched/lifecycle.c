@@ -1861,38 +1861,25 @@ static bool mm_reclaimed(const task*t){
 	return reclaimed;
 }
 
-/* *error is EALREADY during another reclaim, EBUSY while a CPU or an exit uses it. */
-static mm_struct*mm_reclaim_begin(task*t,int*error){
-	mm_struct*mm=NULL;
-	task*cur=task_current();
-	mm_struct*current_mm=cur?cur->mm:NULL;
+/*
+ * Stop every user of mm for reclaim, under sched_lock: EBUSY while a CPU or an
+ * exit uses it. cur is the caller's own task, NULL when a switch is completing.
+ */
+static int mm_claim_locked(mm_struct*mm,const task*cur){
 	list*l;
-	*error=ESRCH;
-	if(unlikely(!t))return NULL;
-	sched_lock_acquire();
-	/* The current task may hold mm->lock or PTE pointers during allocation. */
-	if(t==cur||!t->mm||t->mm_releasing)goto out;
-	if(mm_reclaimed_locked(t)){
-		*error=EALREADY;
-		goto out;
-	}
-	mm=t->mm;
-	/* A sibling sharing the caller's mm can be in its allocation path too. */
-	if(mm==current_mm)goto fail;
 	/*
-	* Preflight every sharer before changing any state. One task still live
-	* on another CPU makes the whole address space unsafe to reclaim.
-	*/
+	 * Preflight every sharer before changing any state. One task still live
+	 * on another CPU makes the whole address space unsafe to reclaim.
+	 */
 	if((l=list_first(sched_tasks)))do{
 		container_val(peer,l,task,all);
 		if(peer->mm!=mm)continue;
-		if(peer->mm==current_mm)goto fail;
-		if(peer->mm_reclaiming||peer->mm_releasing)goto busy;
+		if(peer->mm_reclaiming||peer->mm_releasing)return EBUSY;
 		/* A blocked task still owns its CPU until sched_post_switch(). */
-		if(peer!=cur&&peer->oncpu)goto busy;
+		if(peer!=cur&&peer->oncpu)return EBUSY;
 		if(peer->state==TASK_RUNNING){
-			if(peer!=cur)goto busy;
-		}else if(peer->state!=TASK_READY&&peer->state!=TASK_SLEEP&&peer->state!=TASK_UNINTERRUPT)goto fail;
+			if(peer!=cur)return EBUSY;
+		}else if(peer->state!=TASK_READY&&peer->state!=TASK_SLEEP&&peer->state!=TASK_UNINTERRUPT)return ESRCH;
 	}while((l=list_next(l)));
 	mm->reclaiming=true;
 	if((l=list_first(sched_tasks)))do{
@@ -1904,12 +1891,26 @@ static mm_struct*mm_reclaim_begin(task*t,int*error){
 		}
 		peer->mm_reclaiming=true;
 	}while((l=list_next(l)));
-	mm_ref(mm);
-	goto out;
-	busy:
-	*error=EBUSY;
-	fail:
-	mm=NULL;
+	return 0;
+}
+
+/* *error is EALREADY during another reclaim, EBUSY while a CPU or an exit uses it. */
+static mm_struct*mm_reclaim_begin(task*t,int*error){
+	mm_struct*mm=NULL;
+	task*cur=task_current();
+	mm_struct*current_mm=cur?cur->mm:NULL;
+	*error=ESRCH;
+	if(unlikely(!t))return NULL;
+	sched_lock_acquire();
+	/* The current task may hold mm->lock or PTE pointers during allocation. */
+	if(t==cur||!t->mm||t->mm_releasing)goto out;
+	if(mm_reclaimed_locked(t)){
+		*error=EALREADY;
+		goto out;
+	}
+	/* A sibling sharing the caller's mm can be in its allocation path too. */
+	if(t->mm==current_mm)goto out;
+	if(!(*error=mm_claim_locked(t->mm,cur)))mm=mm_ref(t->mm);
 	out:
 	sched_lock_release();
 	return mm;
@@ -1931,28 +1932,50 @@ mm_struct*task_mm_reclaim_begin_wait(task*t,int*error){
 	return mm;
 }
 
+/* The claim a switch made for those who wait for mm, if nobody took it yet. */
+static mm_struct*mm_reclaim_take(mm_struct*mm){
+	bool handed;
+	sched_lock_acquire();
+	if((handed=mm->reclaim_handed)){
+		mm->reclaim_handed=false;
+		mm_ref(mm);
+	}
+	sched_lock_release();
+	return handed?mm:NULL;
+}
+
 mm_struct*task_mm_reclaim_begin_offcpu(task*t,uint64_t ms,int*error){
 	mm_struct*mm=NULL,*target;
 	int r;
 	sched_lock_acquire();
 	if((target=t->mm&&!t->mm_releasing?mm_ref(t->mm):NULL))target->reclaim_waiters++;
 	sched_lock_release();
-	r=wait_event_timeout(&mm_reclaim_wait,
-		(mm=mm_reclaim_begin(t,error))||(*error!=EBUSY&&*error!=EALREADY),ms);
-	if(r)*error=r==ETIMEDOUT?EBUSY:r;
-	if(target){
-		sched_lock_acquire();
-		target->reclaim_waiters--;
-		sched_lock_release();
-		mm_unref(target);
+	if(!target){
+		*error=ESRCH;
+		return NULL;
 	}
+	r=wait_event_timeout(&mm_reclaim_wait,
+		(mm=mm_reclaim_take(target))||(mm=mm_reclaim_begin(t,error))||
+		(*error!=EBUSY&&*error!=EALREADY),ms);
+	if(r)*error=r==ETIMEDOUT?EBUSY:r;
+	sched_lock_acquire();
+	target->reclaim_waiters--;
+	sched_lock_release();
+	/* A switch may have claimed it after the last look; it must not stay so. */
+	if(!mm)mm=mm_reclaim_take(target);
+	mm_unref(target);
 	return mm;
 }
 
-/* prev has left its CPU: wake whoever waits for that to reclaim its address space. */
+/*
+ * prev has left its CPU. Claim its address space for whoever waits to reclaim
+ * it, before it can run again: a waiter may get a CPU too late to do so itself.
+ */
 bool sched_mm_offcpu_locked(const task*prev){
-	return prev->mm&&prev->mm->reclaim_waiters&&
-		wait_queue_wake_all_locked(&mm_reclaim_wait)>0;
+	mm_struct*mm=prev->mm;
+	if(!mm||!mm->reclaim_waiters||mm->reclaiming||mm_claim_locked(mm,NULL))return false;
+	mm->reclaim_handed=true;
+	return wait_queue_wake_all_locked(&mm_reclaim_wait)>0;
 }
 
 void task_mm_reclaim_end(mm_struct*mm){
