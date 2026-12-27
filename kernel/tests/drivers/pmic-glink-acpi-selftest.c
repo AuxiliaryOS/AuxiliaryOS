@@ -18,6 +18,8 @@
  * slave address 0x006e precedes the controller path.
  */
 extern const driver_acpi_ops qcom_pmic_glink_acpi;
+extern const uint8_t battery_embedded_data[];
+extern const uint64_t battery_embedded_size;
 
 static const uint8_t dsd_uuid[16]={
 	0x14,0xd8,0xff,0xda,0xba,0x6e,0x8c,0x4d,0x8a,0x91,0xbc,0x9b,0xbf,0x4a,0xa3,0x01,
@@ -141,8 +143,12 @@ static const char steps_good[]="4150\0" "4800\0" "4000\0" "4470\0" "4000\0" "452
 static const char steps_rising[]="4150\0" "4000\0" "4000\0" "4470\0" "4800\0" "452";
 static const char cell_models[]="Cell-1#\0" "Cell-2#";
 
-/* The connector's protection: with both its zones, naming none, not in the tree, two zones in one property, or there twice. */
-enum{CONN_ZONES,CONN_NO_ZONE,CONN_ABSENT,CONN_TWO_ZONES,CONN_TWICE};
+/*
+ * The connector's protection: with both its zones, naming none, not in the
+ * tree, two zones in one property, there twice, or beside a disabled one that
+ * the tree has before or after it.
+ */
+enum{CONN_ZONES,CONN_NO_ZONE,CONN_ABSENT,CONN_TWO_ZONES,CONN_TWICE,CONN_OFF_FIRST,CONN_OFF_LAST};
 typedef struct charge_case{
 	const char*jeita,*tree_jeita;
 	size_t jeita_size;
@@ -187,19 +193,28 @@ static bool add_channel(void*tree,const char*name,uint32_t channel,const char*la
 	return node>0&&!fdt_setprop_u32(tree,node,"reg",channel)&&!fdt_setprop_string(tree,node,"label",label);
 }
 
+/* A new node goes before the ones that are there. */
+static bool add_connector(void*tree,const char*name,const char*zone,bool enabled){
+	int node=fdt_add_subnode(tree,0,name);
+	return node>0&&!fdt_setprop_string(tree,node,"compatible","xiaomi,connector_antiburn")&&
+		!fdt_setprop_string(tree,node,"thermal-zone-name",zone)&&(enabled||!fdt_setprop_string(tree,node,"status","disabled"));
+}
+
 static bool add_charging(void*tree,const charge_case*c){
 	int node;
 	if((node=fdt_add_subnode(tree,0,"jeita"))<0||fdt_setprop_string(tree,node,"compatible","mca,buckchg_jeita"))return false;
 	if((node=fdt_add_subnode(tree,0,"quick"))<0||fdt_setprop_string(tree,node,"compatible","mca,quick_charger")||
 		!add_tables(tree,"/jeita","/quick",c->tree_jeita,c))return false;
-	if(c->connector!=CONN_ABSENT&&((node=fdt_add_subnode(tree,0,"antiburn"))<0||
+	if(c->connector==CONN_OFF_FIRST){
+		if(!add_connector(tree,"antiburn","conn",true)||!add_connector(tree,"antiburn2","conn2",false))return false;
+	}else if(c->connector==CONN_OFF_LAST){
+		if(!add_connector(tree,"antiburn","conn2",false)||!add_connector(tree,"antiburn2","conn",true))return false;
+	}else if(c->connector!=CONN_ABSENT&&((node=fdt_add_subnode(tree,0,"antiburn"))<0||
 		fdt_setprop_string(tree,node,"compatible","xiaomi,connector_antiburn")))return false;
 	if((c->connector==CONN_ZONES||c->connector==CONN_TWICE)&&(fdt_setprop_string(tree,node,"thermal-zone-name","conn")||
 		fdt_setprop_string(tree,node,"thermal-zone-name2","conn2")))return false;
 	if(c->connector==CONN_TWO_ZONES&&fdt_setprop(tree,node,"thermal-zone-name","conn\0conn2",sizeof("conn\0conn2")))return false;
-	if(c->connector==CONN_TWICE&&((node=fdt_add_subnode(tree,0,"antiburn2"))<0||
-		fdt_setprop_string(tree,node,"compatible","xiaomi,connector_antiburn")||
-		fdt_setprop_string(tree,node,"thermal-zone-name","conn")))return false;
+	if(c->connector==CONN_TWICE&&!add_connector(tree,"antiburn2","conn",true))return false;
 	if((node=fdt_add_subnode(tree,0,"thermal-zones"))<0||!add_zone(tree,node,"conn",0x747)||
 		!add_zone(tree,fdt_path_offset(tree,"/thermal-zones"),"conn2",0x14b))return false;
 	if((node=fdt_add_subnode(tree,0,"adc"))<0||fdt_setprop_u32(tree,node,"phandle",1)||
@@ -219,6 +234,54 @@ static bool generate_charging(const charge_case*c,aml_bytes*scope){
 	battery_description_set_pack(NULL);
 	return built;
 }
+
+static const void*embedded_battery(const char*model){
+	const uint8_t*p=battery_embedded_data;
+	size_t left=(size_t)battery_embedded_size;
+	while(left>=sizeof(struct fdt_header)&&!fdt_check_header(p)){
+		size_t size=(fdt_totalsize(p)+7)&~(size_t)7;
+		if(fdt_stringlist_search(p,0,"auxiliaryos,cell-model",model)>=0)return p;
+		if(size>=left)break;
+		p+=size;
+		left-=size;
+	}
+	return NULL;
+}
+
+static bool copy_table(void*tree,const char*path,const void*battery,const char*name){
+	int property,node=fdt_subnode_offset(battery,0,name);
+	if(node<0)return false;
+	fdt_for_each_property_offset(property,battery,node){
+		const char*key;
+		int length;
+		const void*value=fdt_getprop_by_offset(battery,property,&key,&length);
+		if(!value||fdt_setprop(tree,fdt_path_offset(tree,path),key,value,length))return false;
+	}
+	return true;
+}
+
+/* A machine with the charging tables of an embedded description, found among all the embedded ones. */
+static bool generate_cell(const charge_case*c,const char*model,aml_bytes*scope){
+	static uint64_t tree[1024];
+	const void*battery=embedded_battery(model);
+	aml_bytes_init(scope);
+	return battery&&!build(tree,sizeof(tree),"xiaomi,mca-pmic-glink",c->pump)&&add_charging(tree,c)&&
+		copy_table(tree,"/jeita",battery,"match-buckchg-jeita")&&copy_table(tree,"/quick",battery,"match-quick-charger")&&
+		publish(tree,scope);
+}
+
+/* What data/battery/lwn-xm78-bm83.dts comes to, worked out by hand from the vendor's tables in it. */
+static const int32_t bands_lwn[]={
+	-100,-9,0,0,4473,0,0,0,0,0,
+	-9,3,1,2,4473,880,0,0,0,0,
+	3,8,1,2,4473,1768,0,0,0,0,
+	8,13,1,2,4473,4320,0,0,0,0,
+	13,18,0,2,4473,7100,0,0,0,0,
+	18,35,2,2,4473,8000,4150,7230,0,0,
+	35,48,2,0,4473,8000,4150,7230,0,0,
+	48,55,2,2,4053,4320,0,0,0,0,
+	55,200,2,2,4060,0,0,0,0,0,
+};
 
 static const int32_t bands_good[]={
 	-100,0,0,0,4470,0,0,0,0,0,
@@ -451,6 +514,31 @@ static void check_charging(void){
 	c.second_channel=false;
 	built=generate_charging(&c,&scope);
 	check(built&&has_bands(&scope,bands_good,ARRAY_SIZE(bands_good))&&!has(&scope,"qcom,mca-conn-sensors"),"one connector sensor out of two is as good as none");
+	aml_bytes_free(&scope);
+	static const struct{int connector;const char*what;}unwatched[]={
+		{CONN_TWO_ZONES,"with a supported pump, two zones in one property cost the sensors but not the cell's table"},
+		{CONN_TWICE,"with a supported pump, a connector protection there twice costs the sensors but not the cell's table"},
+	},disabled[]={
+		{CONN_OFF_FIRST,"the enabled connector protection counts, not the disabled one before it"},
+		{CONN_OFF_LAST,"the enabled connector protection counts, not the disabled one after it"},
+	};
+	for(size_t i=0;i<ARRAY_SIZE(unwatched);i++){
+		c=good;
+		c.connector=unwatched[i].connector;
+		built=generate_charging(&c,&scope);
+		check(built&&has_bands(&scope,bands_good,ARRAY_SIZE(bands_good))&&!has(&scope,"qcom,mca-conn-sensors"),unwatched[i].what);
+		aml_bytes_free(&scope);
+	}
+	for(size_t i=0;i<ARRAY_SIZE(disabled);i++){
+		c=good;
+		c.connector=disabled[i].connector;
+		built=generate_charging(&c,&scope);
+		check(built&&has(&scope,"qcom,mca-conn-sensors")&&has(&scope,"first_therm")&&!has(&scope,"second_therm"),disabled[i].what);
+		aml_bytes_free(&scope);
+	}
+	built=generate_cell(&good,"XM78@BM83-1#",&scope);
+	check(built&&has_bands(&scope,bands_lwn,ARRAY_SIZE(bands_lwn))&&has(&scope,"XM78@BM83-1#")&&has(&scope,"XM78@BM83-2#")&&
+		has(&scope,"MI6447daC9#@@@E"),"the embedded lwn cell gives the limits worked out by hand");
 	aml_bytes_free(&scope);
 	c=good;
 	c.pump="sc8585_master";

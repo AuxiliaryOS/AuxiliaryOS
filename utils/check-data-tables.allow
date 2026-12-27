@@ -8,6 +8,7 @@ kernel/lib/math/__rem_pio2_large.c ipio2 digits of 2/pi of the argument reductio
 kernel/drivers/interaction/input/hid/input.c hid_keyboard_keycodes HID usage to key code, edited by hand
 kernel/drivers/soc/clock/qcom/qcom-gcc/qcom-gcc-eliza/parents-clocks-domains.h eliza_downstream_clocks clock number of each downstream binding id
 kernel/drivers/soc/clock/qcom/qcom-gcc/qcom-gcc-kaanapali/parents-clocks-domains.h kaanapali_downstream_clocks clock number of each downstream binding id
+kernel/tests/drivers/pmic-glink-acpi-selftest.c bands_lwn charging limits worked out by hand, one row per band, to check the generator against
 libc/ctype/iswalpha.c table Unicode class bitmap in two levels, as musl has it
 libc/ctype/iswpunct.c table Unicode class bitmap in two levels, as musl has it
 libc/ctype/wcasemap.c tab case mapping by blocks, as musl has it

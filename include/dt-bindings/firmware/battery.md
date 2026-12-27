@@ -63,7 +63,11 @@ and `qcom,mca-cell-maker-v2`. The names without `-v2` are never published:
 | Before `6d72ba3` | Carries tables of its own, which the new names do not switch off |
 
 The faster `*_ffc` tables are not used. `qcom,mca-conn-sensors` names the ADC
-channels behind the thermal zones of `xiaomi,connector_antiburn`.
+channels behind the thermal zones of `xiaomi,connector_antiburn`. Disabled nodes
+do not count. When two are enabled, or a zone property holds more than one
+string, that property is left out. On a machine with a supported charge pump the
+table still goes out then, and the driver does not charge fast without the
+sensors; what a described fixed supply does is in [machine.md](machine.md).
 
 The table is dropped as a whole, with a warning, when no description matches,
 when a value cannot be read, when bands leave a gap, when a row's current rises
