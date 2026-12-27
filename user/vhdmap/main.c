@@ -31,8 +31,6 @@
 #define ANDROID_DATA "/android-data"
 #define USERDATA_VIEW "/dev/userdata-view"
 #define BOOT_SWITCH "vhdmap.scan=1"
-/* On Android userdata this is /data/auxos/disks. */
-#define DISKS_DIR "auxos/disks"
 #define FBE_SWITCH "qcom_qtee.query=keymint-ro-fbe"
 #define SCAN_DEFAULT_DEPTH 2U
 #define MAX_DM_TARGETS 4096U
@@ -68,6 +66,7 @@ typedef struct dm_builder{
 
 typedef struct map_options{
 	bool dry;
+	unsigned*count;/* only count the files, for the selftest */
 }map_options;
 
 typedef struct scan_dirent64{
@@ -441,7 +440,9 @@ static void scan_dir_tree(const char*dir,unsigned depth,const map_options*opt,
 				if(depth)scan_dir_tree(child,depth-1,opt,mapped,failed);
 			}else if(S_ISREG(st.st_mode)){
 				size_t nlen=strlen(de->name);
-				if(nlen>5&&!strncasecmp(de->name+nlen-5,".vhdx",5)&&(opt->dry||!already_mapped(child))){
+				if(nlen<=5||strncasecmp(de->name+nlen-5,".vhdx",5))continue;
+				if(opt->count)(*opt->count)++;
+				else if(opt->dry||!already_mapped(child)){
 					printf("vhdmap: %s\n",child);
 					if(map_one_vhdx(child,NULL,opt))(*failed)++;
 					else (*mapped)++;
@@ -456,12 +457,18 @@ static void scan_dir_tree(const char*dir,unsigned depth,const map_options*opt,
 /* A volume: depth levels of it, and the folder that the AuxOS app keeps disks in. */
 static void scan_volume(const char*dir,unsigned depth,const map_options*opt,
 	unsigned*mapped,unsigned*failed){
-	char disks[512];
+	char path[512];
+	struct stat st;
+	const char*slash=dir[0]&&dir[strlen(dir)-1]=='/'?"":"/";
 	scan_dir_tree(dir,depth,opt,mapped,failed);
 	if(depth>=2)return;/* that was among them */
-	int n=snprintf(disks,sizeof(disks),"%s%s" DISKS_DIR,dir,
-		dir[0]&&dir[strlen(dir)-1]=='/'?"":"/");
-	if(n>0&&(size_t)n<sizeof(disks))scan_dir_tree(disks,0,opt,mapped,failed);
+	/* Like in the tree, no symlink is followed on the way. */
+	static const char*const way[]={"auxos","auxos/disks"};
+	for(size_t i=0;i<sizeof(way)/sizeof(*way);i++){
+		int n=snprintf(path,sizeof(path),"%s%s%s",dir,slash,way[i]);
+		if(n<0||(size_t)n>=sizeof(path)||lstat(path,&st)<0||!S_ISDIR(st.st_mode))return;
+	}
+	scan_dir_tree(path,0,opt,mapped,failed);
 }
 
 static bool mount_has_ro(const char*opts){
@@ -550,6 +557,51 @@ static bool cmdline_has(const char*word){
 	return found;
 }
 
+#ifdef VHDMAP_SELFTEST
+/* What a scan like the one at boot finds below dir; -1 if it fails. */
+static int scan_count(const char*dir,unsigned depth){
+	unsigned count=0,mapped=0,failed=0;
+	const map_options opt={.dry=true,.count=&count};
+	scan_volume(dir,depth,&opt,&mapped,&failed);
+	return mapped||failed?-1:(int)count;
+}
+
+static bool touch(const char*path){
+	int fd=open(path,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
+	return fd>=0&&!close(fd);
+}
+
+static int scan_selftest(void){
+	char root[]="/tmp/vhdmap-scan-XXXXXX";
+	unsigned passed=0,failed=0;
+	#define check(cond,what)do{if(cond)passed++;else{failed++;printf("FAIL: %s\n",what);}}while(0)
+	if(!mkdtemp(root)||chdir(root)){perror(root);return 1;}
+	check(scan_count(root,1)==0,"no auxos folder is no failure");
+	check(touch("auxos")&&scan_count(root,1)==0,"a file named auxos is no failure");
+	check(!unlink("auxos")&&!mkdir("auxos",0700)&&scan_count(root,1)==0,"no disks folder is no failure");
+	check(touch("auxos/disks")&&scan_count(root,1)==0,"a file named disks is no failure");
+	check(!unlink("auxos/disks")&&!mkdir("auxos/disks",0700)&&touch("auxos/disks/a.vhdx")&&touch("auxos/disks/a.txt"),"make a disk");
+	check(scan_count(root,1)==1,"the scan at boot finds it once");
+	check(scan_count(root,2)==1&&scan_count(root,3)==1,"a deeper scan finds it once");
+	check(!mkdir("auxos/disks/old",0700)&&touch("auxos/disks/old/b.vhdx")&&scan_count(root,1)==1,"nothing below the folder");
+	check(!mkdir("other",0700)&&touch("other/c.vhdx")&&touch("d.vhdx")&&scan_count(root,1)==3,"the old places as before");
+	check(!rename("auxos/disks","away")&&!symlink("../away","auxos/disks")&&scan_count(root,1)==3,
+		"disks as a symlink is not followed");/* away/a.vhdx, other/c.vhdx, d.vhdx */
+	check(!unlink("auxos/disks")&&!rename("away","auxos/disks")&&!mkdir("deep",0700)&&!rename("auxos","deep/auxos")&&
+		!symlink("deep/auxos","auxos")&&scan_count(root,1)==2,"auxos as a symlink is not followed");
+	#undef check
+	static const char*const files[]={"deep/auxos/disks/old/b.vhdx","deep/auxos/disks/a.vhdx","deep/auxos/disks/a.txt",
+		"other/c.vhdx","d.vhdx","auxos"};
+	static const char*const dirs[]={"deep/auxos/disks/old","deep/auxos/disks","deep/auxos","deep","other"};
+	for(size_t i=0;i<sizeof(files)/sizeof(*files);i++)(void)unlink(files[i]);
+	for(size_t i=0;i<sizeof(dirs)/sizeof(*dirs);i++)(void)rmdir(dirs[i]);
+	(void)chdir("/");
+	(void)rmdir(root);
+	printf("scan selftest done: %u passed, %u failed\n",passed,failed);
+	return failed?1:0;
+}
+#endif
+
 static void usage(void){
 	puts("Usage: vhdmap [OPTION]... FILE");
 	puts("       vhdmap --scan[=DIR] [--depth N] [OPTION]...");
@@ -561,7 +613,7 @@ static void usage(void){
 	puts("  -b, --boot        do nothing unless the kernel command line has " BOOT_SWITCH);
 	puts("  -f, --follow      stay, apply the /storage/android-data settings and map as they say");
 #ifdef VHDMAP_SELFTEST
-	puts("  --selftest        run built-in VHDX parser validation selftests");
+	puts("  --selftest        run the built-in selftests of the VHDX parser and the scan");
 #endif
 	puts("  -h, --help        show this help");
 }
@@ -596,7 +648,7 @@ int main(int argc,char**argv){
 		/* Without the FBE view there is no userdata object to follow. */
 		case 'f':return cmdline_has(FBE_SWITCH)?follow_run(scan_android_data):0;
 #ifdef VHDMAP_SELFTEST
-		case 'T':return vhdx_selftest();
+		case 'T':{int parser=vhdx_selftest();return scan_selftest()||parser;}
 #endif
 		case 'h':usage();return 0;
 		default:usage();return 2;
