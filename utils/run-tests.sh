@@ -4629,7 +4629,8 @@ queue_case "kexec-unusable-dense" 4 yes \
 	"loglevel=6 driver_selftest=thermal-status-fixture esysmgr_test tombstone_test_allow_tmpfs smbios_dtb=/smbios-test.dtb" esysmgr
 queue_case "kexec-unusable-single" 4 yes \
 	"loglevel=6 driver_selftest=thermal-status-fixture esysmgr_test tombstone_test_allow_tmpfs smbios_dtb=/smbios-test.dtb"
-queue_case "stack-pages-smp4" 4 yes "loglevel=6 stack_pages_test mm_selftest sched_selftest driver_selftest=exception-cost kernel_only_test"
+# Also the one with all free memory in one list.
+queue_case "stack-pages-smp4" 4 yes "loglevel=6 stack_pages_test pageblock=off mm_selftest sched_selftest driver_selftest=exception-cost kernel_only_test"
 queue_case "kexec-unusable-fmtake" 1 yes "loglevel=6 fmreclaim=2 driver_selftest=fmreclaim kernel_only_test"
 flush_cases
 run_stack_overflow_case

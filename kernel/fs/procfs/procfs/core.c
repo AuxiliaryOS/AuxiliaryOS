@@ -230,7 +230,7 @@ int build_pagetypeinfo(text_buffer*b){
 	int r=text_printf(b,"Pageblock order:  %u\nPageblocks:       %zu\nFree pageblocks:  %zu\nSplit pageblocks: %zu\n"
 		"Longest free run: %zu pages\nPer-CPU cached:   %zu pages\n",(unsigned)PAGEBLOCK_ORDER,info.blocks,
 		info.free_blocks,info.partial_blocks,info.largest_free_run,info.cached_pages);
-	/* With pageblock=on alone. */
+	/* Not with pageblock=off. */
 	if(!r&&info.claims)r=text_printf(b,"Unmovable blocks: %zu\nClaims:           %zu\n",info.unmovable_blocks,info.claims);
 #ifdef CONFIG_FULL_SELFTEST
 	if(!r)r=text_printf(b,"Longest hold:     %llu ns, large %llu ns\n",

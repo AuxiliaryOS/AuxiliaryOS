@@ -6,7 +6,7 @@
  *
  * All memory starts movable. A request with no block of its own kind left
  * takes the largest of the other, and one that takes half a pageblock or more
- * claims the whole. Off unless pageblock=on: then one list has everything.
+ * claims the whole. With pageblock=off one list has everything.
  */
 
 #define TAG "pageblock"
@@ -18,7 +18,7 @@
 /* Below this many free pages under 4 GiB, movable allocations leave them alone. */
 #define LOW_SPARE_PAGES (SIZE_64MB/PAGE_SIZE)
 
-static bool wanted,typed;
+static bool wanted=true,typed;
 /*
  * MiB of memory, from the top, which no other allocation than a movable one may
  * have. Physical ranges may: large runs for the EFI images and the kexec of the
