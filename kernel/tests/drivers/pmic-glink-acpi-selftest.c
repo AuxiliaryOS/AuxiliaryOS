@@ -141,8 +141,8 @@ static const char steps_good[]="4150\0" "4800\0" "4000\0" "4470\0" "4000\0" "452
 static const char steps_rising[]="4150\0" "4000\0" "4000\0" "4470\0" "4800\0" "452";
 static const char cell_models[]="Cell-1#\0" "Cell-2#";
 
-/* The connector's protection: with both its zones, naming none, or not in the tree. */
-enum{CONN_ZONES,CONN_NO_ZONE,CONN_ABSENT};
+/* The connector's protection: with both its zones, naming none, not in the tree, two zones in one property, or there twice. */
+enum{CONN_ZONES,CONN_NO_ZONE,CONN_ABSENT,CONN_TWO_ZONES,CONN_TWICE};
 typedef struct charge_case{
 	const char*jeita,*tree_jeita;
 	size_t jeita_size;
@@ -194,8 +194,12 @@ static bool add_charging(void*tree,const charge_case*c){
 		!add_tables(tree,"/jeita","/quick",c->tree_jeita,c))return false;
 	if(c->connector!=CONN_ABSENT&&((node=fdt_add_subnode(tree,0,"antiburn"))<0||
 		fdt_setprop_string(tree,node,"compatible","xiaomi,connector_antiburn")))return false;
-	if(c->connector==CONN_ZONES&&(fdt_setprop_string(tree,node,"thermal-zone-name","conn")||
+	if((c->connector==CONN_ZONES||c->connector==CONN_TWICE)&&(fdt_setprop_string(tree,node,"thermal-zone-name","conn")||
 		fdt_setprop_string(tree,node,"thermal-zone-name2","conn2")))return false;
+	if(c->connector==CONN_TWO_ZONES&&fdt_setprop(tree,node,"thermal-zone-name","conn\0conn2",sizeof("conn\0conn2")))return false;
+	if(c->connector==CONN_TWICE&&((node=fdt_add_subnode(tree,0,"antiburn2"))<0||
+		fdt_setprop_string(tree,node,"compatible","xiaomi,connector_antiburn")||
+		fdt_setprop_string(tree,node,"thermal-zone-name","conn")))return false;
 	if((node=fdt_add_subnode(tree,0,"thermal-zones"))<0||!add_zone(tree,node,"conn",0x747)||
 		!add_zone(tree,fdt_path_offset(tree,"/thermal-zones"),"conn2",0x14b))return false;
 	if((node=fdt_add_subnode(tree,0,"adc"))<0||fdt_setprop_u32(tree,node,"phandle",1)||
@@ -462,6 +466,19 @@ typedef struct supply_case{
 	int mv,ma;
 }supply_case;
 
+/* What describe_supply() then writes wrongly: a number of two cells, or a second numbering. */
+static enum{SUPPLY_AS_IS,SUPPLY_WIDE_MV,SUPPLY_WIDE_MA,SUPPLY_TWO_LAYOUTS}supply_fault;
+
+static bool spoil_supply(void*blob,int node,const supply_case*s){
+	static const char layouts[]="pd-21014\0pd-21014";
+	switch(supply_fault){
+		case SUPPLY_WIDE_MV:return !fdt_setprop_u64(blob,node,"qcom,mca-fixed-pd-mv",(uint64_t)s->mv<<32|(uint32_t)s->mv);
+		case SUPPLY_WIDE_MA:return !fdt_setprop_u64(blob,node,"qcom,mca-fixed-pd-ma",(uint64_t)s->ma<<32|(uint32_t)s->ma);
+		case SUPPLY_TWO_LAYOUTS:return !fdt_setprop(blob,node,"qcom,mca-pd-layout",layouts,sizeof(layouts));
+		default:return true;
+	}
+}
+
 static bool describe_supply(void*blob,int size,const supply_case*s){
 	int node;
 	if(fdt_create_empty_tree(blob,size)||fdt_setprop_string(blob,0,"compatible",MACHINE_DESCRIPTION_COMPATIBLE)||
@@ -469,7 +486,7 @@ static bool describe_supply(void*blob,int size,const supply_case*s){
 	return !fdt_setprop_string(blob,node,"compatible",s->compatible)&&
 		(!s->layout||!fdt_setprop_string(blob,node,"qcom,mca-pd-layout",s->layout))&&
 		(s->mv<0||!fdt_setprop_u32(blob,node,"qcom,mca-fixed-pd-mv",(uint32_t)s->mv))&&
-		(s->ma<0||!fdt_setprop_u32(blob,node,"qcom,mca-fixed-pd-ma",(uint32_t)s->ma));
+		(s->ma<0||!fdt_setprop_u32(blob,node,"qcom,mca-fixed-pd-ma",(uint32_t)s->ma))&&spoil_supply(blob,node,s);
 }
 
 static bool generate_supply(const supply_case*s,const charge_case*c,aml_bytes*scope){
@@ -524,7 +541,30 @@ static void check_supply(void){
 		check(built&&has(&scope,"buck-only")&&no_supply(&scope)&&no_cell(&scope)&&!has(&scope,"qcom,mca-conn-sensors"),refused[i].what);
 		aml_bytes_free(&scope);
 	}
+	static const char*const faults[]={
+		[SUPPLY_WIDE_MV]="a supply whose voltage is two cells long is not used",
+		[SUPPLY_WIDE_MA]="a supply whose current is two cells long is not used",
+		[SUPPLY_TWO_LAYOUTS]="a supply with two numberings is not used",
+	};
+	for(size_t i=SUPPLY_WIDE_MV;i<ARRAY_SIZE(faults);i++){
+		supply_fault=i;
+		built=generate_supply(&good,&other_pump,&scope);
+		check(built&&has(&scope,"buck-only")&&no_supply(&scope)&&no_cell(&scope)&&!has(&scope,"qcom,mca-conn-sensors"),faults[i]);
+		aml_bytes_free(&scope);
+	}
+	supply_fault=SUPPLY_AS_IS;
 	charge_case c=other_pump;
+	c.connector=CONN_TWO_ZONES;
+	built=generate_supply(&good,&c,&scope);
+	check(built&&has(&scope,"buck-only")&&no_supply(&scope)&&no_cell(&scope)&&!has(&scope,"qcom,mca-conn-sensors"),
+		"a described supply is not used when a property of the connector's protection names two zones");
+	aml_bytes_free(&scope);
+	c.connector=CONN_TWICE;
+	built=generate_supply(&good,&c,&scope);
+	check(built&&has(&scope,"buck-only")&&no_supply(&scope)&&no_cell(&scope)&&!has(&scope,"qcom,mca-conn-sensors"),
+		"a described supply is not used when the connector's protection is there twice");
+	aml_bytes_free(&scope);
+	c=other_pump;
 	c.tree_jeita=jeita_gap;
 	built=generate_supply(&good,&c,&scope);
 	check(built&&has(&scope,"buck-only")&&no_supply(&scope)&&no_cell(&scope),"a described supply without a known table is not used");

@@ -72,6 +72,7 @@ They go out in PMGK's `_DSD` under the same names, together with the charging
 table of [battery.md](battery.md). Unless the `compatible` matches, all three
 values are valid and that table can be published, none of them does, and
 charging stays at 5 V and 500 mA. The same holds when the device tree has an
-enabled `xiaomi,connector_antiburn` node whose sensors cannot all be found;
-without such a node they go out with no connector temperature. A machine with a
+enabled `xiaomi,connector_antiburn` node whose sensors cannot all be found, a
+property of it which names more than one thermal zone, or two such nodes.
+Without such a node they go out with no connector temperature. A machine with a
 supported pump does not use this node.

@@ -421,11 +421,23 @@ static const char*zone_channel(const void*fdt,const char*zone){
  */
 static int connector_sensors(const void*fdt,const char**names){
 	static const char*const keys[MCA_CONN_SENSORS]={"thermal-zone-name","thermal-zone-name2"};
-	int count=0,node=acpi_dt_find_compatible(fdt,MCA_ANTIBURN_COMPATIBLE);
-	if(node<0||!acpi_dt_is_enabled(fdt,node))return 0;
+	int count=0,node=-1;
+	for(int at=-1;(at=acpi_dt_next_compatible(fdt,at,MCA_ANTIBURN_COMPATIBLE))>=0;){
+		if(!acpi_dt_is_enabled(fdt,at))continue;
+		if(node>=0){
+			acpi_dt_warn("the connector's protection is there twice; fast charging stays off");
+			return -FDT_ERR_NOTFOUND;
+		}
+		node=at;
+	}
+	if(node<0)return 0;
 	for(size_t i=0;i<MCA_CONN_SENSORS;i++){
+		if(!fdt_getprop(fdt,node,keys[i],NULL))continue;
+		if(fdt_stringlist_count(fdt,node,keys[i])!=1){
+			acpi_dt_warn("%s is not one thermal zone; fast charging stays off",keys[i]);
+			return -FDT_ERR_NOTFOUND;
+		}
 		const char*zone=fdt_stringlist_get(fdt,node,keys[i],0,NULL);
-		if(!zone)continue;
 		names[count]=zone_channel(fdt,zone);
 		if(!name_valid(names[count],MCA_CONN_NAME_MAX)){
 			acpi_dt_warn("no ADC channel for the connector's thermal zone %s; fast charging stays off",zone);
