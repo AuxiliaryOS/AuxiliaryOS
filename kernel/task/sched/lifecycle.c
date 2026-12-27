@@ -1583,8 +1583,12 @@ size_t task_snapshot_next(task**out,size_t cap,task_walk*walk){
 	size_t n=0;
 	if(unlikely(!out||cap==0||!walk))return 0;
 	sched_lock_acquire();
-	/* They are in the order they started. Without an end, a fork bomb could keep a walk going. */
-	if(!walk->end&&(l=list_last(sched_tasks)))walk->end=container_of(l,task,all)->start_seq;
+	/*
+	 * They are in the order they started, but for the idle tasks, whose number is 0
+	 * wherever they are. Without an end, a fork bomb could keep a walk going.
+	 */
+	if(!walk->end)for(l=list_last(sched_tasks);l&&!walk->end;l=list_prev(l))
+		walk->end=container_of(l,task,all)->start_seq;
 	if((l=list_first(sched_tasks)))do{
 		container_val(t,l,task,all);
 		if(n>=cap||t->start_seq>walk->end)break;

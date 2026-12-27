@@ -170,6 +170,24 @@ static int worker_detached_exit(void *arg)
 	return 0;
 }
 
+/* A walk in the smallest steps, with a task that starts while it goes on. */
+static void walk_all_tasks(void){
+	task*later=task_create_kernel_ex("walk-later",worker_detached_exit,NULL,8,false),*one=NULL;
+	task_walk walk={0};
+	bool started=false,self=false,newer=false;
+	check(later!=NULL,"create a task to start during a walk");
+	while(task_snapshot_next(&one,1,&walk)){
+		self=self||one==task_current();
+		newer=newer||one==later;
+		task_put(one);
+		if(later&&!started&&!(started=task_start(later)==0))break;
+	}
+	check(self,"a walk over all tasks finds this one");
+	check(started&&!newer,"and ends before a task that started meanwhile");
+	if(started)check(task_join(later,NULL)==0,"join the later task");
+	else if(later)task_free(later);
+}
+
 static int sched_self_test(void){
 	int i,code=0,woken;
 	task*j,*t,*w[3];
@@ -189,6 +207,7 @@ static int sched_self_test(void){
 	}
 	for(i=0;i<3;i++)if(w[i])check(task_join(w[i],NULL)==0,"join it");
 	check(read_counter()==15,"every worker ran every round");
+	walk_all_tasks();
 
 	// 2. timed sleep really waits
 	{
