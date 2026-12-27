@@ -808,7 +808,7 @@ static int upload_worker(void*argument){
 
 static void gfx2d_test_window_upload(void){
 	static uint8_t output[8*8*4];
-	display_test_state display={.modes={{.width=8,.height=8,.stride=32,.format=FORMAT_RGBA8888}}};
+	static display_test_state display;
 	device dev={.driver=&display_test_driver.driver,.data=&display};
 	window_config config={.width=5,.height=3,.border_width=1,.format=FORMAT_RGBA8888,
 		.border_color={.value=UINT32_MAX},.opacity=255,.visible=true};
@@ -820,7 +820,10 @@ static void gfx2d_test_window_upload(void){
 		.caps=GFX2D_CAP_ALL,.formats=GFX2D_FORMATS,.private_data=&state};
 	task*worker=NULL;
 	bool registered=false;
-	int result=0,r=display_device_init(&display.display,&dev,output,sizeof(output),display.modes,1,0);
+	int result=0,r;
+	memset(&display,0,sizeof(display));
+	display.modes[0]=(display_mode){.width=8,.height=8,.stride=32,.format=FORMAT_RGBA8888};
+	r=display_device_init(&display.display,&dev,output,sizeof(output),display.modes,1,0);
 	if(!r)r=window_compositor_create(&dev,&compositor);
 	if(!r)r=window_create(compositor,&config,&win);
 	if(!r)r=gfx_bo_create(5,3,24,FORMAT_RGBA8888,&source);

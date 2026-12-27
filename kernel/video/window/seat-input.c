@@ -827,10 +827,21 @@ int window_seat_add_input(window_seat*seat,input_dev*device){
 	}
 }
 
+/*
+ * The screen still shows how it was before a turn, but every point is already
+ * one of the turned output: a press would hit something else than is seen. What
+ * begins now goes nowhere until it is let go, also if the output is shown before
+ * the device has told all of it.
+ */
+static bool window_seat_turning(const window_seat*seat){
+	return display_turn_held(display_from_device(seat->compositor->display),NULL,NULL);
+}
+
 static bool window_seat_touch_allowed(
 	window_seat*seat,const window_seat_touch*touch
 ){
 	if(!seat||!touch||!seat->compositor)return false;
+	if(touch->turned||window_seat_turning(seat))return false;
 	return window_output_pixel_allowed(
 		seat->compositor->display,touch->global_x,touch->global_y
 	);
@@ -1319,6 +1330,7 @@ static void window_seat_pointer_button_locked(
 	uint32_t bit=(uint32_t)BIT(button);
 	if(input->value==1){
 		if(source->pressed_buttons&bit)return;
+		if(window_seat_turning(seat))return;
 		if(!seat->pointer_button_count){
 			window_seat_pointer_update_locked(
 				seat,seat->pointer_x,seat->pointer_y,
@@ -1550,6 +1562,7 @@ bool window_seat_take_touchpad_handoff(
 		handoff->x=source->touchpad_boundary_x;
 		handoff->y=source->touchpad_boundary_y;
 		handoff->current_slot=source->current_slot;
+		handoff->turned=source->touchpad_turned;
 		for(unsigned slot=0;slot<ARRAY_SIZE(source->touches);slot++){
 			window_seat_touch*touch=&source->touches[slot];
 			handoff->contacts[slot]=(window_seat_touchpad_contact){
@@ -1585,6 +1598,7 @@ int window_seat_accept_touchpad_handoff(
 		window_seat_touchpad_reset(source);
 		source->current_slot=MIN(handoff->current_slot,(unsigned)ARRAY_SIZE(source->touches)-1U);
 		source->touchpad_change=handoff->input;
+		source->touchpad_turned=handoff->turned;
 		for(unsigned slot=0;slot<ARRAY_SIZE(source->touches);slot++){
 			const window_seat_touchpad_contact*contact=&handoff->contacts[slot];
 			window_seat_touch*touch=&source->touches[slot];
@@ -1704,10 +1718,12 @@ static void window_seat_touch_tracking_locked(
 				window_seat_gesture_reset_locked(seat,batch);
 			touch->cancel_pending=touch->delivered;
 			touch->down_pending=true;
+			touch->turned=window_seat_turning(seat);
 			touch->contact_generation=++source->next_contact_generation;
 			if(!touch->contact_generation)touch->contact_generation=++source->next_contact_generation;
 		}else if(!touch->active){
 			touch->down_pending=true;
+			touch->turned=window_seat_turning(seat);
 			touch->contact_generation=++source->next_contact_generation;
 			if(!touch->contact_generation)
 				touch->contact_generation=++source->next_contact_generation;
@@ -1826,7 +1842,7 @@ static void window_seat_stylus_flush_locked(
 	if(source->stylus_cancel_pending){
 		if(source->stylus_delivered)type=WINDOW_SEAT_EVENT_STYLUS_CANCEL;
 	}else if(source->stylus_down_pending){
-		if(window_seat_stylus_hit_locked(seat,source)){
+		if(!source->stylus_turned&&!window_seat_turning(seat)&&window_seat_stylus_hit_locked(seat,source)){
 			window_seat_focus_locked(
 				seat,&source->stylus_target_info,source->device,
 				&source->stylus_change,batch
@@ -1940,7 +1956,7 @@ void window_seat_revoke_input(window_seat*seat,const window*keep,bool keyboard){
 }
 
 static void window_seat_stylus_key_locked(
-	window_seat_source*source,const input_event_data*input
+	window_seat*seat,window_seat_source*source,const input_event_data*input
 ){
 	bool value=input->value!=0;
 	switch(input->code){
@@ -1963,6 +1979,7 @@ static void window_seat_stylus_key_locked(
 			source->stylus_tip=true;
 			source->stylus_in_range=true;
 			source->stylus_down_pending=true;
+			source->stylus_turned=window_seat_turning(seat);
 		}else if(!value&&source->stylus_tip){
 			source->stylus_tip=false;
 			source->stylus_up_pending=true;
@@ -2151,6 +2168,7 @@ static int window_seat_route_abs_locked(
 	}
 	if(!window_seat_source_is_pointer(source))return 0;
 	if(source->touchpad_multitouch){
+		if(input->code==ABS_MT_TRACKING_ID&&input->value>=0&&window_seat_turning(seat))source->touchpad_turned=true;
 		int r=window_seat_touchpad_route_abs(source,input);
 		if(r!=ENOENT)return r;
 	}
@@ -2178,7 +2196,7 @@ static int window_seat_route_key_locked(
 		(input->code==BTN_TOUCH&&window_seat_stylus_active(source)&&
 			window_seat_stylus_contact(source))
 	)){
-		window_seat_stylus_key_locked(source,input);
+		window_seat_stylus_key_locked(seat,source,input);
 		return 0;
 	}
 	if(source->direct){
@@ -2205,6 +2223,8 @@ static int window_seat_route_key_locked(
 	}
 	if(window_seat_source_is_pointer(source)){
 		if(window_seat_pointer_button_index(source,input->code)>=0&&(input->value==0||input->value==1)){
+			/* Its release finds it not pressed. */
+			if(input->value&&window_seat_turning(seat))return 0;
 			if(source->button_count>=ARRAY_SIZE(source->buttons))RET(EOVERFLOW);
 			source->buttons[source->button_count++]=*input;
 		}

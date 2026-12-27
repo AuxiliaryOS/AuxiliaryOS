@@ -61,7 +61,7 @@ static void window_seat_touchpad_tap(
 	static const uint16_t buttons[]={BTN_LEFT,BTN_RIGHT,BTN_MIDDLE};
 	uint64_t now=source->touchpad_change.timestamp_ms;
 	if(!active){
-		if(source->touchpad_tap_tracking&&source->touchpad_tap_possible&&
+		if(source->touchpad_tap_tracking&&source->touchpad_tap_possible&&!source->touchpad_turned&&
 			now-source->touchpad_tap_start_ms<=WINDOW_SEAT_TOUCHPAD_TAP_MS&&
 			source->touchpad_tap_fingers>=1U&&source->touchpad_tap_fingers<=ARRAY_SIZE(buttons)){
 			motion->tap=source->touchpad_change;
@@ -70,6 +70,7 @@ static void window_seat_touchpad_tap(
 			motion->tap.value=1;
 		}
 		source->touchpad_tap_tracking=false;
+		source->touchpad_turned=false;
 		return;
 	}
 	if(!source->touchpad_tap_tracking){
@@ -109,6 +110,7 @@ void window_seat_touchpad_reset(window_seat_source*source){
 	source->touchpad_boundary_y=0;
 	source->touchpad_boundary_valid=false;
 	source->touchpad_tap_tracking=false;
+	source->touchpad_turned=false;
 	window_seat_touchpad_gesture_reset(source);
 }
 

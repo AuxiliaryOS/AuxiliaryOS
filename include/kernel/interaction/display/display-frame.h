@@ -71,6 +71,8 @@ extern int display_frame_request(display_frame_listener*listener,uint64_t genera
 extern void display_frame_cancel(display_frame_listener*listener,uint64_t cookie);
 extern int display_frame_get(device*dev,display_frame_state*state);
 extern int display_frame_stats_get(device*dev,display_frame_stats*stats);
+/* Whether the output is lit. Takes no lock. */
+extern bool display_frame_lit(device*dev);
 /* Publish the output-specific panel/backlight power state without touching scanout. */
 extern int display_frame_power_set(device*dev,bool on);
 /* Notify present clients that the active output rate changed at a safe boundary. */

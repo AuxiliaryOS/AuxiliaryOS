@@ -106,6 +106,7 @@ static spinlock display_redraw_lock=spinlock_initiator;
 #define DISPLAY_COVER_RETRY_MAX_MS 1000U
 
 static int display_black_out(display_device*display);
+static void display_logical_dims(const display_device*display,uint64_t*width,uint64_t*height);
 static void display_fenced_redraw_owe(display_device*display);
 
 /* Queue the redraw which is owed, unless the display goes away or the next try is the timer's. */
@@ -132,11 +133,82 @@ bool display_covered(display_device*display){
 	return display&&__atomic_load_n(&display->covered,__ATOMIC_ACQUIRE);
 }
 
+bool display_turn_held(display_device*display,uint64_t*width,uint64_t*height){
+	uintn_t flags;
+	bool held;
+	if(!display||!__atomic_load_n(&display->turn_held,__ATOMIC_ACQUIRE))return false;
+	if(!width&&!height)return true;
+	flags=spinlock_lock_irqsave(&display_redraw_lock);
+	held=display->turn_held;
+	if(width)*width=display->turn_width;
+	if(height)*height=display->turn_height;
+	spinlock_unlock_irqrestore(&display_redraw_lock,flags);
+	return held;
+}
+
+/* Says for how long it was held, or 0 if it is not. */
+static unsigned display_turn_release_locked(display_device*display){
+	unsigned held=display->turn_held?(unsigned)MAX(timer_read_milliseconds()-display->turn_held_ms,1ULL):0;
+	__atomic_store_n(&display->turn_held,false,__ATOMIC_RELEASE);
+	(void)cancel_delayed_work(&display->turn_work);
+	return held;
+}
+
+static unsigned display_turn_release(display_device*display){
+	uintn_t flags;
+	unsigned held;
+	if(!display)return 0;
+	flags=spinlock_lock_irqsave(&display_redraw_lock);
+	held=display_turn_release_locked(display);
+	spinlock_unlock_irqrestore(&display_redraw_lock,flags);
+	if(held)display_redraw_later(display);
+	return held;
+}
+
+void display_turn_settled(display_device*display){
+	unsigned held=display_turn_release(display);
+	if(held)dev_dbg(display->dev,"the turn is shown after %u ms",held);
+}
+
+static void display_turn_work(work_struct*work){
+	display_device*display=container_of(to_delayed_work(work),display_device,turn_work);
+	unsigned held=display_turn_release(display);
+	if(held)dev_info(display->dev,"the turn is shown after %u ms, though not all windows are ready",held);
+}
+
+void display_allow_turn_hold(display_device*display,bool allow){
+	if(!display)return;
+	__atomic_store_n(&display->turn_hold_allowed,allow,__ATOMIC_RELEASE);
+	if(!allow)display_turn_settled(display);
+}
+
+/* The output has just turned, and was of the given logical size. Nothing is composed until its locks are left. */
+static void display_turn_hold_locked(display_device*display,uint64_t width,uint64_t height){
+	uint64_t now=timer_read_milliseconds(),left=DISPLAY_TURN_HOLD_MS;
+	uint64_t now_width,now_height;
+	uintn_t flags=spinlock_lock_irqsave(&display_redraw_lock);
+	/* Switched off after this look, the output lets go of the turn again: that takes this lock too. */
+	if(!display->turn_hold_allowed||display->covered||display->cover_black||display->fenced_redraw_stopped||
+		!display_frame_lit(display->dev))goto out;
+	if(!display->turn_held)display->turn_held_ms=now;
+	left=MIN(left,display->turn_held_ms+DISPLAY_TURN_HOLD_MAX_MS-MIN(now,display->turn_held_ms+DISPLAY_TURN_HOLD_MAX_MS));
+	display_logical_dims(display,&now_width,&now_height);
+	display->turn_width=now_width==width&&now_height==height?0:width;
+	display->turn_height=display->turn_width?height:0;
+	display->turn_due_ms=now+left;
+	__atomic_store_n(&display->turn_held,true,__ATOMIC_RELEASE);
+	(void)mod_delayed_work(system_wq,&display->turn_work,left);
+out:
+	spinlock_unlock_irqrestore(&display_redraw_lock,flags);
+}
+
 void display_set_cover(display_device*display,bool covered){
 	uintn_t flags;
 	if(!display)return;
 	flags=spinlock_lock_irqsave(&display_redraw_lock);
 	__atomic_store_n(&display->covered,covered,__ATOMIC_RELEASE);
+	/* What a held output shows is from before, and may be what is to be covered. */
+	if(covered&&display_turn_release_locked(display))display->fenced_redraw_owed=true;
 	display->cover_waiting=false,display->cover_retry_ms=0;
 	/* It is armed under the same lock, so none comes for a wait that is over. */
 	(void)cancel_delayed_work(&display->cover_retry_work);
@@ -1080,7 +1152,9 @@ static void display_logical_dims(const display_device*display,uint64_t*width,uin
 
 static int display_rotation_apply(display_device*display){
 	int r=0;
-	bool changed=false;
+	bool changed=false,lit;
+	uint64_t width,height;
+	display_frame_state clock={0};
 	area full;
 	uintn_t flags,layer_flags;
 	display_layer*primary,*notify=NULL;
@@ -1091,6 +1165,7 @@ static int display_rotation_apply(display_device*display){
 		display_geometry_publish(display);
 		RET(0);
 	}
+	lit=!display_frame_get(display->dev,&clock)&&clock.power_on;
 	flags=spinlock_lock_irqsave(&display->screen.lock);
 	layer_flags=spinlock_lock_irqsave(&display->layer_lock);
 	if(display->rotation==degrees)r=0;
@@ -1105,8 +1180,10 @@ static int display_rotation_apply(display_device*display){
 			if(!r)notify=primary;
 		}
 		if(!r){
+			display_logical_dims(display,&width,&height);
 			display->rotation=degrees;
 			display->turns++;
+			if(lit&&display->layers_managed)display_turn_hold_locked(display,width,height);
 			/* What the output refused was a picture of another turn. */
 			if(display->rotated)display->rotated->refused=false;
 			display_geometry_publish(display);
@@ -1970,6 +2047,8 @@ static int display_scanout_flush(display_device*display,const area*dirty){
 	int slot;
 	if(unlikely(!display||!dirty||!display->dev||!display->dev->driver))RET(ENODEV);
 	driver=(const display_driver*)display->dev->driver;
+	/* The end of the hold draws all of it, overlays too. */
+	if(display_turn_held(display,NULL,NULL))RET(0);
 	if(display->rotation){
 		/* Overlay damage is logical: turn it onto the scanout first. */
 		if(!display_rotated_valid(display)){
@@ -2930,6 +3009,8 @@ static int display_screen_flush(screen*scr,const area*dirty){
 	if(unlikely(!scr||!dirty||!(display=display_from_device(scr->owner))))RET(ENODEV);
 	driver=(const display_driver*)display->dev->driver;
 	composed=*dirty;
+	/* Taken, not refused: a client that presents is not to wait for the others. */
+	if(display->layers_managed&&display_turn_held(display,NULL,NULL))RET(0);
 	if(display->layers_managed){
 		uint64_t started=timer_is_initialized()?timer_read_milliseconds():0;
 		uint64_t begin=cmdline_lookup("gfx2d_profile")>=0?timer_read_tick():0;
@@ -3214,6 +3295,8 @@ static int display_device_init_common(
 	INIT_WORK(&display->fenced_redraw_work,display_fenced_redraw_work);
 	display->fenced_redraw_owed=display->fenced_redraw_stopped=false;
 	INIT_DELAYED_WORK(&display->cover_retry_work,display_cover_retry_work);
+	INIT_DELAYED_WORK(&display->turn_work,display_turn_work);
+	display->turn_held=display->turn_hold_allowed=false;
 	INIT_DELAYED_WORK(&display->fenced_restart_work,display_restart_work);
 	display->fenced_restart_owed=false,display->fenced_restarts=0;
 	/* Window clients need the published identity before they attach. */
@@ -3293,6 +3376,7 @@ int display_device_unregister(display_device*display){
 		display->fenced_redraw_stopped=true;
 		spinlock_unlock_irqrestore(&display_redraw_lock,flags);
 		(void)cancel_delayed_work_sync(&display->cover_retry_work);
+		(void)cancel_delayed_work_sync(&display->turn_work);
 		(void)cancel_delayed_work_sync(&display->fenced_restart_work);
 		cancel_work_sync(&display->fenced_redraw_work);
 		display_frame_disconnect(display);

@@ -928,7 +928,7 @@ out:
 typedef struct lock_input_fixture{
 	window_seat*seat;
 	window_client*manager,*app,*lock,*overlay;
-	input_dev keyboard,mouse,touch,pen,gamepad;
+	input_dev keyboard,mouse,touch,pen,gamepad,touchpad;
 }lock_input_fixture;
 
 /* With no channel to send them on, a client's events stay in its queue. */
@@ -1018,6 +1018,50 @@ static int lock_input_pen(lock_input_fixture*t,int32_t tip,int32_t x){
 	if(!r)r=lock_input_route(t,&t->pen,EV_ABS,ABS_Y,1);
 	if(!r)r=lock_input_route(t,&t->pen,EV_KEY,BTN_TOUCH,tip);
 	return r?r:lock_input_route(t,&t->pen,EV_SYN,SYN_REPORT,0);
+}
+
+/* A finger, a pen and a button come down, but none of it is told in full yet. */
+static int lock_input_begin_press(lock_input_fixture*t,int32_t id){
+	int r=lock_input_route(t,&t->touch,EV_ABS,ABS_MT_SLOT,0);
+	if(!r)r=lock_input_route(t,&t->touch,EV_ABS,ABS_MT_TRACKING_ID,id);
+	if(!r)r=lock_input_route(t,&t->touch,EV_ABS,ABS_MT_POSITION_X,2);
+	if(!r)r=lock_input_route(t,&t->touch,EV_ABS,ABS_MT_POSITION_Y,1);
+	if(!r)r=lock_input_route(t,&t->pen,EV_KEY,BTN_TOOL_PEN,1);
+	if(!r)r=lock_input_route(t,&t->pen,EV_ABS,ABS_X,2);
+	if(!r)r=lock_input_route(t,&t->pen,EV_ABS,ABS_Y,1);
+	if(!r)r=lock_input_route(t,&t->pen,EV_KEY,BTN_TOUCH,1);
+	return r?r:lock_input_route(t,&t->mouse,EV_KEY,BTN_LEFT,1);
+}
+
+static int lock_input_end_press(lock_input_fixture*t){
+	int r=lock_input_route(t,&t->touch,EV_SYN,SYN_REPORT,0);
+	if(!r)r=lock_input_route(t,&t->pen,EV_SYN,SYN_REPORT,0);
+	return r?r:lock_input_route(t,&t->mouse,EV_SYN,SYN_REPORT,0);
+}
+
+static int lock_input_lift(lock_input_fixture*t){
+	int r=lock_input_touch(t,-1,0);
+	if(!r)r=lock_input_pen(t,0,2);
+	return r?r:lock_input_button(t,0);
+}
+
+/* Fingers come down on the touchpad together, or are lifted: a tap, as no time goes by. */
+static int lock_input_tap(lock_input_fixture*t,int32_t fingers,bool down){
+	int r=0;
+	for(int32_t slot=0;!r&&slot<fingers;slot++){
+		r=lock_input_route(t,&t->touchpad,EV_ABS,ABS_MT_SLOT,slot);
+		if(!r)r=lock_input_route(t,&t->touchpad,EV_ABS,ABS_MT_TRACKING_ID,down?50+slot:-1);
+		if(!r&&down)r=lock_input_route(t,&t->touchpad,EV_ABS,ABS_MT_POSITION_X,100*(slot+1));
+		if(!r&&down)r=lock_input_route(t,&t->touchpad,EV_ABS,ABS_MT_POSITION_Y,100);
+	}
+	return r?r:lock_input_route(t,&t->touchpad,EV_SYN,SYN_REPORT,0);
+}
+
+/* How much a client has heard of any of them. */
+static unsigned lock_input_presses(window_client*client){
+	return lock_input_events(client,WINDOW_EVENT_TOUCH_DOWN)+lock_input_events(client,WINDOW_EVENT_TOUCH_UP)+
+		lock_input_events(client,WINDOW_EVENT_STYLUS_DOWN)+lock_input_events(client,WINDOW_EVENT_STYLUS_UP)+
+		lock_input_events(client,WINDOW_EVENT_POINTER_BUTTON);
 }
 
 static int lock_input_gamepad(lock_input_fixture*t,int32_t value){
@@ -1122,6 +1166,12 @@ static int lock_input_devices(lock_input_fixture*t){
 	if(!r)r=input_set_abs_params(&t->pen,ABS_X,0,15,0,0,0);
 	if(!r)r=input_set_abs_params(&t->pen,ABS_Y,0,15,0,0,0);
 	if(!r)r=input_set_capability(&t->gamepad,EV_KEY,BTN_SOUTH);
+	t->touchpad.name="window-lock-touchpad",t->touchpad.kind=INPUT_DEVICE_TOUCHPAD;
+	if(!r)r=input_set_abs_params(&t->touchpad,ABS_MT_SLOT,0,1,0,0,0);
+	if(!r)r=input_set_abs_params(&t->touchpad,ABS_MT_TRACKING_ID,-1,65535,0,0,0);
+	if(!r)r=input_set_abs_params(&t->touchpad,ABS_MT_POSITION_X,0,1000,0,0,10);
+	if(!r)r=input_set_abs_params(&t->touchpad,ABS_MT_POSITION_Y,0,1000,0,0,10);
+	if(!r)r=window_seat_add_input(t->seat,&t->touchpad);
 	if(!r)r=window_seat_add_input(t->seat,&t->keyboard);
 	if(!r)r=window_seat_add_input(t->seat,&t->mouse);
 	if(!r)r=window_seat_add_input(t->seat,&t->touch);
@@ -1552,6 +1602,109 @@ static void test_resize_copy(lock_input_fixture*t){
 	named_check(!r&&resize_copied(client,width,height,width,height),"without one the CPU does it");
 }
 
+/* A turned output waits for the manager and for each window that is to be drawn anew. */
+static void test_turn_hold(window_lifecycle_fixture*f,lock_input_fixture*t){
+	window_compositor*compositor=f->windowdev.compositor;
+	display_device*display=&f->display;
+	window_client*app=t->app;
+	uint32_t width=(uint32_t)app->staging.width,height=(uint32_t)app->staging.height;
+	int r;
+	named_check(window_client_laid_out(t->manager,90,16,16)==ESTALE,"windows laid out for another way round are none");
+	named_check(window_client_laid_out(app,0,16,16)==EPERM,"nor are those of who does not manage them, or no longer");
+	r=display_set_rotation_override(&f->dev,true,90);
+	window_turn_begin(compositor);
+	named_check(!r&&!display_turn_held(display,NULL,NULL),"a manager that never says it is done gets no turn held");
+	if(!r)r=display_set_rotation_override(&f->dev,false,0);
+	if(!r)r=window_client_laid_out(t->manager,0,16,16);
+	named_check(!r,"the manager says that it is done");
+
+	/* A finger and a button are down when the output turns. */
+	lock_input_forget(t);
+	if(!r)r=lock_input_button(t,0);
+	if(!r)r=lock_input_touch(t,-1,0);
+	if(!r)r=lock_input_touch(t,41,2);
+	if(!r)r=lock_input_button(t,1);
+	named_check(!r&&lock_input_events(app,WINDOW_EVENT_TOUCH_DOWN)==1,"a window is touched");
+	if(!r)r=display_set_rotation_override(&f->dev,true,90);
+	window_turn_begin(compositor);
+	named_check(!r&&display_turn_held(display,NULL,NULL)&&lock_input_events(app,WINDOW_EVENT_TOUCH_CANCEL)==1,
+		"the turn is held, and what was down is cancelled");
+	lock_input_forget(t);
+	if(!r)r=lock_input_touch(t,0,3);
+	if(!r)r=lock_input_touch(t,-1,0);
+	if(!r)r=lock_input_button(t,0);
+	if(!r)r=lock_input_touch(t,42,2);
+	if(!r)r=lock_input_button(t,1);
+	if(!r)r=lock_input_pen(t,0,2);
+	if(!r)r=lock_input_pen(t,1,2);
+	named_check(!r&&!lock_input_events(app,WINDOW_EVENT_TOUCH_DOWN)&&!lock_input_events(app,WINDOW_EVENT_TOUCH_UP)&&
+		!lock_input_events(app,WINDOW_EVENT_POINTER_BUTTON)&&!lock_input_events(app,WINDOW_EVENT_STYLUS_DOWN),
+		"what is pressed meanwhile reaches no window");
+	if(!r)r=lock_input_key(t,0);
+	if(!r)r=lock_input_key(t,1);
+	named_check(!r&&lock_input_events(app,WINDOW_EVENT_KEYBOARD_KEY),"but a key does");
+
+	/* The application is given another size, and the manager is done. */
+	if(!r)r=window_client_resize(app,width+1U,height+1U,0);
+	if(!r)r=window_client_laid_out(t->manager,90,16,16);
+	named_check(!r&&display_turn_held(display,NULL,NULL),"it waits for a window that has yet to draw");
+	if(!r)r=lock_paint_white(app);
+	window_turn_check(compositor);
+	named_check(!r&&!display_turn_held(display,NULL,NULL),"and is shown once that has");
+	lock_input_forget(t);
+	if(!r)r=lock_input_touch(t,0,3);
+	if(!r)r=lock_input_touch(t,-1,0);
+	if(!r)r=lock_input_button(t,0);
+	if(!r)r=lock_input_pen(t,0,2);
+	named_check(!r&&!lock_input_events(app,WINDOW_EVENT_TOUCH_DOWN)&&!lock_input_events(app,WINDOW_EVENT_TOUCH_MOTION)&&
+		!lock_input_events(app,WINDOW_EVENT_TOUCH_UP)&&!lock_input_events(app,WINDOW_EVENT_POINTER_BUTTON)&&
+		!lock_input_events(app,WINDOW_EVENT_STYLUS_UP),"what was pressed before that stays without a window");
+	if(!r)r=lock_input_touch(t,43,2);
+	if(!r)r=lock_input_touch(t,-1,0);
+	named_check(!r&&lock_input_events(app,WINDOW_EVENT_TOUCH_DOWN)==1,"and what is pressed after it has one");
+
+	/* One that is hidden, or never answers, holds nothing up for good. */
+	if(!r)r=display_set_rotation_override(&f->dev,false,0);
+	window_turn_begin(compositor);
+	lock_input_forget(t);
+	if(!r)r=lock_input_begin_press(t,44);
+	if(!r)r=window_client_resize(app,width,height,0);
+	if(!r)r=window_client_laid_out(t->manager,0,16,16);
+	named_check(!r&&display_turn_held(display,NULL,NULL),"it waits for one that does not draw");
+	if(!r)r=window_set_visible(app->win,false);
+	window_turn_check(compositor);
+	named_check(!r&&!display_turn_held(display,NULL,NULL),"but not once that is hidden");
+	if(!r)r=window_set_visible(app->win,true);
+	if(!r)r=lock_paint_white(app);
+	if(!r)r=lock_input_end_press(t);
+	named_check(!r&&!lock_input_presses(app),"what was pressed while it was held is dropped if told in full only after");
+	if(!r)r=lock_input_lift(t);
+	named_check(!r&&!lock_input_presses(app),"and stays so until it is let go");
+	if(!r)r=lock_input_begin_press(t,45);
+	if(!r)r=lock_input_end_press(t);
+	named_check(!r&&lock_input_events(app,WINDOW_EVENT_TOUCH_DOWN)==1&&lock_input_events(app,WINDOW_EVENT_STYLUS_DOWN)==1&&
+		lock_input_events(app,WINDOW_EVENT_POINTER_BUTTON)==1,"the next finger, pen and button are not");
+	if(!r)r=lock_input_lift(t);
+	for(int32_t fingers=1;fingers<=2;fingers++){
+		if(!r)r=display_set_rotation_override(&f->dev,fingers==1,90);
+		window_turn_begin(compositor);
+		lock_input_forget(t);
+		if(!r)r=lock_input_tap(t,fingers,true);
+		display_turn_settled(display);
+		if(!r)r=lock_input_tap(t,fingers,false);
+		named_check(!r&&!lock_input_events(app,WINDOW_EVENT_POINTER_BUTTON),
+			"a tap that began while it was held is no click after");
+		if(!r)r=lock_input_tap(t,fingers,true);
+		if(!r)r=lock_input_tap(t,fingers,false);
+		named_check(!r&&lock_input_events(app,WINDOW_EVENT_POINTER_BUTTON)==2,"and the next one is");
+	}
+	display_allow_turn_hold(display,false);
+	flush_workqueue(system_wq);
+	lock_input_forget(t);
+	named_check(!r,"and all is as before");
+	(void)window_seat_set_keyboard_focus(t->seat,app->win);
+}
+
 /* Nothing behind the lock is seen, whatever becomes of the lock screen and of what is behind it. */
 static void test_lock_cover(lock_input_fixture*t){
 	int r;
@@ -1780,6 +1933,7 @@ static void test_lock_input(window_lifecycle_fixture*f,window_client*manager,win
 	if(!r)r=lock_call(manager,window_method_manager_action,"setLocked",lock,false,NULL,NULL);
 	named_check(!r,"the output is unlocked again");
 	test_resize_copy(&t);
+	test_turn_hold(f,&t);
 	test_lock_cover(&t);
 	test_lock_console(f,&t);
 	test_lock_flush_error(f,&t);
@@ -1795,6 +1949,7 @@ out:
 		(void)window_seat_remove_input(t.seat,&t.touch);
 		(void)window_seat_remove_input(t.seat,&t.pen);
 		(void)window_seat_remove_input(t.seat,&t.gamepad);
+		(void)window_seat_remove_input(t.seat,&t.touchpad);
 		f->windowdev.seat=NULL;
 		(void)window_seat_destroy(t.seat);
 	}

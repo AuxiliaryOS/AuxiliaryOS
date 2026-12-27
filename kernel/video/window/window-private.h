@@ -48,6 +48,8 @@ struct window{
 	bool secure_input;
 	bool system_cursor;
 	bool cpu_exposed;
+	/* Its client has a buffer of another size, and has yet to draw into it. */
+	bool undrawn;
 };
 
 struct window_desktop{
@@ -98,7 +100,18 @@ struct window_compositor{
 	bool locked;
 	window*lock_window;
 	delayed_work replay_work;
+	/* The turn of the display that the manager has laid the windows out for. */
+	uint32_t laid_out;
 };
+
+/* The output has turned: what is held down is cancelled, and nothing new begins until all windows are ready. */
+extern void window_turn_begin(window_compositor*compositor);
+/* Shows a held output if every window on it is drawn as large as it is now. */
+extern void window_turn_check(window_compositor*compositor);
+/* Counts the turns of the output as given: ESTALE if it is another way round by now. */
+extern int window_turn_current(window_compositor*compositor,uint32_t rotation,uint64_t width,uint64_t height,uint32_t*turns);
+/* The manager is done for that turn, and from now on turns are held for it. Takes no lock. */
+extern void window_turn_laid_out(window_compositor*compositor,uint32_t turns);
 
 static inline bool window_behind_lock(const window*win){
 	const window_compositor*compositor=win->compositor;

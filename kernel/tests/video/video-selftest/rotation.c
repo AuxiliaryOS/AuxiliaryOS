@@ -5,6 +5,7 @@
 #undef TAG
 #define TAG "video-test"
 #include <kernel/task/task-api.h>
+#include <kernel/time/timer.h>
 
 #define ROTATION_WIDTH 4U
 #define ROTATION_HEIGHT 2U
@@ -378,6 +379,121 @@ static void rotation_window_notify(device*dev,uint32_t event){
 
 static display_client rotation_window_client={.added=rotation_geometry_added,.notify=rotation_window_notify};
 
+static bool rotation_hold_ends(display_device*display,unsigned most_ms){
+	uint64_t until=timer_read_milliseconds()+most_ms;
+	while(display_turn_held(display,NULL,NULL)&&timer_read_milliseconds()<until)task_msleep(5);
+	if(display_turn_held(display,NULL,NULL))return false;
+	flush_workqueue(system_wq);
+	return true;
+}
+
+/* A turn may leave the old frame on the screen, for a while and not under a lock. */
+static void test_display_turn_hold(void){
+	const size_t width=16,height=8,stride=width*ROTATION_BYTES,length=stride*height;
+	uint8_t*scanout=zalloc(length),*picture=malloc(length);
+	display_layer*layer=NULL;
+	display_layer_state state={.opacity=255,.visible=true,.opaque=true};
+	static display_test_state test;
+	device dev={.driver=&display_test_driver.driver,.data=&test};
+	area full={{0,0},{width,height}};
+	uint64_t was_width=0,was_height=0,begun;
+	unsigned flushes;
+	int r;
+	memset(&test,0,sizeof(test));
+	test.modes[0]=(display_mode){
+		.id=0,.width=width,.height=height,.stride=stride,.buffer_length=length,.format=FORMAT_RGBA8888,
+	};
+	r=!scanout||!picture?ENOMEM:display_device_init(&test.display,&dev,scanout,length,test.modes,1,0);
+	if(!r){
+		memset(picture,0x40,length);
+		r=display_layer_create_with_state(&dev,&layer,UINT32_MAX,picture,length,width,height,stride,FORMAT_RGBA8888,&state);
+		if(!r)r=display_refresh(&dev);
+	}
+	check(!r,"an output that is to turn shows a layer");
+	if(r)goto out;
+	flushes=test.flush_calls;
+	check(!display_set_rotation_override(&dev,true,90)&&!display_turn_held(&test.display,NULL,NULL)&&
+		test.flush_calls>flushes,"nobody has allowed a hold: the turn is shown at once");
+	(void)display_set_rotation_override(&dev,false,0);
+	display_allow_turn_hold(&test.display,true);
+
+	flushes=test.flush_calls;
+	begun=timer_read_milliseconds();
+	r=display_set_rotation_override(&dev,true,90);
+	check(!r&&display_turn_held(&test.display,&was_width,&was_height)&&was_width==width&&was_height==height,
+		"a turn is held, with the size from before it known");
+	r=screen_refresh_replace(&test.display.screen,&full);
+	check(!r&&test.flush_calls==flushes,"what is drawn meanwhile is taken, and not shown");
+	display_turn_settled(&test.display);
+	flush_workqueue(system_wq);
+	check(!display_turn_held(&test.display,NULL,NULL)&&test.flush_calls>flushes,"once all is ready it is shown");
+	flushes=test.flush_calls;
+	display_turn_settled(&test.display);
+	flush_workqueue(system_wq);
+	check(test.flush_calls==flushes,"and to say so again changes nothing");
+
+	begun=timer_read_milliseconds();
+	r=display_set_rotation_override(&dev,true,270);
+	check(!r&&display_turn_held(&test.display,&was_width,&was_height)&&!was_width&&!was_height,
+		"a turn to the other side keeps the size");
+	check(rotation_hold_ends(&test.display,10000)&&test.flush_calls>flushes&&
+		timer_read_milliseconds()-begun>=DISPLAY_TURN_HOLD_MS-20U,"with nobody to say so it is shown when the time is up");
+
+	/* Turned again and again, each before the time of the last is up. */
+	{
+		uint64_t since=0,latest=0;
+		r=0;
+		for(unsigned i=0;!r&&i<200U;i++){
+			uint64_t due=0;
+			r=display_set_rotation_override(&dev,true,i&1U?270U:0U);
+			if(r==EBUSY)r=0;
+			/* Its end is looked at, not waited for: a slow machine is late for that. */
+			if(display_turn_held(&test.display,NULL,NULL)&&(!since||test.display.turn_held_ms==since)){
+				since=test.display.turn_held_ms;
+				due=test.display.turn_due_ms;
+			}
+			if(!due)break;
+			latest=MAX(latest,due);
+			task_msleep(50);
+		}
+		check(!r&&since&&latest>since+DISPLAY_TURN_HOLD_MS&&latest<=since+DISPLAY_TURN_HOLD_MAX_MS,
+			"turns in a row are held for longer than one, and never for longer than all may be");
+	}
+	(void)rotation_hold_ends(&test.display,10000);
+
+	r=display_set_rotation_override(&dev,true,90);
+	check(!r&&display_turn_held(&test.display,NULL,NULL),"held before the screen goes dark");
+	r=display_frame_power_set(&dev,false);
+	check(!r&&!display_turn_held(&test.display,NULL,NULL),"a dark one is not");
+	r=display_set_rotation_override(&dev,true,180);
+	check(!r&&!display_turn_held(&test.display,NULL,NULL),"nor one that is turned in the dark");
+	r=display_frame_power_set(&dev,true);
+	check(!r&&!display_turn_held(&test.display,NULL,NULL),"so that it shows at once when it is lit");
+	flush_workqueue(system_wq);
+
+	r=display_set_rotation_override(&dev,true,90);
+	flushes=test.flush_calls;
+	check(!r&&display_turn_held(&test.display,NULL,NULL),"held once more");
+	display_set_cover(&test.display,true);
+	check(!display_turn_held(&test.display,NULL,NULL),"a lock ends that at once");
+	flush_workqueue(system_wq);
+	check(test.flush_calls>flushes,"and shows what it covers with");
+	r=display_set_rotation_override(&dev,true,180);
+	check(!r&&!display_turn_held(&test.display,NULL,NULL),"a locked output is not held");
+	display_set_cover(&test.display,false);
+	flush_workqueue(system_wq);
+	r=display_set_rotation_override(&dev,true,90);
+	check(!r&&display_turn_held(&test.display,NULL,NULL),"an unlocked one is");
+	display_allow_turn_hold(&test.display,false);
+	check(!display_turn_held(&test.display,NULL,NULL)&&!display_set_rotation_override(&dev,true,180)&&
+		!display_turn_held(&test.display,NULL,NULL),"until that is no longer allowed");
+out:
+	flush_workqueue(system_wq);
+	if(layer)(void)display_layer_destroy(layer);
+	if(test.display.registered)display_test_release(&test.display);
+	free(scanout),free(picture);
+}
+
 /*
  * A turn to the opposite side keeps the logical size and so the picture. When a
  * window's area flush takes the turn's full mark first, the whole frame must
@@ -673,6 +789,7 @@ void test_display_rotation(void){
 	test_display_rotation_runtime(16,16,true);
 	test_display_rotation_snapshot();
 	test_display_rotation_opposite_partial();
+	test_display_turn_hold();
 	test_display_rotation_engine();
 	test_gfx2d_rotation_software();
 	test_gfx2d_rotation_64_cpus();

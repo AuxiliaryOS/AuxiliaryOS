@@ -34,6 +34,7 @@
 #include<kernel/interaction/display/display.h>
 #include<kernel/interaction/display/display-edid.h>
 #include"device-private.h"
+#include"window-private.h"
 
 #define WINDOW_BUS_ROOT "/kernel/window"
 /* Per-method checks bind the public window API to the caller's cgroup. */
@@ -352,6 +353,7 @@ static const window_method window_methods[]={
 	{"ManagerRelease",window_method_manager_release,WINDOW_METHOD_MANAGER},
 	{"ManagerStatus",window_method_manager_status,WINDOW_METHOD_MANAGER},
 	{"ManagerGestureRegions",window_method_manager_gesture_regions,WINDOW_METHOD_MANAGER},
+	{"ManagerLaidOut",window_method_manager_laid_out,WINDOW_METHOD_MANAGER},
 	{"ManagerResolveGesture",window_method_manager_resolve_gesture,WINDOW_METHOD_MANAGER},
 	{"ManagerBack",window_method_manager_back,WINDOW_METHOD_MANAGER},
 	{"ManagerWindow",window_method_manager_window,WINDOW_METHOD_MANAGER},
@@ -497,6 +499,8 @@ static int window_bus_call(ipcbus_kcall*call,void*priv){
 	}
 release:
 	if(locked)mutex_unlock(&request.client->control_lock);
+	/* It may have been the last window that a turned output waits for, or it is gone or hidden. */
+	if(!r)window_turn_check(request.device->compositor);
 out:
 	if(request.replying)ipcbus_writer_fini(&request.reply);
 	if(request.client)window_client_put(request.client);

@@ -55,6 +55,8 @@ static int display_mode_change(device*dev,size_t index,bool*stopped){
 	display_device*display=display_from_device(dev);
 	if(unlikely(!display))RET(EINVAL);
 	driver=(const display_driver*)dev->driver;
+	/* Another mode is another picture altogether. */
+	display_turn_settled(display);
 	flags=spinlock_lock_irqsave(&display->screen.lock);
 	layer_flags=spinlock_lock_irqsave(&display->layer_lock);
 	if(stopped)index=display->current_mode;

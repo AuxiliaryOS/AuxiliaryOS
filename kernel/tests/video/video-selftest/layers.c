@@ -198,19 +198,14 @@ void test_display_primary_scanout(void){
 		.visible=true,
 		.opaque=true,
 	};
-	display_test_state test={
-		.modes={{
-			.id=0,
-			.width=4,
-			.height=4,
-			.stride=16,
-			.buffer_length=64,
-			.format=FORMAT_RGBA8888,
-			.flags=DISPLAY_MODE_PREFERRED,
-		}},
-	};
+	static display_test_state test;
 	device dev={.driver=&display_test_driver.driver,.data=&test};
 	area pixel={{0,0},{1,1}},dirty;
+	memset(&test,0,sizeof(test));
+	test.modes[0]=(display_mode){
+		.id=0,.width=4,.height=4,.stride=16,.buffer_length=64,
+		.format=FORMAT_RGBA8888,.flags=DISPLAY_MODE_PREFERRED,
+	};
 	fallback[0]=255,fallback[3]=255;
 	check(
 		display_device_init(

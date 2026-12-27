@@ -9,6 +9,9 @@
  *                              pointerX, pointerY, pointerPlaced,
  *                              pointerVisible, inputModes}
  *   ManagerRelease
+ *   ManagerLaidOut {rotation, width, height}
+ *                              every window has its place on the output as it
+ *                              is turned now; ESTALE if it is not that any more
  *   ManagerWindow {index? | id?, generation?}
  *                              {index, id, desktop, pid, x, y, z, width,
  *                              height, border, format, opacity, generation,
@@ -483,6 +486,7 @@ int window_method_manager_release(window_request*request){
 	}
 	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
 	if(!r)window_device_gesture_owner_changed(windowdev,&revoke);
+	if(!r)display_allow_turn_hold(display_from_device(windowdev->display),false);
 	if(!r)display_scanout_release(windowdev->display,client);
 	if(!r)window_device_ime_revoke_client(client);
 	if(!r)window_input_release_touchpads(client);
@@ -496,6 +500,35 @@ int window_method_manager_status(window_request*request){
 	CHKRET(window_manager_require(request->client));
 	window_manager_reply_status(request);
 	return 0;
+}
+
+int window_client_laid_out(window_client*client,uint32_t rotation,uint64_t width,uint64_t height){
+	window_device*windowdev=client->device;
+	uint32_t turns;
+	uintn_t flags;
+	int r;
+	CHKRET(window_turn_current(windowdev->compositor,rotation,width,height,&turns));
+	/* One that goes meanwhile is no longer waited for: it takes that back after this lock, so not after it here. */
+	flags=spinlock_lock_irqsave(&windowdev->clients_lock);
+	if((r=window_manager_is_owner_locked(client)?0:EPERM)==0)window_turn_laid_out(windowdev->compositor,turns);
+	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
+	if(!r)window_turn_check(windowdev->compositor);
+	return r;
+}
+
+/*
+ * Every window has its place on the output as it is turned now. From the first
+ * of these on a turn leaves the old frame on the screen until this comes and
+ * the windows are drawn, see display_allow_turn_hold().
+ */
+int window_method_manager_laid_out(window_request*request){
+	uint32_t rotation,width,height;
+	int r;
+	CHKRET(window_manager_require(request->client));
+	if((r=window_arg_require(window_arg_u32(request,"rotation",&rotation)))||
+		(r=window_arg_require(window_arg_u32(request,"width",&width)))||
+		(r=window_arg_require(window_arg_u32(request,"height",&height))))return r;
+	return window_client_laid_out(request->client,rotation,width,height);
 }
 
 int window_method_manager_gesture_regions(window_request*request){

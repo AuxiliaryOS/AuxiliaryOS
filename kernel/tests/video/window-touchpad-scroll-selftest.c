@@ -282,6 +282,8 @@ static void window_touchpad_handoff_test(void){
 		handoff.x==150&&handoff.y==40&&handoff.contacts[0].active&&handoff.contacts[0].tracking_id==30,
 		"right-edge touchpad motion preserves overshoot and the active contact"
 	);
+	/* That it is to be no tap goes along, too. */
+	handoff.turned=true;
 	if(!r)r=window_seat_accept_touchpad_handoff(right->seat,device,&handoff);
 	if(!r)r=window_seat_set_pointer_position(right->seat,50,40);
 	if(!r)r=window_touchpad_test_frame(right->seat,device,900);
@@ -293,7 +295,7 @@ static void window_touchpad_handoff_test(void){
 	if(!r)r=window_seat_set_pointer_position(right->seat,5,40);
 	if(!r)r=window_touchpad_test_frame(right->seat,device,800);
 	window_touchpad_scroll_check(
-		r==0&&window_seat_take_touchpad_handoff(right->seat,device,&handoff)&&handoff.x==-15,
+		r==0&&window_seat_take_touchpad_handoff(right->seat,device,&handoff)&&handoff.x==-15&&handoff.turned,
 		"left-edge touchpad motion preserves negative overshoot"
 	);
 	if(!r)r=window_seat_accept_touchpad_handoff(left->seat,device,&handoff);

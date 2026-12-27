@@ -410,6 +410,12 @@ int display_frame_stats_get(device*dev,display_frame_stats*stats){
 	return 0;
 }
 
+bool display_frame_lit(device*dev){
+	display_device*display=display_from_device(dev);
+	struct display_frame_clock*clock=display?display->frame_clock:NULL;
+	return clock&&__atomic_load_n(&clock->state.power_on,__ATOMIC_ACQUIRE);
+}
+
 int display_frame_power_set(device*dev,bool on){
 	display_device*display=display_from_device(dev);
 	struct display_frame_clock*clock=display?display->frame_clock:NULL;
@@ -419,12 +425,14 @@ int display_frame_power_set(device*dev,bool on){
 		spinlock_unlock_irqrestore(&clock->lock,flags);
 		return 0;
 	}
-	clock->state.power_on=on;
+	__atomic_store_n(&clock->state.power_on,on,__ATOMIC_RELEASE);
 	if(!++clock->state.power_generation)clock->state.power_generation=1;
 	clock->state.generation++;
 	frame_advance(clock);
 	spinlock_unlock_irqrestore(&clock->lock,flags);
 	queue_work(system_wq,&clock->work);
+	/* Dark there is no old frame to leave there, nor is one to be waited for when it comes on. */
+	display_turn_settled(display);
 	/* Turned pictures are held back while it is dark. */
 	if(on&&display->rotation)display_redraw_later(display);
 	if(on)display_cover_retry(display);

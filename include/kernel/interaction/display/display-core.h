@@ -358,6 +358,14 @@ struct display_device{
 	bool covered,cover_lost,cover_black,cover_waiting;
 	unsigned cover_retry_ms;
 	delayed_work cover_retry_work;
+	/*
+	 * held: the screen goes on showing the frame from before a turn, since
+	 * turn_held_ms, until turn_work at turn_due_ms at the latest. The logical size before the
+	 * turn is kept, and is 0 if that stays.
+	 */
+	bool turn_hold_allowed,turn_held;
+	uint64_t turn_held_ms,turn_due_ms,turn_width,turn_height;
+	delayed_work turn_work;
 	/* an output whose present queue holds every buffer and gets none back is started anew */
 	delayed_work fenced_restart_work;
 	/* stopped for that, and not started yet */
@@ -583,6 +591,20 @@ extern void display_redraw_later(display_device*display);
  */
 extern void display_set_cover(display_device*display,bool covered);
 extern bool display_covered(display_device*display);
+/* How long a turn is held at most, and several in a row. */
+#define DISPLAY_TURN_HOLD_MS 400U
+#define DISPLAY_TURN_HOLD_MAX_MS 800U
+/*
+ * Allowed, a turn leaves the frame before it on the screen until whoever lays
+ * the windows out says that they are ready, or the time is up. What is drawn
+ * meanwhile is taken and shown with the rest then. A covered or dark output is
+ * not held, and one that gets covered shows that at once. No longer allowed, it
+ * shows what there is. To allow it takes no lock.
+ */
+extern void display_allow_turn_hold(display_device*display,bool allow);
+/* Whether it is held now, and the logical size before the turn, 0 if it is the same. Any may be NULL. */
+extern bool display_turn_held(display_device*display,uint64_t*width,uint64_t*height);
+extern void display_turn_settled(display_device*display);
 /*
  * Callers of a refused attempt that began at epoch: the attempt's own flags
  * move the epoch as well, so an unmoved epoch sleeps until something does,

@@ -28,6 +28,7 @@
 #include<kernel/interaction/display/display.h>
 #include<kernel/video/seat.h>
 #include<kernel/video/window.h>
+#include<kernel/video/kiosk-guard.h>
 #include<kernel/task/task.h>
 #include<kernel/time/timer.h>
 #include"seat-private.h"
@@ -136,6 +137,58 @@ static void window_restore_visible_locked(window*win,bool visible){
 	win->desktop->generation++;
 }
 
+static bool window_turn_ready_locked(window_compositor*compositor,uint64_t width,uint64_t height){
+	const display_device*display=display_from_device(compositor->display);
+	if(__atomic_load_n(&compositor->laid_out,__ATOMIC_ACQUIRE)!=display->turns)return false;
+	for(const window*win=compositor->windows;win;win=win->next){
+		if(!win->registered||!window_shown_on(win,win->desktop,compositor->active_desktop))continue;
+		if(__atomic_load_n(&win->undrawn,__ATOMIC_ACQUIRE))return false;
+		/* The shell sizes its own windows, and may not have begun to. */
+		if(width&&win->content.width+win->border_width*2U==width&&
+			win->content.height+win->border_width*2U==height)return false;
+	}
+	return true;
+}
+
+void window_turn_check(window_compositor*compositor){
+	display_device*display=compositor?display_from_device(compositor->display):NULL;
+	uint64_t width,height;
+	uintn_t flags;
+	bool ready;
+	if(likely(!display_turn_held(display,NULL,NULL))||!display_turn_held(display,&width,&height))return;
+	flags=spinlock_lock_irqsave(&compositor->lock);
+	ready=compositor->registered&&!compositor->updating&&window_turn_ready_locked(compositor,width,height);
+	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	if(ready)display_turn_settled(display);
+}
+
+void window_turn_begin(window_compositor*compositor){
+	display_device*display=compositor?display_from_device(compositor->display):NULL;
+	kiosk_guard_status guard={0};
+	if(!display_turn_held(display,NULL,NULL))return;
+	if(kiosk_guard_status_get(&guard)||guard.state!=KIOSK_GUARD_NORMAL){
+		display_turn_settled(display);
+		return;
+	}
+	window_seat_revoke_input(compositor->seat,NULL,false);
+	window_turn_check(compositor);
+}
+
+int window_turn_current(window_compositor*compositor,uint32_t rotation,uint64_t width,uint64_t height,uint32_t*turns){
+	display_device*display=compositor?display_from_device(compositor->display):NULL;
+	display_geometry_snapshot now;
+	if(unlikely(!display))RET(ENODEV);
+	/* Read before the geometry: a turn in between makes the count an old one. */
+	*turns=__atomic_load_n(&display->turns,__ATOMIC_ACQUIRE);
+	CHKRET(display_get_geometry_snapshot(compositor->display,&now));
+	return now.rotation!=rotation||now.logical_width!=width||now.logical_height!=height?ESTALE:0;
+}
+
+void window_turn_laid_out(window_compositor*compositor,uint32_t turns){
+	__atomic_store_n(&compositor->laid_out,turns,__ATOMIC_RELEASE);
+	display_allow_turn_hold(display_from_device(compositor->display),true);
+}
+
 static void window_finish_update(window_compositor*compositor,bool scene_changed){
 	window_seat_batch batch={0};
 	uintn_t flags;
@@ -150,6 +203,8 @@ static void window_finish_update(window_compositor*compositor,bool scene_changed
 	spinlock_unlock_irqrestore(&compositor->lock,flags);
 	if(window_apply_pending_layer_states(compositor))window_present_pending(compositor);
 	if(batch.seat)window_seat_dispatch(batch.seat,&batch);
+	/* Who looked meanwhile found the windows being changed. */
+	window_turn_check(compositor);
 }
 
 bool window_apply_pending_layer_states(window_compositor*compositor){

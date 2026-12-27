@@ -79,6 +79,7 @@ struct window_seat_touchpad_contact{
 
 struct window_seat_touchpad_handoff{
 	window_seat_touchpad_contact contacts[WINDOW_SEAT_MAX_TOUCH_SLOTS];
+	bool turned;
 	input_event_data input;
 	int64_t x;
 	int64_t y;
@@ -111,6 +112,8 @@ struct window_seat_touch{
 	bool down_pending;
 	bool up_pending;
 	bool cancel_pending;
+	/* Came down while a turn was held: it goes nowhere until it is lifted. */
+	bool turned;
 	bool terminal_pending;
 	bool manager_only;
 	uint64_t delivered_gesture;
@@ -217,6 +220,8 @@ struct window_seat_source{
 	bool touchpad_boundary_valid;
 	bool touchpad_tap_tracking;
 	bool touchpad_tap_possible;
+	/* A finger came down while a turn was held: no tap until all are lifted. */
+	bool touchpad_turned;
 	bool gamepad;
 	bool stylus;
 	bool stylus_in_range;
@@ -225,6 +230,8 @@ struct window_seat_source{
 	bool stylus_barrel;
 	bool stylus_changed;
 	bool stylus_down_pending;
+	/* As a touch that is turned. */
+	bool stylus_turned;
 	bool stylus_up_pending;
 	bool stylus_cancel_pending;
 	bool stylus_target_valid;

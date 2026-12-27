@@ -1047,6 +1047,8 @@ int window_client_destroy_surface(window_client*client,bool event){
 	client->role=WINDOW_ROLE_NONE;
 	if(notify)window_device_manager_emit(client->device,&manager_event);
 	if(event)window_client_queue_event(client,WINDOW_EVENT_DESTROYED,0,0,0);
+	/* A turned output does not wait for a window that is gone, also if its program died. */
+	window_turn_check(client->device->compositor);
 	return 0;
 }
 
@@ -1252,6 +1254,7 @@ static void window_client_finish_close(window_client*client,bool released,
 	uintn_t flags;
 	int r=0;
 	if(released){
+		display_allow_turn_hold(display_from_device(windowdev->display),false);
 		revoke=(window_seat_gesture_owner){
 			.identity=NULL,.generation=windowdev->gesture_generation,
 		};
@@ -1601,6 +1604,8 @@ static void window_device_display_notify(device*display,uint32_t event){
 		window_bus_outputs_changed();
 	if(event&DISPLAY_NOTIFY_FIRST_FRAME)
 		window_device_manager_first_frame(windowdev);
+	if(event&DISPLAY_NOTIFY_GEOMETRY_CHANGED)
+		window_turn_begin(windowdev->compositor);
 	window_device_release_output(windowdev);
 	/* A new logical size lists the outputs again, so sessions lay them out anew. */
 	if(event&DISPLAY_NOTIFY_GEOMETRY_CHANGED)window_bus_outputs_changed();

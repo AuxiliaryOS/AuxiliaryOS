@@ -583,6 +583,9 @@ extern int window_method_boot_logo(window_request*request);
 extern int window_method_manager_claim(window_request*request);
 extern int window_method_manager_release(window_request*request);
 extern int window_method_manager_status(window_request*request);
+extern int window_method_manager_laid_out(window_request*request);
+/* As the manager's word, or EPERM: only a manager that is there is waited for. */
+extern int window_client_laid_out(window_client*client,uint32_t rotation,uint64_t width,uint64_t height);
 extern int window_method_manager_gesture_regions(window_request*request);
 extern int window_method_manager_resolve_gesture(window_request*request);
 extern int window_method_manager_back(window_request*request);

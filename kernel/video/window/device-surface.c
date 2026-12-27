@@ -860,6 +860,7 @@ int window_client_resize(window_client*client,uint32_t width,uint32_t height,uin
 	window_client_staging_settled(client);
 	client->retired_staging=client->staging;
 	client->staging=staging;
+	__atomic_store_n(&client->win->undrawn,true,__ATOMIC_RELEASE);
 	__atomic_store_n(&client->resize_held,false,__ATOMIC_RELEASE);
 	return window_client_queue_configure(client,cookie,WINDOW_EVENT_CONFIGURE_BUFFER_CHANGED);
 }
@@ -887,6 +888,7 @@ int window_client_resize_held(window_client*client,uint32_t width,uint32_t heigh
 	client->retired_staging=client->staging;
 	client->staging=staging;
 	client->held_bo=0;
+	__atomic_store_n(&client->win->undrawn,true,__ATOMIC_RELEASE);
 	__atomic_store_n(&client->resize_held,
 		info.config.width!=width||info.config.height!=height,__ATOMIC_RELEASE);
 	return window_client_queue_configure(client,cookie,WINDOW_EVENT_CONFIGURE_BUFFER_CHANGED);
@@ -1063,6 +1065,7 @@ int window_method_damage(window_request*request){
 	}else if(r==ENOENT||(!r&&!bo_id)){
 		r=window_client_upload(client,&dirty);
 	}
+	if(!r)__atomic_store_n(&client->win->undrawn,false,__ATOMIC_RELEASE);
 	if(begin){
 		static uint64_t last;
 		uint64_t end=timer_read_tick(),freq=timer_read_freq(),second=end/freq;
@@ -1130,6 +1133,7 @@ int window_method_present(window_request*request){
 		else r=window_present(client->win,NULL);
 	}
 	if(r||(r=window_client_window_info_retry(client->win,&info))!=0)goto fail_eink;
+	__atomic_store_n(&client->win->undrawn,false,__ATOMIC_RELEASE);
 	window_client_queue_event(client,WINDOW_EVENT_FRAME,0,cookie,info.frame);
 	window_reply_uint(request,"frame",info.frame);
 	if(eink_reserved)window_reply_uint(request,"generation",generation);
