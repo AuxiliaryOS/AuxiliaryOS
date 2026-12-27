@@ -1529,6 +1529,14 @@ static int terminal_ui_show(terminal_ui*ui){
 	return gui_window_client_set_visible(ui->app.client,true,1);
 }
 
+/* What a step says when its window failed: 1 if only the output went, so that it is to be made again, or else result. */
+static int terminal_ui_over(terminal_ui*ui,int result){
+	int saved=errno;
+	if(aux_lv_window_alive(ui->window))(void)aux_lv_window_poll(ui->window,0);
+	errno=saved;
+	return aux_lv_window_lost(ui->window)?1:result;
+}
+
 int terminal_ui_start(terminal_ui*ui){
 	size_t columns=ui->app.terminal_frame.width/ui->app.cell_width;
 	size_t rows=ui->app.terminal_frame.height/ui->app.cell_height;
@@ -1541,24 +1549,17 @@ int terminal_ui_start(terminal_ui*ui){
 	/* Layout is stable now; resize events from this first frame must not
 	 * shorten the PTY grid before the window is shown. */
 	ui->started=true;
-	if(!ui->app.client->activity&&aux_lv_window_present_full(ui->window)<0)return -1;
+	/* The output may go before anything is shown, too: the first step has the window go on elsewhere. */
+	if(!ui->app.client->activity&&aux_lv_window_present_full(ui->window)<0&&terminal_ui_over(ui,-1)<0)return -1;
 	if (!ui->app.client->activity) {
 		ui->presented = true;
 		if (ui->app.client->mapping)
 			ui->rendered_generation = ui->app.client->mapped_info.generation;
 	}
-	if(terminal_ui_show(ui)<0)return -1;
+	if(terminal_ui_show(ui)<0&&terminal_ui_over(ui,-1)<0)return -1;
 	aux_lv_window_set_refresh(ui->window,true);
 	ui->ticked=terminal_now_ms();
 	return 0;
-}
-
-/* What a step says when its window failed: 1 if only the output went, so that it is to be made again, or else result. */
-static int terminal_ui_over(terminal_ui*ui,int result){
-	int saved=errno;
-	if(aux_lv_window_alive(ui->window))(void)aux_lv_window_poll(ui->window,0);
-	errno=saved;
-	return aux_lv_window_lost(ui->window)?1:result;
 }
 
 /* All that is sized by the density again; the grid keeps its font. */

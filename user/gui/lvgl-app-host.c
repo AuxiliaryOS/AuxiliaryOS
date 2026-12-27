@@ -577,10 +577,11 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 	aux_lv_app_build(host,screen,pack);
 	fprintf(stdout,"lvgl-app: built %s\n",host->title);
 	client=aux_lv_window_client(window);
-	if(aux_lv_app_show(host,window)<0){result=-1;goto done;}
+	/* The output may go before anything is shown, too: the loop has the window go on elsewhere. */
+	if(aux_lv_app_show(host,window)<0&&!aux_lv_app_lost(window)){result=-1;goto done;}
 	if(client->mapping){
 		int present = aux_lv_app_present_now(window, screen, true);
-		if(present<0){
+		if(present<0&&!aux_lv_app_lost(window)){
 			int saved=errno;
 			aux_lv_app_cleanup(host);
 			aux_css_clear(screen);

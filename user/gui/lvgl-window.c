@@ -169,7 +169,8 @@ struct aux_lv_window{
 	bool movable;
 	/* Its output went: not alive, and without a client until it is reopened. */
 	bool lost;
-	uint64_t lost_birth;
+	/* The client forgets it with the event that ends the window, and the session is asked by it after that. */
+	uint64_t birth;
 	bool frame_continuous;
 	bool continuous_frame;
 	bool frame_clock_unsupported;
@@ -1333,6 +1334,7 @@ static int aux_lv_window_connect(aux_lv_window*window,unsigned output,const char
 	if(uncached)create->flags|=WINDOW_CREATE_UNCACHED;
 	if(gui_window_client_create(&window->client,create,&id)<0)return -1;
 	window->window_id=id;
+	window->birth=window->client.info.birth;
 	return title&&(caps.features&WINDOW_FEATURE_TITLE)?
 		gui_window_client_set_title(&window->client,title):0;
 }
@@ -3525,7 +3527,6 @@ static void aux_lv_window_detach(aux_lv_window*window){
 	};
 	bool activity=window->client.activity!=0;
 	window->lost=true;
-	window->lost_birth=window->client.info.birth;
 	for(;;){
 		for(child=aux_lv_windows;child&&(child->transient_parent!=window||
 			child->lost||child->destroying);child=child->next);
@@ -3592,7 +3593,7 @@ int aux_lv_window_leave(aux_lv_window*window){
 }
 
 uint64_t aux_lv_window_birth(const aux_lv_window*window){
-	return !window?0:window->lost?window->lost_birth:window->client.info.birth;
+	return window?window->birth:0;
 }
 
 int aux_lv_window_set_title(aux_lv_window*window,const char*title){
