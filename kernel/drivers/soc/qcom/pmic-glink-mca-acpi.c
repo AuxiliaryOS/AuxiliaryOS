@@ -223,14 +223,16 @@ static bool steps_exceed(const mca_steps*steps,const mca_steps*limit){
 	return false;
 }
 
-/* Once a hotter band allows less, no band past it allows more than the cooler one next to it, at any voltage. */
+/*
+ * From the first band that allows less than the cooler one next to it, at any
+ * voltage, no band allows more than the cooler one next to it, at any voltage.
+ */
 static bool bands_derate(const mca_bands*bands){
 	bool falling=false;
 	for(size_t i=1;i<bands->count;i++){
 		const mca_steps*hotter=&bands->band[i].steps,*cooler=&bands->band[i-1].steps;
-		bool more=steps_exceed(hotter,cooler);
-		if(hotter->ma[0]<cooler->ma[0]||(!more&&steps_exceed(cooler,hotter)))falling=true;
-		if(falling&&more)return false;
+		if(steps_exceed(cooler,hotter))falling=true;
+		if(falling&&steps_exceed(hotter,cooler))return false;
 	}
 	return true;
 }

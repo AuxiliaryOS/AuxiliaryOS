@@ -123,13 +123,20 @@ static const char jeita_steps[]=
 	"45\0" "50\0" "2\0" "2\0" ma "\0" "4480\0" "452\0" "null\0" \
 	"50\0" "65535\0" "2\0" "2\0" "0\0" "4060\0" "452\0" "null"
 static const char jeita_falling[]=JEITA_FALLING("3000"),jeita_crossing[]=JEITA_FALLING("4500");
+/* The hotter band allows more up to 4100 mV and less past it. Both start at the same current. */
+static const char jeita_mixed[]=
+	"-65535\0" "0\0" "0\0" "0\0" "0\0" "4500\0" "452\0" "null\0"
+	"0\0" "45\0" "1\0" "2\0" "5000\0" "4500\0" "452\0" "own\0"
+	"45\0" "50\0" "2\0" "2\0" "5000\0" "4500\0" "452\0" "hot\0"
+	"50\0" "65535\0" "2\0" "2\0" "0\0" "4060\0" "452\0" "null";
+static const char own_mixed[]="4000\0" "5000\0" "4500\0" "3000",hot_mixed[]="4100\0" "5000\0" "4500\0" "2500";
 static const char own_falling[]="4150\0" "4800\0" "4480\0" "3000";
 static const char own_steps[]="4000\0" "5000\0" "4480\0" "4500",own_many[]="4000\0" "5000\0" "4300\0" "4500\0" "4480\0" "3000";
 /* The steps of both tables end at one voltage; one table gives a voltage twice; steps go on past the float voltage. */
 static const char own_same[]="4150\0" "4700\0" "4480\0" "3000",own_twice[]="4150\0" "4800\0" "4150\0" "3000";
 static const char own_above[]="4000\0" "4700\0" "4490\0" "4600\0" "4520\0" "3000";
 static const char quick_rows[]=QUICK_ROWS("9000","normal"),quick_cells[]="0\0" "abc\0" "rows";
-static const char quick_no_current[]=QUICK_ROWS("0","normal");
+static const char quick_no_current[]=QUICK_ROWS("0","normal"),quick_no_limit[]=QUICK_ROWS("0","null");
 static const char steps_good[]="4150\0" "4800\0" "4000\0" "4470\0" "4000\0" "452";
 static const char steps_rising[]="4150\0" "4000\0" "4000\0" "4470\0" "4800\0" "452";
 static const char cell_models[]="Cell-1#\0" "Cell-2#";
@@ -154,6 +161,7 @@ static bool add_tables(void*tree,const char*jeita,const char*quick,const char*ba
 		!fdt_setprop(tree,fdt_path_offset(tree,quick),"rows",c->quick,(int)c->quick_size)&&
 		!fdt_setprop(tree,fdt_path_offset(tree,quick),"normal",c->steps,sizeof(steps_good))&&
 		!fdt_setprop(tree,fdt_path_offset(tree,jeita),"jeita_para",bands,(int)c->jeita_size)&&
+		!fdt_setprop(tree,fdt_path_offset(tree,jeita),"hot",hot_mixed,sizeof(hot_mixed))&&
 		(!c->own||!fdt_setprop(tree,fdt_path_offset(tree,jeita),"own",c->own,(int)c->own_size));
 }
 
@@ -389,6 +397,16 @@ static void check_charging(void){
 	c.jeita_size=sizeof(jeita_crossing);
 	built=generate_charging(&c,&scope);
 	check(built&&no_cell(&scope),"a known table whose hotter band allows more at some voltage is dropped as a whole");
+	aml_bytes_free(&scope);
+	c=good;
+	c.quick=quick_no_limit;
+	c.quick_size=sizeof(quick_no_limit);
+	c.jeita=c.tree_jeita=jeita_mixed;
+	c.jeita_size=sizeof(jeita_mixed);
+	c.own=own_mixed;
+	c.own_size=sizeof(own_mixed);
+	built=generate_charging(&c,&scope);
+	check(built&&no_cell(&scope),"a known table whose hotter band allows more at low voltages and less at high ones is dropped as a whole");
 	aml_bytes_free(&scope);
 	c=good;
 	c.jeita=c.tree_jeita=jeita_hot;
