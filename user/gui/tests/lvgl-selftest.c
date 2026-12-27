@@ -2206,9 +2206,32 @@ static __attribute__((noinline)) void test_accessibility_bridge(void){
 	lv_anim_set_repeat_count(&endless,LV_ANIM_REPEAT_INFINITE);
 	lv_anim_start(&endless);
 	lv_label_set_text(label,"Offline");
-	check(aux_lv_window_poll(window,1000)==0&&lv_anim_count_running()>0&&
+	check(aux_lv_window_poll(window,AUX_LV_TEST_SETTLE_MS)==0&&lv_anim_count_running()>0&&
 		published_node("Offline",GUI_ACCESSIBILITY_ROLE_LABEL),
-		"a change is published while an animation that never ends is running");
+		"a change is published as soon as any while an animation that never ends is running");
+	{
+		/* One that ends holds it back for half a second, also beside one that does not. */
+		lv_anim_t moving;
+		uint32_t before;
+		struct timespec from,to;
+		int64_t took;
+		lv_anim_init(&moving);
+		lv_anim_set_var(&moving,label);
+		lv_anim_set_exec_cb(&moving,endless_animation);
+		lv_anim_set_duration(&moving,60000);
+		lv_anim_start(&moving);
+		lv_label_set_text(label,"Online");
+		before=mock.accessibility_sets;
+		clock_gettime(CLOCK_MONOTONIC,&from);
+		check(aux_lv_window_poll(window,AUX_LV_TEST_SETTLE_MS)==0,"a window with something on its way is drawn");
+		clock_gettime(CLOCK_MONOTONIC,&to);
+		took=(int64_t)(to.tv_sec-from.tv_sec)*1000+(to.tv_nsec-from.tv_nsec)/1000000;
+		/* A slow machine may have been at it for longer. */
+		check(took>=500||mock.accessibility_sets==before,"what changes meanwhile is held back");
+		lv_anim_delete(label,endless_animation);
+		check(aux_lv_window_poll(window,AUX_LV_TEST_SETTLE_MS)==0&&
+			published_node("Online",GUI_ACCESSIBILITY_ROLE_LABEL),"and published when that is over");
+	}
 	lv_anim_delete(screen,endless_animation);
 	aux_lv_window_destroy(window);
 }

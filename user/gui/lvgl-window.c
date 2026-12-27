@@ -1780,10 +1780,22 @@ int aux_lv_window_refresh_rect(aux_lv_window*window,const gui_rect*rect){
 	return aux_lv_window_present(window);
 }
 
-/* A blinking cursor or a spinner never ends, so an animation holds the tree back only for a while. */
+/*
+ * Whether something is on its way to another place or state. A blinking cursor
+ * or a spinner is not: it never ends. Nor does the scrolling after a throw as
+ * LVGL has it, but that is looked at apart.
+ */
+static bool aux_lv_animation_settles(void){
+	const lv_anim_t*animation;
+	LV_LL_READ(&LV_GLOBAL_DEFAULT()->anim_state.anim_ll,animation)
+		if(animation->repeat_cnt!=LV_ANIM_REPEAT_INFINITE)return true;
+	return false;
+}
+
+/* One animation after another may take long, so that they hold the tree back only for a while. */
 static bool aux_lv_animation_holds_accessibility(aux_lv_window*window){
 	uint64_t now;
-	if(!lv_anim_count_running()){
+	if(!aux_lv_animation_settles()){
 		window->accessibility_held=false;
 		return false;
 	}
