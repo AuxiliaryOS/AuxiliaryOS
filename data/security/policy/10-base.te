@@ -20,6 +20,7 @@ type unlabeled_t, object_type;
 type security_t, object_type;
 type file_t, object_type;
 type exec_t, object_type;
+type lib_t, object_type;
 type confd_exec_t, object_type;
 type storaged_exec_t, object_type;
 type nettools_exec_t, object_type;

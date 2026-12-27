@@ -8,6 +8,7 @@
 #include <unistd.h>
 #include <stdc/syscall.h>
 #include <sys/auxmac.h>
+#include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
@@ -314,6 +315,20 @@ static bool logd_socket_probe(int type)
 	return child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&WEXITSTATUS(status)==0;
 }
 
+/* What the start of any program needs: to read the C library and to run what is mapped of it. */
+static bool library_probe(const char *context)
+{
+	pid_t child=fork();
+	if(!child){
+		if(auxmac_set_context(LSM_ATTR_CURRENT,context))_exit(2);
+		int fd=open("/kifs/lib/libc.so",O_RDONLY|O_CLOEXEC);
+		if(fd<0)_exit(3);
+		_exit(mmap(NULL,4096,PROT_READ|PROT_EXEC,MAP_PRIVATE,fd,0)!=MAP_FAILED?0:4);
+	}
+	int status;
+	return child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&WEXITSTATUS(status)==0;
+}
+
 static void mac_services_live(void)
 {
 	char context[64];
@@ -338,6 +353,13 @@ static void mac_services_live(void)
 	static const char content[]="system_u:object_r:httpd_content_t:s0";
 	ktest_check(getxattr("/usr/share/httpd/www/index.html","security.auxlabel",context,sizeof(context))==sizeof(content)-1&&
 		!memcmp(context,content,sizeof(content)-1),"MAC services: the initramfs labels packaged HTTP content");
+	static const char library[]="system_u:object_r:lib_t:s0";
+	ktest_check(getxattr("/kifs/lib/ld.so","security.auxlabel",context,sizeof(context))==sizeof(library)-1&&
+		!memcmp(context,library,sizeof(library)-1),"MAC services: the libraries of the image have a label of their own");
+	static const char *const domains[]={"system_u:system_r:httpd_t:s0","system_u:system_r:logd_t:s0",
+		"system_u:system_r:storaged_t:s0","system_u:system_r:user_t:s0"};
+	for(size_t i=0;i<sizeof(domains)/sizeof(*domains);i++)
+		ktest_check(library_probe(domains[i]),"MAC services: a confined program gets its libraries");
 }
 
 KTEST_ACCESS_EXPLICIT(mac_services_live_test,"mac-services-live",mac_services_live);
