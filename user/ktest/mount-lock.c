@@ -484,6 +484,17 @@ static void alias_case(const char*on,const char*by){
 	two_paths_end();
 }
 
+/* Whether the table says that what is mounted on at shows its file system from root on. */
+static bool shows(const char*at,const char*root){
+	char line[1024],from[256],target[256];
+	bool same=false;
+	FILE*table=fopen("/proc/self/mountinfo","r");
+	while(table&&fgets(line,sizeof(line),table))
+		if(sscanf(line,"%*s %*s %*s %255s %255s",from,target)==2&&!strcmp(target,at))same=!strcmp(from,root);
+	if(table)fclose(table);
+	return same;
+}
+
 /* The two roots differ: S is A/sub, and follows that folder when it is renamed. */
 static void subtree_case(void){
 	if(mount("tmpfs",A,"tmpfs",0,"size=1m")||mkdir(A "/sub",0755)||mkdir(A "/sub/dir",0755)||
@@ -491,12 +502,14 @@ static void subtree_case(void){
 		check(false,"bind a folder of a file system");
 		return;
 	}
+	check(shows(A,"/")&&shows(S,"/sub"),"the table tells the folder that a bind shows");
 	check(marked(S "/dir/x"),"mount by the folder's own path");
 	check(!rename(A "/sub/dir",A "/sub/d2")&&seen(S "/d2/x"),"it follows a rename by the whole one");
 	check(!umount(S "/d2/x"),"unmount it");
 	check(marked(A "/sub/d2/x"),"mount by the whole path");
 	check(!rename(S "/d2",S "/d3")&&seen(A "/sub/d3/x"),"it follows a rename by the folder's");
 	check(!rename(A "/sub",A "/sub2")&&seen(A "/sub2/d3/x"),"the bound folder itself moves");
+	check(shows(S,"/sub2"),"and the table tells its new name");
 	check(marked(S "/d3/x")&&!rename(A "/sub2/d3",A "/sub2/d4")&&seen(S "/d4/x"),
 		"and what is mounted under its bind still follows");
 	check(!umount(S "/d4/x")&&!umount(A "/sub2/d4/x"),"unmount both");

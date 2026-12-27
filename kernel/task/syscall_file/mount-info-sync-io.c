@@ -203,7 +203,7 @@ static intn_t sys_statmount(
 			r=EOVERFLOW;
 			goto done;
 		}
-		if(unlikely(!(strings=kvzalloc(1+3*FILE_PATH_MAX+2*FILE_NAME_MAX)))){
+		if(unlikely(!(strings=kvzalloc(1+4*FILE_PATH_MAX+2*FILE_NAME_MAX)))){
 			r=ENOMEM;goto done;
 		}
 		/* Offset zero always names an empty string, even if no field is emitted. */
@@ -241,7 +241,7 @@ static intn_t sys_statmount(
 		))!=0))goto done;
 		if((wanted&STATMOUNT_MNT_ROOT)&&unlikely((r=statmount_string_add(
 			&st,strings,&used,bufsize,STATMOUNT_MNT_ROOT,
-			"/",&st.mnt_root
+			record->root,&st.mnt_root
 		))!=0))goto done;
 		if((wanted&STATMOUNT_MNT_POINT)&&unlikely((r=statmount_string_add(
 			&st,strings,&used,bufsize,STATMOUNT_MNT_POINT,
