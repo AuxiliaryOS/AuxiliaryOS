@@ -46,10 +46,15 @@ REGISTER_EARLY_CMDLINE(movable_min){
 	.max.uint64=UINT64_MAX/SIZE_1MB,
 };
 
-void mm_pageblock_init(size_t pages){
+void mm_pageblock_init(size_t pages,size_t whole){
 	uintn_t low=(uintn_t)(SIZE_4GB>>PAGE_SIZE_BITS);
-	/* Small machines have too few pageblocks for keeping them apart to help. */
-	typed=wanted&&pages>=SIZE_256MB/PAGE_SIZE&&pages/PAGEBLOCK_PAGES>=64U;
+	/*
+	 * Small machines have too few pageblocks for keeping them apart to help. The
+	 * same goes for memory which a kexec handed over in pieces: the few whole
+	 * ones would go to single pages, although the rest is nothing but those.
+	 */
+	typed=wanted&&pages>=SIZE_256MB/PAGE_SIZE&&whole/PAGEBLOCK_PAGES>=64U&&whole>=pages/2U;
+	if(wanted&&!typed)log_info("pageblocks are not kept apart: %zu of %zu pages are in whole ones",whole,pages);
 	low_end_pfn=typed&&mem_map_start_pfn<low&&mem_map_end_pfn>low?low:0;
 }
 

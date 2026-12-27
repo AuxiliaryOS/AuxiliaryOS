@@ -136,8 +136,8 @@ static inline mm_zone*mm_zone_for_page(page*p){
 }
 
 /* pageblock.c: page_lock held for all but init. */
-// before any memory is added, with how many pages there will be
-extern void mm_pageblock_init(size_t pages);
+// before any memory is added, with how many pages there will be and how many of them in whole pageblocks
+extern void mm_pageblock_init(size_t pages,size_t whole);
 // which list a block starting at p is on; FREE_UNMOVABLE alone without pageblocks
 extern unsigned mm_page_list(const page*p);
 // the list a request with flags takes from first

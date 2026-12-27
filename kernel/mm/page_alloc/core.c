@@ -39,6 +39,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/mm/page.h>
 #include<kernel/mm/numa.h>
+#include<kernel/mm/unusable.h>
 #include<kernel/task/task-api.h>
 #include<kernel/time/timer.h>
 #include<kernel/mm/oom.h>
@@ -475,11 +476,20 @@ void mm_page_init(void){
 		spinlock_init(&mm_zones[nid].lock);
 		spinlock_init(&mm_zones[nid].file_lru.lock);
 	}
-	// whether to keep pageblocks apart goes by how much RAM is about to be added
-	size_t pages=0;
+	// whether to keep pageblocks apart goes by how much RAM is about to be added, and in how large pieces
+	const uintn_t block=PAGEBLOCK_PAGES*PAGE_SIZE;
+	size_t pages=0,whole=0,run;
 	memory_map item;
-	for(size_t i=0;mm_get_phy_map_item(&item,MEM_AVAILABLE,i);i++)pages+=item.size/PAGE_SIZE;
-	mm_pageblock_init(pages);
+	for(size_t i=0;mm_get_phy_map_item(&item,MEM_AVAILABLE,i);i++){
+		// as add_heap(): the loader's files in memory are for reading only
+		if(!item.flags.bits.readable||!item.flags.bits.writable)continue;
+		for(uintn_t at=item.base,end=item.base+item.size;(run=mm_usable_next(&at,end));at+=run){
+			uintn_t first=round_up(at,block),last=round_down(at+run,block);
+			pages+=run/PAGE_SIZE;
+			if(last>first)whole+=(last-first)/PAGE_SIZE;
+		}
+	}
+	mm_pageblock_init(pages,whole);
 	log_debug(
 		"page metadata covers pfn 0x%"FMT_HN" - 0x%"FMT_HN" (%"FMT_S" bytes, saved %"FMT_HN" bytes, %u zones)",
 		mem_map_start_pfn,mem_map_end_pfn,bytes,dense_bytes-bytes,mm_zone_count
