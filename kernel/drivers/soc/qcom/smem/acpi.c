@@ -2,6 +2,7 @@
 /* Inter-processor communication stack (RPEN, GLNK, IPC0, PDSR, TFTP, SSDD, QDIG), anchored on SMEM. */
 
 #include<kernel/firmware/acpi-dt.h>
+#include"acpi-glink.h"
 
 #define MPROC_STA_PRESENT 0x0f
 #define MPROC_GLNK 1
@@ -69,4 +70,5 @@ const driver_acpi_ops qcom_smem_acpi={
 	#endif
 	.dt_prepare=qcom_acpi_globals,
 	.dt_describe=mproc_add,
+	.dt_finalize=qcom_glink_acpi_finalize,
 };

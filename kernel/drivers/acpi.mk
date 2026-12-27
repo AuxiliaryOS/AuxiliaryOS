@@ -29,6 +29,7 @@ driver-acpi-sources := \
 	kernel/drivers/interaction/input/button/gpio-keys-acpi.c \
 	kernel/drivers/soc/qcom/llcc/acpi.c \
 	kernel/drivers/soc/qcom/smem/acpi.c \
+	kernel/drivers/soc/qcom/smem/acpi-glink.c \
 	kernel/drivers/soc/qcom/smem/acpi-globals.c \
 	kernel/drivers/soc/qcom/smem/acpi-services.c \
 	kernel/drivers/interaction/input/keyboard/nanosic-keyboard/acpi.c \
@@ -140,6 +141,7 @@ driver-acpi-$(CONFIG_QCOM_SOC) += kernel/drivers/interaction/display/backlight/a
 driver-acpi-$(CONFIG_INPUT_BUTTONS) += kernel/drivers/interaction/input/button/gpio-keys-acpi.c
 driver-acpi-$(CONFIG_QCOM_SOC) += kernel/drivers/soc/qcom/llcc/acpi.c
 driver-acpi-$(CONFIG_QCOM_SOC) += kernel/drivers/soc/qcom/smem/acpi.c
+driver-acpi-$(CONFIG_QCOM_SOC) += kernel/drivers/soc/qcom/smem/acpi-glink.c
 driver-acpi-$(CONFIG_QCOM_SOC) += kernel/drivers/soc/qcom/smem/acpi-globals.c
 driver-acpi-$(CONFIG_QCOM_SOC) += kernel/drivers/soc/qcom/smem/acpi-services.c
 driver-acpi-$(CONFIG_KEYBOARD_NANOSIC) += kernel/drivers/interaction/input/keyboard/nanosic-keyboard/acpi.c
