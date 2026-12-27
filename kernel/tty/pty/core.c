@@ -426,6 +426,7 @@ int pty_slave_read(
 	size_t count=0;
 	bool nonblock=fo&&has_bit(fo->flags,FILE_NONBLOCK);
 	pid_t session,foreground;
+	bool waited=false;
 	int error;
 	(void)pos;
 	if(unlikely(!p||!reads||(!buffer&&length)))RET(EINVAL);
@@ -451,6 +452,16 @@ int pty_slave_read(
 			if(r==EINTR)syscall_restart_mark(SYSCALL_RESTART_SYS);
 			return r;
 		}
+		waited=true;
+	}
+	/*
+	 * The master is closed and no line was finished. As in Linux, who waited
+	 * for more is told so, and who comes later is at the end.
+	 */
+	if(!p->master_live&&(has_bit(p->termios.c_lflag,ICANON)?!pty_input_canonical_ready(p):!p->input_count)){
+		spinlock_unlock(&p->lock);
+		if(waited)RET(EIO);
+		return 0;
 	}
 	while(count<length&&p->input_count){
 		pty_input_event*event=pty_input_at(p,0);

@@ -3,11 +3,14 @@
 #include<errno.h>
 #include<fcntl.h>
 #include<pty.h>
+#include<signal.h>
 #include<stdbool.h>
+#include<stdio.h>
 #include<string.h>
 #include<termios.h>
 #include<unistd.h>
 #include<sys/ioctl.h>
+#include<sys/wait.h>
 
 extern void ktest_check(bool ok,const char*what);
 
@@ -104,7 +107,66 @@ static void lines_switched(void){
 	lines_close(&t);
 }
 
+// it sleeps in a call, or 5 s are over
+static bool process_waits(pid_t pid){
+	char path[32],data[256];
+	snprintf(path,sizeof(path),"/proc/%d/stat",(int)pid);
+	for(unsigned i=0;i<500U;i++){
+		int fd=open(path,O_RDONLY|O_CLOEXEC);
+		ssize_t got=fd<0?-1:read(fd,data,sizeof(data)-1);
+		if(fd>=0)close(fd);
+		if(got<=0)return false;
+		data[got]=0;
+		const char*state=strrchr(data,')');
+		if(state&&!strncmp(state,") S",3))return true;
+		usleep(10000);
+	}
+	return false;
+}
+
+static void lines_closed(void){
+	pty_ends t;
+	int status=0,ready[2]={-1,-1};
+	bool ok=lines_open(&t)&&PUT(&t,"ab");
+	if(ok)close(t.master),t.master=-1;
+	ktest_check(ok&&lines_waiting(&t,0)&&READ(&t,"")&&READ(&t,""),"an unfinished line is not read once the master is closed");
+	lines_close(&t);
+	ok=lines_open(&t)&&PUT(&t,"ab\ncd");
+	if(ok)close(t.master),t.master=-1;
+	ktest_check(ok&&READ(&t,"ab\n")&&READ(&t,""),"a line that was finished still is, and then there is no more");
+	lines_close(&t);
+
+	/* The reader has no copy of the master, or closing it here would close nothing. */
+	ok=lines_open(&t)&&PUT(&t,"ab")&&pipe(ready)==0;
+	pid_t child=ok?fork():-1;
+	if(child==0){
+		char data[8];
+		int flags=fcntl(t.slave,F_GETFL);
+		close(t.master);
+		if(flags<0||fcntl(t.slave,F_SETFL,flags&~O_NONBLOCK)<0||write(ready[1],"r",1)!=1)_exit(2);
+		errno=0;
+		_exit(read(t.slave,data,sizeof(data))<0&&errno==EIO?0:1);
+	}
+	if(child>0){
+		char go;
+		ok=read(ready[0],&go,1)==1&&process_waits(child);
+		close(t.master),t.master=-1;
+		pid_t got;
+		for(unsigned i=0;(got=waitpid(child,&status,WNOHANG))==0&&i<500U;i++)usleep(10000);
+		if(got==0){
+			kill(child,SIGKILL);
+			(void)waitpid(child,&status,0);
+		}
+		ok=ok&&got==child&&WIFEXITED(status)&&WEXITSTATUS(status)==0;
+	}
+	ktest_check(child>0&&ok,"a read that waits for the rest of a line fails with EIO when the master is closed");
+	if(ready[0]>=0)close(ready[0]);
+	if(ready[1]>=0)close(ready[1]);
+	lines_close(&t);
+}
+
 void test_pty_lines(void){
 	lines_ends();
 	lines_switched();
+	lines_closed();
 }
