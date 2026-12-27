@@ -15,6 +15,7 @@
 #include<errno.h>
 #include<stdint.h>
 #include<stdlib.h>
+#include<kernel/mm/memory.h>
 #include<string.h>
 #include<kernel/core/device-pm.h>
 #include<kernel/core/driver.h>
@@ -435,7 +436,7 @@ static int pm_order(device_pm_cycle*cycle,device_pm_report*report){
 		g.count,g.edge_count,g.scc_count,(unsigned long long)(timer_read_milliseconds()-start),
 		cycle->total,report->skipped);
 	pm_graph_free(&g);
-	free(g.devices);
+	kvfree(g.devices);
 	return error;
 }
 

@@ -18,6 +18,7 @@
 #include<stddef.h>
 #include<stdbool.h>
 #include<stdlib.h>
+#include<kernel/mm/memory.h>
 #include<string.h>
 #include<stdio.h>
 #include<list.h>
@@ -582,14 +583,14 @@ device**device_observation_copy(size_t*count){
 		return NULL;
 	}
 	if(capacity>SIZE_MAX/sizeof(device*))EPRET(EOVERFLOW);
-	device**snapshot=malloc(capacity*sizeof(*snapshot));
+	device**snapshot=kvmalloc(capacity*sizeof(*snapshot));
 	if(!snapshot)return NULL;
 	spinlock_lock(&devs_lock);
 	for(entry=list_first_ext(drv_devices);entry&&used<capacity;entry=list_next_ext(entry))snapshot[used++]=entry->data;
 	bool changed=entry||used!=capacity;
 	spinlock_unlock(&devs_lock);
 	if(changed){
-		free(snapshot);
+		kvfree(snapshot);
 		EPRET(ESTALE);
 	}
 	*count=used;

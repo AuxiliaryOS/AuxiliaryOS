@@ -2,6 +2,7 @@
 /* Ungate the clock branches published devices name, from \_SB._INI. */
 
 #include<kernel/firmware/acpi-dt.h>
+#include<kernel/firmware/acpi-memory.h>
 #include"acpi.h"
 #include<stdlib.h>
 
@@ -148,14 +149,14 @@ static void clock_end(aml_bytes*scope,acpi_dt_context*context,size_t claimed){
 	aml_field_entry entry;
 	aml_bytes field,mask,expression;
 	size_t above,field_count;
-	clock_state*state=calloc(1,sizeof(*state));
+	clock_state*state=acpi_mem_zalloc(1,sizeof(*state));
 	if(!state){
 		scope->error=ENOMEM;
 		return;
 	}
 	for(size_t i=0;i<context->namespace.count;i++)clock_read_device(state,context,context->namespace.entries[i].node);
 	if(!state->enable_count){
-		free(state);
+		acpi_mem_free(state);
 		return;
 	}
 	for(size_t index=0;index<state->controller_count;index++){
@@ -192,7 +193,7 @@ static void clock_end(aml_bytes*scope,acpi_dt_context*context,size_t claimed){
 	acpi_dt_info(
 		"%u branches ungated across %u controllers in \\_SB._INI",(unsigned)state->enable_count,(unsigned)state->controller_count
 	);
-	free(state);
+	acpi_mem_free(state);
 }
 
 const driver_acpi_ops qcom_gcc_acpi={

@@ -2,6 +2,7 @@
 /* Switch the pins published serial engines use to their functions, from \_SB._INI. */
 
 #include<kernel/firmware/acpi-dt.h>
+#include<kernel/firmware/acpi-memory.h>
 #include<kernel/soc/qcom/acpi.h>
 #include"acpi.h"
 #include<stdio.h>
@@ -311,7 +312,7 @@ static void pinctrl_end(aml_bytes*scope,acpi_dt_context*context,size_t claimed){
 	uint64_t base,size;
 	size_t above;
 	int node;
-	pinctrl_state*state=calloc(1,sizeof(*state));
+	pinctrl_state*state=acpi_mem_zalloc(1,sizeof(*state));
 	if(!state){
 		scope->error=ENOMEM;
 		return;
@@ -326,7 +327,7 @@ static void pinctrl_end(aml_bytes*scope,acpi_dt_context*context,size_t claimed){
 		if(node>=0&&acpi_dt_is_enabled(context->fdt,node))pinctrl_read_device(state,context->fdt,node);
 	}
 	if(!state->pin_count||acpi_dt_get_reg(context->fdt,state->controller,0,&base,&size)){
-		free(state);
+		acpi_mem_free(state);
 		return;
 	}
 	for(size_t i=0;i<state->pin_count;i++){
@@ -359,7 +360,7 @@ static void pinctrl_end(aml_bytes*scope,acpi_dt_context*context,size_t claimed){
 		acpi_dt_info("gpio%u takes 0x%x under mask 0x%x",pin->pin,pin->value,pin->mask);
 	}
 	acpi_dt_info("%u pins switched to their serial engines in \\_SB._INI",(unsigned)state->pin_count);
-	free(state);
+	acpi_mem_free(state);
 }
 
 const driver_acpi_ops qcom_pinctrl_acpi={

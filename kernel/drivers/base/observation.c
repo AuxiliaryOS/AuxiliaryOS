@@ -3,6 +3,7 @@
 #include"observation-private.h"
 #include<errno.h>
 #include<stdlib.h>
+#include<kernel/mm/memory.h>
 #include<kernel/core/device-snapshot.h>
 
 /* Probes and domain attaches refused while observed get another pass. */
@@ -48,7 +49,7 @@ device*device_snapshot_at(const device_snapshot*snapshot,size_t index){
 
 void device_snapshot_release(device_snapshot*snapshot){
 	if(!snapshot)return;
-	free(snapshot->devices);
+	kvfree(snapshot->devices);
 	free(snapshot);
 	observation_end();
 }
