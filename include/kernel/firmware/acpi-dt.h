@@ -297,6 +297,8 @@ typedef struct acpi_dt_services{
 	int(*system_cache)(void*context,uint64_t*bytes,unsigned*ways);
 	/* Whether the running system found a node's hardware not fitted, as a shared vendor tree lists such. */
 	bool(*absent)(void*context,int node);
+	/* Check platform claims outside the DT AML and, for shared RAM, EFI ownership. */
+	int(*check_memory)(void*context,uint64_t base,uint64_t length,bool reserved);
 	void*context;
 }acpi_dt_services;
 

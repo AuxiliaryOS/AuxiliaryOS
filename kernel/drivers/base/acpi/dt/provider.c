@@ -14,6 +14,7 @@
 #include<kernel/core/sections.h>
 #include<kernel/connections/i2c.h>
 #include<kernel/mm/memory.h>
+#include<kernel/mm/inventory.h>
 #include<kernel/mm/page.h>
 #include<kernel/pci/pci.h>
 #include<kernel/task/sync.h>
@@ -139,11 +140,93 @@ static int add_table(acpi_description_builder*builder,acpi_dt_context*context,in
 	return error;
 }
 
+static bool intersects(uint64_t start,uint64_t length,uint64_t base,uint64_t size){
+	return size&&(base<start?start-base<size:base-start<length);
+}
+
+/* These objects are described outside the DT AML, including the MADT's GICD. */
+static bool platform_claim(const acpi_object_description*obj,uint64_t base,uint64_t length){
+	switch(obj->kind){
+	case ACPI_OBJECT_GIC:
+		return intersects(base,length,obj->gic.distributor,obj->gic.distributor_size)||
+			intersects(base,length,obj->gic.redistributor,
+					obj->gic.redistributor_size)||
+			intersects(base,length,obj->gic.cpu_interface,
+					obj->gic.cpu_interface_size);
+	case ACPI_OBJECT_GIC_MSI:
+		return intersects(base,length,obj->gic_msi.base,obj->gic_msi.size);
+	case ACPI_OBJECT_UART:
+		return intersects(base,length,obj->uart.base,obj->uart.size);
+	case ACPI_OBJECT_PCI_ROOT:
+		return intersects(base,length,obj->pci_root.ecam,obj->pci_root.size);
+	case ACPI_OBJECT_PCI_WINDOW:
+		return obj->pci_window.type!=ACPI_PCI_IO&&
+			intersects(base,length,obj->pci_window.cpu,obj->pci_window.size);
+	default:
+		return false;
+	}
+}
+
+static int check_memory(void*context,uint64_t base,uint64_t length,bool reserved){
+	acpi_description_builder*builder=context;
+	size_t objects=acpi_description_count(builder);
+	size_t count=mm_get_phy_map_count();
+	memory_map*map;
+	int error;
+
+	if(!length||length>UINT64_MAX-base||!count)
+		return EINVAL;
+	for(size_t i=0;i<objects;i++){
+		acpi_object_description obj;
+
+		error=acpi_description_get(builder,i+1,&obj);
+		if(error&&error!=ENOENT)
+			return error;
+		if(!error&&platform_claim(&obj,base,length))
+			return EADDRINUSE;
+	}
+
+	/*
+	 * The EFI physical map emits MEM_RESERVED as Reserved, never free pages.
+	 * A no-map area whose node is a device too, as SMEM's, is that device's
+	 * window from its probe on, and as little anybody's RAM.
+	 */
+	map=acpi_mem_zalloc(count,sizeof(*map));
+	if(!map)
+		return ENOMEM;
+	error=mm_inventory_copy_map(map,count,&count);
+	if(!error){
+		uint64_t covered=0;
+
+		for(size_t i=0;i<count;i++){
+			const memory_map*m=&map[i];
+
+			if(!intersects(base,length,m->base,m->size))
+				continue;
+			if(m->type==MEM_RESERVED||(reserved&&m->type==MEM_MMIO&&m->flags.bits.nomap)){
+				uint64_t start=MAX(base,m->base);
+				uint64_t end=MIN(base+length,m->base+m->size);
+
+				covered+=end-start;
+			}else if(reserved||m->type!=MEM_MMIO){
+				error=EADDRINUSE;
+				break;
+			}
+		}
+		if(!error&&reserved&&covered!=length)
+			error=ENOENT;
+	}
+	acpi_mem_free(map);
+	return error;
+}
+
 static int collect(const acpi_description_context*description,acpi_description_builder*builder){
 	acpi_dt_services services={
 		.reserve_page=reserve_page,
 		.pcie_bridges=pcie_bridges,
 		.absent=node_absent,
+		.check_memory=check_memory,
+		.context=builder,
 	};
 	acpi_dt_context context;
 	if(description->view!=ACPI_RESOURCE_VIEW_PHYSICAL||!fdt_virt_address)return 0;

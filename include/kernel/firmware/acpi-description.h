@@ -220,6 +220,8 @@ typedef struct driver_acpi_ops{
 	void(*dt_begin)(struct aml_bytes*scope,struct acpi_dt_context*context);
 	void(*dt_describe)(struct aml_bytes*scope,struct acpi_dt_context*context,int node,size_t index);
 	void(*dt_end)(struct aml_bytes*scope,struct acpi_dt_context*context,size_t count);
+	/* Optional resources can only be placed after all required devices. */
+	void(*dt_finalize)(struct aml_bytes*scope,struct acpi_dt_context*context,size_t count);
 	const struct driver_acpi_ops*dt_next;
 }driver_acpi_ops;
 

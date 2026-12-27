@@ -212,6 +212,9 @@ void acpi_dt_run_drivers(acpi_dt_context*context){
 	}
 	for(size_t i=0;i<count;i++)
 		if(ops[i]->dt_end)ops[i]->dt_end(&context->devices,context,claimed[i]);
+	for(size_t i=0;i<count;i++)
+		if(ops[i]->dt_finalize&&claimed[i])
+			ops[i]->dt_finalize(&context->devices,context,claimed[i]);
 	acpi_mem_free(claimed);
 	acpi_mem_free(ops);
 	acpi_mem_free(owners);
