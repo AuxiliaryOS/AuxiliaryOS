@@ -139,17 +139,18 @@ bool pty_slave_read_ready(const pty_pair*p){
 	return pty_input_canonical_ready(p)||!p->master_live;
 }
 
+/* As Linux FIONREAD: every complete line in canonical mode, and never the end-of-file marks between them. */
 size_t pty_input_readable(const pty_pair*p){
-	size_t i,bytes=0;
+	bool canonical=has_bit(p->termios.c_lflag,ICANON);
+	size_t i,bytes=0,complete=0;
 	for(i=0;i<p->input_count;i++){
 		const pty_input_event*event=&p->input[
 			(p->input_head+i)%PTY_INPUT_SIZE
 		];
-		if(event->eof)break;
-		bytes++;
-		if(has_bit(p->termios.c_lflag,ICANON)&&(event->eol||event->push))break;
+		if(!event->eof)bytes++;
+		if(event->eof||event->eol||event->push)complete=bytes;
 	}
-	return bytes;
+	return canonical?complete:bytes;
 }
 
 static size_t pty_output_tail(const pty_pair*p){

@@ -12329,6 +12329,16 @@ static void test_pty_api(void){
 			!memcmp(buffer,input_message,sizeof(input_message)-1),
 			"the PTY slave reads intact canonical input"
 		);
+		int waiting=-1;
+		check(
+			write(master,"\4ab\ncd\nef",9)==9&&ioctl(slave,FIONREAD,&waiting)==0&&waiting==6,
+			"FIONREAD counts the complete lines after an end of file, without it"
+		);
+		check(
+			read(slave,buffer,sizeof(buffer))==0&&read(slave,buffer,sizeof(buffer))==3&&
+			ioctl(slave,FIONREAD,&waiting)==0&&waiting==3,
+			"the PTY slave still reads up to the end of file, then a line at a time"
+		);
 		close(slave),slave=-1;
 		close(master),master=-1;
 		check(stat(name,&st)<0&&errno==ENOENT,"closing a PTY pair removes its slave node");
