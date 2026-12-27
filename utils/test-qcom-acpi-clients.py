@@ -224,6 +224,18 @@ def touchscreen(source, output):
     cases.add("nt36532", nt36532, {"NTVT._HID": "CLFN0001", "NTVT.PWMM": None, "NTVT.PHMM": None},
               resources={"NTVT": (r"GpioInt \(Edge, ActiveHigh,(?s:.*?)0x00A2",)})
 
+    def tenths(dtb):
+        for panel in ("/dsi-panels/panel-a", "/dsi-panels/panel-b"):
+            timings = f"{panel}/qcom,mdss-dsi-display-timings"
+            fdtput(dtb, "-c", timings)
+            fdtput(dtb, "-c", f"{timings}/timing@0")
+            fdtput(dtb, "-t", "u", f"{timings}/timing@0", "qcom,mdss-dsi-panel-width", "1600")
+            fdtput(dtb, "-t", "u", f"{timings}/timing@0", "qcom,mdss-dsi-panel-height", "2136")
+            fdtput(dtb, "-t", "u", panel, "qcom,dsi-ctrl-num", "0", "1")
+            fdtput(dtb, "-t", "u", panel, "qcom,mdss-pan-physical-width-dimension", "2387")
+            fdtput(dtb, "-t", "u", panel, "qcom,mdss-pan-physical-height-dimension", "1632")
+    cases.add("nt36536-size-in-tenths", tenths, {"NTVT._HID": "CLFN0009", "NTVT.PWMM": 239, "NTVT.PHMM": 163})
+
     def disagree(dtb):
         fdtput(dtb, "-t", "u", "/dsi-panels/panel-b", "qcom,mdss-pan-physical-width-dimension", "120")
     cases.add("nt36536-panels-disagree", disagree, {"NTVT._HID": "CLFN0009", "NTVT.PWMM": None, "NTVT.PHMM": None},

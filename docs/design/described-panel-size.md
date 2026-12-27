@@ -136,6 +136,12 @@ Callers, each only when its own reading found no usable size:
 Neither caller fails registration on an error: a panel without a size is
 registered as today, with no size.
 
+The ACPI tables read the tree without the display core. `acpi_dt_panel_size()`
+keeps the same order and the same tenths rule there, for the panel description
+and the touchscreens. It holds the live value against the first timing, both
+halves of a dual-DSI panel together, and takes it as millimetres when the panel
+has no timing.
+
 ### 3.4 Lifetime
 
 The size is copied into the connector or panel at registration, so the kind

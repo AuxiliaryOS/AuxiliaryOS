@@ -6,6 +6,7 @@
  */
 
 #include"acpi-dt.h"
+#include<kernel/core/of.h>
 #include<kernel/firmware/machine-description.h>
 #ifndef ACPI_DT_HOST
 #include<kernel/core/cmdline.h>
@@ -98,20 +99,46 @@ int acpi_dt_described_number(const void*blob,int node,const char*property,uint32
 	return 0;
 }
 
-static bool panel_dimension(const void*fdt,int panel,const char*name,const char*vendor,uint64_t*value){
-	return (!acpi_dt_get_integer(fdt,panel,name,value)||!acpi_dt_get_integer(fdt,panel,vendor,value))&&*value;
+/* The two are one fact: ENOENT when the panel states neither, EINVAL when what it states is no size. */
+static int panel_live_size(const void*fdt,int panel,const char*wide,const char*high,uint64_t*width,uint64_t*height){
+	uint64_t w=0,h=0;
+	int no_width=acpi_dt_get_integer(fdt,panel,wide,&w),no_height=acpi_dt_get_integer(fdt,panel,high,&h);
+	if(no_width==ENOENT&&no_height==ENOENT)return ENOENT;
+	if(no_width||no_height||!w||!h)return EINVAL;
+	*width=w;
+	*height=h;
+	return 0;
+}
+
+/* The pixels of the whole panel: a dual-DSI timing gives each controller's half. */
+static bool panel_pixels(const void*fdt,int panel,uint64_t*width,uint64_t*height){
+	int timings=of_subnode_offset(fdt,panel,"qcom,mdss-dsi-display-timings"),length;
+	int timing=timings<0?timings:fdt_first_subnode(fdt,timings);
+	if(timing<0||panel_live_size(fdt,timing,"qcom,mdss-dsi-panel-width","qcom,mdss-dsi-panel-height",width,height))return false;
+	if(*width>UINT16_MAX||*height>UINT16_MAX)return false;
+	if(fdt_getprop(fdt,panel,"qcom,dsi-ctrl-num",&length)&&length==(int)(2*sizeof(fdt32_t)))*width*=2U;
+	return true;
 }
 
 bool acpi_dt_panel_size(const void*fdt,int panel,uint64_t*width,uint64_t*height){
 	struct machine_description_selection selection;
-	int entry;
+	uint64_t columns,rows;
+	int entry,r;
 	*width=*height=0;
 	if(panel<0)return false;
-	bool wide=panel_dimension(fdt,panel,"width-mm","qcom,mdss-pan-physical-width-dimension",width);
-	bool high=panel_dimension(fdt,panel,"height-mm","qcom,mdss-pan-physical-height-dimension",height);
-	if(wide&&high)return true;
-	/* The two are one fact: a tree that states half of it is not completed. */
-	if(wide||high||!machine_select(fdt,&selection))return false;
+	r=panel_live_size(fdt,panel,"qcom,mdss-pan-physical-width-dimension","qcom,mdss-pan-physical-height-dimension",width,height);
+	if(!r){
+		/* Some vendors write tenths: as the DSI driver, above half the pixel count is no size in millimetres. */
+		if(panel_pixels(fdt,panel,&columns,&rows)&&(*width>columns/2U||*height>rows/2U)){
+			*width=*width/10U+(*width%10U>=5U);
+			*height=*height/10U+(*height%10U>=5U);
+		}
+		return *width&&*height;
+	}
+	if(r==ENOENT)r=panel_live_size(fdt,panel,"width-mm","height-mm",width,height);
+	if(!r)return true;
+	/* A tree that states half a size is not completed. */
+	if(r!=ENOENT||!machine_select(fdt,&selection))return false;
 	const void*blob=selection.blob;
 	int devices=fdt_path_offset(blob,"/devices");
 	if(devices<0)return false;

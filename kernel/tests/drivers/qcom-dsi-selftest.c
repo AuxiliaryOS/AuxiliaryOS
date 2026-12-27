@@ -4,6 +4,7 @@
 #include"../../drivers/interaction/display/qcom/panels.h"
 #include"../../drivers/interaction/display/qcom/panel-dsc.h"
 #include<kernel/tests/selftest.h>
+#include<kernel/firmware/acpi-dt.h>
 #include<kernel/power/regulator.h>
 #include<kernel/power/qcom-supply-entries.h>
 #include<kernel/connections/pinctrl.h>
@@ -1096,8 +1097,26 @@ dfps_done:
 			"clamp tiny non-zero EDID cm dimensions to at least 1 cm");
 		free(xml);
 
-		if(fdt_setprop_u32(tree,panel,"qcom,mdss-pan-physical-width-dimension",3000)<0||
-		   fdt_setprop_u32(tree,panel,"qcom,mdss-pan-physical-height-dimension",2600)<0){r=EIO;goto out;}
+		if(fdt_setprop_u32(tree,panel,"qcom,mdss-pan-physical-width-dimension",727)<0||
+		   fdt_setprop_u32(tree,panel,"qcom,mdss-pan-physical-height-dimension",1575)<0){r=EIO;goto out;}
+		xml=acpi_panel_xml(tree,&length);
+		check(xml&&strstr(xml,
+			" <HorizontalScreenSize>7</HorizontalScreenSize>\n"
+			" <VerticalScreenSize>16</VerticalScreenSize>\n"
+			" <HorizontalScreenSizeMM>73</HorizontalScreenSizeMM>\n"
+			" <VerticalScreenSizeMM>158</VerticalScreenSizeMM>\n"
+			" <HorizontalVerticalScreenSizeMM>0</HorizontalVerticalScreenSizeMM>\n"),
+			"read a vendor size in tenths of a millimetre as tenths");
+		free(xml);
+
+		uint64_t size_w,size_h;
+		if(fdt_setprop_u32(tree,panel,"width-mm",3000)<0||fdt_setprop_u32(tree,panel,"height-mm",2600)<0||
+		   fdt_delprop(tree,panel,"qcom,mdss-pan-physical-height-dimension")<0){r=EIO;goto out;}
+		check(!acpi_dt_panel_size(tree,panel,&size_w,&size_h),
+			"half a size in the vendor binding is not completed from the panel's other one");
+
+		/* width-mm and height-mm are millimetres whatever the pixel count. */
+		if(fdt_delprop(tree,panel,"qcom,mdss-pan-physical-width-dimension")<0){r=EIO;goto out;}
 		xml=acpi_panel_xml(tree,&length);
 		check(xml&&strstr(xml,
 			" <HorizontalScreenSize>255</HorizontalScreenSize>\n"
@@ -1108,20 +1127,39 @@ dfps_done:
 			"clamp EDID cm dimensions at 255 while keeping full 12-bit mm values");
 		free(xml);
 
-		if(fdt_setprop_u32(tree,panel,"qcom,mdss-pan-physical-width-dimension",4096)<0||
-		   fdt_setprop_u32(tree,panel,"qcom,mdss-pan-physical-height-dimension",190)<0){r=EIO;goto out;}
+		if(fdt_setprop_u32(tree,panel,"width-mm",4096)<0||fdt_setprop_u32(tree,panel,"height-mm",190)<0){r=EIO;goto out;}
 		xml=acpi_panel_xml(tree,&length);
 		check(xml&&!strstr(xml,"EDID Configuration"),
 			"omit EDID physical dimensions that exceed the 12-bit EDID range");
 		free(xml);
 
 		/* A 64-bit cell whose low word alone would be in range. */
-		if(fdt_setprop_u64(tree,panel,"qcom,mdss-pan-physical-width-dimension",UINT64_C(0x100000076))<0||
-		   fdt_setprop_u32(tree,panel,"qcom,mdss-pan-physical-height-dimension",190)<0){r=EIO;goto out;}
+		if(fdt_setprop_u64(tree,panel,"width-mm",UINT64_C(0x100000076))<0){r=EIO;goto out;}
 		xml=acpi_panel_xml(tree,&length);
 		check(xml&&!strstr(xml,"EDID Configuration"),
 			"omit an EDID dimension whose 64-bit value only fits once truncated");
 		free(xml);
+
+		/* Per controller, as the vendor writes a dual-DSI timing. */
+		static const struct{uint32_t columns,rows,width,height,width_mm,height_mm;const char*name;}pairs[]={
+			{1600,2136,2387,1632,239,163,"read a dual-DSI panel's size in tenths as tenths"},
+			{600,1200,600,190,600,190,"hold a dual-DSI panel's size against both halves: half its pixel count is millimetres"},
+			{600,1200,601,190,60,19,"take a size above half the pixel count as tenths"},
+			{600,1200,590,601,59,60,"take a height above half the pixel count as tenths"},
+		};
+		const fdt32_t both[]={cpu_to_fdt32(0),cpu_to_fdt32(1)};
+		for(size_t i=0;i<ARRAY_SIZE(pairs);i++){
+			panel=fdt_path_offset(tree,"/soc/panel");
+			if(fdt_setprop(tree,panel,"qcom,dsi-ctrl-num",both,sizeof(both))<0||
+			   fdt_setprop_u32(tree,panel,"qcom,mdss-pan-physical-width-dimension",pairs[i].width)<0||
+			   fdt_setprop_u32(tree,panel,"qcom,mdss-pan-physical-height-dimension",pairs[i].height)<0){r=EIO;goto out;}
+			int timing=fdt_path_offset(tree,"/soc/panel/qcom,mdss-dsi-display-timings/timing@0");
+			if(timing<0||fdt_setprop_u32(tree,timing,"qcom,mdss-dsi-panel-width",pairs[i].columns)<0||
+			   fdt_setprop_u32(tree,timing,"qcom,mdss-dsi-panel-height",pairs[i].rows)<0){r=EIO;goto out;}
+			panel=fdt_path_offset(tree,"/soc/panel");
+			check(acpi_dt_panel_size(tree,panel,&size_w,&size_h)&&size_w==pairs[i].width_mm&&size_h==pairs[i].height_mm,
+				pairs[i].name);
+		}
 	}
 	log_info("=== Qualcomm DSI self test: %d passed, %d failed ===",passed,failed);
 	r=failed?EIO:0;

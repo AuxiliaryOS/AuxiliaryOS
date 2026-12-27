@@ -90,10 +90,6 @@ bool novatek_add_interrupt(aml_bytes*resources,acpi_dt_context*context,int node,
 	return novatek_add_interrupt_path(resources,context,node,&gpio_path);
 }
 
-static bool novatek_panel_dimension(const void*fdt,int panel,const char*name,const char*vendor,uint64_t*value){
-	return (!acpi_dt_get_integer(fdt,panel,name,value)||!acpi_dt_get_integer(fdt,panel,vendor,value))&&*value;
-}
-
 static bool novatek_panel_size(const void*fdt,int node,uint64_t*width,uint64_t*height){
 	int length;
 	uint64_t first_width=0,first_height=0;
@@ -102,9 +98,7 @@ static bool novatek_panel_size(const void*fdt,int node,uint64_t*width,uint64_t*h
 	for(int i=0;i<length/(int)sizeof(uint32_t);i++){
 		int panel=acpi_dt_node_by_phandle(fdt,fdt32_to_cpu(panels[i]));
 		uint64_t panel_width=0,panel_height=0;
-		if(panel<0||
-			!novatek_panel_dimension(fdt,panel,"width-mm","qcom,mdss-pan-physical-width-dimension",&panel_width)||
-			!novatek_panel_dimension(fdt,panel,"height-mm","qcom,mdss-pan-physical-height-dimension",&panel_height)||
+		if(!acpi_dt_panel_size(fdt,panel,&panel_width,&panel_height)||
 			(i&&(panel_width!=first_width||panel_height!=first_height)))
 			return false;
 		first_width=panel_width,first_height=panel_height;

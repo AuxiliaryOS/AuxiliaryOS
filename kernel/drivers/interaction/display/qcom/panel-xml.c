@@ -615,10 +615,8 @@ static bool panel_write(panel_buffer*buffer,const void*fdt,int panel,int display
 	panel_put(buffer,"<?xml version=\"1.0\" encoding=\"utf-8\"?>\n");
 	panel_put(buffer,"<PanelDescription>%s</PanelDescription>\n",name);
 	/* Range-checked at full width: a 64-bit cell must not wrap into range. */
-	uint64_t size_w=0,size_h=0;
-	if(acpi_dt_get_integer(fdt,panel,"qcom,mdss-pan-physical-width-dimension",&size_w))size_w=0;
-	if(acpi_dt_get_integer(fdt,panel,"qcom,mdss-pan-physical-height-dimension",&size_h))size_h=0;
-	if(size_w&&size_h&&size_w<=4095U&&size_h<=4095U){
+	uint64_t size_w,size_h;
+	if(acpi_dt_panel_size(fdt,panel,&size_w,&size_h)&&size_w<=4095U&&size_h<=4095U){
 		uint32_t phys_w=(uint32_t)size_w,phys_h=(uint32_t)size_h;
 		uint32_t w_cm=MIN((phys_w+5U)/10U,255U);
 		uint32_t h_cm=MIN((phys_h+5U)/10U,255U);
