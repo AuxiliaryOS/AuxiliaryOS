@@ -101,7 +101,7 @@ static void return_unused(uintn_t first,size_t pages){
 		page*head=mm_pfn_to_page_any(first);
 		mm_zone*zone=mm_zone_for_page(head);
 		/* Splitting must preserve the original block's boundaries here. */
-		mark_free_block_locked(head,order);
+		mark_free_head_locked(head,order);
 		page_poison_fill(head,order);
 		spinlock_lock(&zone->lock);
 		list_queue_push(&zone->free_area[order],&head->node);

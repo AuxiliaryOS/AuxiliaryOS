@@ -38,49 +38,61 @@ void mm_page_compact_abort(void){
 	spinlock_unlock_irqrestore(&page_lock,flags);
 }
 
-// Stamp every page in a free block so compaction can classify tails in O(1).
-void mark_free_block_locked(page*p,unsigned order){
-	size_t i,count=UL(1)<<order;
-	bool uncached=p->flags&PAGE_FLAG_UNCACHED;
+/* All of a free page's record but its list node: kind is FREE for the first of a block, FREE_TAIL for others. */
+static void stamp_free_page(page*p,uint32_t kind,unsigned order){
+	p->properties|=PAGE_PROP_MANAGED;
+	p->flags=kind|(p->flags&PAGE_FLAG_UNCACHED);
+	__atomic_store_n(&p->refcount,0,__ATOMIC_RELEASE);
+	p->order=order;
+	p->cache=NULL;
+	p->freelist=NULL;
+	memzero(p->slab_bitmap,sizeof(p->slab_bitmap));
+	p->owner_mm=NULL;
+	p->owner_va=0;
+	p->inuse=0;
+	p->objects=0;
+	p->user_mappings=p->user_executable_mappings=0;
+	p->kernel_executable_mappings=0;
+}
+
+/*
+ * Stamp every page in a block that was not free, so compaction can classify
+ * tails in O(1). A tail says only that it is one: no field of it tells of the
+ * block, so it stays right when the block is split or merged.
+ */
+static void mark_free_block_locked(page*p,unsigned order){
 	mm_inventory_write_begin();
-	for(i=0;i<count;i++){
-		p[i].properties|=PAGE_PROP_MANAGED;
-		p[i].flags=(i?PAGE_FLAG_FREE_TAIL:PAGE_FLAG_FREE)|
-			(uncached?PAGE_FLAG_UNCACHED:0);
-		__atomic_store_n(&p[i].refcount,0,__ATOMIC_RELEASE);
-		p[i].order=i?0:order;
-		p[i].cache=NULL;
-		p[i].freelist=NULL;
-		memzero(p[i].slab_bitmap,sizeof(p[i].slab_bitmap));
-		p[i].owner_mm=NULL;
-		p[i].owner_va=0;
-		p[i].inuse=0;
-		p[i].objects=0;
-		p[i].user_mappings=p[i].user_executable_mappings=0;
-		p[i].kernel_executable_mappings=0;
-	}
+	for(size_t i=0;i<(UL(1)<<order);i++)stamp_free_page(p+i,i?PAGE_FLAG_FREE_TAIL:PAGE_FLAG_FREE,i?0:order);
+	mm_inventory_write_end();
+}
+
+void mark_free_head_locked(page*p,unsigned order){
+	mm_inventory_write_begin();
+	stamp_free_page(p,PAGE_FLAG_FREE,order);
 	mm_inventory_write_end();
 }
 
 // put a block on its free list, merging upwards. page_lock must be held
 void mm_page_free_block_locked(page*p,unsigned order){
 	page*b;
-	uintn_t pfn,bpfn;
 	mm_zone*zone=mm_zone_for_page(p);
 	if(unlikely(!zone))return;
+	mm_inventory_write_begin();
+	mark_free_block_locked(p,order);
 	while(order<MAX_ORDER-1){
 		if(!(b=find_buddy(p,order)))break;
 		// take the buddy off its list and coalesce
 		spinlock_lock(&zone->lock);
 		list_queue_remove(&zone->free_area[order],&b->node);
 		spinlock_unlock(&zone->lock);
-		b->flags&=~PAGE_FLAG_FREE;
-		pfn=page_to_pfn(p),bpfn=page_to_pfn(b);
-		// the merged block starts at whichever half comes first
-		if(bpfn<pfn)p=b;
+		// the merged block starts at whichever half comes first, and the other's first page is a tail now
+		bool first=page_to_pfn(b)<page_to_pfn(p);
+		stamp_free_page(first?p:b,PAGE_FLAG_FREE_TAIL,0);
+		if(first)p=b;
 		order++;
 	}
-	mark_free_block_locked(p,order);
+	mark_free_head_locked(p,order);
+	mm_inventory_write_end();
 	page_poison_fill(p,order);
 	spinlock_lock(&zone->lock);
 	list_queue_push(&zone->free_area[order],&p->node);
@@ -254,7 +266,7 @@ static page*alloc_pages_locked(const mm_alloc_request_t*request,nodemask_t*wake)
 	while(cur>request->order){
 		cur--;
 		half=p+(UL(1)<<cur);
-		mark_free_block_locked(half,cur);
+		mark_free_head_locked(half,cur);
 		page_poison_fill(half,cur);
 		spinlock_lock(&zone->lock);
 		list_queue_push(&zone->free_area[cur],&half->node);
@@ -324,14 +336,14 @@ page*mm_page_compact_finish(uintn_t start_pfn,unsigned order){
 		cur--;
 		half=p+(UL(1)<<cur);
 		if(target>=page_to_pfn(half)){
-			mark_free_block_locked(p,cur);
+			mark_free_head_locked(p,cur);
 			page_poison_fill(p,cur);
 			spinlock_lock(&zone->lock);
 			list_queue_push(&zone->free_area[cur],&p->node);
 			spinlock_unlock(&zone->lock);
 			p=half;
 		}else{
-			mark_free_block_locked(half,cur);
+			mark_free_head_locked(half,cur);
 			page_poison_fill(half,cur);
 			spinlock_lock(&zone->lock);
 			list_queue_push(&zone->free_area[cur],&half->node);

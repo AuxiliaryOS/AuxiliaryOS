@@ -128,7 +128,8 @@ static inline mm_zone*mm_zone_for_page(page*p){
 	return p?mm_zone_for_nid(p->nid):NULL;
 }
 extern bool page_is_free_locked(page*p);
-extern void mark_free_block_locked(page*p,unsigned order);
+// p starts a free block of its own from now on; all of it is free already
+extern void mark_free_head_locked(page*p,unsigned order);
 extern void page_poison_fill(page*p,unsigned order);
 extern bool page_poison_check(page*p,unsigned order,struct page_fault_report*r);
 bool page_poison_is_enabled(void);

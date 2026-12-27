@@ -289,6 +289,89 @@ void test_pages(void){
 	check(conserved, "splitting and merging conserves pages");
 }
 
+static bool free_page_right(const page*p,uint32_t kind,unsigned order){
+	bool blank=!p->cache&&!p->freelist;
+	for(unsigned i=0;i<PAGE_SLAB_BITMAP_WORDS;i++)blank=blank&&!p->slab_bitmap[i];
+	return blank&&(p->flags&~PAGE_FLAG_UNCACHED)==kind&&p->order==order&&!p->refcount&&
+		(p->properties&PAGE_PROP_MANAGED)&&!p->owner_mm&&!p->owner_va&&!p->inuse&&!p->objects&&
+		!p->user_mappings&&!p->user_executable_mappings&&!p->kernel_executable_mappings;
+}
+
+/* Every page of every free block says what it is and nothing of what it was, and no other says it is free. */
+static bool free_records_right_locked(void){
+	size_t listed=0,marked=0;
+	bool right=true;
+	for(unsigned nid=0;nid<mm_zone_count;nid++)for(unsigned order=0;order<MAX_ORDER;order++)
+		for(list*l=mm_zones[nid].free_area[order].head;l;l=list_next(l)){
+			const page*head=container_of(l,page,node);
+			listed+=UL(1)<<order;
+			for(size_t i=0;i<(UL(1)<<order);i++)
+				if(!free_page_right(head+i,i?PAGE_FLAG_FREE_TAIL:PAGE_FLAG_FREE,i?0:order))right=false;
+		}
+	for(uintn_t pfn=mem_map_start_pfn;pfn<mem_map_end_pfn;pfn++){
+		page*p=mm_pfn_to_page_any(pfn);
+		if(p&&page_is_free_locked(p))marked++;
+	}
+	return right&&listed==marked;
+}
+
+static bool free_records_right(void){
+	uintn_t flags=spinlock_lock_irqsave(&page_lock);
+	bool right=free_records_right_locked();
+	spinlock_unlock_irqrestore(&page_lock,flags);
+	return right;
+}
+
+/* Splitting and merging write only the records that change: none may be left behind. */
+void test_free_records(void){
+	const unsigned order=6;
+	const size_t count=UL(1)<<order;
+	page*block;
+	/* With pages in per-CPU caches they would not come back to the lists. */
+	mm_page_cache_disable();
+	check(free_records_right(),"the records of all free pages are right");
+	if(!(block=alloc_pages(order))){
+		check(false,"allocate a block to take apart");
+		goto out;
+	}
+	check(free_records_right(),"they are after a block was split off");
+	{
+		/* The checks above are worth something only if a stale value is seen. */
+		uintn_t flags=spinlock_lock_irqsave(&page_lock);
+		page*tail=NULL;
+		for(unsigned at=1;at<MAX_ORDER&&!tail;at++)if(mm_zones[0].free_area[at].head)
+			tail=container_of(mm_zones[0].free_area[at].head,page,node)+1;
+		bool order_seen=true,flags_seen=true;
+		if(tail){
+			tail->order=1;
+			order_seen=!free_records_right_locked();
+			tail->order=0;
+			tail->flags^=PAGE_FLAG_FREE|PAGE_FLAG_FREE_TAIL;
+			flags_seen=!free_records_right_locked();
+			tail->flags^=PAGE_FLAG_FREE|PAGE_FLAG_FREE_TAIL;
+		}
+		spinlock_unlock_irqrestore(&page_lock,flags);
+		check(tail&&order_seen&&flags_seen,"a stale order or flag in a free block is seen");
+	}
+	page_split(block,order);
+	for(size_t i=1;i<count;i+=2)free_page(block+i);
+	check(free_records_right(),"they are with every other page free");
+	for(size_t i=count;i;i-=2)free_page(block+i-2);
+	check(free_records_right(),"they are once all are merged again");
+	{
+		mm_page_range_request request={
+			.pages=7,.minimum=page_to_phys(block)+3*PAGE_SIZE,.maximum=page_to_phys(block)+10*PAGE_SIZE-1,
+			.alignment_pages=1,.policy=MM_PAGE_RANGE_EXACT,
+		};
+		mm_page_range*range=mm_page_range_alloc(&request);
+		check(range&&free_records_right(),"they are around a range taken out of a block");
+		if(range)mm_page_range_unref(range);
+		check(free_records_right(),"and after it is given back");
+	}
+out:
+	mm_page_cache_enable();
+}
+
 void test_numa_zones(void){
 	size_t free=0,managed=0,global_free,global_managed;
 	bool listed=true,identity=true,placed=true,bounds=true,allowed=true;
