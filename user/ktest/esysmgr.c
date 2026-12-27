@@ -1761,7 +1761,9 @@ static void test_vendor_directory(void){
 		check(!mount(whole,at,NULL,MS_BIND,NULL)&&!mount(NULL,at,NULL,again|flags,NULL)&&
 			!call("Start",unit)&&reaches(unit,"started",3000)&&field_is(unit,"result","success"),
 			"a service gets a directory of the vendor partition");
-		check(!mount(NULL,at,NULL,again|(flags&~(unsigned long)MS_NOEXEC),NULL)&&call("Start",unit)<0&&
+		/* It counts as started from now on, and is not run again before it is stopped. */
+		check(!call("Stop",unit)&&reaches(unit,"stopped",3000)&&
+			!mount(NULL,at,NULL,again|(flags&~(unsigned long)MS_NOEXEC),NULL)&&call("Start",unit)<0&&
 			field_has(unit,"reason","not mounted nosuid, nodev and noexec"),"but not if programs could be run there");
 		check(!umount(at)&&!mount(folder,at,NULL,MS_BIND,NULL)&&!mount(NULL,at,NULL,again|flags,NULL)&&
 			call("Start",unit)<0&&field_has(unit,"reason","only a folder of the vendor partition is mounted there"),
