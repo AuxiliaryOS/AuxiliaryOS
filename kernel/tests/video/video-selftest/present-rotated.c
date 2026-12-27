@@ -184,6 +184,18 @@ static void rotated_test_pulse(rotated_fixture*t){
 	display_present_queue_flush(q);
 }
 
+/* A redraw that is still owed may be at the screen just then, on another CPU: it is not turned meanwhile. */
+static int rotated_test_rotate(rotated_fixture*t,bool enabled,uint32_t degrees){
+	int r=EBUSY;
+	for(unsigned i=0;i<2000&&(r=display_set_rotation_override(&t->f.dev,enabled,degrees))==EBUSY;i++){
+		rotated_test_pulse(t);
+		flush_workqueue(system_wq);
+		task_msleep(1);
+	}
+	if(r)log_error("the output is not turned: %s",strerror(r));
+	return r;
+}
+
 /* Have dirty drawn, and wait until the panel shows a frame more. */
 static int rotated_test_draw(rotated_fixture*t,const area*dirty){
 	unsigned commits=t->f.commits;
@@ -400,8 +412,8 @@ static void rotated_test_replaced(rotated_fixture*t,uint32_t*picture){
 	}
 	check(!held,"and once that is shown no scene keeps its buffer");
 	t->reject=0,t->flush_done=false;
-	r=display_set_rotation_override(&t->f.dev,true,270);
-	if(!r)r=display_set_rotation_override(&t->f.dev,true,90);
+	r=rotated_test_rotate(t,true,270);
+	if(!r)r=rotated_test_rotate(t,true,90);
 	check(!r&&!rotated_test_settle(t,picture),"an output which turned is asked for scenes again");
 }
 
@@ -437,7 +449,7 @@ static void rotated_test_races(rotated_fixture*t,uint32_t*picture,gfx2d_engine*e
 	turned=display_set_rotation_override(&t->f.dev,true,270);
 	rotated_test_let_go(t);
 	if(!r)r=rotated_test_draw(t,&full);
-	if(!r)r=display_set_rotation_override(&t->f.dev,true,90);
+	if(!r)r=rotated_test_rotate(t,true,90);
 	if(!r)r=rotated_test_settle(t,picture);
 	check(!r&&!turned&&!t->old_shown,"a frame queued before the output turned is dropped, and the picture drawn again");
 
@@ -587,8 +599,8 @@ static int rotated_test_asked_again(rotated_fixture*t,const uint32_t*picture){
 static int rotated_test_new_picture(rotated_fixture*t,const uint32_t*picture){
 	int r;
 	t->draw=false,t->draw_error=0;
-	r=display_set_rotation_override(&t->f.dev,true,180);
-	if(!r)r=display_set_rotation_override(&t->f.dev,true,90);
+	r=rotated_test_rotate(t,true,180);
+	if(!r)r=rotated_test_rotate(t,true,90);
 	return r?:rotated_test_settle(t,picture);
 }
 
@@ -637,7 +649,7 @@ static void rotated_test_reshaped(rotated_fixture*t,const uint32_t*picture){
 	int r=rotated_test_settle(t,picture);
 	memory=t->seen.memory;
 	check(!r&&memory&&t->seen.width==3&&t->seen.height==2,"a turned output has its picture in memory of its own");
-	if(!r)r=display_set_rotation_override(&t->f.dev,true,180);
+	if(!r)r=rotated_test_rotate(t,true,180);
 	if(!r)r=rotated_test_draw(t,&(area){{0,0},{2,3}});
 	check(!r&&t->seen.memory==memory&&t->seen.width==2&&t->seen.height==3,
 		"turned on by 90 degrees it is drawn into the same memory");
@@ -648,7 +660,7 @@ static void rotated_test_reshaped(rotated_fixture*t,const uint32_t*picture){
 			drawn&=!((pixels[y*2U+x]^picture[y*3U+x])&0xffffffU);
 		check(drawn,"with nothing left there of what it was");
 	}
-	if(!r)r=display_set_rotation_override(&t->f.dev,true,90);
+	if(!r)r=rotated_test_rotate(t,true,90);
 	if(!r)r=rotated_test_settle(t,picture);
 	check(!r&&!t->torn&&t->seen.memory==memory&&t->seen.width==3,"and is whole again when it turns back");
 }
@@ -844,7 +856,7 @@ void test_display_rotated_present(void){
 		bool same=true;
 		(void)display_layer_destroy(layer);
 		layer=NULL;
-		r=display_set_rotation_override(&t->f.dev,false,0);
+		r=rotated_test_rotate(t,false,0);
 		if(!r)r=rotated_test_draw(t,&full);
 		for(unsigned i=0;i<ARRAY_SIZE(kept);i++)same&=kept[i]&&kept[i]==display->fenced_bo[i];
 		check(!r&&same,"the buffers stay when the output turns back");
