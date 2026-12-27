@@ -182,11 +182,11 @@ static int bootmenu_add_volume(
 	return 0;
 }
 
-/* The image file a mapped disk (dm-N) was made from, as vhdmap recorded it. */
+/* The image file a mapped disk (dm-N, vdiskNN) was made from, as vhdmap recorded it. */
 static void bootmenu_volume_source(bootmenu_volume*volume,const char*disk){
 	char path[sizeof(BOOTMENU_VHDMAP_DIR)+BOOTMENU_DEVICE_MAX+1U],*data=NULL;
 	size_t length=0;
-	if(strncmp(disk,"dm-",3))return;
+	if(strncmp(disk,"dm-",3)&&strncmp(disk,"vdisk",5))return;
 	snprintf(path,sizeof(path),"%s/%s",BOOTMENU_VHDMAP_DIR,disk);
 	if(bootmenu_read_file(path,&data,&length)<0)return;
 	size_t line=strcspn(data,"\n");
@@ -309,6 +309,16 @@ static int bootmenu_scan_tables(bootmenu_device_set*devices,bootmenu_volume_set*
 	return 0;
 }
 
+/* A vdisk is of any file that someone attached; to start from are only those that vhdmap made. */
+static bool bootmenu_foreign_vdisk(const char*name){
+	char path[sizeof(BOOTMENU_VHDMAP_DIR)+BOOTMENU_DEVICE_MAX+1U];
+	struct stat st;
+	if(strncmp(name,"vdisk",5))return false;
+	/* two digits, then those of the partition */
+	snprintf(path,sizeof(path),"%s/%.7s",BOOTMENU_VHDMAP_DIR,name);
+	return lstat(path,&st)<0||!S_ISREG(st.st_mode);
+}
+
 static int bootmenu_list_block_devices(bootmenu_device_set*devices){
 	union{uint64_t alignment;char bytes[2048];}buffer;
 	ssize_t length;
@@ -322,7 +332,7 @@ static int bootmenu_list_block_devices(bootmenu_device_set*devices){
 			struct stat st;
 			offset+=entry->reclen;
 			if(!entry->reclen)break;
-			if(strlen(entry->name)>=BOOTMENU_DEVICE_MAX)continue;
+			if(strlen(entry->name)>=BOOTMENU_DEVICE_MAX||bootmenu_foreign_vdisk(entry->name))continue;
 			snprintf(path,sizeof(path),"/dev/%s",entry->name);
 			if(lstat(path,&st)<0||!S_ISBLK(st.st_mode))continue;
 			if(devices->count==devices->capacity){
