@@ -84,6 +84,8 @@ typedef struct fastrpc_bank_desc {
 	bool has_session;
 	/* It, or the node around it, says which DSP it is for. */
 	bool named;
+	/* The DSP could take its addresses for those of another one. */
+	bool unusable;
 } fastrpc_bank_desc;
 
 typedef struct fastrpc_remote_buf {
@@ -307,6 +309,13 @@ extern bool fastrpc_sensors_direct(fastrpc_domain domain, bool smmu,
 extern size_t fastrpc_banks_parse(const union of_node *node,
 				  fastrpc_domain domain,
 				  fastrpc_bank_desc *banks, size_t max);
+/*
+ * For banks whose addresses are translated: marks those unusable that have no
+ * session, one that does not fit above shift, or that of a bank before them.
+ * How many are left.
+ */
+extern size_t fastrpc_banks_check(fastrpc_bank_desc *banks, size_t count,
+				  unsigned int shift);
 /*
  * The one to take for a process domain out of those that are not in use, a
  * bit for each. EBUSY if it would have to be one of these, ENODEV if there is

@@ -4,15 +4,18 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <libfdt.h>
+#include <kernel/core/driver.h>
 #include <kernel/core/of.h>
 #include <kernel/core/log.h>
 #include <kernel/fs/filesystem.h>
 #include <kernel/fs/devtmpfs.h>
 #include <kernel/fs/device-groups.h>
+#include <kernel/soc/iommu.h>
 #include <kernel/soc/qcom/fastrpc.h>
 #include <kernel/soc/qcom/scm.h>
 #include <kernel/task/perm.h>
@@ -71,6 +74,9 @@ extern int fastrpc_test_late_response_callback(void);
 extern int fastrpc_test_parallel_calls(void);
 extern int fastrpc_test_user_limit(void);
 extern int fastrpc_test_banks(void);
+extern int fastrpc_test_banks_init(device *parent, of_node *node,
+				   fastrpc_domain domain, bool *translated,
+				   uint32_t *sessions);
 extern int fastrpc_test_program_calls(void);
 
 /* The session of the bank that the sensors of a DSP get, or the error, negative. */
@@ -318,6 +324,237 @@ out:
 #undef fdcheck
 }
 
+/* An IOMMU that takes any stream, and translates or not as it is told. */
+struct fastrpc_test_iommu {
+	uint32_t storage[512];
+	fdt tree;
+	iommu_provider provider;
+	device *dev;
+	device parent;
+	bool direct;
+};
+
+static iommu_domain *fastrpc_test_domain_alloc(iommu_provider *provider,
+					       device *consumer,
+					       const iommu_fwspec *specs,
+					       unsigned int count)
+{
+	struct fastrpc_test_iommu *test = provider->private;
+	iommu_domain *domain = zalloc(sizeof(*domain));
+
+	(void)consumer;
+	(void)specs;
+	(void)count;
+	if (domain) {
+		domain->aperture_end = UINT64_MAX;
+		domain->dma_direct = test->direct;
+	}
+	return domain;
+}
+
+static void fastrpc_test_domain_free(iommu_domain *domain)
+{
+	free(domain);
+}
+
+static int fastrpc_test_iommu_attach(iommu_domain *domain, device *consumer,
+				     const iommu_fwspec *specs,
+				     unsigned int count)
+{
+	(void)domain;
+	(void)consumer;
+	return specs && count == 1 ? 0 : EINVAL;
+}
+
+static int fastrpc_test_iommu_detach(iommu_domain *domain, device *consumer)
+{
+	(void)domain;
+	(void)consumer;
+	return 0;
+}
+
+/* Nothing is mapped here. */
+static int fastrpc_test_iommu_map(iommu_domain *domain, uint64_t iova,
+				  uint64_t physical, size_t size,
+				  unsigned int prot)
+{
+	(void)domain;
+	(void)iova;
+	(void)physical;
+	(void)size;
+	(void)prot;
+	return EIO;
+}
+
+static size_t fastrpc_test_iommu_unmap(iommu_domain *domain, uint64_t iova,
+				       size_t size)
+{
+	(void)domain;
+	(void)iova;
+	(void)size;
+	return 0;
+}
+
+static const iommu_ops fastrpc_test_iommu_ops = {
+	.domain_alloc = fastrpc_test_domain_alloc,
+	.domain_free = fastrpc_test_domain_free,
+	.attach_dev = fastrpc_test_iommu_attach,
+	.detach_dev = fastrpc_test_iommu_detach,
+	.map = fastrpc_test_iommu_map,
+	.unmap = fastrpc_test_iommu_unmap,
+};
+
+static int fastrpc_test_iommu_probe(device *dev)
+{
+	struct fastrpc_test_iommu *test =
+	    *(struct fastrpc_test_iommu **)dev->data;
+
+	test->provider = (iommu_provider){.dev = dev, .private = test,
+					  .ops = &fastrpc_test_iommu_ops,
+					  .iommu_cells = 1};
+	return iommu_provider_register(&test->provider);
+}
+
+static int fastrpc_test_iommu_remove(device *dev)
+{
+	struct fastrpc_test_iommu *test =
+	    *(struct fastrpc_test_iommu **)dev->data;
+
+	return iommu_provider_unregister(&test->provider);
+}
+
+static const driver fastrpc_test_iommu_driver = {
+	.id = "fastrpc-test-iommu", .name = "FastRPC test IOMMU",
+	.type = DRIVER_GENERIC, .data_size = sizeof(struct fastrpc_test_iommu *),
+	.probe = fastrpc_test_iommu_probe, .remove = fastrpc_test_iommu_remove,
+};
+
+/* A context bank in path, with cells numbers in its "reg", the first one session. */
+static int fastrpc_test_add_bank(fdt tree, const char *path, uint32_t stream,
+				 unsigned int cells, uint32_t session)
+{
+	const fdt32_t spec[] = {cpu_to_fdt32(1), cpu_to_fdt32(stream)};
+	const fdt32_t reg[] = {cpu_to_fdt32(session), 0};
+	int parent = of_path_offset(tree, path), node;
+	char name[24];
+
+	snprintf(name, sizeof(name), "compute-cb@%u", stream);
+	if (parent < 0 || (node = fdt_add_subnode(tree, parent, name)) < 0 ||
+	    fdt_setprop_string(tree, node, "compatible",
+			       "qcom,fastrpc-compute-cb") ||
+	    fdt_setprop(tree, node, "iommus", spec, sizeof(spec)) ||
+	    (cells && fdt_setprop(tree, node, "reg", reg,
+				  cells * sizeof(*reg))))
+		return EINVAL;
+	return 0;
+}
+
+static int fastrpc_test_iommu_init(struct fastrpc_test_iommu *test)
+{
+	static const char *const names[] = {"fastrpc", "fastrpc-none"};
+	const fdt32_t spec[] = {cpu_to_fdt32(1), cpu_to_fdt32(64)};
+	int node, r;
+
+	test->tree = test->storage;
+	if (fdt_create_empty_tree(test->tree, sizeof(test->storage)) ||
+	    (node = fdt_add_subnode(test->tree, 0, "iommu")) < 0 ||
+	    fdt_setprop_u32(test->tree, node, "phandle", 1) ||
+	    fdt_setprop_u32(test->tree, node, "#iommu-cells", 1) ||
+	    (node = fdt_add_subnode(test->tree, 0, "edge")) < 0 ||
+	    fdt_setprop(test->tree, node, "iommus", spec, sizeof(spec)))
+		return EINVAL;
+	for (size_t i = 0; i < ARRAY_SIZE(names); i++)
+		if ((node = fdt_add_subnode(test->tree, 0, names[i])) < 0 ||
+		    fdt_setprop_string(test->tree, node, "compatible",
+				       "qcom,fastrpc") ||
+		    fdt_setprop_string(test->tree, node, "label", "cdsp"))
+			return EINVAL;
+	if (fastrpc_test_add_bank(test->tree, "/fastrpc", 1, 1, 1) ||
+	    fastrpc_test_add_bank(test->tree, "/fastrpc", 2, 0, 0) ||
+	    fastrpc_test_add_bank(test->tree, "/fastrpc", 3, 1, 1) ||
+	    fastrpc_test_add_bank(test->tree, "/fastrpc", 4, 1, 4) ||
+	    fastrpc_test_add_bank(test->tree, "/fastrpc", 5, 2, 5) ||
+	    fastrpc_test_add_bank(test->tree, "/fastrpc-none", 6, 0, 0) ||
+	    fastrpc_test_add_bank(test->tree, "/fastrpc-none", 7, 2, 7))
+		return EINVAL;
+	strlcpy(test->parent.id, "fastrpc-test-edge", sizeof(test->parent.id));
+	test->parent.numa_nid = -1;
+	test->parent.of = (of_node){.fdt = &test->tree,
+				    .node = of_path_offset(test->tree, "/edge")};
+	test->dev = device_create_by_driver(&fastrpc_test_iommu_driver);
+	if (!test->dev)
+		return ENOMEM;
+	*(struct fastrpc_test_iommu **)test->dev->data = test;
+	strlcpy(test->dev->id, "fastrpc-test-iommu", sizeof(test->dev->id));
+	test->dev->of = (of_node){.fdt = &test->tree,
+				  .node = of_path_offset(test->tree, "/iommu")};
+	r = device_register(drv_system, test->dev);
+	return r ?: driver_call_probe(test->dev);
+}
+
+/* Which banks a probe has, or none and an error, never what all files share. */
+static void fastrpc_translation_test(unsigned int *passed, unsigned int *failed)
+{
+	/* The device keeps the tree after its removal: never freed. */
+	struct fastrpc_test_iommu *test = zalloc(sizeof(*test));
+	of_node banks, none;
+	uint32_t sessions = 0;
+	bool translated = false;
+	int r;
+
+#define bankcheck(_condition, _message)                                        \
+	do {                                                                   \
+		if (_condition)                                                \
+			(*passed)++;                                           \
+		else {                                                         \
+			(*failed)++;                                           \
+			log_error("FAIL: %s", _message);                       \
+		}                                                              \
+	} while (0)
+	r = test ? fastrpc_test_iommu_init(test) : ENOMEM;
+	bankcheck(!r, "start an IOMMU for context banks");
+	if (r)
+		goto out;
+	banks = (of_node){.fdt = &test->tree,
+			  .node = of_path_offset(test->tree, "/fastrpc")};
+	none = (of_node){.fdt = &test->tree,
+			 .node = of_path_offset(test->tree, "/fastrpc-none")};
+	r = fastrpc_test_banks_init(&test->parent, &banks, FASTRPC_DOMAIN_CDSP,
+				    &translated, &sessions);
+	bankcheck(!r && translated && sessions == (BIT(1) | BIT(4)),
+		  "use each session once, and no bank without one");
+	r = fastrpc_test_banks_init(&test->parent, &none, FASTRPC_DOMAIN_CDSP,
+				    &translated, &sessions);
+	bankcheck(r == ENODEV && translated && !sessions,
+		  "no device if no bank has a session");
+	r = iommu_attach_device(&test->parent);
+	bankcheck(!r && iommu_device_is_attached(&test->parent),
+		  "translate for the parent as a whole");
+	r = fastrpc_test_banks_init(&test->parent, &banks, FASTRPC_DOMAIN_CDSP,
+				    &translated, &sessions);
+	bankcheck(r == ENOTSUP && !translated && !sessions,
+		  "no device if all files would share the parent's translations");
+	bankcheck(!iommu_detach_device(&test->parent), "detach the parent");
+	test->direct = true;
+	r = iommu_attach_device(&test->parent);
+	bankcheck(!r && !fastrpc_test_banks_init(&test->parent, &banks,
+						 FASTRPC_DOMAIN_CDSP,
+						 &translated, &sessions) &&
+		      !translated && !sessions,
+		  "direct memory if the parent's IOMMU leaves addresses alone");
+	bankcheck(!iommu_detach_device(&test->parent),
+		  "detach the parent again");
+	r = fastrpc_test_banks_init(&test->parent, &none, FASTRPC_DOMAIN_CDSP,
+				    &translated, &sessions);
+	bankcheck(!r && !translated,
+		  "sessions do not matter if the banks do not translate");
+out:
+	if (test && test->provider.registered)
+		bankcheck(!device_unregister(test->dev),
+			  "remove the IOMMU for context banks");
+#undef bankcheck
+}
+
 static int qcom_fastrpc_selftest(void)
 {
 	struct fastrpc_fixture *fixture = zalloc(sizeof(*fixture));
@@ -356,6 +593,7 @@ static int qcom_fastrpc_selftest(void)
 	if (r)
 		goto out;
 	fastrpc_fd_ownership_test(&passed, &failed);
+	fastrpc_translation_test(&passed, &failed);
 	check(!fastrpc_test_user_ref_lifetime(),
 	      "do not revive a FastRPC user after its final reference is dropped");
 	check(!fastrpc_test_context_lifetime(),
@@ -641,6 +879,24 @@ static int qcom_fastrpc_selftest(void)
 		  fastrpc_banks_pick(typed, 1, 0, FASTRPC_SENSORS_PD,
 				     &picked) == ENODEV,
 	      "the sensors get theirs, and no other in its place");
+	fastrpc_bank_desc numbered[] = {
+	    {.session = 255, .has_session = true},
+	    {.session = 256, .has_session = true},
+	    {.session = 256, .has_session = true},
+	    {.session = 255, .has_session = true},
+	    {.session = 0},
+	    {.session = 0, .has_session = true},
+	};
+
+	check(fastrpc_banks_check(numbered, ARRAY_SIZE(numbered), 32) == 3 &&
+		  !numbered[0].unusable && !numbered[1].unusable &&
+		  numbered[2].unusable && numbered[3].unusable &&
+		  numbered[4].unusable && !numbered[5].unusable,
+	      "a session is of one bank only, and none is not zero");
+	check(fastrpc_banks_check(numbered, ARRAY_SIZE(numbered), 56) == 2 &&
+		  !numbered[0].unusable && numbered[1].unusable &&
+		  numbered[2].unusable && !numbered[5].unusable,
+	      "a session has to fit into the address");
 	check(fastrpc_session_shift(&iommu_node) == 32,
 	      "the session is above 32 bits of address");
 	if (fdt_delprop(fixture->tree, iommu_node.node, "label") ||

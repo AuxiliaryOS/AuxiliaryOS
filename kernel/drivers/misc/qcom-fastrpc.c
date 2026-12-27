@@ -1329,6 +1329,25 @@ size_t fastrpc_banks_parse(const of_node *node, fastrpc_domain domain,
 	return count;
 }
 
+size_t fastrpc_banks_check(fastrpc_bank_desc *banks, size_t count,
+			   unsigned int shift)
+{
+	size_t usable = 0;
+
+	for (size_t i = 0; i < count; i++) {
+		fastrpc_bank_desc *bank = &banks[i];
+
+		bank->unusable = !bank->has_session ||
+				 (uint64_t)bank->session >> (64U - shift);
+		for (size_t j = 0; j < i && !bank->unusable; j++)
+			bank->unusable = !banks[j].unusable &&
+					 banks[j].session == bank->session;
+		if (!bank->unusable)
+			usable++;
+	}
+	return usable;
+}
+
 /*
  * How well a bank suits a process domain: 0 is not at all. The sensor domain
  * reads what it is given with the rights of its bank, so that has to be one
@@ -1337,6 +1356,8 @@ size_t fastrpc_banks_parse(const of_node *node, fastrpc_domain domain,
 static unsigned int fastrpc_bank_suits(const fastrpc_bank_desc *bank,
 				       unsigned int process_domain)
 {
+	if (bank->unusable)
+		return 0;
 	if (process_domain == FASTRPC_SENSORS_PD) {
 		if (!bank->named || !bank->has_session)
 			return 0;
@@ -2209,10 +2230,18 @@ static int fastrpc_banks_init(fastrpc_channel *channel)
 {
 	of_node *node = channel->rpdev->of;
 	of_node iommu_node;
+	size_t usable;
 	int r;
 
-	if (iommu_device_is_attached(channel->dev))
-		return 0;
+	if (iommu_device_is_attached(channel->dev)) {
+		if (iommu_device_dma_direct(channel->dev))
+			return 0;
+		/* All files would share what that translates, with nothing between them. */
+		dev_error(channel->dev,
+			  "FastRPC %s: translated as a whole and not by context banks, not used",
+			  channel->domain.name);
+		return ENOTSUP;
+	}
 	if (!node && channel->rpdev->parent)
 		node = &channel->rpdev->parent->of;
 	r = fastrpc_select_iommu_node(node, channel->domain.domain,
@@ -2249,11 +2278,20 @@ static int fastrpc_banks_init(fastrpc_channel *channel)
 	if (!channel->bank_count)
 		return 0;
 	r = fastrpc_bank_attach(&channel->banks[0]);
-	if (!r)
-		channel->translated = channel->banks[0].attached &&
-				      !iommu_device_dma_direct(
-					  &channel->banks[0].dev);
-	return r;
+	if (r)
+		return r;
+	channel->translated = channel->banks[0].attached &&
+			      !iommu_device_dma_direct(&channel->banks[0].dev);
+	if (!channel->translated)
+		return 0;
+	usable = fastrpc_banks_check(channel->bank_descs, channel->bank_count,
+				     channel->session_shift);
+	if (usable < channel->bank_count)
+		dev_warn(channel->dev,
+			 "FastRPC %s: %zu of %zu context banks have no session of their own, not used",
+			 channel->domain.name, channel->bank_count - usable,
+			 channel->bank_count);
+	return usable ? 0 : ENODEV;
 }
 
 /*
@@ -4064,6 +4102,37 @@ static fastrpc_user *fastrpc_test_bank_user(fastrpc_channel *channel)
 	mutex_init(&user->dma_lock, "qcom-fastrpc-bank-dma");
 	channel->refs++;
 	return user;
+}
+
+/* What a probe makes of the banks at node: the sessions that files may get, a bit for each. */
+int fastrpc_test_banks_init(device *parent, of_node *node,
+			    fastrpc_domain domain, bool *translated,
+			    uint32_t *sessions)
+{
+	static rpmsg_device rpdev;
+	fastrpc_channel *channel = zalloc(sizeof(*channel));
+	int r, cleanup;
+
+	*translated = false;
+	*sessions = 0;
+	if (!channel)
+		return ENOMEM;
+	rpdev = (rpmsg_device){.parent = parent, .of = node};
+	channel->rpdev = &rpdev;
+	channel->dev = parent;
+	channel->domain = (fastrpc_domain_desc){.domain = domain, .name = "test"};
+	r = fastrpc_banks_init(channel);
+	*translated = channel->translated;
+	for (size_t i = 0; i < channel->bank_count; i++)
+		if (fastrpc_bank_suits(&channel->bank_descs[i],
+				       FASTRPC_ROOT_PD))
+			*sessions |= UINT32_C(1)
+				     << (channel->bank_descs[i].session & 31U);
+	cleanup = fastrpc_banks_release(channel);
+	if (cleanup)
+		return EIO;
+	free(channel);
+	return r;
 }
 
 /* Who gets which bank, for how long, and what the DSP is told of it. */
