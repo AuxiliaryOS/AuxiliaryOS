@@ -839,6 +839,18 @@ static int fenced_scanout_test_exec(
 
 static const gfx2d_ops fenced_scanout_gfx_ops={.exec=fenced_scanout_test_exec};
 
+/* A redraw that is still owed may be at the screen just then, on another CPU. */
+static int fenced_scanout_refresh(present_fixture*f,screen*scr,const area*full){
+	int r=EBUSY;
+	for(unsigned i=0;i<2000&&(r=screen_refresh_replace(scr,full))==EBUSY;i++){
+		if(f->display.display.present_queue)present_pulse(f,f->display.display.present_queue);
+		flush_workqueue(system_wq);
+		task_msleep(1);
+	}
+	if(r)log_error("a frame is not taken: %s",strerror(r));
+	return r;
+}
+
 /* Stands for another flush of the screen, begun or ended. */
 static void fenced_scanout_hold(screen*scr,bool held){
 	uintn_t flags=spinlock_lock_irqsave(&scr->lock);
@@ -1027,7 +1039,7 @@ void test_display_fenced_scanout_bo(void){
 		dma_addr_t bo0_dma=UINT64_MAX;
 		size_t bo0_size=0;
 		int busy_r,retry_r,leak_r;
-		r=screen_refresh_replace(&f->display.display.screen,&full);
+		r=fenced_scanout_refresh(f,&f->display.display.screen,&full);
 		if(f->display.display.present_queue)
 			present_pulse(f,f->display.display.present_queue);
 		if(!r&&f->display.display.fenced_bo[0]){
@@ -1047,7 +1059,7 @@ void test_display_fenced_scanout_bo(void){
 			"fenced invalidate frees retained DMA BO once external ref drops");
 	}
 	dma_dev.dma_stopped=true;
-	r=screen_refresh_replace(&f->display.display.screen,&full);
+	r=fenced_scanout_refresh(f,&f->display.display.screen,&full);
 	check(!r&&f->display.display.fenced_bo[0]&&!f->display.display.fenced_bo[0]->dma,
 		"fenced compose falls back to private BO when DMA allocation is unavailable");
 	if(f->display.display.present_queue)
@@ -1055,7 +1067,7 @@ void test_display_fenced_scanout_bo(void){
 	check(!display_fenced_invalidate(&f->display.display),
 		"fenced fallback buffers invalidate cleanly");
 	f->display.display.dma_dev=NULL;
-	r=screen_refresh_replace(&f->display.display.screen,&full);
+	r=fenced_scanout_refresh(f,&f->display.display.screen,&full);
 	check(!r&&f->display.display.fenced_bo[0]&&!f->display.display.fenced_bo[0]->dma,
 		"fenced compose uses private BO on displays without dma_dev");
 	if(f->display.display.present_queue)
@@ -1066,7 +1078,7 @@ void test_display_fenced_scanout_bo(void){
 		/* The display goes while a redraw is owed, and with compose events still to come. */
 		screen*scr=&f->display.display.screen;
 		exec_ctl.error=EIO;
-		r=screen_refresh_replace(scr,&full);
+		r=fenced_scanout_refresh(f,scr,&full);
 		fenced_scanout_hold(scr,true);
 		for(unsigned i=0;!r&&i<200&&!f->display.display.fenced_redraw_owed;i++){
 			present_pulse(f,f->display.display.present_queue);

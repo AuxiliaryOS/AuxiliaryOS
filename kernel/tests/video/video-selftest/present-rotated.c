@@ -688,7 +688,9 @@ static void rotated_test_drawn(rotated_fixture*t,uint32_t*picture,gfx2d_engine*e
 	t->draw=true,t->draw_error=EIO,t->drawn=0;
 	picture[1]=0xff000000U|0xa03U;
 	(void)screen_refresh_replace(&display->screen,&full);
-	check(!r&&rotated_test_black(t),"covered it is black when that happens");
+	/* If the screen is busy just then the next try is the CPU's, with what may be seen: nothing from before shows. */
+	check(!r&&(rotated_test_black(t)||(rotated_test_shows(t,picture)&&!t->torn)),
+		"covered it is black when that happens, or has the new picture at once");
 	for(unsigned i=0;i<5000&&!shown;i++){
 		rotated_test_pulse(t);
 		flush_workqueue(system_wq);
