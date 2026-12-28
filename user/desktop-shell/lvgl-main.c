@@ -12464,6 +12464,8 @@ static void shell_build_mobile_home(shell_state*state){
 	lv_obj_set_style_text_font(search,aux_lv_font_normal(),0);
 	lv_obj_set_style_text_font(search,aux_lv_font_normal(),LV_PART_TEXTAREA_PLACEHOLDER);
 	lv_obj_set_scrollbar_mode(search,LV_SCROLLBAR_MODE_OFF);
+	/* A handheld's home screen rests with the focus here: a cursor that blinks would wake it for ever. */
+	lv_obj_set_style_anim_duration(search,0,LV_PART_CURSOR|LV_STATE_FOCUSED);
 	lv_textarea_set_placeholder_text(search,_("Search applications"));
 	if(state->search_query_length)lv_textarea_set_text(
 		search,desktop_shell_search_query_text(state->search_query)
