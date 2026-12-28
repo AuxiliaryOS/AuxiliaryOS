@@ -263,10 +263,32 @@ static void test_no_journal_listing(const char*disk){
 	check(!touch(dir,"added"),"add a name to it");
 	check((ext_file_node(dir)->flags&EXT_INDEX_FL)!=0,"within its index");
 	file_unref(dir),dir=NULL;
-	check(!file_open(volume.root,&dir,"indexed",FILE_DIR|FILE_READ)&&listed(dir,"added"),"the new name is listed");
+	if(!check(!file_open(volume.root,&dir,"indexed",FILE_DIR|FILE_READ)&&listed(dir,"added"),"the new name is listed"))goto out;
+	ext_test_release_fault=EXT_FAULT_PARENT;
+	check(make_dir(dir,"failed")==ENOMEM&&!listed(dir,"failed"),"a directory that cannot be entered leaves no name");
+	check(!volume.sb->read_only&&!touch(dir,"later"),"and more can be made");
 out:
+	ext_test_release_fault=EXT_FAULT_NONE;
 	if(dir)file_unref(dir);
 	disk_close(&volume);
+}
+
+/* Without a journal a directory may lose its index by half; the host does not check this volume. */
+static void test_half_linear(const char*disk){
+	ext4_disk volume={0};
+	file*dir=NULL,*fo=NULL;
+	if(!disk_open(&volume,disk,false))goto out;
+	if(!check(!file_open(volume.root,&dir,"indexed",FILE_DIR|FILE_READ)&&!touch(dir,"added")&&
+		!file_open(dir,&fo,"added",FILE_READ),"add a name to its indexed directory"))goto out;
+	ext_test_release_fault=EXT_FAULT_LINEAR;
+	check(file_remove(fo)==ENOMEM&&ext_test_release_fault==EXT_FAULT_NONE,"taking it out fails half way");
+	check(volume.sb->read_only&&touch(dir,"later")==EROFS,"and nothing more is written");
+out:
+	ext_test_release_fault=EXT_FAULT_NONE;
+	if(fo)file_unref(fo);
+	if(dir)file_unref(dir);
+	(void)disk_unmount(&volume);
+	if(volume.disk)blk_disk_put(volume.disk);
 }
 
 /* More files deleted while open than one transaction of the journal can free. */
@@ -327,6 +349,7 @@ static int ext4_disk_selftest(void){
 	test_no_extent("no-extent");
 	test_policy_checksum("policy");
 	test_no_journal_listing("no-journal");
+	test_half_linear("half-linear");
 	test_unmount_orphans("orphans");
 	test_release_retry("retry-orphan",EXT_FAULT_ORPHAN);
 	test_release_retry("retry-quota",EXT_FAULT_QUOTA);

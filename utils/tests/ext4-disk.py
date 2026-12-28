@@ -13,6 +13,7 @@ VOLUMES = (
     ('no-extent', 16, ['-N', '1024', '-O', '^orphan_file,metadata_csum']),
     ('policy', 16, ['-N', '1024', '-O', '^orphan_file,metadata_csum,encrypt']),
     ('no-journal', 16, ['-N', '1024', '-O', '^has_journal,^orphan_file,dir_index']),
+    ('half-linear', 16, ['-N', '1024', '-O', '^has_journal,^orphan_file,dir_index']),
     ('orphans', 48, ['-g', '256', '-N', '768', '-O',
                      '^orphan_file,^flex_bg,^resize_inode,metadata_csum']),
     ('retry-orphan', 16, ['-N', '1024', '-O', '^orphan_file,metadata_csum,quota']),
@@ -30,7 +31,7 @@ def make_volume(directory, name, size, options):
         stream.truncate(size * MIB)
     journal = [] if '^has_journal' in options[-1] else ['-J', 'size=4']
     tree = []
-    if name == 'no-journal':
+    if name in ('no-journal', 'half-linear'):
         indexed = directory / 'tree' / 'indexed'
         indexed.mkdir(parents=True, exist_ok=True)
         for index in range(400):
@@ -82,6 +83,8 @@ def main():
         print('FAIL: the selftest did not pass')
         failures += 1
     for image in images:
+        if image.stem == 'half-linear':
+            continue  # the guest stopped in the middle of a change on purpose
         result = subprocess.run(['e2fsck', '-fn', str(image)], check=False,
                                 capture_output=True, text=True)
         print(f'{"ok" if not result.returncode else "FAIL"}: e2fsck {image.name}')

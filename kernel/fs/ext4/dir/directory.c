@@ -754,7 +754,20 @@ done:
 	return r;
 }
 
+/* Memory that runs out once, at the point a test asks for. */
+static int ext_dir_fault(ext_release_point point){
+#ifdef CONFIG_SELFTEST
+	if(unlikely(ext_test_release_fault==point)){
+		ext_test_release_fault=EXT_FAULT_NONE;
+		RET(ENOMEM);
+	}
+#endif
+	(void)point;
+	return 0;
+}
+
 static int dir_make_linear(ext_node*dir){
+	bool changed=false;
 	ext_super*sb=dir?dir->sb:NULL;
 	uint8_t*raw=NULL,*packed=NULL,*seen=NULL;
 	uint64_t*physical=NULL,blocks;
@@ -845,14 +858,17 @@ static int dir_make_linear(ext_node*dir){
 			}else ext_put_le16(raw+last_off+4,
 				dir_rec_encode(sb,usable-last_off));
 		}
+		changed=true;
 		if((r=dir_block_write(dir,physical[logical],raw))!=0)goto done;
 	}
 	if(unlikely(pos!=used)){r=EIO;goto done;}
 	flags=dir->flags;
 	dir->flags&=~EXT_INDEX_FL;
-	if(unlikely((r=ext_inode_sync(dir))!=0))dir->flags=flags;
+	if(unlikely((r=ext_dir_fault(EXT_FAULT_LINEAR))!=0||(r=ext_inode_sync(dir))!=0))dir->flags=flags;
 	else dir->dir_version++;
 done:
+	/* A journal takes back what was written. Without one the index is over blocks it does not describe any more. */
+	if(unlikely(r&&changed&&!sb->journal_active))ext_txn_poison(sb,"a directory was left half without its index");
 	free(physical);
 	free(seen);
 	free(packed);
@@ -1202,16 +1218,6 @@ static int ext_create_owner(ext_node*node,const file_perm*perm){
 	return ext_inode_sync(node);
 }
 
-static int ext_dir_parent_sync(ext_node*dir){
-#ifdef CONFIG_SELFTEST
-	if(unlikely(ext_test_release_fault==EXT_FAULT_PARENT)){
-		ext_test_release_fault=EXT_FAULT_NONE;
-		RET(ENOMEM);
-	}
-#endif
-	return ext_inode_sync(dir);
-}
-
 /*
  * Write dir, which has a new name for node. If that fails, node is given up;
  * but where no journal takes the name back it is on the disk by now, and a
@@ -1222,7 +1228,7 @@ static int ext_dir_name_added(ext_node*dir,ext_node*node,const char*name){
 	uint16_t links=dir->links;
 	int r;
 	ext_inode_times_touch(dir,true,true);
-	if(likely(!(r=ext_dir_parent_sync(dir))))return 0;
+	if(likely(!(r=ext_dir_fault(EXT_FAULT_PARENT))&&!(r=ext_inode_sync(dir))))return 0;
 	if(!dir->sb->journal_active){
 		// taking the name out of an indexed directory writes the inode as well
 		if(ext_node_is_dir(node))ext_dir_link_dec(dir);

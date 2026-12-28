@@ -690,7 +690,7 @@ bool ext_txn_can_undo(const ext_super*sb,int error){
 		!ext_txn_fatal(error)&&error!=EUCLEAN&&error!=EROFS;
 }
 
-static void ext_txn_poison(ext_super*sb,const char*reason){
+void ext_txn_poison(ext_super*sb,const char*reason){
 	sb->txn_failed=true;
 	sb->read_only=true;
 	sb->read_only_reason=reason;

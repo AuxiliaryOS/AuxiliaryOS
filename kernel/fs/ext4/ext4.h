@@ -442,6 +442,7 @@ typedef enum ext_release_point{
 	EXT_FAULT_ORPHAN,
 	EXT_FAULT_QUOTA,
 	EXT_FAULT_PARENT,
+	EXT_FAULT_LINEAR,
 }ext_release_point;
 #ifdef CONFIG_SELFTEST
 extern ext_release_point ext_test_release_fault;
@@ -481,6 +482,8 @@ extern int ext_txn_preflight(ext_super*sb,uint64_t blocks);
 extern int ext_txn_begin(ext_super*sb);
 extern int ext_txn_commit(ext_super*sb);
 extern void ext_txn_abort(ext_super*sb,int error);
+/* Nothing more is written to a volume whose metadata is known to be half changed. */
+extern void ext_txn_poison(ext_super*sb,const char*reason);
 /* Whether a transaction that fails so can be dropped, none of it on the media yet. */
 extern bool ext_txn_can_undo(const ext_super*sb,int error);
 /* Cached state as the media has it, once the blocks of a dropped transaction are gone. */
