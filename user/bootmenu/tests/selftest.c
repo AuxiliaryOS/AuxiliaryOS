@@ -356,7 +356,7 @@ static void test_tell_apart_shown(void){
 		/* a name added gives the title of a third one */
 		{0,"Windows","Windows (sda1)"},{1,"Windows","Windows (bar)"},{2,"Windows (foo)","Windows (foo) (other)"},
 		/* a name with characters that break the line or turn its order */
-		{2,"Tool","Tool (other)"},{3,"Tool","Tool (a?b??c??)"},
+		{2,"Tool","Tool (other)"},{3,"Tool","Tool (a?b??c?\?)"},
 		/* boot items keep their titles, whatever those look like */
 		{0,"Same","Same (sda1, 2)"},{1,"Same","Same (bar)"},{4,"Same (foo)","Same (foo)"},{4,"Same (sda1)","Same (sda1)"},
 		{4,"Mine","Mine"},{2,"Mine","Mine (other)"},
