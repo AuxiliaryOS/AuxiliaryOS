@@ -54,8 +54,10 @@ static int keyed_map(gendisk*disk,blk_crypto_key*key,gendisk**mapped){
 	for(unsigned i=0;i<sizeof(raw);i++)raw[i]=(uint8_t)(i*3U+1U);
 	int r=blk_crypto_init_key(key,raw,sizeof(raw),BLK_CRYPTO_KEY_TYPE_RAW,
 		BLK_ENCRYPTION_MODE_AES_256_XTS,8,F2FS_BLOCK_SIZE);
-	if(r||(r=dm_target_default_key(&target,0,disk->capacity,blk_disk_get(disk),0,&params,key))){
-		if(r)log_error("F2FS keyed disk errno=%d",r);
+	gendisk*backing=r?NULL:blk_disk_get(disk);
+	if(r||(r=dm_target_default_key(&target,0,disk->capacity,backing,0,&params,key))){
+		log_error("F2FS keyed disk errno=%d",r);
+		if(backing)blk_disk_put(backing);
 		return r;
 	}
 	if((r=dm_create("f2fs-keyed-test",NULL,&target,1,false,mapped)))dm_target_destroy(&target);
