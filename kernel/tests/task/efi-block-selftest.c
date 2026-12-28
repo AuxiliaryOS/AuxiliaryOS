@@ -4,6 +4,9 @@
 #include<kernel/tests/selftest.h>
 #include"efi-block-selftest-private.h"
 #include"../../uefi/providers/discovery.h"
+#include"../../uefi/providers/boot-media.h"
+#include"../../drivers/storage/block/block-partition-private.h"
+#include<kernel/task/perm.h>
 
 static unsigned passed,failed;
 
@@ -260,6 +263,84 @@ static __attribute__((noinline)) void gpt_partition_identity_test(
 	);
 }
 
+static bool twin_shown(efi_domain*domain,const gendisk*disk,bool wanted){
+	(void)efi_providers_refresh(domain);
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit when the disk is shown as wanted",__FILE__,__LINE__);
+		do{
+			uintn_t handle=0;
+			void*path=NULL;
+			size_t size=0;
+			bool shown=efi_provider_device(domain,EFI_PROVIDER_DEVICE_BLOCK,disk->registry_id,&handle,&path,&size)==EFI_SUCCESS;
+			free(path);
+			if(shown==wanted)return true;
+			task_msleep(1);
+			(void)efi_providers_refresh(domain);
+		}while(((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
+	return false;
+}
+
+/* As image preparation does it: the count is that of the images in the Runtime. */
+static void twin_image(efi_domain*domain,gendisk*disk,unsigned count){
+	mutex_lock_uninterruptible(&domain->lock);
+	domain->prepared=count;
+	mutex_unlock(&domain->lock);
+	efi_media_image_from(domain,disk);
+}
+
+/* Two disks with the same GUIDs, as a copy has them, and one with others. An image from either sees only its own. */
+static __attribute__((noinline)) void twin_disks_test(void){
+	static const char*const names[]={"efi-twin-a","efi-twin-b","efi-twin-other"};
+	gendisk*disks[3]={0};
+	efi_domain*domain=NULL;
+	blk_partition_info*table=zalloc(sizeof(*table));
+	bool made=table!=NULL,right=true;
+	for(unsigned i=0;made&&i<ARRAY_SIZE(disks);i++){
+		*table=(blk_partition_info){.scheme=BLK_PARTITION_GPT,.size_lba=64};
+		memset(table->disk_guid,i<2?0x5a:0xa5,sizeof(table->disk_guid));
+		made=!ramdisk_create(names[i],makedev(241,112+16*i),64U*BLOCK_SECTOR_SIZE,&disks[i]);
+		if(!made)break;
+		blk_partition_note(disks[i],table);
+		table->number=1,table->start_lba=8,table->size_lba=8;
+		memset(table->unique_guid,0x3c,sizeof(table->unique_guid));
+		made=!blk_partition_add(disks[i],0,8,8,NULL,table);
+	}
+	if(!efi_block_test_check(made,"make two disks with one GUID, and one with another"))goto done;
+	domain=efi_domain_create(9,EFI_EXECUTION_EL0);
+	if(!efi_block_test_check(domain&&!efi_execution_tables_create(domain),"prepare a Runtime for disks with one GUID"))goto done;
+	for(unsigned i=0;i<ARRAY_SIZE(disks);i++)right=twin_shown(domain,disks[i],true)&&right;
+	efi_block_test_check(right,"without an image, all disks are shown");
+	for(unsigned own=0;own<2;own++){
+		gendisk*mine=disks[own],*twin=disks[!own];
+		twin_image(domain,mine->partitions[0],1);
+		efi_block_test_check(twin_shown(domain,twin,false)&&twin_shown(domain,twin->partitions[0],false),
+			"an image does not see the disk with the GUID of its own");
+		efi_block_test_check(twin_shown(domain,mine,true)&&twin_shown(domain,mine->partitions[0],true)&&
+			twin_shown(domain,disks[2],true)&&twin_shown(domain,disks[2]->partitions[0],true),
+			"but its own, and the one with another GUID");
+		efi_block_test_check(!efi_media_id_permitted(domain,twin->registry_id,PERM_READ)&&
+			efi_media_id_permitted(domain,mine->registry_id,PERM_READ),"nor may it read that disk");
+	}
+	twin_image(domain,disks[0],2);
+	efi_block_test_check(twin_shown(domain,disks[0],true)&&twin_shown(domain,disks[1],true),"with an image from each, both are shown");
+	twin_image(domain,disks[0],1);
+	efi_block_test_check(twin_shown(domain,disks[1],false),"the next image alone hides the other again");
+	twin_image(domain,NULL,1);
+	efi_block_test_check(twin_shown(domain,disks[1],true),"an image from no disk hides none");
+done:
+	if(domain){
+		twin_image(domain,NULL,0);
+		efi_block_test_check(!efi_domain_destroy(domain),"destroy the Runtime for disks with one GUID");
+		efi_domain_unref(domain);
+	}
+	for(unsigned i=0;i<ARRAY_SIZE(disks);i++)if(disks[i]){
+		if(disks[i]->partitions[0])(void)del_disk(disks[i]->partitions[0]);
+		(void)del_disk(disks[i]);
+	}
+	free(table);
+}
+
 static int efi_block_selftest(void){
 	passed=failed=0;
 	selftest_watchdog_arm(selftest_wait_budget());
@@ -287,6 +368,7 @@ done:
 		efi_block_test_check(!efi_block_fixture_destroy(fixture),"unpublish parent/partition devices after their requests and handles are released");
 		free(fixture);
 	}
+	twin_disks_test();
 	efi_block_filesystem_tests();
 	selftest_watchdog_disarm();
 	if(background){

@@ -196,7 +196,7 @@ static void release(exec_binding*binding,task*owner){
 		domain->dispatcher_present=false;
 		spinlock_unlock(&domain->event_lock);
 	}
-	if(image->prepared)domain->prepared--;
+	if(image->prepared&&!--domain->prepared)__atomic_store_n(&domain->media_root,0,__ATOMIC_RELEASE);
 	dead=domain->state==EFI_DOMAIN_DYING&&!domain->active&&!domain->prepared&&!domain->dispatchers&&!domain->aps;
 	/* It was made for this image, also when that never came to run. */
 	bool ends=domain->private&&image->kind==EFI_EXECUTION_IMAGE&&!domain->active&&!domain->prepared;

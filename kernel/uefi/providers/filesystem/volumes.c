@@ -22,7 +22,7 @@ typedef struct cdecl_attr(packed) efi_mount_device_path{
 static efi_file_volume*find_volume(efi_file_state*state,uint64_t mount_id){
 	for(list*l=list_first(state->volumes);l;l=list_next(l)){
 		container_val(volume,l,efi_file_volume,node);
-		if(volume->mount_id==mount_id)return volume;
+		if(volume->mount_id==mount_id&&volume->present)return volume;
 	}
 	return NULL;
 }
@@ -168,10 +168,18 @@ static int publish_mount(efi_domain*domain,efi_file_state*state,const filesystem
 	return r;
 }
 
+static bool mount_hidden(efi_domain*domain,const filesystem_mount_record*mount){
+	gendisk*disk=blk_disk_get_by_dev(mount->dev);
+	bool hidden=disk&&efi_media_hidden(domain,disk);
+	blk_disk_put(disk);
+	return hidden;
+}
+
 static int refresh_volumes(efi_domain*domain,void*data,efi_provider_refresh_kind kind){
 	efi_file_state*state=data;
-	uint64_t generation=filesystem_mount_generation();
+	uint64_t generation=filesystem_mount_generation(),root=efi_media_root(domain);
 	if(domain->handoff==EFI_HANDOFF_VM&&domain->vm_boot_disk)return efi_file_refresh_block(domain,state,kind);
+	if(root!=state->media_root)state->media_root=root,state->mount_generation=state->disk_generation=0;
 	if(generation==state->mount_generation)return domain->handoff==EFI_HANDOFF_VM?0:efi_file_refresh_block(domain,state,kind);
 	/* Unmount can expose an existing disk without changing its media generation. */
 	state->disk_generation=0;
@@ -193,6 +201,7 @@ static int refresh_volumes(efi_domain*domain,void*data,efi_provider_refresh_kind
 	for(size_t i=0;i<written;i++){
 		if(domain->handoff==EFI_HANDOFF_VM&&strcmp(mounts[i].target,"/"))continue;
 		efi_file_volume*volume=find_volume(state,mounts[i].mount_id);
+		if(mount_hidden(domain,&mounts[i]))continue;
 		if(volume)volume->seen=true;
 		else if((r=publish_mount(domain,state,&mounts[i])))break;
 	}

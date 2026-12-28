@@ -3,6 +3,7 @@
 #include"execution-private.h"
 #include"image-handler.h"
 #include"../providers/provider-private.h"
+#include"../providers/boot-media.h"
 #include<te.h>
 #if defined(__aarch64__)
 #include"arm64/cpu-state.h"
@@ -71,6 +72,9 @@ int efi_image_prepare(exec_loader*loader,const exec_request*request,exec_image*r
 	if((image->prepared=image->domain->state==EFI_DOMAIN_LIVE))image->domain->prepared++;
 	mutex_unlock(&image->domain->lock);
 	if(!image->prepared)return ECANCELED;
+	gendisk*own=loader->file->fs?blk_disk_get_by_dev(loader->file->fs->dev):NULL;
+	efi_media_image_from(image->domain,own);
+	blk_disk_put(own);
 	if((r=prepare_step("tables",efi_execution_tables_create(image->domain))))return r;
 	if((r=prepare_step("providers",efi_providers_refresh(image->domain))))return r;
 	if((r=efi_variables_seed_globals(image->domain))!=EFI_SUCCESS)return r==EFI_OUT_OF_RESOURCES?ENOMEM:EIO;

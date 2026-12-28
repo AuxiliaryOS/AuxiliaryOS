@@ -184,6 +184,9 @@ struct efi_domain{
 	uint64_t vm_boot_disk;
 	uint64_t vm_boot_generation;
 	uint64_t vm_timeout_ms;
+	/* While images run: the disk that the first of them is on, and the GUID in its GPT. See efi_media_hidden. */
+	uint64_t media_root;
+	uint8_t media_guid[16];
 #ifdef CONFIG_SELFTEST
 	unsigned vm_test_refresh_failures;
 	unsigned vm_test_refresh_attempts;
