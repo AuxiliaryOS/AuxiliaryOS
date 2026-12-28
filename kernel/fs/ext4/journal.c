@@ -649,13 +649,18 @@ static void ext_txn_clear(ext_super*sb){
 	sb->tx_capacity=0;
 }
 
+/* How many blocks one transaction changes at most. */
+size_t ext_txn_most(const ext_super*sb){
+	return sb->journal_active?EXT_TX_MAX_BLOCKS:EXT_TX_MAX_DIRECT;
+}
+
 int ext_txn_preflight(ext_super*sb,uint64_t blocks){
 	uint64_t total;
 	uint32_t tag_size,per_block,descriptors;
 	if(unlikely(!sb))RET(EINVAL);
-	if(!sb->journal_active)return 0;
 	total=blocks+sb->tx_count;
-	if(unlikely(total>EXT_TX_MAX_BLOCKS))RET(ENOSPC);
+	if(unlikely(total>ext_txn_most(sb)))RET(ENOSPC);
+	if(!sb->journal_active)return 0;
 	tag_size=sb->journal_features&JBD2_FEATURE_INCOMPAT_64BIT?12U:8U;
 	per_block=(sb->block_size-12U)/tag_size;
 	if(unlikely(!per_block))RET(EINVAL);
@@ -686,11 +691,12 @@ static bool ext_txn_fatal(int error){
 }
 
 bool ext_txn_can_undo(const ext_super*sb,int error){
-	return sb->journal_active&&sb->txn_depth&&!sb->txn_failed&&!sb->io_failed&&
+	return sb->txn_depth&&!sb->txn_failed&&!sb->io_failed&&
 		!ext_txn_fatal(error)&&error!=EUCLEAN&&error!=EROFS;
 }
 
-void ext_txn_poison(ext_super*sb,const char*reason){
+/* Nothing more is written to a volume whose metadata is known to be half changed. */
+static void ext_txn_poison(ext_super*sb,const char*reason){
 	sb->txn_failed=true;
 	sb->read_only=true;
 	sb->read_only_reason=reason;
@@ -711,8 +717,45 @@ static void ext_txn_undo(ext_super*sb){
 	if(!(r=ext_groups_reload(sb)))r=ext_nodes_reload(sb);
 	if(unlikely(r!=0)){
 		log_error("ext4: cannot undo a transaction: %s",strerror(r));
+		sb->undo_failed=true;
 		ext_txn_poison(sb,"transaction could not be undone");
 	}
+}
+
+/* Memory that runs out once, at the point a test asks for. */
+static int ext_commit_fault(ext_release_point point){
+#ifdef CONFIG_SELFTEST
+	if(unlikely(ext_test_release_fault==point)){
+		ext_test_release_fault=EXT_FAULT_NONE;
+		RET(ENOMEM);
+	}
+#endif
+	(void)point;
+	return 0;
+}
+
+/*
+ * Without a journal a transaction is written in the order its blocks were first
+ * changed in. Before the first of them it can still be dropped. After that it
+ * cannot, and EUCLEAN has the mount poisoned: what is not written yet is dropped.
+ */
+static int direct_commit(ext_super*sb){
+	int r;
+	for(size_t i=0;i<sb->tx_count;i++){
+		ext_tx_block*tx=&sb->tx_blocks[i];
+		if(!(r=ext_commit_fault(i?EXT_FAULT_COMMIT:EXT_FAULT_COMMIT_FIRST)))
+			r=tx->sync?ext_block_write_sync(sb,tx->block,tx->data):
+				ext_block_write_direct(sb,tx->block,tx->data);
+		if(likely(!r))continue;
+		if(!i&&!sb->read_only&&!sb->io_failed&&!ext_txn_fatal(r))ext_txn_undo(sb);
+		else{
+			ext_txn_poison(sb,"a transaction was written by half");
+			ext_txn_clear(sb);
+		}
+		return sb->txn_failed&&!ext_txn_fatal(r)?EUCLEAN:r;
+	}
+	ext_txn_clear(sb);
+	return 0;
 }
 
 int ext_txn_commit(ext_super*sb){
@@ -728,7 +771,8 @@ int ext_txn_commit(ext_super*sb){
 		RET(EIO);
 	}
 	if(--sb->txn_depth)return 0;
-	if(sb->journal_active&&sb->tx_count)r=journal_commit(sb);
+	if(!sb->journal_active)return direct_commit(sb);
+	if(sb->tx_count)r=journal_commit(sb);
 	ext_txn_clear(sb);
 	if(unlikely(r!=0)){
 		sb->read_only=true;

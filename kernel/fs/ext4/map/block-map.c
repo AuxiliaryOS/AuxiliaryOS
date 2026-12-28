@@ -97,7 +97,7 @@ static int block_alloc(ext_super*sb,uint64_t*block,ext_node*node,
 				goto done;
 			}
 			bitmap[bit>>3]|=(uint8_t)(1U<<(bit&7));
-			if(unlikely((r=ext_bitmap_store(sb,sb->groups[g].block_bitmap,bitmap))!=0))goto done;
+			if(unlikely((r=ext_block_write_sync(sb,sb->groups[g].block_bitmap,bitmap))!=0))goto done;
 			sb->groups[g].block_bitmap_dirty=true;
 			if(unlikely((r=ext_raw_write(sb,b*sb->block_size,zero,sb->block_size))!=0)){
 				ext_bitmap_change(sb,sb->groups[g].block_bitmap,bit,false);

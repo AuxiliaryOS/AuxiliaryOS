@@ -390,7 +390,7 @@ static int fscrypt_ext4_selftest(void){
 	mutex_lock(&sb->lock);
 	sync_r=ext_flush_media(sb);
 	int damage_r=sync_r;
-	if(!damage_r)damage_r=ext_bitmap_store(sb,sb->groups[0].block_bitmap,bitmap);
+	if(!damage_r)damage_r=ext_block_write_sync(sb,sb->groups[0].block_bitmap,bitmap);
 	if(!damage_r){
 		sb->groups[0].free_blocks=1;
 		uint64_t unexpected_block=0;

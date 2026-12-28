@@ -51,6 +51,8 @@
 #define EXT_COMPAT_STABLE_INODES  0x0800U
 #define EXT_COMPAT_ORPHAN_FILE    0x1000U
 #define EXT_TX_MAX_BLOCKS         2048U
+// without a journal: as many as the largest directory that is put in order at once
+#define EXT_TX_MAX_DIRECT         20480U
 
 #define EXT_RO_SPARSE_SUPER       0x0001U
 #define EXT_RO_LARGE_FILE         0x0002U
@@ -200,6 +202,8 @@ struct ext_node{
 struct ext_tx_block{
 	uint64_t block;
 	uint8_t*data;
+	/* By ext_block_write_sync(). */
+	bool sync;
 };
 
 typedef struct ext_block_range{
@@ -236,6 +240,7 @@ struct ext_super{
 	bool mounted_dirty;
 	bool recovering;
 	bool txn_failed;
+	bool undo_failed;
 	bool io_failed;
 	bool corruption_seen;
 	bool error_pending;
@@ -401,7 +406,8 @@ extern int ext_file_get_perm(file*fo,file_perm*perm);
 extern int ext_file_set_perm(file*fo,unsigned what,const file_perm*perm);
 extern int ext_file_get_default_acl(file*fo,struct perm_acl**acl);
 extern int ext_raw_write(ext_super*sb,uint64_t off,const void*data,size_t len);
-extern int ext_bitmap_store(ext_super*sb,uint64_t block,const void*data);
+/* On the media before what is written after it, and before the transaction ends: for bitmaps, and for data of files. */
+extern int ext_block_write_sync(ext_super*sb,uint64_t block,const void*data);
 extern uint32_t ext_crc32c(uint32_t crc,const void*data,size_t length);
 extern uint16_t ext_crc16(uint16_t crc,const void*data,size_t length);
 extern int ext_checksum_init(ext_super*sb);
@@ -443,6 +449,8 @@ typedef enum ext_release_point{
 	EXT_FAULT_QUOTA,
 	EXT_FAULT_PARENT,
 	EXT_FAULT_LINEAR,
+	EXT_FAULT_COMMIT_FIRST,
+	EXT_FAULT_COMMIT,
 }ext_release_point;
 #ifdef CONFIG_SELFTEST
 extern ext_release_point ext_test_release_fault;
@@ -479,11 +487,10 @@ extern bool ext_journal_scan_limit_ok(ext_super*sb);
 extern bool ext_journal_block(ext_super*sb,uint64_t block);
 extern int ext_journal_clear_errno(ext_super*sb);
 extern int ext_txn_preflight(ext_super*sb,uint64_t blocks);
+extern size_t ext_txn_most(const ext_super*sb);
 extern int ext_txn_begin(ext_super*sb);
 extern int ext_txn_commit(ext_super*sb);
 extern void ext_txn_abort(ext_super*sb,int error);
-/* Nothing more is written to a volume whose metadata is known to be half changed. */
-extern void ext_txn_poison(ext_super*sb,const char*reason);
 /* Whether a transaction that fails so can be dropped, none of it on the media yet. */
 extern bool ext_txn_can_undo(const ext_super*sb,int error);
 /* Cached state as the media has it, once the blocks of a dropped transaction are gone. */

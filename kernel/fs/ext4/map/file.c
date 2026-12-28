@@ -214,9 +214,9 @@ static int file_zero_block_tail(ext_node*node,fscrypt_inode_info*key,
 		memzero(raw+inside,sb->block_size-inside);
 		if((r=ext_crypt_block(node,key,logical,raw,true))!=0)goto out;
 	}else memzero(raw+inside,sb->block_size-inside);
-	if(!sb->journal_active||!sb->txn_depth)
-		r=ext_raw_write(sb,physical*sb->block_size,raw,sb->block_size);
-	else r=ext_block_write(sb,physical,raw);
+	/* With the new size or not at all. */
+	if(sb->txn_depth)r=ext_block_write_sync(sb,physical,raw);
+	else r=ext_raw_write(sb,physical*sb->block_size,raw,sb->block_size);
 out:
 	if(raw)crypto_memzero(raw,sb->block_size);
 	free(raw);

@@ -254,8 +254,10 @@ static bool listed(file*dir,const char*want){
 }
 
 static void test_no_journal_listing(const char*disk){
+	static char data[3000];
 	ext4_disk volume={0};
-	file*dir=NULL;
+	file*dir=NULL,*fo=NULL;
+	size_t done=0;
 	if(!disk_open(&volume,disk,false))goto out;
 	if(!check(!file_open(volume.root,&dir,"indexed",FILE_DIR|FILE_READ),"open its indexed directory"))goto out;
 	check((ext_file_node(dir)->flags&EXT_INDEX_FL)!=0,"which has an index");
@@ -267,13 +269,24 @@ static void test_no_journal_listing(const char*disk){
 	ext_test_release_fault=EXT_FAULT_PARENT;
 	check(make_dir(dir,"failed")==ENOMEM&&!listed(dir,"failed"),"a directory that cannot be entered leaves no name");
 	check(!volume.sb->read_only&&!touch(dir,"later"),"and more can be made");
+	memset(data,'t',sizeof(data));
+	if(!check(!file_create(volume.root,&fo,"tail",FILE_RW,0600)&&!file_write_at(fo,0,data,sizeof(data),&done)&&
+		done==sizeof(data),"write a file"))goto out;
+	ext_test_release_fault=EXT_FAULT_COMMIT_FIRST;
+	check(file_truncate(fo,100)==ENOMEM&&ext_test_release_fault==EXT_FAULT_NONE,"making it shorter fails");
+	memset(data,0,sizeof(data));
+	check(!file_read_at(fo,0,data,sizeof(data),&done)&&done==sizeof(data)&&data[99]=='t'&&data[100]=='t'&&
+		data[sizeof(data)-1]=='t',"it still has all it had");
+	check(!file_truncate(fo,100)&&!file_truncate(fo,sizeof(data))&&!file_read_at(fo,0,data,sizeof(data),&done)&&
+		data[99]=='t'&&!data[100]&&!data[sizeof(data)-1],"once it is shorter the rest is gone");
 out:
 	ext_test_release_fault=EXT_FAULT_NONE;
+	if(fo)file_unref(fo);
 	if(dir)file_unref(dir);
 	disk_close(&volume);
 }
 
-/* Without a journal a directory may lose its index by half; the host does not check this volume. */
+/* Without a journal a change that fails is dropped, until it is written by half; the host does not check this volume. */
 static void test_half_linear(const char*disk){
 	ext4_disk volume={0};
 	file*dir=NULL,*fo=NULL;
@@ -283,7 +296,13 @@ static void test_half_linear(const char*disk){
 	/* As every mount of a user is: a volume found damaged is then poisoned. */
 	volume.fs->write_gate_required=true;
 	ext_test_release_fault=EXT_FAULT_LINEAR;
-	check(file_remove(fo)==EUCLEAN&&ext_test_release_fault==EXT_FAULT_NONE,"taking it out fails half way");
+	check(file_remove(fo)==ENOMEM&&ext_test_release_fault==EXT_FAULT_NONE,"taking it out fails once its index is gone");
+	check(listed(dir,"added")&&(ext_file_node(dir)->flags&EXT_INDEX_FL)&&!volume.sb->read_only,"it is still there, and the index");
+	ext_test_release_fault=EXT_FAULT_COMMIT_FIRST;
+	check(file_remove(fo)==ENOMEM&&ext_test_release_fault==EXT_FAULT_NONE,"taking it out fails before it is written");
+	check(listed(dir,"added")&&!volume.sb->read_only&&!touch(dir,"more"),"it is still there, and more can be made");
+	ext_test_release_fault=EXT_FAULT_COMMIT;
+	check(file_remove(fo)==EUCLEAN&&ext_test_release_fault==EXT_FAULT_NONE,"taking it out fails half written");
 	check(volume.sb->read_only&&volume.fs->poisoned&&touch(dir,"later")==EROFS,"and nothing more is written");
 	file_unref(fo),fo=NULL;
 	file_unref(dir),dir=NULL;

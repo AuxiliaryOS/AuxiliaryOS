@@ -43,7 +43,7 @@ int ext_group_init_block_bitmap(ext_super*sb,uint32_t group){
 		if(block>=first&&block<first+valid)
 			bitmap_set(bitmap,(uint32_t)(block-first));
 	for(bit=valid;bit<sb->block_size*8U;bit++)bitmap_set(bitmap,bit);
-	r=ext_block_write(sb,g->block_bitmap,bitmap);
+	r=ext_block_write_sync(sb,g->block_bitmap,bitmap);
 	free(bitmap);
 	if(r)RET(r);
 	g->block_bitmap_dirty=true;
@@ -63,7 +63,7 @@ int ext_group_init_inode_bitmap(ext_super*sb,uint32_t group){
 	valid=MIN(sb->inodes_per_group,sb->inode_count-group*sb->inodes_per_group);
 	if(unlikely(!(bitmap=zalloc(sb->block_size))))RET(ENOMEM);
 	for(bit=valid;bit<sb->block_size*8U;bit++)bitmap_set(bitmap,bit);
-	r=ext_block_write(sb,g->inode_bitmap,bitmap);
+	r=ext_block_write_sync(sb,g->inode_bitmap,bitmap);
 	free(bitmap);
 	if(r)RET(r);
 	g->inode_bitmap_dirty=true;

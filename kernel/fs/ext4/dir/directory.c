@@ -767,7 +767,6 @@ static int ext_dir_fault(ext_release_point point){
 }
 
 static int dir_make_linear(ext_node*dir){
-	bool changed=false;
 	ext_super*sb=dir?dir->sb:NULL;
 	uint8_t*raw=NULL,*packed=NULL,*seen=NULL;
 	uint64_t*physical=NULL,blocks;
@@ -859,7 +858,6 @@ static int dir_make_linear(ext_node*dir){
 				dir_rec_encode(sb,usable-last_off));
 		}
 		if((r=dir_block_write(dir,physical[logical],raw))!=0)goto done;
-		changed=true;
 	}
 	if(unlikely(pos!=used)){r=EIO;goto done;}
 	flags=dir->flags;
@@ -867,14 +865,6 @@ static int dir_make_linear(ext_node*dir){
 	if(unlikely((r=ext_dir_fault(EXT_FAULT_LINEAR))!=0||(r=ext_inode_sync(dir))!=0))dir->flags=flags;
 	else dir->dir_version++;
 done:
-	/*
-	 * A journal takes back what was written. Without one the index is over blocks it does not describe any more:
-	 * EUCLEAN has the mount poisoned, so that what is not written yet is dropped and the volume can be unmounted.
-	 */
-	if(unlikely(r&&changed&&!sb->journal_active)){
-		ext_txn_poison(sb,"a directory was left half without its index");
-		r=EUCLEAN;
-	}
 	free(physical);
 	free(seen);
 	free(packed);
@@ -1224,26 +1214,11 @@ static int ext_create_owner(ext_node*node,const file_perm*perm){
 	return ext_inode_sync(node);
 }
 
-/*
- * Write dir, which has a new name for node. If that fails, node is given up;
- * but where no journal takes the name back it is on the disk by now, and a
- * later file would get the inode it leads to. It goes first, or node stays.
- */
-static int ext_dir_name_added(ext_node*dir,ext_node*node,const char*name){
-	ext_dirloc loc;
-	uint16_t links=dir->links;
+/* Write dir, which has a new name for node. If that fails the transaction takes back both. */
+static int ext_dir_name_added(ext_node*dir,ext_node*node){
 	int r;
 	ext_inode_times_touch(dir,true,true);
 	if(likely(!(r=ext_dir_fault(EXT_FAULT_PARENT))&&!(r=ext_inode_sync(dir))))return 0;
-	if(!dir->sb->journal_active){
-		// taking the name out of an indexed directory writes the inode as well
-		if(ext_node_is_dir(node))ext_dir_link_dec(dir);
-		if(ext_dir_find(dir,name,&loc)||ext_dir_delete(dir,&loc)){
-			dir->links=links;
-			// left half changed, which the mount has to hear of
-			return dir->sb->txn_failed?EUCLEAN:r;
-		}
-	}
 	node->links=0,node->unlinked=true;
 	return r;
 }
@@ -1296,7 +1271,7 @@ int ext_symlink_cb(file*parent,file**out,const char*name,const char*target,const
 		ext_symlink_store(node,target,strlen(target));
 	if(unlikely(r!=0))goto rollback;
 	if(unlikely((r=ext_dir_add(dir,name,node->ino,EXT_FT_SYMLINK,NULL))!=0))goto rollback;
-	if(unlikely((r=ext_dir_name_added(dir,node,name))!=0))goto done;
+	if(unlikely((r=ext_dir_name_added(dir,node))!=0))goto done;
 	ext_attach(fo,node),*out=fo,fo=NULL,r=0;
 	goto done;
 rollback:
@@ -1472,7 +1447,7 @@ int ext_create_cb(file*parent,file**out,const char*name,file_flag flag,const fil
 	if(directory&&unlikely((r=init_new_directory(node,dir->ino))!=0))goto rollback;
 	if(unlikely((r=ext_dir_add(dir,name,node->ino,ext_node_file_type(node),NULL))!=0))goto rollback;
 	if(directory)ext_dir_link_inc(dir);
-	if(unlikely((r=ext_dir_name_added(dir,node,name))!=0))goto done;
+	if(unlikely((r=ext_dir_name_added(dir,node))!=0))goto done;
 	ext_attach(fo,node),*out=fo,fo=NULL,r=0;
 	goto done;
 rollback:
