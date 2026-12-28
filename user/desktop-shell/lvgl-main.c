@@ -300,6 +300,8 @@ typedef struct shell_state{
 	bool ambient_ready;
 	aux_lv_window*launcher_window;
 	shell_prefs prefs;
+	/* The brightness setting the panel was told last, 0 before the first. */
+	uint32_t brightness_told;
 	/* Density the output reports, 0 when unknown. */
 	uint32_t output_dpi;
 	/* Firmware form-factor policy; preferences may only refine this policy. */
@@ -17188,6 +17190,7 @@ static int shell_check_prefs_reload(shell_state*state){
 	);
 	bool ui_changed=fresh_auto!=state->dpi_auto||shell_prefs_ui_changed(&state->prefs,&fresh);
 	bool pointer_changed=fresh.pointer_speed!=state->prefs.pointer_speed;
+	state->prefs.brightness=fresh.brightness;
 	if(!ui_changed&&!pointer_changed)return 0;
 	view=state->mobile_view;
 	depth=state->mobile_history.count;
@@ -17258,6 +17261,18 @@ static void shell_update_prefs(shell_state*state){
 	if(shell_check_prefs_reload(state)<0&&errno!=EINVAL&&errno!=EEXIST&&errno!=ENAMETOOLONG)
 		desktop_shell_backoff_failed(&state->prefs_backoff,shell_now_ms());
 	else desktop_shell_backoff_reset(&state->prefs_backoff);
+}
+
+/* At the start and when the setting changes, but not under a dimmed ambient display. */
+static void shell_update_brightness(shell_state*state){
+	uint32_t level,maximum,wanted=state->prefs.brightness;
+	if(wanted==state->brightness_told||
+		(state->ambient_ready&&gui_watch_ambient_active(&state->ambient_state)))return;
+	state->brightness_told=wanted;
+	/* Not every output has a panel. */
+	if(gui_window_output_panel_brightness(state->output,&level,&maximum)<0)return;
+	level=(uint32_t)((uint64_t)maximum*wanted/SHELL_PREFS_BRIGHTNESS_MAX);
+	(void)gui_window_output_set_panel_brightness(state->output,level?:1U);
 }
 
 static void shell_check_fold(shell_state*state){
@@ -17837,6 +17852,7 @@ int desktop_shell_main(int argc,char**argv){
 			&shell_main.prefs_poll_after_ms,SHELL_WM_SUBSCRIBE_RETRY_MS
 		)||(shell_main.prefs_backoff.delay_ms&&desktop_shell_backoff_due(&shell_main.prefs_backoff,ms)))
 			shell_update_prefs(&shell_main);
+		shell_update_brightness(&shell_main);
 		shell_wallpaper_watch(&shell_main,ms);
 		if(shell_main.wallpaper_due){
 			shell_main.wallpaper_due=false;

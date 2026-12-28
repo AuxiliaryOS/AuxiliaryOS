@@ -304,6 +304,8 @@ static int run_tests(void)
 	shell_prefs_init(&prefs);
 	prefs.lock_enabled=true;
 	prefs.idle_lock_sec=2;
+	/* 173 of the panel's 255. */
+	prefs.brightness=68;
 	for(unsigned i=0;i<150;i++){
 		if(shell_prefs_save(&prefs,NULL)==0){ready=true;break;}
 		usleep(20000);
