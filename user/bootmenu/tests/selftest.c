@@ -341,6 +341,59 @@ static void test_tell_apart(void){
 	bootmenu_list_clear(&list);
 }
 
+/* What is shown is told apart, not only what the entries were called */
+static void test_tell_apart_shown(void){
+	static const bootmenu_volume volumes[]={
+		{.device="sda1",.root="fat://[block:kernel:sda1]",.label="foo"},
+		{.device="sdb1",.root="fat://[block:kernel:sdb1]",.label="bar"},
+		{.device="sdc1",.root="fat://[block:kernel:sdc1]",.label="other"},
+		{.device="sdd1",.root="fat://[block:kernel:sdd1]",.label="a\tb\x7f\xe2\x80\xae" "c\xc2\x85\xe2\x81\xa6"},
+	};
+	static const struct{unsigned volume;const char*title,*want;}cases[]={
+		/* a name added gives the title of a third one */
+		{0,"Windows","Windows (sda1)"},{1,"Windows","Windows (bar)"},{2,"Windows (foo)","Windows (foo) (other)"},
+		/* a name with characters that break the line or turn its order */
+		{2,"Tool","Tool (other)"},{3,"Tool","Tool (a?b??c??)"},
+	};
+	bootmenu_list list={0};
+	bool right=true;
+	char title[BOOTMENU_TEXT_MAX];
+	for(size_t at=0;at<sizeof(cases)/sizeof(*cases);at++){
+		bootmenu_entry*entry=bootmenu_list_add(&list);
+		strlcpy(entry->title,cases[at].title,sizeof(entry->title));
+		snprintf(entry->path,sizeof(entry->path),"%s/x.efi",volumes[cases[at].volume].root);
+	}
+	bootmenu_tell_apart(&list,volumes,sizeof(volumes)/sizeof(*volumes));
+	for(size_t at=0;at<sizeof(cases)/sizeof(*cases);at++)
+		if(strcmp(list.entries[at].title,cases[at].want)){
+			fprintf(stderr,"title %zu: %s\n",at,list.entries[at].title);
+			right=false;
+		}
+	check(right,"a name that gives the title of another entry is not enough, and shows no control characters");
+	bootmenu_list_clear(&list);
+	/* from one that leaves room for the device only to one that leaves none */
+	right=true;
+	for(size_t length=90;length<sizeof(title);length++){
+		memset(title,'x',length);
+		title[length]=0;
+		for(unsigned at=0;at<2;at++){
+			bootmenu_entry*entry=bootmenu_list_add(&list);
+			strlcpy(entry->title,title,sizeof(entry->title));
+			snprintf(entry->path,sizeof(entry->path),"%s/x.efi",volumes[at].root);
+		}
+		bootmenu_tell_apart(&list,volumes,sizeof(volumes)/sizeof(*volumes));
+		for(unsigned at=0;at<2;at++){
+			const char*shown=list.entries[at].title,*name=length>92?at?" (sdb1)":" (sda1)":at?" (bar)":" (foo)";
+			size_t used=strlen(shown);
+			if(used>strlen(name)&&!strcmp(shown+used-strlen(name),name))continue;
+			fprintf(stderr,"title of %zu: %s\n",length,shown);
+			right=false;
+		}
+		bootmenu_list_clear(&list);
+	}
+	check(right,"long titles are told apart too");
+}
+
 static void test_wire_policy(void){
 	bootmenu_list source={0},copy={0};
 	bootmenu_entry*entry=bootmenu_list_add(&source);
@@ -844,6 +897,7 @@ int main(void){
 	test_view_policy_duplicate_order();
 	test_view_policy_old_names();
 	test_tell_apart();
+	test_tell_apart_shown();
 	test_wire_policy();
 	test_wire_bounds();
 	test_wire_rejects_truncation();
