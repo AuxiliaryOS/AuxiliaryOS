@@ -107,8 +107,11 @@ out:
 	if(mapped){
 		int error=dm_remove(mapped);
 		if(!r)r=error;
+		if(!error)mapped=NULL;
 	}
 	if(disk)blk_disk_put(disk);
+	/* A disk that could not be removed still goes by the key. */
+	if(!mapped)crypto_memzero(&key,sizeof(key));
 	f2fs_free(data,F2FS_BLOCK_SIZE);
 	return r;
 }
