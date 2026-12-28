@@ -303,10 +303,25 @@ static void gpi_leftover_test(unsigned*passed,unsigned*failed){
 		"the handoff frees the channel and the event ring and turns the interrupts off");
 	check(!gpi_read(gpi,GPI_GLOBAL_IRQ_STATUS(1))&&!gpi_read(gpi,GPI_GENERAL_IRQ_STATUS(1))&&
 		!gpi_read(gpi,GPI_ERROR_LOG(1)),"the handoff leaves no error for the next OS");
-	gpi->test_write=NULL;
 	gpi_write(gpi,GPI_ERROR_LOG(1),0x1234);
 	r=gpi_test_handoff_stop(dev);
-	check(!r&&gpi_read(gpi,GPI_ERROR_LOG(1))==0x1234,"the handoff does not touch a GPII without interrupts");
+	check(!r&&model.count==4&&gpi_read(gpi,GPI_ERROR_LOG(1))==0x1234,"the handoff does not touch a GPII that is not in use");
+	/* After an error the interrupts are off already, and the rings still there. */
+	model.count=0,model.raise=false;
+	gpi_test_set_state(gpi,GPI_EV_CONTEXT(1)+GPI_CONTEXT_CONFIG,GPI_STATE_ALLOCATED);
+	instance->event_state=GPI_STATE_ALLOCATED;
+	r=gpi_test_handoff_stop(dev);
+	check(!r&&model.count==1&&gpi_leftover_freed(instance)&&!gpi_read(gpi,GPI_ERROR_LOG(1)),
+		"the handoff clears the error of a GPII that failed before");
+	model.count=0,model.refuse=GPI_CH_CMD_RESET;
+	gpi_test_set_state(gpi,GPI_CH_CONTEXT(1,GPI_RX_CHANNEL)+GPI_CONTEXT_CONFIG,GPI_STATE_STOPPED);
+	gpi_test_set_state(gpi,GPI_EV_CONTEXT(1)+GPI_CONTEXT_CONFIG,GPI_STATE_ALLOCATED);
+	instance->channel_state[GPI_RX_CHANNEL]=GPI_STATE_STOPPED;
+	instance->event_state=GPI_STATE_ALLOCATED;
+	r=gpi_test_handoff_stop(dev);
+	check(r==ETIMEDOUT&&model.count==1&&gpi_event_hw_state(instance)==GPI_STATE_ALLOCATED,
+		"the event ring stays while a channel cannot be freed");
+	gpi->test_write=NULL;
 	#undef check
 	#undef tx
 	free(gpi->base);

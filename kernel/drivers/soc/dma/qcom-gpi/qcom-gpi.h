@@ -98,6 +98,7 @@
 #define GPI_MSI_BASE_LSB(instance) (0x23188U+0x4000U*(instance))
 #define GPI_MSI_BASE_MSB(instance) (0x2318cU+0x4000U*(instance))
 #define GPI_ERROR_LOG(instance)    (0x23200U+0x4000U*(instance))
+#define GPI_ERROR_LOG_CLEAR(instance) (0x23210U+0x4000U*(instance))
 #define GPI_INSTANCE_SCRATCH0(instance) (0x23400U+0x4000U*(instance))
 #define GPI_INSTANCE_SCRATCH1(instance) (0x23404U+0x4000U*(instance))
 #define GPI_CH_QOS(instance,channel) \
@@ -336,6 +337,7 @@ extern uint8_t gpi_event_hw_state(gpi_instance*instance);
 extern int gpi_channel_command(gpi_instance*instance,gpi_channel*channel,uint8_t opcode,uint8_t expected,bool ignore_state);
 extern int gpi_event_command(gpi_instance*instance,uint8_t opcode,uint8_t expected);
 extern void gpi_disable_interrupts(gpi_instance*instance);
+extern void gpi_clear_errors(gpi_instance*instance,const char*when);
 extern void gpi_disable_interrupts_locked(gpi_instance*instance);
 extern void gpi_program_channel(gpi_channel*channel);
 extern void gpi_purge_channel(gpi_channel*channel,bool error);

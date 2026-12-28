@@ -360,6 +360,28 @@ void gpi_disable_interrupts(gpi_instance*instance){
 	gpi_irq_unlock(instance,flags);
 }
 
+/*
+ * An error stays latched: left behind, it is the first interrupt of whoever uses the GPII next, about a transfer that
+ * they do not have. For a GPII whose clocks are on. What is written back is what was read, as parts differ in the bits.
+ */
+void gpi_clear_errors(gpi_instance*instance,const char*when){
+	gpi_device*gpi=instance->gpi;
+	unsigned id=instance->id;
+	uintn_t flags=gpi_irq_lock(instance);
+	uint32_t global=gpi_read(gpi,GPI_GLOBAL_IRQ_STATUS(id)),general=gpi_read(gpi,GPI_GENERAL_IRQ_STATUS(id));
+	uint32_t error_log=gpi_read(gpi,GPI_ERROR_LOG(id)),left;
+	gpi_write(gpi,GPI_GLOBAL_IRQ_CLEAR(id),global|0xfU);
+	gpi_write(gpi,GPI_GENERAL_IRQ_CLEAR(id),general|0xfU);
+	gpi_write(gpi,GPI_ERROR_LOG(id),0);
+	gpi_write(gpi,GPI_ERROR_LOG_CLEAR(id),UINT32_MAX);
+	left=gpi_read(gpi,GPI_GLOBAL_IRQ_STATUS(id))|gpi_read(gpi,GPI_GENERAL_IRQ_STATUS(id))|gpi_read(gpi,GPI_ERROR_LOG(id));
+	gpi_irq_unlock(instance,flags);
+	if(global||error_log)dev_warn(gpi->dev,"GPI%u: an error %s: global %#x general %#x log %#x, TX %u RX %u EV %u",id,when,
+		global,general,error_log,gpi_channel_hw_state(instance,GPI_TX_CHANNEL),gpi_channel_hw_state(instance,GPI_RX_CHANNEL),
+		gpi_event_hw_state(instance));
+	if(left)dev_warn(gpi->dev,"GPI%u: the error cannot be cleared: %#x",id,left);
+}
+
 static void gpi_enable_interrupts(gpi_instance*instance){
 	gpi_device*gpi=instance->gpi;
 	uintn_t flags=gpi_irq_lock(instance);
@@ -509,6 +531,7 @@ static int gpi_event_ring_init(gpi_instance*instance){
 	fail:
 	freed=instance->event_state==GPI_STATE_NOT_ALLOCATED||
 		!gpi_event_command(instance,GPI_EV_CMD_DEALLOCATE,GPI_STATE_NOT_ALLOCATED);
+	gpi_clear_errors(instance,"when its event ring was set up");
 	/* Even when the hardware keeps the ring, nothing may interrupt for it. */
 	gpi_disable_interrupts(instance);
 	gpi_irq_line(instance,false);
@@ -526,6 +549,8 @@ static int gpi_event_ring_deinit(gpi_instance*instance){
 	if(!instance->event_ring.configured)return 0;
 	if(instance->event_state!=GPI_STATE_NOT_ALLOCATED)
 		r=gpi_event_command(instance,GPI_EV_CMD_DEALLOCATE,GPI_STATE_NOT_ALLOCATED);
+	/* The last use of the GPII with its clocks on. */
+	gpi_clear_errors(instance,"at the end of its use");
 	/* Even when the hardware keeps the ring, nothing may interrupt for it. */
 	gpi_disable_interrupts(instance);
 	gpi_irq_line(instance,false);
