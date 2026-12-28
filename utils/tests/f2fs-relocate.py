@@ -10,6 +10,7 @@ import re
 import struct
 import subprocess
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
@@ -132,7 +133,7 @@ def seed_image(work):
     return image, ino
 
 
-def boot(build, work, image, tests):
+def boot(build, work, image, tests, timeout=300):
     accel = os.environ.get("QEMU_ACCEL", "kvm")
     return run([os.environ.get("QEMU", "qemu-system-aarch64"),
                 "-machine", "virt,virtualization=off", "-accel", accel,
@@ -142,7 +143,7 @@ def boot(build, work, image, tests):
                 "-drive", f"if=none,id=fixture,file={image},format=raw",
                 "-device", "virtio-blk-pci,drive=fixture", "-append",
                 f"loglevel=6 driver_selftest={tests} kernel_only_test"],
-               work / "guest.log", timeout=300)
+               work / "guest.log", timeout=timeout)
 
 
 def sparse_block(logical, borders):
@@ -203,7 +204,8 @@ def verify_full(build, work):
     """However full the guest makes it, the segments that Linux needs stay free."""
     work.mkdir()
     image, _ = seed_image(work)
-    output = boot(build, work, image, "f2fs-full")
+    # Thousands of files, each a transaction of its own.
+    output = boot(build, work, image, "f2fs-full", timeout=900)
     match = re.search(r"F2FS full volume verified with \d+, \d+ and \d+ files", output)
     if not match:
         raise RuntimeError(f"guest failed on a full volume, see {work / 'guest.log'}")
@@ -254,11 +256,12 @@ def verify(build, work):
             raise RuntimeError("symlink ciphertext differs from independent child-key CTS")
     check_fs(image, work / "guest-fsck.log")
     print(f"{match[0]}, host ciphertext verified, fsck clean")
-    verify_contents(build, work / "contents")
-    verify_plain(build, work / "plain")
-    verify_cleaning(build, work / "cleaning")
-    verify_full(build, work / "full")
-    verify_trim(build, work / "trim")
+    # Each has an image and a guest of its own.
+    parts = {"contents": verify_contents, "plain": verify_plain, "cleaning": verify_cleaning,
+             "full": verify_full, "trim": verify_trim}
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        for part in [pool.submit(check, build, work / name) for name, check in parts.items()]:
+            part.result()
 
 
 if __name__ == "__main__":
