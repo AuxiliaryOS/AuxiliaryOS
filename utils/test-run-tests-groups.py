@@ -437,6 +437,9 @@ expect_in irq-smp4 "$LOGDIR/all-smp4.log" '[0-9]+ interrupts serviced, 0 spuriou
             'adb': ('adb', 'test-adb-service-creds.py'),
             'f2fs-recovery': ('f2fs-recovery',
                              'utils/tests/f2fs-recovery.py'),
+            'f2fs-shrink': ('f2fs-shrink',
+                           'utils/tests/f2fs-shrink-guard.py',
+                           'utils/tests/f2fs-shrink.py'),
             'ext4-disk': ('ext4-disk', 'utils/tests/ext4-disk.py'),
         }
         for group, required in cases.items():

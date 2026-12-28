@@ -190,6 +190,13 @@ def journal_records(image, new_blocks, old_blocks):
     return layout, records
 
 
+def sampled(steps, count):
+    """The first and the last step, and others at even distances: count of them, or all if there are fewer."""
+    if count >= steps:
+        return list(range(1, steps + 1))
+    return sorted({1 + (steps - 1) * index // (count - 1) for index in range(count)})
+
+
 def recovery_tests(build, work, original, shrunk, protected, identity, target, args):
     failures = 0
     old_blocks = struct.unpack_from("<Q", read_at(original, 1024 + 36, 8))[0]
@@ -216,6 +223,10 @@ def recovery_tests(build, work, original, shrunk, protected, identity, target, a
     except Exception as error:
         report("three-times", False, f" {error}")
     three.unlink()
+    if args.samples and recover_steps:
+        # The second recovery has the rest to do, about two thirds, and is cut in it.
+        args.recover_double_cuts = [max(1, recover_steps // 3)] * 2
+        args.recover_cuts = sampled(recover_steps, args.samples)
 
     corrupt = work / "recover-corrupt.img"
     copy_image(shrunk, corrupt)
@@ -289,7 +300,7 @@ def recovery_tests(build, work, original, shrunk, protected, identity, target, a
             except Exception as error:
                 report("cut-matrix", False, f" {error}")
 
-    if args.mark_distinction:
+    if args.mark_distinction or args.samples:
         marked = work / "mark-distinction.img"
         copy_image(shrunk, marked)
         try:
@@ -354,13 +365,13 @@ def cut_matrix(build, work, original, requested, only_normal, args=None):
     recovery_failures = recovery_tests(build, work, original, shrunk, protected, ident, 20480,
                                         args) if args and (args.only_recovery or args.recover_cut_all or
                                                            args.recover_cuts or args.recover_double_cuts or
-                                                           args.mark_distinction) else 0
+                                                           args.mark_distinction or args.samples) else 0
     shrunk.unlink()
     if recovery_failures:
         raise RuntimeError(f"{recovery_failures} recovery tests failed")
     if only_normal or (args and args.only_recovery):
         return
-    cuts = requested or list(range(1, steps + 1))
+    cuts = requested or sampled(steps, args.samples if args and args.samples else steps)
     if any(cut < 1 or cut > steps for cut in cuts):
         raise RuntimeError("requested cut outside the transaction")
 
@@ -407,7 +418,7 @@ def journal_room(image, target, old_blocks):
     return layout, layout["records"] - 1, limit - 2 * metadata - 2
 
 
-def long_tail(build, work):
+def long_tail(build, work, samples):
     """More than a thousand empty sections go: they may not use up the log that Recover needs."""
     old_blocks, target = (4 << 30) // BLOCK, (1 << 30) // BLOCK
     need = 0
@@ -448,7 +459,7 @@ def long_tail(build, work):
             check_protected(original, cut_image, protected)
             cut_image.unlink()
 
-        cuts = sorted({1, steps} | {steps * index // 12 for index in range(1, 12)})
+        cuts = sampled(steps, samples)
         with ThreadPoolExecutor(max_workers=2) as pool:
             list(pool.map(check, cuts))
         print(f"WP3b long tail {name} cuts PASS: {cuts}", flush=True)
@@ -518,6 +529,8 @@ def main():
     parser.add_argument("--recover-cut-all", action="store_true")
     parser.add_argument("--recover-double-cuts", type=int, nargs=2)
     parser.add_argument("--mark-distinction", action="store_true")
+    parser.add_argument("--samples", type=int, choices=range(4, 1000), metavar="N",
+                        help="cut at N steps instead of at every one, in recovery as well")
     parser.add_argument("--oracle", type=Path)
     parser.add_argument("--ack-script", type=Path)
     args = parser.parse_args()
@@ -540,10 +553,14 @@ def main():
     if args.legacy_restore:
         ok = legacy_restore(args.build, args.work, original, disk) and ok
     elif ok and not args.only_negative:
-        if not args.only_long_tail:
-            cut_matrix(args.build, args.work, original, args.cuts, args.only_normal, args)
-        if not args.only_normal and not args.only_recovery:
-            long_tail(args.build, args.work)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            parts = []
+            if not args.only_long_tail:
+                parts.append(pool.submit(cut_matrix, args.build, args.work, original, args.cuts, args.only_normal, args))
+            if not args.only_normal and not args.only_recovery:
+                parts.append(pool.submit(long_tail, args.build, args.work, (args.samples or 26) // 2))
+            for part in parts:
+                part.result()
     return 0 if ok else 1
 
 

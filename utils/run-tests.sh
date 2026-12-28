@@ -204,7 +204,7 @@ VALID_GROUPS="$VALID_GROUPS gui-lvgl gui-lvgl-volume gui-watch-ambient gui-image
 VALID_GROUPS="$VALID_GROUPS gui-freetype"
 VALID_GROUPS="$VALID_GROUPS gui-app-bar"
 VALID_GROUPS="$VALID_GROUPS watch-ambient-shell userdata fscrypt"
-VALID_GROUPS="$VALID_GROUPS f2fs-recovery ext4-disk"
+VALID_GROUPS="$VALID_GROUPS f2fs-recovery f2fs-shrink ext4-disk"
 VALID_GROUPS="$VALID_GROUPS desktop-idle desktop-app-scope"
 VALID_GROUPS="$VALID_GROUPS adb-tcp"
 VALID_GROUPS="$VALID_GROUPS charger-mode"
@@ -7945,6 +7945,49 @@ if group_selected f2fs-recovery;then
 			else
 				echo "FAIL f2fs-checkpoint"
 				tail -30 "$LOGDIR/f2fs-checkpoint.log"
+				FAILURES=$((FAILURES+1))
+			fi
+		fi
+	fi
+fi
+
+# Each cuts the power at some steps only; without --samples it is every one.
+if group_selected f2fs-shrink;then
+	record_group_check f2fs-shrink
+	missing_tool=$(f2fs_recovery_skip_reason || true)
+	if [ -n "$missing_tool" ];then
+		say "  skip f2fs-shrink: missing $missing_tool"
+	else
+		shrink_pid=
+		env -u QEMU_CPU QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" \
+			python3 "$TOPDIR/utils/tests/f2fs-shrink-guard.py" --samples 8 \
+			"$BUILD_DIR" "$LOGDIR/f2fs-shrink-guard" \
+			>"$LOGDIR/f2fs-shrink-guard.log" 2>&1 &
+		guard_pid=$!
+		if [ "${F2FS_HOST_MOUNT:-0}" = 1 ];then
+			env -u QEMU_CPU QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" \
+				python3 "$TOPDIR/utils/tests/f2fs-shrink.py" --samples 6 \
+				"$BUILD_DIR" "$LOGDIR/f2fs-shrink" \
+				>"$LOGDIR/f2fs-shrink.log" 2>&1 &
+			shrink_pid=$!
+		else
+			say "  skip f2fs-shrink-image: it mounts images with the kernel of this machine, set F2FS_HOST_MOUNT=1 to allow it"
+		fi
+		TESTS=$((TESTS+1))
+		if wait "$guard_pid";then
+			say "  ok   f2fs-shrink: a guarded shrink can be taken back after every cut"
+		else
+			echo "FAIL f2fs-shrink-guard"
+			tail -30 "$LOGDIR/f2fs-shrink-guard.log"
+			FAILURES=$((FAILURES+1))
+		fi
+		if [ -n "$shrink_pid" ];then
+			TESTS=$((TESTS+1))
+			if wait "$shrink_pid";then
+				say "  ok   f2fs-shrink: files survive a shrink that is cut and mounted again"
+			else
+				echo "FAIL f2fs-shrink-image"
+				tail -30 "$LOGDIR/f2fs-shrink.log"
 				FAILURES=$((FAILURES+1))
 			fi
 		fi

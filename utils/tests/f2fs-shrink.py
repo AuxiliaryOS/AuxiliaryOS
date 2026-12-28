@@ -4,6 +4,7 @@
 
 import argparse
 from contextlib import contextmanager
+from functools import lru_cache
 import fcntl
 import hashlib
 import os
@@ -27,11 +28,13 @@ FS_IOC_SET_ENCRYPTION_POLICY = 0x800C6613
 DM_RAW = 0xD317
 
 
+@lru_cache(maxsize=256)
+def default_key_mask(low):
+    return int.from_bytes(bytes((low + index * 17) & 0xff for index in range(BLOCK)), "little")
+
+
 def default_key_block(data, block):
-    result = bytearray(data)
-    for index in range(len(result)):
-        result[index] ^= (block + index * 17) & 0xff
-    return bytes(result)
+    return (int.from_bytes(data, "little") ^ default_key_mask(block & 0xff)).to_bytes(BLOCK, "little")
 
 
 def super_geometry(image):
@@ -284,7 +287,14 @@ def inspect(image, mount, work, log, expected, blocks, physical, ciphertext,
         print(f"metadata-view sha256 {name} {expected[name]}")
 
 
-def verify(build, work, only, skip_cuts):
+def sampled(steps, count):
+    """The first and the last step, and others at even distances: count of them, or all if there are fewer."""
+    if count >= steps:
+        return list(range(1, steps + 1))
+    return sorted({1 + (steps - 1) * index // (count - 1) for index in range(count)})
+
+
+def verify(build, work, only, skip_cuts, samples):
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     tree = subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"],
                                    text=True).strip()
@@ -303,7 +313,7 @@ def verify(build, work, only, skip_cuts):
     inspect(image, mount, work, work / "shrink-fsck.log", expected, blocks,
             physical, ciphertext, tail_sources)
     print(f"normal shrink {OLD} -> {blocks} blocks, {steps} writes and flushes", flush=True)
-    cuts = [] if skip_cuts else range(1, steps + 1) if only is None else [only]
+    cuts = [] if skip_cuts else [only] if only is not None else sampled(steps, samples or steps)
     for cut in cuts:
         run("cp", "--reflink=auto", "--sparse=always", original, image)
         prepare_default_key_image(image, physical // BLOCK)
@@ -329,6 +339,12 @@ if __name__ == "__main__":
         parser.add_argument("work", type=Path)
         parser.add_argument("--only-cut", type=int)
         parser.add_argument("--skip-cuts", action="store_true")
+        parser.add_argument("--samples", type=int, choices=range(2, 1000), metavar="N",
+                            help="cut at N steps instead of at every one")
         args = parser.parse_args()
+        # A volume with an error can stop the kernel that mounts it, or leave umount hanging.
+        if os.environ.get("F2FS_HOST_MOUNT") != "1":
+            parser.error("this mounts images that AuxiliaryOS has written, with sudo and the kernel of "
+                         "this machine: set F2FS_HOST_MOUNT=1 where that may be done")
         args.work.mkdir(parents=True, exist_ok=False)
-        verify(args.build.resolve(), args.work.resolve(), args.only_cut, args.skip_cuts)
+        verify(args.build.resolve(), args.work.resolve(), args.only_cut, args.skip_cuts, args.samples)
