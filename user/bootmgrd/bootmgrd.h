@@ -96,6 +96,7 @@ typedef struct bootmgrd{
 	int bus;
 	int entries;
 	int default_entry;
+	bool default_untold;
 	bootmenu_wish wish;
 	int runtimes;
 	int devices_watch;

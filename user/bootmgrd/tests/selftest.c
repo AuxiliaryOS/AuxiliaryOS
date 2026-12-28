@@ -10,6 +10,7 @@
 #include<conf.h>
 #include<errno.h>
 #include<fcntl.h>
+#include<limits.h>
 #include<poll.h>
 #include<stdio.h>
 #include<stdlib.h>
@@ -1012,9 +1013,16 @@ static void test_entries(void){
 		strlcpy(entry->image,"/auxos/disks/a.vhdx",sizeof(entry->image));
 		check(!bootmgrd_set_policy(&server,&(bootmenu_view_policy){0})&&default_is("windows:dm-1p3"),
 			"the default entry is told once it is there");
-		check(!bootmgrd_set_wish(&server,&(bootmenu_wish){0})&&default_is(""),"and no more without the wish");
+		int handle=server.default_entry;
+		server.default_entry=INT_MAX;
+		check(bootmgrd_set_wish(&server,&(bootmenu_wish){0})<0&&default_is("windows:dm-1p3"),
+			"a default entry that cannot be told is reported");
+		server.default_entry=handle;
 		entry->image[0]=0;
 		strlcpy(entry->id,id,sizeof(entry->id));
+		uint64_t before=server.generation;
+		check(!bootmgrd_scan(&server)&&server.generation==before&&default_is(""),
+			"and told by the next scan, though it finds the same entries");
 	}
 	check(bootmgrd_set_policy(&server,&(bootmenu_view_policy){
 		.order="disk1,disk0",.hidden="disk2",.next_id="disk1"

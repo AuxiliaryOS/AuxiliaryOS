@@ -326,7 +326,9 @@ static int bootmgrd_publish_default(bootmgrd*state){
 		state->bus,state->path,BOOTMGR_DEFAULT_ENTRY,IPCBUS_PROP_READONLY,&writer,NULL,NULL
 	))>=0)state->default_entry=result,result=0;
 	ipcbus_writer_fini(&writer);
-	return result<0||ipcbus_chmod(state->default_entry,0444)<0?-1:0;
+	/* The next scan tries again, even if it finds the same entries. */
+	state->default_untold=result<0||ipcbus_chmod(state->default_entry,0444)<0;
+	return state->default_untold?-1:0;
 }
 
 int bootmgrd_set_wish(bootmgrd*state,const bootmenu_wish*wish){
@@ -663,6 +665,7 @@ int bootmgrd_scan(bootmgrd*state){
 		.next_id=state->list.next_id[0]?state->list.next_id:NULL,
 	})<0)aux_log(AUX_LOG_WARN,"bootmgrd","cannot apply menu policy: %s",strerror(errno));
 	if(state->entries>=0&&bootmgrd_same(&list,&state->list)){
+		if(state->default_untold)(void)bootmgrd_publish_default(state);
 		bootmenu_list_clear(&list);
 		return 0;
 	}
