@@ -13,6 +13,8 @@
 #endif
 /* Exercise the real unusable-memory bitmap and CRC implementation. */
 #include "../libc/crypt/crc32.c"
+/* Only for a bitmap that takes the place of a copied one, which no scan here makes. */
+void vfree(void*addr){(void)addr;abort();}
 #include "../kernel/mm/unusable.c"
 #undef TAG
 #include PHY_MEMORY_SOURCE
