@@ -379,7 +379,7 @@ void test_truncate_unmap_close_race(void){
 		goto out;
 	}
 	race.mm=mm,race.mapping=&storage.mapping,race.storage=&storage,
-		race.address=base;
+		race.address=base,race.truncate_result=EINPROGRESS;
 	completion_init(&race.sb_entered,"truncate-unmap-sb-entered");
 	completion_init(&race.consumer_go,"truncate-unmap-consumer-go");
 	/* Leave only the VMA reference, so its deferred drop reaches close. */
