@@ -848,10 +848,12 @@ static int crash_sync_retry(void){
 		r=r?:EIO;
 		goto out;
 	}
+	bool pending=sb->buffers.pending;
 	sb->read_only=true;
 	r=file_sync(fo);
 	sb->read_only=false;
 	if(!check(r==EROFS,"fsync reports an error after the mount turns read-only")){
+		log_error("fsync returned %d, metadata %s",r,pending?"was pending":"had been written");
 		r=EIO;
 		goto out;
 	}
