@@ -41,6 +41,8 @@ run_check "esysmgr-network-ownership" \
 	"$TOPDIR/utils/check-esysmgr-network-ownership.sh" "$TOPDIR"
 run_check "esysmgr-network-ownership self-test" \
 	"$TOPDIR/utils/check-esysmgr-network-ownership.sh" --self-test
+run_check "check-vhdmap-units" \
+	env -u QEMU_CPU python3 -B "$TOPDIR/utils/check-vhdmap-units.py" --self-test
 run_check "test-aux-app" \
 	env -u QEMU_CPU python3 -B "$TOPDIR/utils/test-aux-app.py"
 run_check "test-run-tests-groups" \
