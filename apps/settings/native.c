@@ -1967,7 +1967,7 @@ static void do_service(struct settings_state *state, const char *action,
 		if (settings_services_rescan_boot() < 0)
 			status_error(state, _("Rescan"), errno);
 	} else if (!strcmp(action, "zone")) {
-		if (settings_datetime_set_zone(SETTINGS_DATETIME_TZ_PATH, (int32_t)value) < 0)
+		if (settings_datetime_set_zone(gui_bus(), (int32_t)value) < 0)
 			status_error(state, "Set time zone", errno);
 	} else if (!strcmp(action, "shift_time")) {
 		if (settings_datetime_shift(value) < 0)

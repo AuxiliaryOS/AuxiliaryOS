@@ -37,6 +37,7 @@
 #include<sys/mman.h>
 #include<sys/wait.h>
 #include<time.h>
+#include<tzdata.h>
 #include<unistd.h>
 #include"widgets/textarea/lv_textarea_private.h"
 
@@ -4180,8 +4181,6 @@ out:
 static void test_datetime(void){
 	char text[32];
 	bool sorted=true,utc=false;
-	int fd;
-	ssize_t length;
 	check(settings_datetime_zone_tz(480,text,sizeof(text))==0&&!strcmp(text,"<+08>-8"),
 		"a zone east of UTC is west-negative in TZ");
 	check(settings_datetime_zone_tz(-210,text,sizeof(text))==0&&!strcmp(text,"<-0330>+3:30"),
@@ -4197,14 +4196,11 @@ static void test_datetime(void){
 		if(!settings_datetime_zone_at(index))utc=true;
 	}
 	check(sorted&&utc,"the zones run west to east and include UTC");
-	unlink("/tmp/settings-selftest-TZ");
-	check(settings_datetime_set_zone("/tmp/settings-selftest-TZ",330)==0,"a zone is stored");
-	fd=open("/tmp/settings-selftest-TZ",O_RDONLY|O_CLOEXEC);
-	length=fd>=0?read(fd,text,sizeof(text)-1):-1;
-	if(fd>=0)close(fd);
-	if(length>=0)text[length]=0;
-	check(length>0&&!strcmp(text,"<+0530>-5:30\n"),"the stored zone is one TZ line");
-	unlink("/tmp/settings-selftest-TZ");
+	for(size_t index=0;index<settings_datetime_zone_count();index++)
+		if(settings_datetime_zone_tz(settings_datetime_zone_at(index),text,sizeof(text))<0||
+			!tz_posix_valid(text))sorted=false;
+	check(sorted,"libc knows every zone that can be chosen");
+	check(settings_datetime_set_zone(-1,330)<0&&errno==EINVAL,"without a bus no zone is stored");
 }
 
 static volatile sig_atomic_t owner_stopping;

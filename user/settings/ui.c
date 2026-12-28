@@ -739,7 +739,7 @@ static void settings_choose_idle_lock(uintptr_t value){
 
 static void settings_choose_zone(uintptr_t value){
 	settings_main.status[0]=0;
-	if(settings_datetime_set_zone(SETTINGS_DATETIME_TZ_PATH,(int32_t)(intptr_t)value)<0)
+	if(settings_datetime_set_zone(gui_bus(),(int32_t)(intptr_t)value)<0)
 		settings_status_error("Set time zone",errno);
 	settings_open(settings_main.page);
 }

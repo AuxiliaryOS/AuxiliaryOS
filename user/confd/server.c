@@ -154,6 +154,9 @@ static void changed(confd_server*s,confd_namespace*ns,const char*path,bool delet
 	ipcbus_writer w;
 	bool app;
 	if(!ns)return;
+	/* Before anybody hears of it, so that who does already has the new time. */
+	if(!strcmp(ns->name,CONF_NAMESPACE_SYSTEM)&&confd_contains(path,CONFD_ZONE))
+		(void)confd_zone_apply(ns->store,CONFD_ZONE_FILE);
 	if(ns->channel<0&&confd_namespace_open_channel(&s->namespaces,ns,s->bus)<0)return;
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);

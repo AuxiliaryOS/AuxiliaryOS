@@ -186,6 +186,11 @@ static bool tz_parse(const char*text,tz_posix*zone){
 	return !*text;
 }
 
+bool tz_posix_valid(const char*text){
+	tz_posix zone;
+	return tz_parse(text,&zone);
+}
+
 static void tz_read_conf(char*buffer,size_t size){
 	ssize_t length;
 	int fd=open(TZ_FILE,O_RDONLY|O_CLOEXEC);

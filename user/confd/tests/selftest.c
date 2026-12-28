@@ -604,6 +604,34 @@ static void handover(void){
 	unlink("/tmp/confd-handover.conf");unlink(HANDOVER_FILE);unlink(HANDOVER_STORE);
 }
 
+#define ZONE_FILE "/tmp/confd-TZ"
+
+static bool zone_file_is(const char*wanted){
+	char text[160];
+	struct stat st;
+	int fd=open(ZONE_FILE,O_RDONLY|O_CLOEXEC);
+	ssize_t n=fd<0?-1:read(fd,text,sizeof(text)-1);
+	bool ok=n>=0&&!fstat(fd,&st)&&(st.st_mode&0777)==0644;
+	if(fd>=0)close(fd);
+	if(ok)text[n]=0;
+	return ok&&!strcmp(text,wanted);
+}
+
+static void zone(void){
+	static const char*const refused[]={":Europe/Berlin","/etc/passwd","Europe/Berlin","UTC0\nx","<a b>-1","CET-1CEST,M3"};
+	confd_store s={0};
+	unlink(ZONE_FILE);
+	check(!store_value(&s,"/time/zone",ipcbus_value_string(""),false)&&!confd_zone_apply(&s,ZONE_FILE)&&
+		access(ZONE_FILE,F_OK)<0,"no time zone leaves the file alone");
+	check(!store_value(&s,"/time/zone",ipcbus_value_string("CET-1CEST,M3.5.0/2:00,M10.5.0/3:00"),false)&&
+		!confd_zone_apply(&s,ZONE_FILE)&&zone_file_is("CET-1CEST,M3.5.0/2:00,M10.5.0/3:00\n"),
+		"a time zone is written for libc, readable to all");
+	for(size_t i=0;i<sizeof(refused)/sizeof(*refused);i++)
+		check(!store_value(&s,"/time/zone",ipcbus_value_string(refused[i]),false)&&confd_zone_apply(&s,ZONE_FILE)<0&&
+			zone_file_is("CET-1CEST,M3.5.0/2:00,M10.5.0/3:00\n"),"what is no POSIX TZ string is not written");
+	confd_clear(&s);unlink(ZONE_FILE);
+}
+
 /* {name:true}, in a map called parent if there is one. */
 static ipcbus_value*switch_tree(const char*parent,const char*name){
 	ipcbus_value*inner=ipcbus_value_map(),*outer;
@@ -705,7 +733,7 @@ int main(void){
 	confd_test_boot_items(bus,check);
 	confd_test_boot_item_list(bus,check);
 	confd_test_boot_item_gui(bus,check);
-	files(bus);large_tree();atomic_set();handover();
+	files(bus);large_tree();atomic_set();handover();zone();
 	admin_switches();admin_switch_calls(bus);
 	confd_test_savedstate(check);
 	confd_test_savedstate_ipc(bus,check);

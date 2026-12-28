@@ -1,6 +1,7 @@
 target-user-confd-core += $(O)/user/confd/store.c.o
 target-user-confd-core += $(O)/user/confd/file.c.o
 target-user-confd-core += $(O)/user/confd/handover.c.o
+target-user-confd-core += $(O)/user/confd/zone.c.o $(O)/user/atomic-write.c.o
 target-user-confd-core += $(O)/user/confd/server.c.o
 target-user-confd-core += $(O)/user/confd/namespace.c.o
 target-user-confd-core += $(O)/user/confd/format.c.o

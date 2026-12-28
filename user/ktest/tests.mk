@@ -953,6 +953,7 @@ $(O)/user/ktests/confd-selftest.o: $(O)/user/ktests/obj/user/bootmenu/entry.c.o
 $(O)/user/ktests/confd-selftest.o: $(O)/user/ktests/obj/user/bootmenu/wire.c.o
 $(O)/user/ktests/confd-selftest.o: $(O)/user/ktests/obj/user/confd/savedstate.c.o
 $(O)/user/ktests/confd-selftest.o: $(O)/user/ktests/obj/user/confd/handover.c.o
+$(O)/user/ktests/confd-selftest.o: $(O)/user/ktests/obj/user/confd/zone.c.o $(O)/user/ktests/obj/user/atomic-write.c.o
 $(O)/user/ktests/confd-selftest.o: $(O)/user/ktests/obj/user/confd/policy.c.o \
 	$(O)/user/ktests/obj/user/confd/policy-signature.c.o
 ktests-libs += $(O)/user/libcjson.so $(O)/user/libyaml.so $(O)/user/libconf.so $(O)/libs/monocypher/builtin.a

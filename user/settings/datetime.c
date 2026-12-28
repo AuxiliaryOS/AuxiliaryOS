@@ -1,14 +1,10 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"datetime.h"
-#include<stdbool.h>
+#include<conf.h>
 #include<errno.h>
-#include<fcntl.h>
 #include<stdio.h>
-#include<stdlib.h>
-#include<string.h>
 #include<time.h>
-#include<unistd.h>
 #include<sys/time.h>
 
 /* Every zone in use today, as offsets; summer time is left to TZ set by hand. */
@@ -58,37 +54,18 @@ int settings_datetime_current_zone(int32_t*minutes){
 	return 0;
 }
 
-int settings_datetime_set_zone(const char*path,int32_t minutes){
-	char text[SETTINGS_DATETIME_ZONE_TEXT_MAX+1],temporary[256];
-	size_t length;
-	bool written;
-	int fd,saved;
-	if(!path){errno=EINVAL;return -1;}
-	if(settings_datetime_zone_tz(minutes,text,sizeof(text)-1)<0)return -1;
-	length=strlen(text);
-	text[length++]='\n';
-	if((size_t)snprintf(temporary,sizeof(temporary),"%s.XXXXXX",path)>=sizeof(temporary)){
-		errno=ENAMETOOLONG;
-		return -1;
-	}
-	if((fd=mkostemp(temporary,O_CLOEXEC))<0)return -1;
-	errno=0;
-	written=write(fd,text,length)==(ssize_t)length;
-	saved=errno?:EIO;
-	if(close(fd)<0&&written)written=false,saved=errno;
-	if(!written){
-		unlink(temporary);
-		errno=saved;
-		return -1;
-	}
-	if(rename(temporary,path)<0){
-		saved=errno;
-		unlink(temporary);
-		errno=saved;
-		return -1;
-	}
-	tzset();
-	return 0;
+int settings_datetime_set_zone(int bus,int32_t minutes){
+	char text[SETTINGS_DATETIME_ZONE_TEXT_MAX];
+	ipcbus_value*zone;
+	int result,saved;
+	if(bus<0){errno=EINVAL;return -1;}
+	if(settings_datetime_zone_tz(minutes,text,sizeof(text))<0)return -1;
+	if(!(zone=ipcbus_value_string(text)))return -1;
+	result=conf_set(bus,CONF_NAMESPACE_SYSTEM,"/time/zone",zone);
+	saved=errno;
+	ipcbus_value_free(zone);
+	errno=saved;
+	return result;
 }
 
 int settings_datetime_shift(int64_t seconds){

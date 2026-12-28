@@ -14,6 +14,9 @@
 #define CONFD_DEFAULTS "/kifs/etc/confd"
 #define CONFD_HANDOVER "/etc/confd/handover.json"
 #define CONFD_HANDOVER_MAX 4096U
+/* A POSIX TZ string, written to the file that libc reads. */
+#define CONFD_ZONE "/time/zone"
+#define CONFD_ZONE_FILE "/etc/TZ"
 
 typedef struct confd_node{
 	struct confd_node*parent;
@@ -107,6 +110,7 @@ extern int confd_transaction(confd_store*store,const char*path,bool exists,ipcbu
 extern int confd_default(confd_store*store,const char*path,ipcbus_view value,bool tree);
 extern int confd_handover(confd_store*store,const char*path,const ipcbus_value*value);
 extern void confd_handover_load(confd_store*store,const char*file);
+extern int confd_zone_apply(confd_store*store,const char*file);
 extern int confd_delete(confd_store*store,const char*path);
 extern int confd_hide(confd_store*store,const char*path);
 extern int confd_rename(confd_store*store,const char*path,const char*to);
