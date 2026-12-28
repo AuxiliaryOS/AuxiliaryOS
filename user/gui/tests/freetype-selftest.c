@@ -69,8 +69,8 @@ static void test_fallback_glyphs(void){
 
 /* The test image installs the GB2312 face that liblvgl does not embed. */
 static void test_gb2312_glyphs(void){
-	/* GB2312 characters no source string uses, as an SSID may. */
-	static const uint32_t glyphs[]={0x9f2f,0x9cd7};
+	/* Characters no source string uses, as an SSID may: two of GB2312, two only of Big5. */
+	static const uint32_t glyphs[]={0x9f2f,0x9cd7,0x9f8d,0x9eb5};
 	check(!access(AUX_LV_FONT_CJK_EXTRA_PATH,R_OK),
 		"the test image installs the GB2312 face");
 	test_glyphs(glyphs,sizeof(glyphs)/sizeof(glyphs[0]));

@@ -40,8 +40,8 @@ typedef struct aux_lv_font_faces{
 }aux_lv_font_faces;
 
 /*
- * All of GB2312, for text from outside such as Wi-Fi SSIDs. It is too big to
- * embed, so an image may install it; FreeType reads it through a read-only
+ * All of GB2312 and frequent Big5 characters, for text from outside such as Wi-Fi
+ * SSIDs. It is too big to embed, so kifs has it; FreeType reads it through a read-only
  * LVGL file driver, so only the glyphs in use are read and a file truncated
  * later only fails those glyphs.
  */

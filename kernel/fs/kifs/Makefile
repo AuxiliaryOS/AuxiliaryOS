@@ -122,7 +122,8 @@ kifs-user-files := \
 	$(TOPDIR)/user/confd/defaults/network.conf \
 	$(TOPDIR)/user/confd/defaults/system.conf \
 	$(TOPDIR)/user/confd/defaults/httpd.yaml $(TOPDIR)/user/sshd/sshd.conf \
-	$(TOPDIR)/data/audio/policy.conf
+	$(TOPDIR)/data/audio/policy.conf \
+	$(TOPDIR)/user/gui/fonts/aux_cjk_gb2312.ttf
 ifeq ($(XML_APPS),1)
 kifs-user-files += $(O)/system-packages $(system-app-zips)
 target-flags-kernel-fs-kifs += -DKIFS_XML_APPS

@@ -10,8 +10,9 @@ translation or application name shows its text rather than boxes. Needs
 fontTools.
 
 With --gb2312 it writes user/gui/fonts/aux_cjk_gb2312.ttf instead: all of
-GB2312 and a few UI symbols, for text that comes from outside such as Wi-Fi
-SSIDs. That face is not embedded; an image installs it as
+GB2312, the frequent characters of Big5 and a few UI symbols, for text that
+comes from outside such as Wi-Fi SSIDs and names of files and devices. That
+face is not embedded in the libraries; kifs and the images install it as
 /usr/share/fonts/auxiliaryos/cjk-gb2312.ttf.
 
   utils/cjk-font-subset.py [NotoSansSC-Regular.ttf] [--check] [--gb2312]
@@ -54,12 +55,16 @@ UI_SYMBOLS = '←↑→↓─│┌┐└┘├┤┬┴┼═║╒╓╔╕╖
 
 
 def charset_characters():
-    """Text from outside the sources, such as Wi-Fi SSIDs: all of GB2312."""
+    """Text from outside the sources, such as Wi-Fi SSIDs: all of GB2312 and level 1 of Big5."""
     found = {ord(ch) for ch in UI_SYMBOLS}
-    for lead in range(0xa1, 0xf8):
-        for trail in range(0xa1, 0xff):
+    # the 5401 characters of level 1 end at C67E
+    big5 = [(lead, trail) for lead in range(0xa4, 0xc7) for trail in (*range(0x40, 0x7f), *range(0xa1, 0xff))
+            if (lead, trail) <= (0xc6, 0x7e)]
+    gb2312 = [(lead, trail) for lead in range(0xa1, 0xf8) for trail in range(0xa1, 0xff)]
+    for charset, codes in (('gb2312', gb2312), ('big5', big5)):
+        for code in codes:
             try:
-                found.add(ord(bytes((lead, trail)).decode('gb2312')))
+                found.add(ord(bytes(code).decode(charset)))
             except UnicodeDecodeError:
                 continue
     return found
