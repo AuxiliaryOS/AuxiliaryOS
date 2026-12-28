@@ -20,6 +20,8 @@ int f2fs_tx_node(f2fs_tx*tx,uint32_t nid,uint8_t**raw){
 		if(!entry.block)return ENOENT;
 		if(!(p=f2fs_tx_page(tx,F2FS_TX_NODE,nid,true)))return ENOMEM;
 		if((r=read_node(tx,nid,&entry,p->raw)))return tx->error=r;
+		/* The links and pointers of an inode decide what is freed: nothing is done by one whose checksum is wrong. */
+		if(entry.ino==nid&&(r=f2fs_inode_verify_checksum(tx->super,p->raw)))return tx->error=r;
 		p->ino=entry.ino;
 	}
 	if(p->removed)return ENOENT;

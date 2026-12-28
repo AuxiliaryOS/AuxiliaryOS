@@ -2090,6 +2090,35 @@ def test_linked_orphan(build, initramfs, work):
     print("PASS linked-orphan: a listed inode with a link stays", flush=True)
 
 
+def test_orphan_chksum(build, initramfs, work):
+    """The link count of a listed inode is damaged: it says that the file may go."""
+    image = work / "orphan-chksum.img"
+    create_base_image(image, {"plain": bytes(8192), "other": bytes(8192)})
+    run_guest(build, initramfs, image, "orphan-stage",
+              guest_log_name(work, "orphan-chksum-stage"))
+    img = F2fsImage(image)
+    if not img.cp_flags & CP_ORPHAN:
+        raise RuntimeError("fixture checkpoint has no orphan list")
+    ino = root_entries(img)["other"]
+    _, _, where = img.nat_lookup(ino)
+    inode = bytearray(img.read(where * BLOCK, BLOCK))
+    put32(inode, 12, 0)
+    img.write(where * BLOCK, inode)
+    block = img.cp_start + 1 + img.cp_payload
+    raw = bytearray(img.read(block * BLOCK, BLOCK))
+    put32(raw, 0, ino)
+    img.write(block * BLOCK, raw)
+    with image.open("rb") as stream:
+        before = hashlib.file_digest(stream, "sha256").hexdigest()
+    run_guest(build, initramfs, image, "fallback-orphan",
+              guest_log_name(work, "orphan-chksum"))
+    with image.open("rb") as stream:
+        after = hashlib.file_digest(stream, "sha256").hexdigest()
+    if before != after:
+        raise RuntimeError("recovery wrote by an inode whose checksum is wrong")
+    print("PASS orphan-chksum: nothing is removed by a damaged inode", flush=True)
+
+
 def test_ro(build, initramfs, work):
     image = work / "ro.img"
     create_base_image(image, {"plain": bytes(8192)})
@@ -2385,7 +2414,7 @@ def main():
                                            "fsync-unmarked-inode",
                                            "fsync-after-mark", "dind", "same-name",
                                            "old-version", "chain-cycle", "bad-orphan", "linked-orphan",
-                                           "ro", "crash-recovery", "compact",
+                                           "orphan-chksum", "ro", "crash-recovery", "compact",
                                            "encrypted", "encrypted-keyed", "fsync-rounds", "bad-crc",
                                            "recovered-link-count",
                                            "reserved-write", "reserved-truncate",
@@ -2415,8 +2444,8 @@ def main():
                           "xattr", "rename", "fsync-cp", "dir", "orphan",
                           "fsync-unmarked-dnode", "fsync-unmarked-inode",
                           "fsync-after-mark", "dind", "same-name", "old-version",
-                          "chain-cycle", "bad-orphan", "linked-orphan", "ro", "crash-recovery",
-                          "compact", "encrypted", "encrypted-keyed", "fsync-rounds", "bad-crc",
+                          "chain-cycle", "bad-orphan", "linked-orphan", "orphan-chksum", "ro",
+                          "crash-recovery", "compact", "encrypted", "encrypted-keyed", "fsync-rounds", "bad-crc",
                           "recovered-link-count", "reserve-hole", "unmarked-dent", "rename-links",
                           "reserved-write", "reserved-truncate", "reserved-replay-data",
                           "reserved-replay-null", "orphan-reserved-retry", "reused-free-nat",
@@ -2524,6 +2553,8 @@ def main():
             test_bad_orphan(build, initramfs, args.work)
         elif case == "linked-orphan":
             test_linked_orphan(build, initramfs, args.work)
+        elif case == "orphan-chksum":
+            test_orphan_chksum(build, initramfs, args.work)
         elif case == "ro":
             test_ro(build, initramfs, args.work)
         elif case == "crash-recovery":

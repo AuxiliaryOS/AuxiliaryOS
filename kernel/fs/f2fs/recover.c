@@ -347,7 +347,8 @@ static int recovery_keep_linked(recovery_plan*plan,uint32_t*orphans,size_t*count
 		if((r=f2fs_nat_lookup(plan->super,orphans[i],&nat)))return r;
 		if(nat.block){
 			if((r=f2fs_node_read(plan->super,orphans[i],raw))||
-				(r=recovery_footer(raw,orphans[i],orphans[i],0)))return r;
+				(r=recovery_footer(raw,orphans[i],orphans[i],0))||
+				(r=f2fs_inode_verify_checksum(plan->super,raw)))return r;
 			if(optical_le32(raw+12U)){
 				log_warn("inode %u is in the orphan list with %u links: it stays",orphans[i],optical_le32(raw+12U));
 				continue;
