@@ -62,10 +62,15 @@ static int child_combined_order(void){
 	}
 	close(output[1]);
 	char text[256];
-	ssize_t got=read(output[0],text,sizeof(text)-1);
+	size_t length=0;
+	ssize_t got;
+	/* Two writes: one read may see the first alone. */
+	while(length<sizeof(text)-1&&(got=read(output[0],text+length,sizeof(text)-1-length))!=0){
+		if(got<0)return 5;
+		length+=(size_t)got;
+	}
 	close(output[0]);
-	if(got<0)return 5;
-	text[got]=0;
+	text[length]=0;
 	if(strstr(text,"prefix")>strstr(text,"invalid conversion"))return 6;
 	return strstr(text,"prefix")&&strstr(text,"invalid conversion")?0:7;
 }
