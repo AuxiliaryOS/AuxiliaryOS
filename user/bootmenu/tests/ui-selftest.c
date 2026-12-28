@@ -247,6 +247,12 @@ static unsigned bootmenu_ui_test_wish(bootmenu_ui*ui){
 	list.count=2;
 	bootmenu_ui_test_publish(ui,&list);
 	EXPECT(SELECTED("windows:sda3"),"what somebody chose stays selected when the wished entry turns up");
+	/* The other system comes first in the menu, and must not take the place of the one that is gone. */
+	strlcpy(list.order,"windows:sda17",sizeof(list.order));
+	strlcpy(list.entries[0].id,"windows:sda9",sizeof(list.entries[0].id));
+	bootmenu_ui_test_publish(ui,&list);
+	EXPECT(!strcmp(ui->list.entries[0].id,"windows:sda17")&&SELECTED(BOOTMENU_ID_AUXILIARYOS),
+		"AuxiliaryOS is selected when what somebody chose is gone");
 	#undef EXPECT
 	#undef SELECTED
 	bootmenu_ui_cancel_countdown(ui);

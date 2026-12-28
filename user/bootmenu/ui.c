@@ -470,7 +470,7 @@ static void bootmenu_ui_set_empty(bootmenu_ui*ui,bool empty){
 }
 
 static size_t bootmenu_ui_folder(bootmenu_ui*ui,const char*preferred,bool focus){
-	size_t first=ui->list.count,selected=ui->list.count;
+	size_t first=ui->list.count,selected=ui->list.count,desktop=ui->list.count;
 	/* Hiding what has the focus moves it elsewhere. */
 	ui->focus_programmatic=true;
 	for(size_t index=0;index<ui->list.count;index++){
@@ -479,12 +479,15 @@ static size_t bootmenu_ui_folder(bootmenu_ui*ui,const char*preferred,bool focus)
 			lv_obj_remove_flag(ui->cards[index],LV_OBJ_FLAG_HIDDEN);
 			if(first==ui->list.count)first=index;
 			if(preferred&&!strcmp(ui->list.entries[index].id,preferred))selected=index;
+			if(preferred&&!strcmp(ui->list.entries[index].id,BOOTMENU_ID_AUXILIARYOS))desktop=index;
 		}else lv_obj_add_flag(ui->cards[index],LV_OBJ_FLAG_HIDDEN);
 	}
 	if(ui->folder[0])lv_obj_remove_flag(ui->back_button,LV_OBJ_FLAG_HIDDEN);
 	else lv_obj_add_flag(ui->back_button,LV_OBJ_FLAG_HIDDEN);
 	bootmenu_ui_set_empty(ui,first==ui->list.count);
 	ui->focus_programmatic=false;
+	/* In place of an entry that is gone never another system: Boot may be pressed right now. */
+	if(selected==ui->list.count)selected=desktop;
 	if(selected==ui->list.count)selected=first;
 	bootmenu_ui_mark(ui,selected,focus);
 	return selected;
