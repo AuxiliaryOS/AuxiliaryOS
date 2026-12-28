@@ -1615,7 +1615,7 @@ static void block_test_probe_lifetime(void){
 	test->disk.private=test;
 	test->disk.capacity=64U;
 	test->disk.no_partition_scan=true;
-	test->disk.dev=makedev(243,0);
+	test->disk.dev=blk_alloc_extended_dev();
 	strlcpy(test->disk.name,"link-probe",sizeof(test->disk.name));
 	completion_init(&test->entered,"probe-entered");
 	completion_init(&test->release,"probe-release");

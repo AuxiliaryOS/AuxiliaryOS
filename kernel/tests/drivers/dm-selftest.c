@@ -2053,7 +2053,7 @@ static void dm_mapped_partitions_and_walk_test(unsigned*passed,unsigned*failed){
 	hdr[56]=1;
 	dm_put64(hdr+72,2);dm_put32(hdr+80,16);dm_put32(hdr+84,128);
 	dm_put32(hdr+88,crc32(ent,2048));dm_put32(hdr+16,crc32(hdr,92));
-	verify(ramdisk_create("dm-part-src",makedev(243,236),64U*512U,&source)==0&&source!=NULL,
+	verify(ramdisk_create("dm-part-src",blk_alloc_extended_dev(),64U*512U,&source)==0&&source!=NULL,
 		"create ramdisk backing for dm partition scan");
 	if(!source)goto out;
 	verify(!blk_write(source,0,backing,64U*512U),"write GPT sectors to dm partition backing");

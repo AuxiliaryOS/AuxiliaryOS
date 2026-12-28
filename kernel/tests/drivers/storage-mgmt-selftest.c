@@ -194,7 +194,7 @@ static void storage_core_test(void){
 			"split a wide discard into 32-bit byte-sized requests");
 		fake_destroy(wide);
 	}
-	if(!(f=fake_create("storage-core",makedev(243,0),16384U))){
+	if(!(f=fake_create("storage-core",blk_alloc_extended_dev(),16384U))){
 		check(false,"create the discard-capable block fixture");
 		goto out;
 	}
