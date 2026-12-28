@@ -5664,7 +5664,7 @@ static void loop_generic_block_ioctl_tests(mm_struct*mm,uintn_t address){
 	if(r||result<0||result>=LOOP_LIMIT)goto out;
 	number=(int)result;
 	snprintf(name,sizeof(name),"/dev/loop%d",number);
-	snprintf(part_name,sizeof(part_name),"%s1",name);
+	snprintf(part_name,sizeof(part_name),"%sp1",name);
 	fd=fd_install(file_ref(backing),0,0);
 	check(fd>=0,"install the generic loop backing FD");
 	if(fd<0)goto out;
@@ -7877,8 +7877,8 @@ static __attribute__((noinline)) void loop_partition_autoclear_test(void){
 	number=(int)result;
 	snprintf(disk_name,sizeof(disk_name),"loop%d",number);
 	snprintf(dev,sizeof(dev),"/dev/loop%d",number);
-	snprintf(dev1,sizeof(dev1),"/dev/loop%d1",number);
-	snprintf(dev2,sizeof(dev2),"/dev/loop%d2",number);
+	snprintf(dev1,sizeof(dev1),"/dev/loop%dp1",number);
+	snprintf(dev2,sizeof(dev2),"/dev/loop%dp2",number);
 	backing_fd=fd_install(file_ref(backing),0,0);
 	if(!check(backing_fd>=0,"install backing FD for partition autoclear test"))goto out;
 	for(unsigned mode=0;mode<2;mode++){

@@ -434,7 +434,7 @@ static void vdisk_test_good(const vdisk_test_image*image,const char*format,
 		"P1 capacity sectors %s",image->rel);
 	if(image->partitions){
 		char part[FILE_NAME_MAX];
-		snprintf(part,sizeof(part),"%s1",reply.device);
+		snprintf(part,sizeof(part),"%sp1",reply.device);
 		gendisk*child=blk_disk_get_by_name(part);
 		vdisk_check(child!=NULL&&child->capacity==2048U,
 			"P1 partition scan %s",image->rel);
@@ -587,7 +587,7 @@ static void vdisk_test_good(const vdisk_test_image*image,const char*format,
 	}
 	if(image->partitions){
 		char part[FILE_NAME_MAX];
-		snprintf(part,sizeof(part),"%s1",reply.device);
+		snprintf(part,sizeof(part),"%sp1",reply.device);
 		gendisk*child=blk_disk_get_by_name(part);
 		vdisk_check(child==NULL,"P1 detach removes partition %s",image->rel);
 		if(child)blk_disk_put(child);
