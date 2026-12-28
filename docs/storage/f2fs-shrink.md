@@ -82,7 +82,9 @@ filesystem mount write gate does not grant authorization to shrink a volume.
 The caller also supplies the root-reserved block count used by the target
 mount policy. Before moving data, the planner checks the final checkpoint and
 redo record, rejects active orphans, and proves that free segments cover all
-tail evacuation and forced log rotations.
+tail evacuation and forced log rotations. After that as many must be left as
+`f2fs_reserve()` says: Linux cannot mount a volume without free segments and
+clean it.
 
 ## QEMU crash matrix
 

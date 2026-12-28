@@ -263,6 +263,17 @@ static int f2fs_resize_sim_tail(optical_super*super,
 	return 0;
 }
 
+/* What the smaller volume has free for Linux, see f2fs_reserve(): the segments of the sections that are free as a whole. */
+static uint32_t f2fs_resize_sim_room(const f2fs_resize_sim*sim,uint32_t per){
+	uint32_t room=0;
+	for(uint32_t first=0;per&&first+per<=sim->limit;first+=per){
+		uint32_t i=0;
+		while(i<per&&sim->available[first+i]&&!f2fs_resize_sim_current(sim,first+i))i++;
+		if(i==per)room+=per;
+	}
+	return room;
+}
+
 static int f2fs_resize_layout_build(const f2fs_volume*volume,uint64_t mapped_blocks,
 	uint32_t sections,uint32_t reserve_root,uint64_t blocks,f2fs_resize_layout*out){
 	uint64_t section_blocks,old_main_blocks,old_end;
@@ -368,6 +379,7 @@ int f2fs_resize_preflight(optical_super*super,uint32_t sections,
 	if((error=f2fs_resize_sim_init(&sim,super,volume,plan.main_segments)))
 		return error;
 	error=f2fs_resize_sim_tail(super,volume,&plan,&sim);
+	if(!error&&f2fs_resize_sim_room(&sim,volume->segs_per_sec)<f2fs_reserve(volume,volume->cp))error=ENOSPC;
 	f2fs_free(sim.available,plan.main_segments);
 	return error;
 }
