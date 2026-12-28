@@ -751,6 +751,7 @@ int main(void){
 		set_value(bus,"/desktop/shell/later",ipcbus_value_map())==0&&shell_prefs_load(&prefs,NULL)==0&&
 		prefs.brightness==SHELL_PREFS_BRIGHTNESS_DEFAULT&&prefs.theme==SHELL_PREFS_THEME_LIGHT,
 		"a setting that makes no sense does not take the others with it");
+	check(!strcmp(prefs.theme_pack,"material3-light"),"the default pack follows a theme set without one");
 	check(conf_delete(bus,CONF_NAMESPACE_SYSTEM,"/desktop/shell/later")==0&&
 		set_value(bus,"/desktop/shell/brightness",ipcbus_value_int(100))==0,"put them back");
 	permissions(bus);api(bus);transaction_tests(bus);confd_test_values(bus,check);

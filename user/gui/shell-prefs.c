@@ -546,7 +546,8 @@ static int shell_prefs_load_config(shell_prefs*prefs){
 		else continue;
 		(void)shell_prefs_set_kv(&parsed,key,text,&seen);
 	}
-	if(!(seen&(1U<<14)))
+	/* The pack that is there by default is nobody's choice: the theme may come from elsewhere. */
+	if(!(seen&(1U<<14))||!strcmp(parsed.theme_pack,SHELL_PREFS_THEME_PACK_DEFAULT))
 		strcpy(parsed.theme_pack,shell_prefs_theme_pack_default(parsed.theme));
 	bool pending = false;
 	if (conf_secret_migration_pending(bus, &pending) < 0 &&
