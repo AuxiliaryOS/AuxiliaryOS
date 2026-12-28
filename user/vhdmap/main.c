@@ -30,6 +30,7 @@
 #define SECTOR_SIZE 512ULL
 #define DM_CTL_PATH "/dev/mapper/control"
 #define VDISK_OBJECT "/kernel/storage/virtual-disk"
+#define BOOTMGR_OBJECT "/system/bootmgr"
 #define UNDO_TRIES 30U
 #define SOURCE_DIR "/run/vhdmap"
 #define SOURCE_NEW "/run/vhdmap.new." /* and six letters, others for each: a single file is mapped without SCAN_LOCK */
@@ -75,6 +76,7 @@ typedef struct map_options{
 	bool dry;
 	unsigned*count;/* only count the files, for the selftest */
 	const char*only;/* of what a scan finds, this file alone */
+	bool unseen;/* bootmgrd waits for this to end before it looks at all: to call it would be to wait for each other */
 }map_options;
 
 typedef struct scan_dirent64{
@@ -470,6 +472,17 @@ static int create_vdisk(int bus,int fd,char*name,size_t size,int64_t*instance,in
 	return r;
 }
 
+/*
+ * bootmgrd looks when a disk comes, which is before its record is there, and passes over one that has none.
+ * With EBUSY it is starting an image, and looks once that has returned.
+ */
+static void menu_look_again(int bus,const char*disk){
+	ipcbus_result reply={.timeout_ms=60000};
+	int r=ipcbus_call_method(bus,BOOTMGR_OBJECT,"Rescan",NULL,&reply)<0?errno:-reply.status;
+	ipcbus_result_release(bus,&reply);
+	if(r&&r!=EBUSY&&r!=ENOENT)fprintf(stderr,"vhdmap: %s may be missing in the boot menu: %s\n",disk,strerror(r));
+}
+
 /* reason: what it is about the file that only the kernel can read it */
 static int map_vdisk(const char*path,int fd,const char*reason,const map_options*opt){
 	char name[64];
@@ -495,6 +508,7 @@ static int map_vdisk(const char*path,int fd,const char*reason,const map_options*
 	/* The option may have gone on meanwhile. One of both sees the other: with the disk there it is refused. */
 	if(!why&&!r&&((why=write_refusal(bus))||(unrecorded=record_source(name,path,instance))))
 		undo_disk(bus,name,instance,generation);
+	else if(!why&&!r&&!(opt&&opt->unseen))menu_look_again(bus,name);
 	(void)ipcbus_destroy(bus);
 	if(why){
 		fprintf(stderr,"vhdmap: %s: it %s, so %s\n",path,reason,why);
@@ -936,7 +950,7 @@ int main(int argc,char**argv){
 		case 'n':opt.dry=true;break;
 		case 'l':label=optarg;break;
 		case 'b':boot=true;break;
-		case 'F':first=true;break;
+		case 'F':first=opt.unseen=true;break;
 		/* Without the FBE view there is no userdata object to follow. */
 		case 'f':return cmdline_has(FBE_SWITCH)?follow_run(scan_android_data):0;
 #ifdef VHDMAP_SELFTEST

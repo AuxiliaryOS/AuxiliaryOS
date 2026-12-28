@@ -717,8 +717,11 @@ static void bootmgrd_on_efi(int bus,int sub,const ipcbus_message*message,void*us
 static int32_t bootmgrd_on_rescan(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	bootmgrd*state=userdata;
 	(void)bus,(void)message;
-	/* Scanning mounts and lets go of volumes, which an image being started may be reading. */
-	if(state->child>0)return bootmgrd_reply_error(call,EBUSY);
+	/* Scanning mounts and lets go of volumes, which an image being started may be reading: after it, then. */
+	if(state->child>0){
+		state->rescan=true;
+		return bootmgrd_reply_error(call,EBUSY);
+	}
 	if(bootmgrd_scan(state)<0)return bootmgrd_reply_error(call,errno);
 	return 0;
 }

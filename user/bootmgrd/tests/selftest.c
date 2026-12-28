@@ -195,9 +195,15 @@ static int fake_scan(bootmenu_list*list){
 	return 0;
 }
 
+/* With this one there, an image runs until something can be read from it. */
+static int fake_boot_gate=-1;
+
 /* Runs in the child: disk1 cannot be started, the others return a status. */
 static int fake_boot(const bootmenu_entry*entry,int32_t*exit_code,uint64_t*status){
+	char byte;
 	(*boot_calls)++;
+	if(fake_boot_gate>=0)
+		while(read(fake_boot_gate,&byte,1)<0&&errno==EINTR);
 	if(!strcmp(entry->id,"disk1")){
 		errno=EIO;
 		return -1;
@@ -1060,6 +1066,41 @@ static void test_entries(void){
 	fake_unpartitioned_disk=-1,fake_option0_disk=0,disks=3;
 	(void)call("Rescan",NULL);
 	test_config_watch();
+	bootmenu_list_clear(&list);
+}
+
+/* A disk may come, be passed over by a scan, and get its record later: then nothing but Rescan tells of it. */
+static void test_late_record(void){
+	bootmenu_list list={0};
+	uint64_t generation=0;
+	int gate[2]={-1,-1};
+	bool started;
+	call_reply reply;
+	disks=3;
+	(void)call("Rescan",NULL);
+	disks=4;
+	check(!bootmgrd_step(&server,20)&&read_entries(&list,&generation)==0&&list.count==3,
+		"without an event nothing is scanned again");
+	check(call("Rescan",NULL).status==0&&read_entries(&list,&generation)==0&&list.count==4,
+		"Rescan finds what got its record after the scan");
+	disks=3;
+	(void)call("Rescan",NULL);
+	check(!pipe(gate),"a pipe for the image to wait on");
+	fake_boot_gate=gate[0];
+	started=server.list.count&&!bootmgrd_start(&server,&server.list.entries[0]);
+	fake_boot_gate=-1;
+	disks=4;
+	reply=call("Rescan",NULL);
+	check(started&&reply.done&&reply.status==-EBUSY&&server.child>0&&server.list.count==3,
+		"Rescan is refused while an image is started");
+	check(write(gate[1],"",1)==1,"let the image return");
+	test_wait_while(server.child||server.rescan)if(bootmgrd_step(&server,20)<0)break;
+	check(!server.child&&read_entries(&list,&generation)==0&&list.count==4,
+		"and is done once the image has returned");
+	if(gate[0]>=0)close(gate[0]);
+	if(gate[1]>=0)close(gate[1]);
+	disks=3;
+	(void)call("Rescan",NULL);
 	bootmenu_list_clear(&list);
 }
 
@@ -2575,6 +2616,7 @@ int main(void){
 	if(efi_changed<0)printf("FAIL: create the kernel's EFI channel: %s\n",strerror(errno));
 	if(set_runtimes(1)<0)printf("FAIL: publish the kernel's EFI runtimes: %s\n",strerror(errno));
 	test_entries();
+	test_late_record();
 	test_autoboot();
 	test_boot();
 	test_efi_api();
