@@ -159,7 +159,7 @@ static int partition_alloc(gendisk*d,unsigned index,sector_t start,sector_t coun
 		free(p);
 		return ENAMETOOLONG;
 	}
-	if(index<BLOCK_LEGACY_PARTITIONS)
+	if(index<BLOCK_LEGACY_PARTITIONS&&index+1U<d->minors)
 		p->dev=makedev(major(d->dev),minor(d->dev)+index+1U);
 	else p->dev=blk_alloc_extended_dev();
 	if(label)strlcpy(p->part_label,label,sizeof(p->part_label));

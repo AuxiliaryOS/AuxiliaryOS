@@ -160,6 +160,7 @@ int mmc_card_block_attach(mmc_card*card){
 	}
 	snprintf(block->disk.name,sizeof(block->disk.name),"mmcblk%u",index);
 	block->disk.dev=makedev(179,index*16);
+	block->disk.minors=16;
 	block->disk.capacity=card->capacity;
 	block->disk.logical_block_size=512;
 	block->disk.removable=!host->non_removable;

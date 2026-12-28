@@ -975,6 +975,7 @@ static int vblk_probe(virtio_device*vdev){
 	if(unlikely((r=vblk_alloc_index(&blk->index))!=0))goto fail_dma;
 	vblk_disk_name(blk->disk.name,sizeof(blk->disk.name),blk->index);
 	blk->disk.dev=makedev(VIRTIO_BLK_MAJOR,blk->index*VIRTIO_BLK_MINOR_STRIDE);
+	blk->disk.minors=VIRTIO_BLK_MINOR_STRIDE;
 	blk->disk.capacity=capacity;
 	blk->disk.logical_block_size=block_size;
 	blk->disk.physical_block_size=physical_block_size;

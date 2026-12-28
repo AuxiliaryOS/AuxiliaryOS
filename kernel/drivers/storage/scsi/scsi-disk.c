@@ -535,6 +535,7 @@ int scsi_disk_add(scsi_device*d){
 	if(d->type==SCSI_TYPE_ROM)rom_name(d->disk.name,sizeof(d->disk.name),index);
 	else disk_name(d->disk.name,sizeof(d->disk.name),index);
 	d->disk.dev=makedev(d->type==SCSI_TYPE_ROM?SCSI_ROM_MAJOR:SCSI_DISK_MAJOR,index*SCSI_MINOR_STRIDE);
+	d->disk.minors=SCSI_MINOR_STRIDE;
 	d->disk.capacity=d->logical_blocks*ratio;
 	d->disk.logical_block_size=d->sector_size;
 	d->disk.physical_block_size=d->physical_block_size?:d->sector_size;

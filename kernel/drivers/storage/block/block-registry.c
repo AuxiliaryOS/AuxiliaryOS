@@ -515,11 +515,25 @@ uint64_t blk_registry_generation(void){
 	return generation;
 }
 
+/* block_disks_lock: who has this number already. Two with one number: neither is found by it. */
+static gendisk*number_owner(dev_t dev){
+	for(list*entry=dev?list_first(block_disks):NULL;entry;entry=list_next(entry)){
+		gendisk*disk=container_of(entry,gendisk,registry_node);
+		if(disk->dev==dev&&disk_available(disk))return disk;
+	}
+	return NULL;
+}
+
 int blk_registry_publish(gendisk*disk){
 	uint64_t generation=0;
+	char taken[FILE_NAME_MAX]="";
+	gendisk*owner;
 	int r;
 	spinlock_lock(&block_disks_lock);
-	if(!next_disk_id||(!disk->parent&&!next_diskseq)||registry_generation==UINT64_MAX)r=EOVERFLOW;
+	if((owner=number_owner(disk->dev))){
+		strlcpy(taken,owner->name,sizeof(taken));
+		r=EEXIST;
+	}else if(!next_disk_id||(!disk->parent&&!next_diskseq)||registry_generation==UINT64_MAX)r=EOVERFLOW;
 	else r=list_obj_insert(&block_disks,&disk->registry_node);
 	if(!r){
 		uintn_t flags=spinlock_lock_irqsave(&disk->lifetime_lock);
@@ -532,6 +546,7 @@ int blk_registry_publish(gendisk*disk){
 		spinlock_unlock_irqrestore(&disk->lifetime_lock,flags);
 	}
 	spinlock_unlock(&block_disks_lock);
+	if(taken[0])log_error("%s: %u:%u is the number of %s",disk->name,major(disk->dev),minor(disk->dev),taken);
 	if(generation)notify_observers(generation,disk->registry_id,BLK_DISK_ADDED);
 	return r;
 }

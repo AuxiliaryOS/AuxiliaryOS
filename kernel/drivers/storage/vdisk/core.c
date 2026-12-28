@@ -493,6 +493,7 @@ int vdisk_device_create(file*backing,const char*format,bool read_only,
 	snprintf(dev->name,sizeof(dev->name),"vdisk%02u",slot);
 	strlcpy(dev->disk.name,dev->name,sizeof(dev->disk.name));
 	dev->disk.dev=makedev(VDISK_MAJOR,slot*256U);
+	dev->disk.minors=256U;
 	dev->disk.capacity=image->virtual_size/BLOCK_SECTOR_SIZE;
 	dev->disk.logical_block_size=image->logical_block_size;
 	dev->disk.physical_block_size=image->logical_block_size;

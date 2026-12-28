@@ -369,6 +369,8 @@ struct gendisk{
 	/* The controller whose DMA serves a whole disk, or NULL. */
 	struct device*controller;
 	dev_t dev;
+	/* So many numbers, from dev on, are this disk's alone. A partition that has none among them gets an extended one. */
+	unsigned minors;
 	sector_t capacity;
 	sector_t start_sector;
 	/* Original on-disk partition length, preserved across media rescans. */

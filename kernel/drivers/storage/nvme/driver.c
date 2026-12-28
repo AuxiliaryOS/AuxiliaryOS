@@ -224,6 +224,7 @@ static int nvme_register_namespace(nvme_controller*c,uint32_t id){
 		free(n);
 		return r;
 	}
+	n->disk.minors=BLOCK_MAX_PARTITIONS;
 	n->disk.capacity=sectors;
 	n->disk.logical_block_size=block_size;
 	n->disk.read_only=!!(identify->namespace_attributes&BIT(0));

@@ -2008,6 +2008,32 @@ static void dm_put64(uint8_t*data,uint64_t v){
 	dm_put32(data,(uint32_t)v);dm_put32(data+4,(uint32_t)(v>>32));
 }
 
+static bool dm_found_by_number(gendisk*disk){
+	gendisk*found=disk?blk_disk_get_by_dev(disk->dev):NULL;
+	if(found)blk_disk_put(found);
+	return found&&found==disk;
+}
+
+/* first is mapped from source, with one partition: so is another one now. */
+static void dm_numbers_test(gendisk*first,const char*source,unsigned*passed,unsigned*failed){
+	#define verify(c,w) do{if(c)(*passed)++;else{(*failed)++;log_error("FAIL: %s",w);}}while(0)
+	gendisk*ref=blk_disk_get_by_name(source),*second=NULL,*same=NULL;
+	dm_target target={0};
+	int r=ref?dm_target_linear(&target,0,64,ref,0):ENODEV;
+	if(r&&ref)blk_disk_put(ref);
+	if(!r&&(r=dm_create_flags("dm-numbers",NULL,&target,1,true,true,&second)))dm_target_destroy(&target);
+	verify(!r&&second!=NULL,"map a second disk with a partition");
+	if(!second)return;
+	verify(dm_found_by_number(first)&&dm_found_by_number(second),"two mapped disks are found by their numbers");
+	verify(dm_found_by_number(first->partitions[0])&&dm_found_by_number(second->partitions[0]),
+		"and so are their partitions");
+	verify(ramdisk_create("dm-same-number",second->dev,64U*512U,&same)==EEXIST&&!same,"a number is given only once");
+	verify(dm_found_by_number(second),"who has the number keeps it");
+	if(same)(void)del_disk(same);
+	verify(!dm_remove(second),"remove the second mapped disk");
+	#undef verify
+}
+
 static void dm_mapped_partitions_and_walk_test(unsigned*passed,unsigned*failed){
 	#define verify(c,w) do{if(c)(*passed)++;else{(*failed)++;log_error("FAIL: %s",w);}}while(0)
 	uint8_t*backing=zalloc(64U*512U);
@@ -2052,6 +2078,7 @@ static void dm_mapped_partitions_and_walk_test(unsigned*passed,unsigned*failed){
 		verify(part!=NULL&&part->parent==mapped&&part->start_sector==8&&part->capacity==8,
 			"dm_create_flags scans GPT partition on mapped disk");
 		if(part){blk_disk_put(part);part=NULL;}
+		dm_numbers_test(mapped,"dm-part-src",passed,failed);
 		verify(!dm_remove(mapped),"dm_remove tears down partition-scanned mapped disk");
 		mapped=NULL;
 	}else{

@@ -23,7 +23,6 @@
 #include<kernel/time/timer.h>
 #include<sys/stat.h>
 
-#define MMC_SPI_MAJOR 179U
 #define MMC_SPI_BLOCK_SIZE 512U
 #define MMC_SPI_MAX_TOKEN_MS 3000U
 #define MMC_SPI_INIT_RETRIES 100U
@@ -468,7 +467,7 @@ static int sd_probe(spi_device*spi,const spi_device_id*id){
 	blk_queue_init(&sd->queue);
 	strlcpy(sd->disk.name,"mmcspi",sizeof(sd->disk.name));
 	if(sd->minor)snprintf(sd->disk.name,sizeof(sd->disk.name),"mmcspi%u",sd->minor);
-	sd->disk.dev=makedev(MMC_SPI_MAJOR,sd->minor);
+	sd->disk.dev=blk_alloc_extended_dev();	/* 179 is mmcblk's */
 	sd->disk.capacity=sd->card->capacity;
 	sd->disk.logical_block_size=MMC_SPI_BLOCK_SIZE;
 	sd->disk.queue=&sd->queue;

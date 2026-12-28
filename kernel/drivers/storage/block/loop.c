@@ -1511,6 +1511,7 @@ static void loop_init(void){
 		blk_queue_init(&loop->queue);
 		snprintf(loop->disk.name,sizeof(loop->disk.name),"loop%u",i);
 		loop->disk.dev=makedev(LOOP_MAJOR,i*256U);
+		loop->disk.minors=256U;
 		loop->disk.queue=&loop->queue;
 		loop->disk.ops=&loop_ops;
 		loop->disk.private=loop;
