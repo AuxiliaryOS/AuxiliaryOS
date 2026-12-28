@@ -67,7 +67,7 @@ static int settings_app_e2e(void){
 	if(services->log_present&&settings_services_set_level(false,services->level)<0){
 		fprintf(stderr,"settings app e2e: log level: %s\n",
 		strerror(errno));goto fail;}
-	if(settings_backlight_apply(backlight,prefs.brightness)<0){
+	if(settings_backlight_apply(backlight,prefs.brightness?:SHELL_PREFS_BRIGHTNESS_MAX)<0){
 		fprintf(stderr,"settings app e2e: brightness: %s\n",
 		strerror(errno));goto fail;}
 	if(prefs_available&&(

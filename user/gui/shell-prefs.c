@@ -30,7 +30,7 @@ void shell_prefs_init(shell_prefs*prefs){
 	/* 0 follows the density the output reports; see shell_prefs_resolve_dpi(). */
 	prefs->dpi=SHELL_PREFS_DPI_AUTO;
 	prefs->idle_lock_sec=60;
-	prefs->brightness=SHELL_PREFS_BRIGHTNESS_DEFAULT;
+	prefs->brightness=SHELL_PREFS_BRIGHTNESS_AUTO;
 	prefs->pointer_speed=SHELL_PREFS_POINTER_SPEED_DEFAULT;
 	prefs->show_fps=false;
 	memcpy(prefs->language,GUI_I18N_DEFAULT_LOCALE,strlen(GUI_I18N_DEFAULT_LOCALE)+1);
@@ -497,8 +497,7 @@ static int shell_prefs_set_kv(
 		return 0;
 	}
 	if(!strcmp(key,"brightness")){
-		if(shell_prefs_parse_unsigned(value,SHELL_PREFS_BRIGHTNESS_MAX,&number)<0||
-			number<SHELL_PREFS_BRIGHTNESS_MIN){errno=EINVAL;return -1;}
+		if(shell_prefs_parse_unsigned(value,SHELL_PREFS_BRIGHTNESS_MAX,&number)<0)return -1;
 		prefs->brightness=(uint32_t)number;
 		return 0;
 	}
@@ -659,7 +658,6 @@ static int shell_prefs_validate(const shell_prefs*prefs){
 		prefs->gesture_edge_width_dp<SHELL_PREFS_GESTURE_EDGE_MIN||
 		prefs->gesture_edge_width_dp>SHELL_PREFS_GESTURE_EDGE_MAX||
 		(prefs->dpi!=SHELL_PREFS_DPI_AUTO&&(prefs->dpi<SHELL_PREFS_DPI_MIN||prefs->dpi>SHELL_PREFS_DPI_MAX))||
-		prefs->brightness<SHELL_PREFS_BRIGHTNESS_MIN||
 		prefs->brightness>SHELL_PREFS_BRIGHTNESS_MAX||
 		prefs->pointer_speed<SHELL_PREFS_POINTER_SPEED_MIN||
 		prefs->pointer_speed>SHELL_PREFS_POINTER_SPEED_MAX||

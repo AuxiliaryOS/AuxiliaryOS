@@ -334,7 +334,8 @@ static int output_sync(struct settings_state *state)
 	if (gui_window_output_dpi(output, &state->output_dpi) < 0)
 		state->output_dpi = 0;
 	/* Apply the stored brightness; a missing panel is not an error at startup. */
-	if (settings_backlight_apply_output(output, state->prefs.brightness) < 0)
+	if (state->prefs.brightness != SHELL_PREFS_BRIGHTNESS_AUTO &&
+	    settings_backlight_apply_output(output, state->prefs.brightness) < 0)
 		(void)settings_backlight_apply(NULL, state->prefs.brightness);
 	return 0;
 }
@@ -650,7 +651,7 @@ static void get_prefs(struct settings_state *state, ipcbus_value *map)
 	put_b(map, "idle_lock_listed", option != NULL);
 	put_s(map, "language", prefs->language);
 	put_s(map, "language_label", gui_i18n_locale_label(prefs->language));
-	put_i(map, "brightness", prefs->brightness);
+	put_i(map, "brightness", settings_backlight_shown(state->output, prefs->brightness));
 	put_i(map, "pointer_speed", prefs->pointer_speed);
 	put_b(map, "show_fps", prefs->show_fps);
 	put_b(map, "vibration_available", settings_vibration_available());
@@ -1586,7 +1587,8 @@ static void do_preference(struct settings_state *state, const char *action,
 		int error = 0;
 
 		state->prefs.brightness = settings_preferences_step_brightness(
-			previous.brightness, value > 0);
+			settings_backlight_shown(state->output, previous.brightness) ?:
+			SHELL_PREFS_BRIGHTNESS_MAX, value > 0);
 		if (state->prefs.brightness == previous.brightness)
 			return;
 		if ((output_sync(state) < 0 ||

@@ -15,10 +15,14 @@
  * Returns 0 on success, -1 with errno when no device exists or a write fails.
  */
 extern int settings_backlight_apply(const char*base,uint32_t percentage);
+/* Reads the percentage (1..100) that device has. */
+extern int settings_backlight_read(const char*base,uint32_t*percentage);
 /* Apply or read the active display output's panel brightness through IPCBUS. */
 extern int settings_backlight_apply_output(unsigned output,uint32_t percentage);
 extern int settings_backlight_read_output(unsigned output,uint32_t*percentage);
-/* Human-readable label for the home row, e.g. "80%". */
+/* The brightness that is set, else the one the panel has, else 0. */
+extern uint32_t settings_backlight_shown(unsigned output,uint32_t setting);
+/* Human-readable label for the home row, e.g. "80%", or "--" for 0. */
 extern void settings_backlight_label(uint32_t percentage,char*text,size_t size);
 
 #endif

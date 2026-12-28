@@ -17265,10 +17265,13 @@ static void shell_update_prefs(shell_state*state){
 	else desktop_shell_backoff_reset(&state->prefs_backoff);
 }
 
-/* At the start and when the setting changes, but not under a dimmed ambient display. */
+/*
+ * At the start and when the setting changes, but not under a dimmed ambient display.
+ * Without a setting the panel keeps the level it has.
+ */
 static void shell_update_brightness(shell_state*state){
 	uint32_t level,maximum,wanted=state->prefs.brightness;
-	if(wanted==state->brightness_told||
+	if(wanted==SHELL_PREFS_BRIGHTNESS_AUTO||wanted==state->brightness_told||
 		(state->ambient_ready&&gui_watch_ambient_active(&state->ambient_state)))return;
 	state->brightness_told=wanted;
 	/* Not every output has a panel. */

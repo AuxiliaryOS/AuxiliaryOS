@@ -53,7 +53,13 @@ static int settings_backlight_write_long(const char*path,long value){
 	return 0;
 }
 
-int settings_backlight_apply(const char*base,uint32_t percentage){
+static uint32_t settings_backlight_percentage(uint64_t level,uint64_t maximum){
+	uint64_t percentage=(level*100ULL+maximum/2U)/maximum;
+	return percentage<1U?1U:percentage>100U?100U:(uint32_t)percentage;
+}
+
+/* Writes the percentage given, or puts the one there is into now when that is not NULL. */
+static int settings_backlight_device(const char*base,uint32_t percentage,uint32_t*now){
 	const char*root=base&&base[0]?base:SETTINGS_BACKLIGHT_SYSFS;
 	const size_t minimum=offsetof(settings_backlight_dirent,name)+1U;
 	char*buffer;
@@ -82,7 +88,7 @@ int settings_backlight_apply(const char*base,uint32_t percentage){
 		while(offset+minimum<=(size_t)length){
 			settings_backlight_dirent*entry=(void*)(buffer+offset);
 			size_t space;
-			long max_brightness,target;
+			long max_brightness,target,level;
 			if(entry->record_length<minimum||
 				entry->record_length>(size_t)length-offset){
 				saved=EIO;
@@ -97,7 +103,13 @@ int settings_backlight_apply(const char*base,uint32_t percentage){
 			target=(long)((uint64_t)max_brightness*(uint64_t)percentage/100ULL);
 			if(target<=0L)target=1L;
 			(void)snprintf(bright_path,sizeof(bright_path),"%s/%s/brightness",root,entry->name);
-			if(settings_backlight_write_long(bright_path,target)==0){
+			if(now){
+				if(settings_backlight_read_long(bright_path,&level)==0&&level>=0L){
+					*now=settings_backlight_percentage((uint64_t)level,(uint64_t)max_brightness);
+					result=0;
+					goto done;
+				}
+			}else if(settings_backlight_write_long(bright_path,target)==0){
 				result=0;
 				goto done;
 			}
@@ -112,11 +124,29 @@ done:
 	return result;
 }
 
+int settings_backlight_apply(const char*base,uint32_t percentage){
+	return settings_backlight_device(base,percentage,NULL);
+}
+
+int settings_backlight_read(const char*base,uint32_t*percentage){
+	if(!percentage){errno=EINVAL;return -1;}
+	return settings_backlight_device(base,100U,percentage);
+}
+
+/* The window's own way is for root only; the files are there for everybody. */
+uint32_t settings_backlight_shown(unsigned output,uint32_t setting){
+	uint32_t percentage;
+	if(setting)return setting;
+	if(settings_backlight_read_output(output,&percentage)==0||
+		settings_backlight_read(NULL,&percentage)==0)return percentage;
+	return 0;
+}
+
 void settings_backlight_label(uint32_t percentage,char*text,size_t size){
 	if(!text||!size)return;
-	if(percentage<1U)percentage=1U;
-	else if(percentage>100U)percentage=100U;
-	snprintf(text,size,"%u%%",(unsigned)percentage);
+	if(percentage>100U)percentage=100U;
+	if(percentage)snprintf(text,size,"%u%%",(unsigned)percentage);
+	else snprintf(text,size,"--");
 }
 
 int settings_backlight_apply_output(unsigned output,uint32_t percentage){
@@ -133,8 +163,6 @@ int settings_backlight_read_output(unsigned output,uint32_t*percentage){
 	uint32_t level,maximum;
 	if(!percentage){errno=EINVAL;return -1;}
 	if(gui_window_output_panel_brightness(output,&level,&maximum)<0)return -1;
-	*percentage=(uint32_t)(((uint64_t)level*100ULL+maximum/2U)/maximum);
-	if(*percentage<1U)*percentage=1U;
-	else if(*percentage>100U)*percentage=100U;
+	*percentage=settings_backlight_percentage(level,maximum);
 	return 0;
 }

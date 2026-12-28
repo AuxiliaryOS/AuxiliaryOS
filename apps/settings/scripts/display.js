@@ -42,7 +42,7 @@
     row('nav_vibration', 'Vibration test', t(prefs.vibration_available ? 'Available' : 'Unavailable'));
     row('nav_notifications', 'Notifications');
     row('nav_display', 'Display', label(modes, prefs.mode) + ', ' + prefs.dpi + ' dpi');
-    row('nav_backlight', 'Backlight', prefs.brightness + '%');
+    row('nav_backlight', 'Backlight', prefs.brightness ? prefs.brightness + '%' : '--');
     row('nav_wallpaper', 'Wallpaper', label(wallpapers, prefs.wallpaper));
     row('nav_theme', 'Theme', prefs.theme_pack_name || t(appearance[prefs.theme] || 'Dark'));
     row('nav_storage', 'Storage');
@@ -94,7 +94,7 @@
   s.pages.backlight = function () {
     const prefs = s.get('prefs');
     s.status('backlight', prefs.status);
-    row('brightness_row', 'Brightness', prefs.brightness + '%');
+    row('brightness_row', 'Brightness', prefs.brightness ? prefs.brightness + '%' : '--');
   };
 
   s.pages.pointer = function () {

@@ -29,7 +29,8 @@
 /* Backlight brightness as a percentage of the panel's reported range. */
 #define SHELL_PREFS_BRIGHTNESS_MIN 1U
 #define SHELL_PREFS_BRIGHTNESS_MAX 100U
-#define SHELL_PREFS_BRIGHTNESS_DEFAULT 100U
+/* A stored brightness of 0 is none: the panel keeps the level it has. */
+#define SHELL_PREFS_BRIGHTNESS_AUTO 0U
 /* Pointer speed as a percentage of the raw evdev delta; 100 is unchanged. */
 #define SHELL_PREFS_POINTER_SPEED_MIN 20U
 #define SHELL_PREFS_POINTER_SPEED_MAX 200U

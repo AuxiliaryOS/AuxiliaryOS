@@ -845,7 +845,8 @@ static void settings_brightness_step(lv_event_t*event){
 	bool increase=lv_event_get_user_data(event)!=NULL;
 	shell_prefs previous=settings_main.prefs;
 	settings_main.prefs.brightness=settings_preferences_step_brightness(
-		settings_main.prefs.brightness,increase
+		settings_backlight_shown(settings_main.output,previous.brightness)?:SHELL_PREFS_BRIGHTNESS_MAX,
+		increase
 	);
 	if(settings_main.prefs.brightness==previous.brightness)return;
 	if(settings_backlight_apply_output(settings_main.output,settings_main.prefs.brightness)<0&&
@@ -1328,7 +1329,9 @@ static void settings_page_home(lv_obj_t *root)
 		(unsigned)settings_effective_dpi()
 	);
 	(void)settings_link(list, SETTINGS_ICON_DESKTOP, _("Display"), line, SETTINGS_VIEW_DISPLAY);
-	settings_backlight_label(settings_main.prefs.brightness, line, sizeof(line));
+	settings_backlight_label(
+		settings_backlight_shown(settings_main.output, settings_main.prefs.brightness), line, sizeof(line)
+	);
 	(void)settings_link(list, LV_SYMBOL_IMAGE, _("Backlight"), line, SETTINGS_VIEW_BACKLIGHT);
 	(void)settings_link(
 		list, LV_SYMBOL_IMAGE, _("Wallpaper"),
@@ -1451,7 +1454,9 @@ static void settings_page_backlight(lv_obj_t*root){
 	lv_obj_t*page=settings_page_begin(root,_("Backlight"),SETTINGS_VIEW_HOME);
 	lv_obj_t*list=aux_m3_list(page);
 	lv_obj_t*item;
-	settings_backlight_label(settings_main.prefs.brightness,line,sizeof(line));
+	settings_backlight_label(
+		settings_backlight_shown(settings_main.output,settings_main.prefs.brightness),line,sizeof(line)
+	);
 	item=settings_static_item(list,LV_SYMBOL_IMAGE,_("Brightness"),line);
 	(void)settings_step_button(item,LV_SYMBOL_MINUS,settings_brightness_step,NULL);
 	(void)settings_step_button(item,LV_SYMBOL_PLUS,settings_brightness_step,(void*)1);
@@ -3323,7 +3328,8 @@ int settings_ui_init(const settings_ui_config*config){
 	gui_i18n_init_from_prefs(&settings_main.prefs);
 	settings_main.output=config->output;
 	/* Apply the stored brightness; a missing panel is not an error at startup. */
-	if(settings_backlight_apply_output(settings_main.output,settings_main.prefs.brightness)<0)
+	if(settings_main.prefs.brightness!=SHELL_PREFS_BRIGHTNESS_AUTO&&
+		settings_backlight_apply_output(settings_main.output,settings_main.prefs.brightness)<0)
 		(void)settings_backlight_apply(NULL,settings_main.prefs.brightness);
 	if(gui_window_output_dpi(config->output,&settings_main.output_dpi)<0)settings_main.output_dpi=0;
 	settings_services_init();

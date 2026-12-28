@@ -323,7 +323,11 @@ static void test_output(struct settings_state*state){
 	fake_client.caps.output_index=0;
 	fake_generation=1;
 	fake_dpi=160;
+	state->prefs.brightness=SHELL_PREFS_BRIGHTNESS_AUTO;
 	backlight_applied=0;
+	check(!output_sync(state)&&!backlight_applied,"a panel nobody set the brightness of is left as it is");
+	state->output_known=false;
+	state->prefs.brightness=50;
 	check(!output_sync(state)&&state->output_dpi==160&&backlight_applied==1,
 		"the window's output is looked up");
 	fake_dpi=240;

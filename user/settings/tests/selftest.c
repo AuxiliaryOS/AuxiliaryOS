@@ -3965,6 +3965,7 @@ static void test_window(void){
 
 static void test_backlight(void){
 	const char*root="/tmp/settings-selftest-backlight";
+	uint32_t shown=0;
 	char path[512],text[32];
 	int fd;
 	mkdir("/tmp/settings-selftest-backlight",0755);
@@ -3997,6 +3998,11 @@ static void test_backlight(void){
 	check(!strcmp(text,"200\n"),"full brightness maps to the maximum");
 	check(settings_backlight_apply("/nonexistent-path",50)<0&&errno==ENOENT,
 		"a missing backlight directory reports the error");
+	check(settings_backlight_apply(root,30)==0&&settings_backlight_read(root,&shown)==0&&shown==30,
+		"the level the panel has is read back");
+	check(settings_backlight_shown(0,45)==45,"a brightness that is set is shown before the panel's");
+	settings_backlight_label(0,text,sizeof(text));
+	check(!strcmp(text,"--"),"a level nobody knows is not shown as one");
 	settings_backlight_label(80,text,sizeof(text));
 	check(!strcmp(text,"80%"),"the home row shows the percentage");
 	(void)snprintf(path,sizeof(path),"%s/panel0",root);
