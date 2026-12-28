@@ -106,6 +106,7 @@ const vcodec_soc vcodec_soc_sm8650={
 const vcodec_soc vcodec_soc_sm8750={
 	.name="sm8750",
 	.firmware="qcom/vpu/vpu35_p4.mbn",
+	.vendor_firmware="vpu35_4v.mbn",
 	.clocks=clocks_vpu35,
 	.resets=resets_sm8750,
 	.freq=freq_sm8750,

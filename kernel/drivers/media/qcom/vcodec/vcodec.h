@@ -95,6 +95,7 @@ typedef struct vcodec_soc{
 	vcodec_hfi_gen hfi;
 	const vcodec_vpu_ops*vpu;
 	const char*firmware;
+	const char*vendor_firmware;		/* the same image as Android's vendor partition names it, or NULL */
 	uint32_t pas_id;
 	const char*const*clocks;		/* NULL-terminated, enable order */
 	const char*const*power_domains;

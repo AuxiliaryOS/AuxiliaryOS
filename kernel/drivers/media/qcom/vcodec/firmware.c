@@ -120,7 +120,12 @@ static int load_direct(vcodec_core*core){
 	const firmware*fw=NULL;
 	void*memory;
 	int r;
-	if((r=remoteproc_request_firmware(&core->fw.lookup,&fw,name,core->soc->firmware)))return r;
+	r=remoteproc_request_firmware(&core->fw.lookup,&fw,name,core->soc->firmware);
+	if(firmware_missing(r)&&core->soc->vendor_firmware){
+		name=core->soc->vendor_firmware;
+		r=remoteproc_request_firmware(&core->fw.lookup,&fw,name,name);
+	}
+	if(r)return r;
 	if(!(memory=vmap_phys((uintn_t)core->fw.mem_phys,core->fw.mem_size,MEM_RESERVED,flags))){
 		release_firmware(fw);
 		return errno?:ENOMEM;
