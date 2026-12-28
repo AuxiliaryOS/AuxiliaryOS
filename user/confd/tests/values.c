@@ -153,6 +153,11 @@ void confd_test_values(int bus,void(*check)(bool,const char*)){
 		conf_get(bus,CONF_NAMESPACE_SYSTEM,VALUE_ROOT "/native",&copy)==0,"plain YAML imports native maps and arrays");
 	check(ipcbus_value_as_int(ipcbus_value_get(copy,"i"),&integer)&&integer==INT64_MIN,"plain YAML int64 precision");
 	ipcbus_value_free(copy);copy=NULL;
+	check(conf_import(bus,CONF_NAMESPACE_SYSTEM,VALUE_ROOT "/native","json","\"\\u62ef \\\\ud83d\\ud83d\\uDE00\\/\"")==0&&
+		conf_get(bus,CONF_NAMESPACE_SYSTEM,VALUE_ROOT "/native",&copy)==0&&ipcbus_value_as_string(copy,NULL)&&
+		!strcmp(ipcbus_value_as_string(copy,NULL),"\xe6\x8b\xaf \\ud83d\xf0\x9f\x98\x80/"),"escaped JSON characters past U+FFFF are read");
+	ipcbus_value_free(copy);copy=NULL;
+	invalid(bus,"json","\"\\ud83d\"",EINVAL,check,"half of such a character is rejected");
 	invalid(bus,"json","18446744073709551615",ERANGE,check,"uint64 overflow is rejected without rounding or mutation");
 	invalid(bus,"yaml","-9223372036854775809",ERANGE,check,"signed overflow is rejected atomically");
 	invalid(bus,"json","1e9999",ERANGE,check,"floating overflow is rejected atomically");

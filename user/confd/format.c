@@ -268,12 +268,45 @@ done:
 	return tagged;
 }
 
+/* The \uXXXX at text, if there is one. */
+static bool confd_json_escape(const char*text,const char*end,unsigned*code){
+	if(end-text<6||text[0]!='\\'||text[1]!='u')return false;
+	*code=0;
+	for(int i=2;i<6;i++){
+		if(!isxdigit((unsigned char)text[i]))return false;
+		*code=*code<<4|(unsigned)(isdigit((unsigned char)text[i])?text[i]-'0':tolower((unsigned char)text[i])-'a'+10);
+	}
+	return true;
+}
+
+/* A character past U+FFFF is two escapes in JSON and a longer one in YAML, which refuses the two. */
+static char*confd_json_pairs(const char*text,size_t*size){
+	const char*end=text+*size;
+	char*out=malloc(*size+1);
+	size_t n=0;
+	unsigned high,low;
+	if(!out)return NULL;
+	while(text<end){
+		if(confd_json_escape(text,end,&high)&&high>=0xd800&&high<0xdc00&&
+			confd_json_escape(text+6,end,&low)&&low>=0xdc00&&low<0xe000){
+			n+=(size_t)sprintf(out+n,"\\U%08x",0x10000+((high-0xd800)<<10)+(low-0xdc00));
+			text+=12;
+			continue;
+		}
+		if(*text=='\\'&&text+1<end)out[n++]=*text++;
+		out[n++]=*text++;
+	}
+	*size=n;
+	return out;
+}
+
 ipcbus_value*confd_parse(const char*text,size_t size,const char*format){
 	yaml_parser_t parser;
 	yaml_event_t event;
 	ipcbus_writer writer;
 	ipcbus_value*value=NULL;
-	size_t count=0;
+	size_t count=0,length=size;
+	char*pairs=NULL;
 	bool json=!strcmp(format,"json");
 	int saved;
 	if(!json&&strcmp(format,"yaml")){errno=EINVAL;return NULL;}
@@ -285,7 +318,8 @@ ipcbus_value*confd_parse(const char*text,size_t size,const char*format){
 		if(!value)goto done;
 		goto untag;
 	}
-	yaml_parser_set_input_string(&parser,(const unsigned char*)text,size);
+	if(json&&!(pairs=confd_json_pairs(text,&length)))goto done;
+	yaml_parser_set_input_string(&parser,(const unsigned char*)(pairs?:text),length);
 	if(confd_yaml_expect(&parser,YAML_STREAM_START_EVENT)<0||
 		confd_yaml_expect(&parser,YAML_DOCUMENT_START_EVENT)<0)goto done;
 	if(!yaml_parser_parse(&parser,&event)){errno=EINVAL;goto done;}
@@ -318,6 +352,7 @@ done:
 	saved=errno;
 	ipcbus_writer_fini(&writer);
 	yaml_parser_delete(&parser);
+	free(pairs);
 	errno=saved;
 	return value;
 }
