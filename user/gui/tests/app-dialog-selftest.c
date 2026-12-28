@@ -207,9 +207,10 @@ static void test_mount_manager(void){
 	snprintf(ui.initial_source,sizeof(ui.initial_source),"/dev/app-dialog-selftest");
 	mount_manager_ui_build(aux_lv_window_screen(window),&ui);
 	click_action(ui.dialog,1);
-	check(ui.dialog&&ui.dialog_error&&lv_label_get_text(ui.dialog_error)[0]&&
-		strcmp(lv_label_get_text(ui.dialog_error),"Enter a device and an absolute target"),
-		"a complete request is tried with the type that was chosen");
+	const char*said=ui.dialog&&ui.dialog_error?lv_label_get_text(ui.dialog_error):"(no dialog)";
+	bool tried=ui.dialog&&ui.dialog_error&&said[0]&&strcmp(said,"Enter a device and an absolute target");
+	check(tried,"a complete request is tried with the type that was chosen");
+	if(!tried)printf("the dialog says \"%s\"\n",said);
 	check(mount_manager_ui_back(&ui)&&!ui.dialog,"Back closes the dialog");
 done:
 	mount_manager_ui_destroy(&ui);
