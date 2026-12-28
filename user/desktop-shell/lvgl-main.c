@@ -16362,7 +16362,9 @@ static int shell_scene_has_window(shell_state*state){
 }
 
 static void shell_retry_keyboard_focus(shell_state*state){
-	if(!state->keyboard_focus_retries&&errno!=ESTALE)
+	/* The scene is busy for moments, as while the first windows come up: that fails only once the retries are used up. */
+	bool busy=errno==EBUSY||errno==EAGAIN;
+	if(state->keyboard_focus_retries==(busy?SHELL_FOCUS_RETRIES:0U)&&errno!=ESTALE)
 		fprintf(stderr,"desktop-shell: keyboard focus: %s\n",strerror(errno));
 	if(state->keyboard_focus_retries<SHELL_FOCUS_RETRIES)
 		state->keyboard_focus_retry_ms=shell_now_ms()+(SHELL_FOCUS_RETRY_MS<<state->keyboard_focus_retries++);
