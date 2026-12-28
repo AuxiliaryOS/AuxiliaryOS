@@ -16,6 +16,8 @@
 #define BOOTMENU_BLKSSZGET 0x1268U
 #define BOOTMENU_GPT_ENTRIES_MAX 256U
 #define BOOTMENU_SECTOR_MAX 4096U
+#define BOOTMENU_DT_UNKNOWN 0U
+#define BOOTMENU_DT_BLK 6U
 
 typedef struct bootmenu_dirent64{
 	uint64_t ino;
@@ -398,6 +400,8 @@ static int bootmenu_list_block_devices(bootmenu_device_set*devices){
 			struct stat st;
 			offset+=entry->reclen;
 			if(!entry->reclen)break;
+			/* To MAC, lstat opens the node, and some are only for the service they belong to. */
+			if(entry->type!=BOOTMENU_DT_UNKNOWN&&entry->type!=BOOTMENU_DT_BLK)continue;
 			if(strlen(entry->name)>=BOOTMENU_DEVICE_MAX||bootmenu_foreign_vdisk(entry->name))continue;
 			snprintf(path,sizeof(path),"/dev/%s",entry->name);
 			if(lstat(path,&st)<0||!S_ISBLK(st.st_mode))continue;
