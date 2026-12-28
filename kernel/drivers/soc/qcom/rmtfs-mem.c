@@ -330,12 +330,23 @@ int rmtfs_handoff_unregister(qcom_rmtfs_mem*mem){
 	return mem->handoff.registered?device_handoff_unregister(&mem->handoff):0;
 }
 
+/*
+ * As long as the remote has the buffer a handoff has to know of it, so one that cannot be taken back is entered
+ * again. None can begin in between: the driver core holds them off while it probes or removes a device.
+ */
+int rmtfs_withdraw(qcom_rmtfs_mem*mem){
+	int again,r=rmtfs_handoff_unregister(mem);
+	if(r||!(r=rmtfs_reclaim(mem)))return r;
+	if((again=rmtfs_handoff_register(mem)))dev_error(mem->dev,"a handoff would miss the shared buffer: %s",strerror(again));
+	return r;
+}
+
 static int rmtfs_failed_probe_cleanup(qcom_rmtfs_mem*mem){
 	int r;
 	if(unlikely(!mem))return EINVAL;
 	rmtfs_service_unregister(mem);
 	rmtfs_ipcbus_unregister(mem);
-	if((r=rmtfs_handoff_unregister(mem))||(r=rmtfs_reclaim(mem)))return r;
+	if((r=rmtfs_withdraw(mem)))return r;
 	if(mem->registered){
 		r=devfs_unregister(mem->name,FILE_CHAR,makedev(RMTFS_CHAR_MAJOR,mem->client_id));
 		if(r&&r!=ENODEV)return r;
@@ -519,7 +530,7 @@ static int rmtfs_remove(device*dev){
 	spinlock_unlock_irqrestore(&mem->lock,flags);
 	rmtfs_service_unregister(mem);
 	rmtfs_ipcbus_unregister(mem);
-	if((r=rmtfs_handoff_unregister(mem))||(r=rmtfs_reclaim(mem)))goto restore;
+	if((r=rmtfs_withdraw(mem)))goto restore;
 	if(mem->registered){
 		r=devfs_unregister(mem->name,FILE_CHAR,makedev(RMTFS_CHAR_MAJOR,mem->client_id));
 		if(r&&r!=ENODEV){

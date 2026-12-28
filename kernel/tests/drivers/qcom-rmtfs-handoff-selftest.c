@@ -97,7 +97,13 @@ static int rmtfs_handoff_selftest(void){
 	check(!ops->drain(p,prepared)&&assigns==4&&!ops->stop(p,prepared),"a buffer that was never shared just closes");
 	ops->rollback(p,prepared);
 	check(assigns==4&&mem.ready,"and opens again without an assignment");
-	check(!rmtfs_handoff_unregister(&mem)&&!p->registered,"removal withdraws the participant");
+
+	mem.assignment_active=true;
+	mem.ownership=WITH_MODEM;
+	assign_error=EIO;
+	check(rmtfs_withdraw(&mem)==EIO&&assigns==5&&p->registered&&ops->stop(p,&mem)==EBUSY,"a removal that cannot take the buffer back leaves it known to the handoff");
+	assign_error=0;
+	check(!rmtfs_withdraw(&mem)&&assigns==6&&!p->registered&&mem.ownership==HLOS_ONLY,"removal takes the buffer back and withdraws the participant");
 	check(!rmtfs_handoff_unregister(&mem),"a second removal is harmless");
 out:
 	#undef check

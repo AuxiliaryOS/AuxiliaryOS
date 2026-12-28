@@ -43,6 +43,8 @@ typedef struct qcom_rmtfs_mem{
 /* Only for a buffer from the DMA allocator; a carveout stays with the remote. */
 extern int rmtfs_handoff_register(qcom_rmtfs_mem*mem);
 extern int rmtfs_handoff_unregister(qcom_rmtfs_mem*mem);
+/* Takes the buffer back for good: unless that works, it stays known to the handoff. */
+extern int rmtfs_withdraw(qcom_rmtfs_mem*mem);
 extern int rmtfs_ipcbus_register(qcom_rmtfs_mem*mem);
 extern void rmtfs_ipcbus_unregister(qcom_rmtfs_mem*mem);
 /* One node at a time has the buffer. Both run under the service lock. */
