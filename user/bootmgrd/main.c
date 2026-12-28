@@ -35,6 +35,7 @@ static int bootmgrd_print(void){
 		fprintf(stderr,"bootmgrd: %s\n",strerror(errno));
 		return 1;
 	}
+	bootmenu_tell_apart(&list);
 	for(size_t index=0;index<list.count;index++){
 		const bootmenu_entry*entry=&list.entries[index];
 		printf("%s\t%s\t%s\t%s",entry->backend,entry->id,entry->title,entry->path);

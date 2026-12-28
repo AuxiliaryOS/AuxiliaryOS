@@ -82,61 +82,75 @@ static void bootmenu_clean(char*name){
 	*out=0;
 }
 
-/* What tells an entry apart: nothing, the name of its volume, or its device, which no other has. */
-typedef enum bootmenu_apart{
+/* What tells an entry apart: nothing, the name of its volume, its device, or that and a number. */
+enum{
 	BOOTMENU_APART_TITLE,
 	BOOTMENU_APART_NAME,
 	BOOTMENU_APART_DEVICE,
-}bootmenu_apart;
+};
 
-static void bootmenu_shown(char*out,const char*title,const bootmenu_volume*volume,bootmenu_apart apart){
+static void bootmenu_shown(char*out,const bootmenu_entry*entry,unsigned apart){
 	char start[BOOTMENU_TEXT_MAX],name[BOOTMENU_TITLE_NAME_MAX+1U];
-	size_t used=strlen(title)+sizeof(" ()"),device;
+	size_t used=strlen(entry->title)+sizeof(" ()");
 	if(apart==BOOTMENU_APART_TITLE){
-		strlcpy(out,title,BOOTMENU_TEXT_MAX);
+		strlcpy(out,entry->title,BOOTMENU_TEXT_MAX);
 		return;
 	}
 	if(apart==BOOTMENU_APART_NAME&&used+BOOTMENU_DEVICE_MAX<=BOOTMENU_TEXT_MAX){
 		size_t room=BOOTMENU_TEXT_MAX-used;
-		bootmenu_shorten(name,room<BOOTMENU_TITLE_NAME_MAX?room:BOOTMENU_TITLE_NAME_MAX,bootmenu_volume_name(volume));
-		bootmenu_clean(name);
-		snprintf(out,BOOTMENU_TEXT_MAX,"%s (%s)",title,name);
+		bootmenu_shorten(name,room<BOOTMENU_TITLE_NAME_MAX?room:BOOTMENU_TITLE_NAME_MAX,entry->volume);
+		snprintf(out,BOOTMENU_TEXT_MAX,"%s (%s)",entry->title,name);
 		return;
 	}
+	if(apart>BOOTMENU_APART_DEVICE)snprintf(name,sizeof(name),"%s, %u",entry->device,apart-BOOTMENU_APART_DEVICE+1U);
+	else strlcpy(name,entry->device,sizeof(name));
 	/* A title that leaves no room for the device gets shorter itself. */
-	device=strlen(volume->device);
-	bootmenu_shorten(start,BOOTMENU_TEXT_MAX-sizeof(" ()")-device,title);
-	snprintf(out,BOOTMENU_TEXT_MAX,"%s (%s)",start,volume->device);
+	bootmenu_shorten(start,BOOTMENU_TEXT_MAX-sizeof(" ()")-strlen(name),entry->title);
+	snprintf(out,BOOTMENU_TEXT_MAX,"%s (%s)",start,name);
+}
+
+void bootmenu_note_volumes(bootmenu_list*list,const bootmenu_volume*volumes,size_t count){
+	for(size_t at=0;at<list->count;at++){
+		bootmenu_entry*entry=&list->entries[at];
+		const bootmenu_volume*volume=bootmenu_entry_volume(entry,volumes,count);
+		if(!volume)continue;
+		strlcpy(entry->device,volume->device,sizeof(entry->device));
+		bootmenu_shorten(entry->volume,sizeof(entry->volume)-1U,bootmenu_volume_name(volume));
+		bootmenu_clean(entry->volume);
+	}
 }
 
 /*
- * Entries of different volumes must not look the same. Compared is what will be shown, with all others: a name added
- * may give the title of a third one. Each round takes those that do a step further, so there are few.
+ * Compared is what will be shown, with all others: a name added may give the title of a third one. Each round takes
+ * those that look the same a step further. Two devices never do, but another title may look like one with a device.
  */
-void bootmenu_tell_apart(bootmenu_list*list,const bootmenu_volume*volumes,size_t count){
-	const bootmenu_volume*from[BOOTMENU_ENTRY_MAX]={0};
-	bootmenu_apart apart[BOOTMENU_ENTRY_MAX]={0};
+void bootmenu_tell_apart(bootmenu_list*list){
+	unsigned apart[BOOTMENU_ENTRY_MAX]={0};
 	bool further[BOOTMENU_ENTRY_MAX],changed=true;
 	size_t entries=list->count<BOOTMENU_ENTRY_MAX?list->count:BOOTMENU_ENTRY_MAX;
 	char(*shown)[BOOTMENU_TEXT_MAX]=calloc(entries?entries:1U,sizeof(*shown));
-	if(!shown)return;
-	for(size_t at=0;at<entries;at++){
-		from[at]=bootmenu_entry_volume(&list->entries[at],volumes,count);
-		bootmenu_shown(shown[at],list->entries[at].title,from[at],apart[at]);
+	if(!shown){
+		aux_log(AUX_LOG_WARN,"bootmenu","entries with one title are not told apart: %s",strerror(errno));
+		return;
 	}
+	for(size_t at=0;at<entries;at++)bootmenu_shown(shown[at],&list->entries[at],apart[at]);
 	while(changed){
 		changed=false;
 		for(size_t at=0;at<entries;at++){
+			const char*device=list->entries[at].device;
 			further[at]=false;
-			if(!from[at]||apart[at]==BOOTMENU_APART_DEVICE)continue;
-			/* Several of one volume, such as kernels of different versions, are not told apart by it. */
-			for(size_t other=0;!further[at]&&other<entries;other++)
-				further[at]=from[other]!=from[at]&&!strcmp(shown[at],shown[other]);
+			if(!device[0])continue;
+			for(size_t other=0;!further[at]&&other<entries;other++){
+				/* Several of one volume, such as kernels of different versions, are not told apart by it. */
+				if(!strcmp(list->entries[other].device,device)||strcmp(shown[at],shown[other]))continue;
+				/* With its device there, it is for the other one to go further, if that can. */
+				further[at]=apart[at]<BOOTMENU_APART_DEVICE||!list->entries[other].device[0];
+			}
 		}
 		for(size_t at=0;at<entries;at++){
 			if(!further[at])continue;
 			apart[at]++;
-			bootmenu_shown(shown[at],list->entries[at].title,from[at],apart[at]);
+			bootmenu_shown(shown[at],&list->entries[at],apart[at]);
 			changed=true;
 		}
 	}
@@ -157,7 +171,7 @@ int bootmenu_scan(bootmenu_list*list){
 			list->count=before;
 		}
 	}
-	bootmenu_tell_apart(list,volumes,count);
+	bootmenu_note_volumes(list,volumes,count);
 	/*
 	 * Looking at a volume through its URL mounts it until it is unmounted.
 	 * Every volume is let go again, so a long-lived scanner does not keep a

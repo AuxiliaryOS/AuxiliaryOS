@@ -319,7 +319,8 @@ static void test_tell_apart(void){
 		snprintf(entry->path,sizeof(entry->path),"%s/EFI/BOOT/BOOTAA64.EFI",volumes[cases[at].volume].root);
 		snprintf(entry->id,sizeof(entry->id),"id%zu",at);
 	}
-	bootmenu_tell_apart(&list,volumes,sizeof(volumes)/sizeof(*volumes));
+	bootmenu_note_volumes(&list,volumes,sizeof(volumes)/sizeof(*volumes));
+	bootmenu_tell_apart(&list);
 	for(size_t at=0;at<sizeof(cases)/sizeof(*cases);at++)
 		if(strcmp(list.entries[at].title,cases[at].want)||strncmp(list.entries[at].id,"id",2)){
 			fprintf(stderr,"title %zu: %s\n",at,list.entries[at].title);
@@ -332,7 +333,8 @@ static void test_tell_apart(void){
 		strlcpy(entry->title,"Windows",sizeof(entry->title));
 		snprintf(entry->path,sizeof(entry->path),"%s/x.efi",volumes[at?5:2].root);
 	}
-	bootmenu_tell_apart(&list,volumes,sizeof(volumes)/sizeof(*volumes));
+	bootmenu_note_volumes(&list,volumes,sizeof(volumes)/sizeof(*volumes));
+	bootmenu_tell_apart(&list);
 	const char*title=list.entries[1].title;
 	size_t length=strlen(title);
 	check(length<=strlen("Windows ()")+BOOTMENU_TITLE_NAME_MAX&&!strncmp(title,"Windows (一個名字",strlen("Windows (一個名字"))&&
@@ -348,12 +350,16 @@ static void test_tell_apart_shown(void){
 		{.device="sdb1",.root="fat://[block:kernel:sdb1]",.label="bar"},
 		{.device="sdc1",.root="fat://[block:kernel:sdc1]",.label="other"},
 		{.device="sdd1",.root="fat://[block:kernel:sdd1]",.label="a\tb\x7f\xe2\x80\xae" "c\xc2\x85\xe2\x81\xa6"},
+		{.device=""},	/* none: a boot item that somebody made */
 	};
 	static const struct{unsigned volume;const char*title,*want;}cases[]={
 		/* a name added gives the title of a third one */
 		{0,"Windows","Windows (sda1)"},{1,"Windows","Windows (bar)"},{2,"Windows (foo)","Windows (foo) (other)"},
 		/* a name with characters that break the line or turn its order */
 		{2,"Tool","Tool (other)"},{3,"Tool","Tool (a?b??c??)"},
+		/* boot items keep their titles, whatever those look like */
+		{0,"Same","Same (sda1, 2)"},{1,"Same","Same (bar)"},{4,"Same (foo)","Same (foo)"},{4,"Same (sda1)","Same (sda1)"},
+		{4,"Mine","Mine"},{2,"Mine","Mine (other)"},
 	};
 	bootmenu_list list={0};
 	bool right=true;
@@ -363,7 +369,8 @@ static void test_tell_apart_shown(void){
 		strlcpy(entry->title,cases[at].title,sizeof(entry->title));
 		snprintf(entry->path,sizeof(entry->path),"%s/x.efi",volumes[cases[at].volume].root);
 	}
-	bootmenu_tell_apart(&list,volumes,sizeof(volumes)/sizeof(*volumes));
+	bootmenu_note_volumes(&list,volumes,sizeof(volumes)/sizeof(*volumes));
+	bootmenu_tell_apart(&list);
 	for(size_t at=0;at<sizeof(cases)/sizeof(*cases);at++)
 		if(strcmp(list.entries[at].title,cases[at].want)){
 			fprintf(stderr,"title %zu: %s\n",at,list.entries[at].title);
@@ -381,7 +388,8 @@ static void test_tell_apart_shown(void){
 			strlcpy(entry->title,title,sizeof(entry->title));
 			snprintf(entry->path,sizeof(entry->path),"%s/x.efi",volumes[at].root);
 		}
-		bootmenu_tell_apart(&list,volumes,sizeof(volumes)/sizeof(*volumes));
+		bootmenu_note_volumes(&list,volumes,sizeof(volumes)/sizeof(*volumes));
+		bootmenu_tell_apart(&list);
 		for(unsigned at=0;at<2;at++){
 			const char*shown=list.entries[at].title,*name=length>92?at?" (sdb1)":" (sda1)":at?" (bar)":" (foo)";
 			size_t used=strlen(shown);

@@ -633,6 +633,7 @@ int bootmgrd_scan(bootmgrd*state){
 	}
 	if(state->ops->scan_items&&state->ops->scan_items(state->bus,&list)<0)
 		aux_log(AUX_LOG_WARN,"bootmgrd","configured item scan: %s",strerror(errno));
+	bootmenu_tell_apart(&list);
 	if(bootmgrd_map_boot_numbers(state,&list)<0)
 		aux_log(AUX_LOG_DEBUG,"bootmgrd","cannot map firmware boot options: %s",strerror(errno));
 	if(bootmenu_list_set_policy(&list,&(bootmenu_view_policy){

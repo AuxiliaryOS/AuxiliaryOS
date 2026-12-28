@@ -101,6 +101,9 @@ typedef struct bootmenu_entry{
 	/* Of the volume it was found on, for bootmenu_wish_find. */
 	char partuuid[37];
 	char image[BOOTMENU_IMAGE_MAX];
+	/* That volume's device, and a name of it to show, for bootmenu_tell_apart. Empty without a volume. */
+	char device[BOOTMENU_DEVICE_MAX];
+	char volume[BOOTMENU_TITLE_NAME_MAX+1U];
 	uint16_t boot_number;
 	bool boot_number_valid;
 	bool bad;
@@ -255,7 +258,11 @@ extern void bootmenu_wire_write(ipcbus_writer*writer,uint64_t generation,const b
 extern int bootmenu_wire_read(ipcbus_view value,uint64_t*generation,bootmenu_list*list);
 
 extern int bootmenu_scan(bootmenu_list*list);
-/* Entries of different volumes with one title get the name of their disk image, volume or device after it. */
-extern void bootmenu_tell_apart(bootmenu_list*list,const bootmenu_volume*volumes,size_t count);
+extern void bootmenu_note_volumes(bootmenu_list*list,const bootmenu_volume*volumes,size_t count);
+/*
+ * Entries of different volumes with one title get the name of their disk image, volume or device after it, once the
+ * list is complete: one of no volume is not changed, but none of the others may look like it.
+ */
+extern void bootmenu_tell_apart(bootmenu_list*list);
 
 #endif
