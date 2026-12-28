@@ -342,6 +342,26 @@ msgid "Language"
 msgstr "语言"
 
 #: user/settings/ui.c
+#, c-format
+msgid "%d:%02d:%02d AM"
+msgstr "上午 %d:%02d:%02d"
+
+#: user/settings/ui.c
+#, c-format
+msgid "%d:%02d:%02d PM"
+msgstr "下午 %d:%02d:%02d"
+
+#: user/settings/ui.c
+#, c-format
+msgid "%d:%02d AM"
+msgstr "上午 %d:%02d"
+
+#: user/settings/ui.c
+#, c-format
+msgid "%d:%02d PM"
+msgstr "下午 %d:%02d"
+
+#: user/settings/ui.c
 msgid "Date & time"
 msgstr "日期和时间"
 

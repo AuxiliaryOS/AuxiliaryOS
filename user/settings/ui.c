@@ -1281,6 +1281,16 @@ static void settings_entry_display(lv_obj_t*parent,const char*value,const char*f
 	}
 }
 
+/* The time of day as the clock setting has it. */
+static void settings_clock_text(const struct tm*local,bool seconds,char*text,size_t size){
+	bool morning=local->tm_hour<12;
+	int hour=local->tm_hour%12?:12;
+	if(!settings_main.prefs.clock_12h)(void)strftime(text,size,seconds?"%H:%M:%S":"%H:%M",local);
+	else if(seconds)snprintf(text,size,morning?_("%d:%02d:%02d AM"):_("%d:%02d:%02d PM"),
+		hour,local->tm_min,local->tm_sec);
+	else snprintf(text,size,morning?_("%d:%02d AM"):_("%d:%02d PM"),hour,local->tm_min);
+}
+
 static void settings_page_home(lv_obj_t *root)
 {
 	char line[96], clock[16] = "--:--", zone[SETTINGS_DATETIME_ZONE_TEXT_MAX] = "";
@@ -1344,7 +1354,7 @@ static void settings_page_home(lv_obj_t *root)
 		gui_i18n_locale_label(settings_main.prefs.language), SETTINGS_VIEW_LANGUAGE
 	);
 	if (localtime_r(&now, &local))
-		(void)strftime(clock, sizeof(clock), "%H:%M", &local);
+		settings_clock_text(&local, false, clock, sizeof(clock));
 	if (settings_datetime_current_zone(&minutes) == 0)
 		settings_datetime_zone_label(minutes, zone, sizeof(zone));
 	snprintf(line, sizeof(line), "%s, %s", clock, zone);
@@ -1523,7 +1533,7 @@ static void settings_clock_update(lv_timer_t*timer){
 	struct tm local;
 	(void)timer;
 	if(!settings_main.clock_label||!localtime_r(&now,&local))return;
-	if(!strftime(text,sizeof(text),"%H:%M:%S",&local))return;
+	settings_clock_text(&local,true,text,sizeof(text));
 	if(strcmp(lv_label_get_text(settings_main.clock_label),text))
 		lv_label_set_text(settings_main.clock_label,text);
 }
@@ -3099,6 +3109,7 @@ void settings_build(lv_obj_t*screen,void*opaque){
 		snprintf(settings_main.prefs.theme_pack,
 			 sizeof(settings_main.prefs.theme_pack), "%s",
 			 fresh.theme_pack);
+		settings_main.prefs.clock_12h = fresh.clock_12h;
 	}
 	settings_main.screen=screen;
 	settings_sync_secure();

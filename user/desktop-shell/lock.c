@@ -96,13 +96,19 @@ static void shell_lock_tick(lv_timer_t*timer){
 	char text[32];
 	time_t now=time(NULL);
 	struct tm local;
+	size_t length;
+	bool half;
 	if(!lock)return;
 	shell_lock_schedule(lock);
 	if(!lock->clock||!localtime_r(&now,&local))return;
-	if(strftime(text,sizeof(text),"%H:%M",&local)&&strcmp(lv_label_get_text(lock->clock),text))
+	half=lock->prefs&&lock->prefs->clock_12h;
+	if(half)snprintf(text,sizeof(text),"%d:%02d",local.tm_hour%12?:12,local.tm_min);
+	if((half||strftime(text,sizeof(text),"%H:%M",&local))&&strcmp(lv_label_get_text(lock->clock),text))
 		lv_label_set_text(lock->clock,text);
-	if(strftime(text,sizeof(text),"%Y-%m-%d",&local)&&strcmp(lv_label_get_text(lock->date),text))
-		lv_label_set_text(lock->date,text);
+	if(!(length=strftime(text,sizeof(text),"%Y-%m-%d",&local)))return;
+	/* The big digits leave no room beside them. */
+	if(half)snprintf(text+length,sizeof(text)-length,"  %s",local.tm_hour<12?_("AM"):_("PM"));
+	if(strcmp(lv_label_get_text(lock->date),text))lv_label_set_text(lock->date,text);
 }
 
 /* The line over the keypad: a prompt, or a refusal in the error colour. */
@@ -499,5 +505,6 @@ void shell_lock_refresh_i18n(shell_lock*lock){
 	if(!lock||!lock->window||!lock->active)return;
 	shell_lock_refresh_pin(lock);
 	shell_lock_set_hint(lock,_("Enter PIN"),false);
+	shell_lock_tick(lock->ticker);
 	(void)aux_lv_window_present(lock->window);
 }

@@ -1800,6 +1800,8 @@ static void shell_refresh_clock_text(void){
 	if(clock_gettime(CLOCK_REALTIME,&now)<0||!localtime_r(&now.tv_sec,&local)||
 		!strftime(time_text,sizeof(time_text),"%H:%M",&local))
 		snprintf(time_text,sizeof(time_text),"--:--");
+	else if(shell_main.prefs.clock_12h)snprintf(time_text,sizeof(time_text),
+		local.tm_hour<12?_("%d:%02d AM"):_("%d:%02d PM"),local.tm_hour%12?:12,local.tm_min);
 	/* The desktop panel carries the battery beside its clock; a phone keeps it with the status icons. */
 	shell_battery_text(&shell_main.battery,battery_text,sizeof(battery_text));
 	if(shell_main.ui_mode==SHELL_MODE_MOBILE||!battery_text[0])
@@ -17850,8 +17852,11 @@ int desktop_shell_main(int argc,char**argv){
 		if(shell_main.prefs_due||shell_wm_due(
 			&shell_main,SHELL_WM_WATCH_PREFS,ms,
 			&shell_main.prefs_poll_after_ms,SHELL_WM_SUBSCRIBE_RETRY_MS
-		)||(shell_main.prefs_backoff.delay_ms&&desktop_shell_backoff_due(&shell_main.prefs_backoff,ms)))
+		)||(shell_main.prefs_backoff.delay_ms&&desktop_shell_backoff_due(&shell_main.prefs_backoff,ms))){
 			shell_update_prefs(&shell_main);
+			/* The time zone may be another one now. */
+			clock_due=0;
+		}
 		shell_update_brightness(&shell_main);
 		shell_wallpaper_watch(&shell_main,ms);
 		if(shell_main.wallpaper_due){

@@ -15,6 +15,14 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 
 #: user/desktop-shell/lock.c
+msgid "AM"
+msgstr "上午"
+
+#: user/desktop-shell/lock.c
+msgid "PM"
+msgstr "下午"
+
+#: user/desktop-shell/lock.c
 msgid "Wrong PIN"
 msgstr "PIN 错误"
 
@@ -25,6 +33,16 @@ msgstr "输入 PIN"
 #: user/desktop-shell/lock.c
 msgid "Swipe up to unlock"
 msgstr "上滑解锁"
+
+#: user/desktop-shell/lvgl-main.c
+#, c-format
+msgid "%d:%02d AM"
+msgstr "上午 %d:%02d"
+
+#: user/desktop-shell/lvgl-main.c
+#, c-format
+msgid "%d:%02d PM"
+msgstr "下午 %d:%02d"
 
 #: user/desktop-shell/lvgl-main.c
 msgid "Bluetooth"

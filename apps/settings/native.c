@@ -589,7 +589,7 @@ static int api_view(struct script *script, script_value *args, size_t count,
 }
 
 /* The zone, time and date the C pages show. */
-static void put_clock(ipcbus_value *map)
+static void put_clock(const struct settings_state *state, ipcbus_value *map)
 {
 	char text[64] = "", label[SETTINGS_DATETIME_ZONE_TEXT_MAX] = "";
 	time_t now = time(NULL);
@@ -604,8 +604,12 @@ static void put_clock(ipcbus_value *map)
 	put_s(map, "zone_label", label);
 	if (!localtime_r(&now, &local))
 		return;
-	if (strftime(text, sizeof(text), "%H:%M:%S", &local))
-		put_s(map, "time", text);
+	if (state->prefs.clock_12h)
+		snprintf(text, sizeof(text), local.tm_hour < 12 ? _("%d:%02d:%02d AM") :
+			_("%d:%02d:%02d PM"), local.tm_hour % 12 ?: 12, local.tm_min, local.tm_sec);
+	else
+		(void)strftime(text, sizeof(text), "%H:%M:%S", &local);
+	put_s(map, "time", text);
 	if (strftime(text, sizeof(text), "%Y-%m-%d", &local))
 		put_s(map, "date", text);
 }
@@ -649,7 +653,7 @@ static void get_prefs(struct settings_state *state, ipcbus_value *map)
 	put_i(map, "pointer_speed", prefs->pointer_speed);
 	put_b(map, "show_fps", prefs->show_fps);
 	put_b(map, "vibration_available", settings_vibration_available());
-	put_clock(map);
+	put_clock(state, map);
 }
 
 static void get_themes(struct settings_state *state, ipcbus_value *map)
@@ -1208,7 +1212,7 @@ static int api_get(struct script *script, script_value *args, size_t count,
 	else if (!strcmp(section, "locales"))
 		get_locales(state, map);
 	else if (!strcmp(section, "clock"))
-		put_clock(map);
+		put_clock(state, map);
 	else if (!strcmp(section, "zones"))
 		get_zones(map);
 	else if (!strcmp(section, "input"))

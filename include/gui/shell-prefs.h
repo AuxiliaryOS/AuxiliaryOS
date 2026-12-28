@@ -11,6 +11,8 @@
 
 #define SHELL_PREFS_PATH_DEFAULT "/etc/auxiliaryos-shell.prefs"
 #define SHELL_PREFS_CONFIG_PATH "/desktop/shell"
+#define SHELL_PREFS_TIME_PATH "/time"
+#define SHELL_PREFS_CLOCK_PATH SHELL_PREFS_TIME_PATH "/clock_24h"
 #define SHELL_PREFS_FORMAT_VERSION 1U
 #define SHELL_PREFS_PATH_MAX 4096U
 #define SHELL_PREFS_DPI_DEFAULT 130U
@@ -104,6 +106,8 @@ typedef struct shell_prefs{
 	uint32_t overscan_top;
 	uint32_t overscan_right;
 	uint32_t overscan_bottom;
+	/* Read from SHELL_PREFS_CLOCK_PATH, and not saved with the others. */
+	bool clock_12h;
 }shell_prefs;
 
 extern void shell_prefs_init(shell_prefs*prefs);

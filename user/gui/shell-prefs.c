@@ -256,7 +256,7 @@ bool shell_prefs_ui_changed(const shell_prefs*old,const shell_prefs*new){
 		old->cutout_y!=new->cutout_y||old->cutout_w!=new->cutout_w||
 		old->cutout_h!=new->cutout_h||
 		old->rotation_locked!=new->rotation_locked||
-		old->show_fps!=new->show_fps||
+		old->show_fps!=new->show_fps||old->clock_12h!=new->clock_12h||
 		old->overscan_left!=new->overscan_left||old->overscan_top!=new->overscan_top||
 		old->overscan_right!=new->overscan_right||
 		old->overscan_bottom!=new->overscan_bottom||
@@ -549,6 +549,12 @@ static int shell_prefs_load_config(shell_prefs*prefs){
 	/* The pack that is there by default is nobody's choice: the theme may come from elsewhere. */
 	if(!(seen&(1U<<14))||!strcmp(parsed.theme_pack,SHELL_PREFS_THEME_PACK_DEFAULT))
 		strcpy(parsed.theme_pack,shell_prefs_theme_pack_default(parsed.theme));
+	ipcbus_value*clock=NULL;
+	bool clock_24h=true;
+	if(conf_get(bus,CONF_NAMESPACE_SYSTEM,SHELL_PREFS_CLOCK_PATH,&clock)==0)
+		(void)ipcbus_value_as_bool(clock,&clock_24h);
+	ipcbus_value_free(clock);
+	parsed.clock_12h=!clock_24h;
 	bool pending = false;
 	if (conf_secret_migration_pending(bus, &pending) < 0 &&
 	    errno != EACCES && errno != EPERM)
@@ -757,7 +763,7 @@ int shell_prefs_watch(int bus,ipcbus_event_cb callback,void*userdata){
 }
 
 bool shell_prefs_changed(const ipcbus_message*message){
-	return conf_changed(message,SHELL_PREFS_CONFIG_PATH);
+	return conf_changed(message,SHELL_PREFS_CONFIG_PATH)||conf_changed(message,SHELL_PREFS_TIME_PATH);
 }
 
 int shell_prefs_save(const shell_prefs*prefs,const char*path){
