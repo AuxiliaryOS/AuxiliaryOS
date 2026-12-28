@@ -132,6 +132,9 @@ typedef struct contents_fixture{
 	uint32_t borders[4],blocks;
 	unsigned data_reads,other_reads;
 	uint64_t spent_ns;
+	uint8_t salt;
+	/* With this buffer of whole pages, reads are those that the page cache of a mount that only reads would ask for. */
+	uint8_t*uncached;
 	uint8_t bytes[CHUNK_BLOCKS*F2FS_BLOCK_SIZE];
 }contents_fixture;
 
@@ -140,7 +143,7 @@ static uint8_t contents_byte(const contents_fixture*fixture,uint64_t at){
 	bool written=logical>=RUN_FIRST&&logical<RUN_FIRST+RUN_BLOCKS;
 	for(unsigned i=0;i<ARRAY_SIZE(fixture->borders);i++)
 		written|=logical>=fixture->borders[i]-PART_BLOCKS/2U&&logical<fixture->borders[i]+PART_BLOCKS/2U;
-	return written?(uint8_t)(logical*31U+at%F2FS_BLOCK_SIZE*7U+5U):0;
+	return written?(uint8_t)(logical*31U+at%F2FS_BLOCK_SIZE*7U+5U+fixture->salt):0;
 }
 
 static int contents_write(contents_fixture*fixture,uint32_t logical){
@@ -155,24 +158,41 @@ static void contents_count(bio*b,void*context){
 		__atomic_add_fetch(&fixture->data_reads,1U,__ATOMIC_RELAXED);
 }
 
+/* Whether a request of the disk reads into the buffer of an uncached read: contents, and no lookup. */
+static void contents_count_plain(bio*b,void*context){
+	contents_fixture*fixture=context;
+	if(b->op!=BIO_READ||b->disk!=fixture->disk||!b->vec_count||!fixture->uncached)return;
+	for(size_t at=0;at<sizeof(fixture->bytes);at+=PAGE_SIZE){
+		const uint8_t*into=fixture->uncached+at;
+		if(b->vecs[0].page?b->vecs[0].page!=virt_to_page(into):b->vecs[0].data!=into)continue;
+		__atomic_add_fetch(&fixture->data_reads,1U,__ATOMIC_RELAXED);
+		return;
+	}
+}
+
 static int contents_read(contents_fixture*fixture,uint64_t at,size_t length){
 	struct timespec from={0},to={0};
 	blk_stat_summary before,after;
+	uint8_t*into=fixture->uncached?:fixture->bytes;
+	size_t done=0;
 	int r;
-	memset(fixture->bytes,0xa5,length);
+	memset(into,0xa5,length);
 	__atomic_store_n(&fixture->data_reads,0U,__ATOMIC_RELAXED);
 	blk_disk_stats_get(fixture->disk,&before);
 	blk_test_set_bio_endio_hook(contents_count,fixture);
+	blk_test_set_finish_bio_hook(contents_count_plain,fixture);
 	(void)kernel_clock_gettime(CLOCK_MONOTONIC,&from);
-	r=file_pread(fixture->child,at,fixture->bytes,length);
+	if(!fixture->uncached)r=file_pread(fixture->child,at,into,length);
+	else if(!(r=optical_node_read(fixture->child->userdata,at,into,length,&done))&&done!=length)r=EIO;
 	(void)kernel_clock_gettime(CLOCK_MONOTONIC,&to);
 	fixture->spent_ns+=(uint64_t)(to.tv_sec-from.tv_sec)*1000000000U+to.tv_nsec-from.tv_nsec;
 	blk_test_set_bio_endio_hook(NULL,NULL);
+	blk_test_set_finish_bio_hook(NULL,NULL);
 	blk_disk_stats_get(fixture->disk,&after);
-	/* The disk saw one read for each encrypted one; the rest looked blocks up. */
+	/* The disk saw one read for each of the contents; the rest looked blocks up. */
 	fixture->other_reads=(unsigned)(after.reads-before.reads)-fixture->data_reads;
-	for(size_t i=0;!r&&i<length;i++)if(fixture->bytes[i]!=contents_byte(fixture,at+i)){
-		log_error("F2FS encrypted read differs at %llu",(unsigned long long)(at+i));
+	for(size_t i=0;!r&&i<length;i++)if(into[i]!=contents_byte(fixture,at+i)){
+		log_error("F2FS read differs at %llu",(unsigned long long)(at+i));
 		r=EIO;
 	}
 	return r;
@@ -278,6 +298,144 @@ out:
 	close_fixture(&fixture->fs,&fixture->root,&fixture->child);
 	if(fixture->disk)blk_disk_put(fixture->disk);
 	f2fs_wipe(key,sizeof(key));f2fs_free(fixture,sizeof(*fixture));
+	return r;
+}
+
+/* Large enough for its lookups to be kept, see f2fs_plain_read(). */
+#define PLAIN_BYTES (20ULL<<20)
+
+static int plain_write(contents_fixture*fixture,uint8_t salt){
+	int r=0;
+	fixture->salt=salt;
+	for(unsigned i=0;!r&&i<RUN_BLOCKS;i+=PART_BLOCKS)r=contents_write(fixture,RUN_FIRST+i);
+	for(unsigned i=0;!r&&i<ARRAY_SIZE(fixture->borders);i++)
+		r=contents_write(fixture,fixture->borders[i]-PART_BLOCKS/2U);
+	return r;
+}
+
+/* Every part of the file that was written, block by block. */
+static int plain_check(contents_fixture*fixture){
+	int r=0;
+	for(unsigned i=0;!r&&i<RUN_BLOCKS;i++)r=contents_read(fixture,(RUN_FIRST+i)*F2FS_BLOCK_SIZE,F2FS_BLOCK_SIZE);
+	for(unsigned i=0;!r&&i<ARRAY_SIZE(fixture->borders)*PART_BLOCKS;i++){
+		uint64_t logical=fixture->borders[i/PART_BLOCKS]-PART_BLOCKS/2U+i%PART_BLOCKS;
+		r=contents_read(fixture,logical*F2FS_BLOCK_SIZE,F2FS_BLOCK_SIZE);
+	}
+	return r;
+}
+
+/* Reads count blocks, with one request for each run of them and no more than lookups others. */
+static int plain_requests(contents_fixture*fixture,uint32_t logical,unsigned count,unsigned lookups,const char*what){
+	unsigned runs;
+	int r=contents_read(fixture,(uint64_t)logical*F2FS_BLOCK_SIZE,count*F2FS_BLOCK_SIZE);
+	unsigned data=fixture->data_reads,other=fixture->other_reads;
+	if(r||(r=contents_runs(fixture,logical,count,&runs)))return r;
+	log_info("F2FS plain %s: %u blocks at %u in %u runs, %u data and %u other reads",what,count,logical,runs,data,other);
+	if(data==runs&&other<=lookups)return 0;
+	log_error("F2FS plain %s took %u data and %u other reads, not %u and at most %u",what,data,other,runs,lookups);
+	return EIO;
+}
+
+/* While a mount reads, and keeps what it looked up, nobody else gets to write. */
+static int plain_writer(contents_fixture*fixture){
+	filesystem*fs=NULL;
+	file*root=NULL,*child=NULL;
+	int r=open_fixture(fixture->disk,false,&fs,&root,&child);
+	close_fixture(&fs,&root,&child);
+	if(r==EBUSY)r=blk_read(fixture->disk,0,fixture->bytes,F2FS_BLOCK_SIZE);
+	else r=EIO;
+	if(!r&&blk_write(fixture->disk,0,fixture->bytes,F2FS_BLOCK_SIZE)!=EBUSY)r=EIO;
+	if(r)log_error("F2FS volume could be written to under a mount that reads");
+	return r;
+}
+
+/* Makes everything that is kept wrong: whoever uses it from now on finds nothing, or an error. */
+static int plain_spoil(contents_fixture*fixture){
+	f2fs_inode*inode=((optical_node*)fixture->child->userdata)->private;
+	f2fs_volume*volume=f2fs_volume_of(fixture->fs->userdata);
+	unsigned tables=0;
+	int r=contents_read(fixture,(uint64_t)fixture->borders[1]*F2FS_BLOCK_SIZE,F2FS_BLOCK_SIZE);
+	if(r)return r;
+	if(!inode->map||!inode->map->node[0]){
+		log_error("F2FS keeps no lookups of a large file");
+		return EIO;
+	}
+	memset(inode->map->node[0],0,F2FS_BLOCK_SIZE);
+	for(unsigned i=0;i<F2FS_TABLE_BLOCKS;i++)if(volume->tables[i]){
+		memset(volume->tables[i]->raw,0,F2FS_BLOCK_SIZE);
+		tables++;
+	}
+	log_info("F2FS plain lookups kept with %u table blocks",tables);
+	return 0;
+}
+
+/* What was looked up before another checkpoint, or before a write past the claim of the mount, may not be used after it. */
+static int plain_stale(contents_fixture*fixture){
+	uint64_t before=blk_unprotected_writes(fixture->disk);
+	int r=plain_spoil(fixture);
+	if(r)return r;
+	f2fs_volume_of(fixture->fs->userdata)->cp_version++;
+	if((r=plain_check(fixture))||(r=plain_spoil(fixture)))return r;
+	/* The same bytes again: only that they were written counts. */
+	if((r=blk_read(fixture->disk,0,fixture->bytes,F2FS_BLOCK_SIZE))||
+		(r=blk_write_owner_unprotected(fixture->disk,0,fixture->bytes,F2FS_BLOCK_SIZE,fixture,true)))return r;
+	if(blk_unprotected_writes(fixture->disk)==before){
+		log_error("a write past the claims was not counted");
+		return EIO;
+	}
+	if((r=plain_check(fixture)))return r;
+	log_info("F2FS plain lookups dropped after a checkpoint and after a write past the claim");
+	return 0;
+}
+
+static int plain_fixture_run(void){
+	uint8_t zero=0,*buffer=NULL;
+	int r=ENOMEM;
+	contents_fixture*fixture=zalloc(sizeof(*fixture));
+	if(!fixture)return ENOMEM;
+	if(!(buffer=malloc(sizeof(fixture->bytes)+PAGE_SIZE)))goto out;
+	r=ENODEV;
+	if(!(fixture->disk=fixture_disk(fixture->bytes)))goto out;
+	if((r=open_fixture(fixture->disk,false,&fixture->fs,&fixture->root,&fixture->child)))goto out;
+	file_unref(fixture->child);fixture->child=NULL;
+	if((r=file_create(fixture->root,&fixture->child,"plain-runs",FILE_RW,0600))||
+		(r=file_pwrite(fixture->child,PLAIN_BYTES-1U,&zero,1)))goto out;
+	optical_node*node=NULL;
+	if((r=f2fs_load(fixture->fs->userdata,((optical_node*)fixture->child->userdata)->location,&node)))goto out;
+	uint32_t direct=((f2fs_inode*)node->private)->direct_addrs;
+	optical_node_put(node);
+	for(unsigned i=0;i<ARRAY_SIZE(fixture->borders);i++)
+		fixture->borders[i]=direct+i*F2FS_ADDRS_PER_BLOCK;
+	/* Written over between two reads, before and after the checkpoint: the new contents are read. */
+	if((r=plain_write(fixture,0))||(r=file_sync(fixture->child))||(r=plain_check(fixture))||
+		(r=plain_write(fixture,101))||(r=plain_check(fixture))||
+		(r=file_sync(fixture->child))||(r=plain_check(fixture)))goto out;
+	close_fixture(&fixture->fs,&fixture->root,&fixture->child);
+	if((r=open_fixture(fixture->disk,true,&fixture->fs,&fixture->root,&fixture->child)))goto out;
+	file_unref(fixture->child);fixture->child=NULL;
+	if((r=file_open(fixture->root,&fixture->child,"plain-runs",FILE_READ))||(r=plain_check(fixture)))goto out;
+	/*
+	 * The page cache has all of it now: below it, to see the disk's part and what is made of the lookups. A buffer that
+	 * does not begin with a page would need one piece more, and the disk takes only so many at once.
+	 */
+	fixture->uncached=(uint8_t*)round_up((uintptr_t)buffer,(uintptr_t)PAGE_SIZE);
+	/* The segment may have to be looked up the first time, and nothing the second. */
+	if((r=plain_requests(fixture,RUN_FIRST,CHUNK_BLOCKS,2U,"run"))||
+		(r=plain_requests(fixture,RUN_FIRST,CHUNK_BLOCKS,0,"run again")))goto out;
+	/* Two leaves take each other's place; each is found through a NAT and a SIT block. */
+	for(unsigned i=0;!r&&i<ARRAY_SIZE(fixture->borders);i++)
+		r=plain_requests(fixture,fixture->borders[i]-PART_BLOCKS/2U,PART_BLOCKS,9U,"border");
+	if(r||(r=contents_read(fixture,(uint64_t)fixture->borders[1]*F2FS_BLOCK_SIZE,F2FS_BLOCK_SIZE)))goto out;
+	/* As the image of a disk is read: small parts, one after the other. */
+	for(unsigned i=1;!r&&i<PART_BLOCKS/2U;i++)r=plain_requests(fixture,fixture->borders[1]+i,1,0,"small part");
+	if(r||(r=plain_writer(fixture))||(r=plain_stale(fixture)))goto out;
+	log_info("F2FS plain contents verified");
+out:
+	if(r)log_error("F2FS plain contents fixture failed errno=%d",r);
+	close_fixture(&fixture->fs,&fixture->root,&fixture->child);
+	if(fixture->disk)blk_disk_put(fixture->disk);
+	free(buffer);
+	f2fs_free(fixture,sizeof(*fixture));
 	return r;
 }
 
@@ -621,3 +779,5 @@ REGISTER_DRIVER_SELFTEST(f2fs_clean,"f2fs-clean","F2FS cleaning of partly used s
 	clean_fixture,SELFTEST_EXPLICIT);
 REGISTER_DRIVER_SELFTEST(f2fs_contents,"f2fs-contents","Encrypted F2FS reads across node blocks",
 	contents_fixture_run,SELFTEST_EXPLICIT);
+REGISTER_DRIVER_SELFTEST(f2fs_plain,"f2fs-plain","Plain F2FS reads in runs, with lookups kept",
+	plain_fixture_run,SELFTEST_EXPLICIT);

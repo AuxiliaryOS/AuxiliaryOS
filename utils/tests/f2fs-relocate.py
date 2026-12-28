@@ -175,6 +175,18 @@ def verify_contents(build, work):
         print(line)
 
 
+def verify_plain(build, work):
+    """The guest counts the requests of a large plain file, and writes it over."""
+    work.mkdir()
+    image, _ = seed_image(work)
+    output = boot(build, work, image, "f2fs-plain")
+    if "F2FS plain contents verified" not in output:
+        raise RuntimeError(f"guest failed to read a plain file in runs, see {work / 'guest.log'}")
+    check_fs(image, work / "guest-fsck.log")
+    for line in re.findall(r"F2FS plain (?:run|border|small part|lookups)[^\r\n]*", output):
+        print(line)
+
+
 def verify_cleaning(build, work):
     """More is written over than the volume holds, so segments must be emptied."""
     work.mkdir()
@@ -219,6 +231,7 @@ def verify(build, work):
     check_fs(image, work / "guest-fsck.log")
     print(f"{match[0]}, host ciphertext verified, fsck clean")
     verify_contents(build, work / "contents")
+    verify_plain(build, work / "plain")
     verify_cleaning(build, work / "cleaning")
 
 
