@@ -858,8 +858,8 @@ static int dir_make_linear(ext_node*dir){
 			}else ext_put_le16(raw+last_off+4,
 				dir_rec_encode(sb,usable-last_off));
 		}
-		changed=true;
 		if((r=dir_block_write(dir,physical[logical],raw))!=0)goto done;
+		changed=true;
 	}
 	if(unlikely(pos!=used)){r=EIO;goto done;}
 	flags=dir->flags;
@@ -867,8 +867,14 @@ static int dir_make_linear(ext_node*dir){
 	if(unlikely((r=ext_dir_fault(EXT_FAULT_LINEAR))!=0||(r=ext_inode_sync(dir))!=0))dir->flags=flags;
 	else dir->dir_version++;
 done:
-	/* A journal takes back what was written. Without one the index is over blocks it does not describe any more. */
-	if(unlikely(r&&changed&&!sb->journal_active))ext_txn_poison(sb,"a directory was left half without its index");
+	/*
+	 * A journal takes back what was written. Without one the index is over blocks it does not describe any more:
+	 * EUCLEAN has the mount poisoned, so that what is not written yet is dropped and the volume can be unmounted.
+	 */
+	if(unlikely(r&&changed&&!sb->journal_active)){
+		ext_txn_poison(sb,"a directory was left half without its index");
+		r=EUCLEAN;
+	}
 	free(physical);
 	free(seen);
 	free(packed);
@@ -1234,7 +1240,8 @@ static int ext_dir_name_added(ext_node*dir,ext_node*node,const char*name){
 		if(ext_node_is_dir(node))ext_dir_link_dec(dir);
 		if(ext_dir_find(dir,name,&loc)||ext_dir_delete(dir,&loc)){
 			dir->links=links;
-			return r;
+			// left half changed, which the mount has to hear of
+			return dir->sb->txn_failed?EUCLEAN:r;
 		}
 	}
 	node->links=0,node->unlinked=true;

@@ -280,14 +280,24 @@ static void test_half_linear(const char*disk){
 	if(!disk_open(&volume,disk,false))goto out;
 	if(!check(!file_open(volume.root,&dir,"indexed",FILE_DIR|FILE_READ)&&!touch(dir,"added")&&
 		!file_open(dir,&fo,"added",FILE_READ),"add a name to its indexed directory"))goto out;
+	/* As every mount of a user is: a volume found damaged is then poisoned. */
+	volume.fs->write_gate_required=true;
 	ext_test_release_fault=EXT_FAULT_LINEAR;
-	check(file_remove(fo)==ENOMEM&&ext_test_release_fault==EXT_FAULT_NONE,"taking it out fails half way");
-	check(volume.sb->read_only&&touch(dir,"later")==EROFS,"and nothing more is written");
+	check(file_remove(fo)==EUCLEAN&&ext_test_release_fault==EXT_FAULT_NONE,"taking it out fails half way");
+	check(volume.sb->read_only&&volume.fs->poisoned&&touch(dir,"later")==EROFS,"and nothing more is written");
+	file_unref(fo),fo=NULL;
+	file_unref(dir),dir=NULL;
+	file_unref(volume.root),volume.root=NULL;
+	dcache_invalidate(volume.fs);
+	/* An unmount goes on past this one if the volume is poisoned. */
+	(void)writeback_global_sync_scope(volume.fs);
+	check(volume.sb->buffers.pending,"there is something left to write");
+	check(!ext_super_umount(volume.fs)&&!volume.fs->userdata,"which is dropped by the unmount");
 out:
 	ext_test_release_fault=EXT_FAULT_NONE;
 	if(fo)file_unref(fo);
 	if(dir)file_unref(dir);
-	(void)disk_unmount(&volume);
+	check(!disk_unmount(&volume),"and nothing keeps the volume");
 	if(volume.disk)blk_disk_put(volume.disk);
 }
 
