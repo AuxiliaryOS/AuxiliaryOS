@@ -244,6 +244,26 @@ static void cross_arena_loader(void){
 	check(!mm_copy_from_user(domain->mm,&head,first+0x1000,sizeof(head))&&head==UINT32_C(0xfeedface)&&
 		!mm_copy_from_user(domain->mm,&tail,first+0x107c,sizeof(tail))&&tail==UINT32_C(0xc001d00d),
 		"a rejected loader keeps the code before its transfer function");
+	/* A loader of an unknown release is told by the code of its transfer, once with one and once with two of them. */
+	static const uint32_t transfer_code[]={0xb0001c82,0xf9477442,0x9100005f,0xaa0003f3,0xaa0103f4,0x94008d13,0xaa1303e0,0xd61f0280};
+	uint64_t found=first+0x1200,caller=first+0x1300;
+	uint32_t section=0x500,direct=UINT32_C(0x94000000)|((uint32_t)-0x40&UINT32_C(0x3ffffff));
+	for(unsigned copies=2;copies;copies--){
+		check(!mm_copy_to_user(domain->mm,first+0x188+8,&section,sizeof(section))&&
+			!mm_copy_to_user(domain->mm,function,&(uint32_t){UINT32_C(0xD503201F)},sizeof(uint32_t))&&
+			!mm_copy_to_user(domain->mm,first+0x1010,&actlr_read,sizeof(actlr_read))&&
+			!mm_copy_to_user(domain->mm,found,transfer_code,sizeof(transfer_code))&&
+			!mm_copy_to_user(domain->mm,first+0x1400,copies==2?(const void*)transfer_code:zeros,sizeof(transfer_code))&&
+			!mm_copy_to_user(domain->mm,caller,&direct,sizeof(direct)),"place a transfer at an unknown offset");
+		if(image)image->nt_errata=false;
+		actlr=image?efi_nt_errata_patch(image,first+6*PAGE_SIZE):2;
+		expected_return=UINT32_C(0x14000000)|((uint32_t)((int64_t)(found-(slack+blob))/4)&UINT32_C(0x3ffffff));
+		check(!mm_copy_from_user(domain->mm,&patched,caller,sizeof(patched))&&
+			!mm_copy_from_user(domain->mm,&return_branch,slack+blob,sizeof(return_branch)),"read the loader back");
+		if(copies==2)check(actlr==0&&patched==direct,"a loader with two possible transfers is left alone");
+		else check(actlr==1&&patched==(UINT32_C(0x94000000)|(uint32_t)((slack-caller)/4))&&return_branch==expected_return,
+			"the transfer of an unknown release is found by its code");
+	}
 	free(image);
 	bool rejected=efi_domain_free_pages(domain,first+7*PAGE_SIZE,1)==EFI_SUCCESS&&
 		!efi_nt_errata_test_locate(domain,first+6*PAGE_SIZE,&base,&size);

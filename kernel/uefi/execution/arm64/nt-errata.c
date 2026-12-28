@@ -56,6 +56,21 @@ static const struct{
 	{"earlier",0x000,0xD2800002},
 };
 
+/* The whole function as of 10.0.28000.2269, which has it at 0x790: it moves to the kernel's stack and jumps. */
+static const struct{
+	uint32_t mask;
+	uint32_t value;
+}transfer_code[]={
+	{0x9F00001F,0x90000002},	/* adrp x2, stack */
+	{0xFFC003FF,0xF9400042},	/* ldr x2, [x2, #stack] */
+	{0xFFFFFFFF,0x9100005F},	/* mov sp, x2 */
+	{0xFFFFFFFF,0xAA0003F3},	/* mov x19, x0 */
+	{0xFFFFFFFF,0xAA0103F4},	/* mov x20, x1 */
+	{0xFC000000,0x94000000},	/* bl */
+	{0xFFFFFFFF,0xAA1303E0},	/* mov x0, x19 */
+	{0xFFFFFFFF,0xD61F0280},	/* br x20 */
+};
+
 typedef struct winload{
 	efi_domain*domain;
 	uint64_t base;
@@ -233,6 +248,22 @@ static bool zero_span(const winload*image,uint64_t start,uint64_t end){
 	return true;
 }
 
+/* The transfer function of a release without a known offset, 0 unless exactly one place has its instructions. */
+static uint64_t find_transfer(const winload*image,uint64_t text){
+	uint64_t found=0,end=MIN(text+CALL_SEARCH,image->base+image->size-ARRAY_SIZE(transfer_code)*sizeof(uint32_t));
+	for(uint64_t address=text;address<end;address+=sizeof(uint32_t)){
+		size_t i;
+		for(i=0;i<ARRAY_SIZE(transfer_code);i++){
+			uint32_t insn;
+			if(!read32(image,address+i*sizeof(insn),&insn)||(insn&transfer_code[i].mask)!=transfer_code[i].value)break;
+		}
+		if(i<ARRAY_SIZE(transfer_code))continue;
+		if(found)return 0;
+		found=address;
+	}
+	return found;
+}
+
 static const char*redirect_transfer(const winload*image,const char**reason){
 	size_t blob=(size_t)(efi_nt_errata_blob_end-efi_nt_errata_blob);
 	uint64_t text;
@@ -240,13 +271,15 @@ static const char*redirect_transfer(const winload*image,const char**reason){
 	uint64_t table;
 	uint32_t count;
 	if(!section_table(image,&table,&count))return NULL;
-	for(size_t i=0;i<ARRAY_SIZE(transfers);i++){
-		uint64_t function=text+transfers[i].offset;
+	for(size_t i=0;i<=ARRAY_SIZE(transfers);i++){
+		bool known=i<ARRAY_SIZE(transfers);
+		uint64_t function=known?text+transfers[i].offset:find_transfer(image,text);
+		if(!function)return NULL;
 		uint64_t end=MIN(function+CALL_SEARCH,image->base+image->size-sizeof(uint32_t));
 		for(uint64_t call=function;call<end;call+=sizeof(uint32_t)){
 			uint32_t insn,next;
 			if(!read32(image,call,&insn)||insn!=branch_link(call,function))continue;
-			if(!read32(image,call+sizeof(insn),&next)||next!=transfers[i].next)continue;
+			if(known&&(!read32(image,call+sizeof(insn),&next)||next!=transfers[i].next))continue;
 			*reason="no executable section slack";
 			for(uint32_t section_index=0;section_index<count;section_index++){
 				uint32_t size,address,flags;
@@ -274,7 +307,7 @@ static const char*redirect_transfer(const winload*image,const char**reason){
 					address+=size;
 				}
 				if(!write32(image,call,branch_link(call,slack)))return NULL;
-				return transfers[i].release;
+				return known?transfers[i].release:"newer";
 			}
 		}
 	}
