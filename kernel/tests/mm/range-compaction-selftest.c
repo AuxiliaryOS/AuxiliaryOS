@@ -206,37 +206,48 @@ out:
 typedef struct delayed_free{
 	page*page;
 	uint64_t delay_ms;
+	uint64_t freed_ms;
 }delayed_free;
 
 static int delayed_free_worker(void*data){
 	delayed_free*job=data;
 	task_msleep(job->delay_ms);
 	free_page(job->page);
+	job->freed_ms=timer_read_milliseconds();
 	return 0;
 }
 
-static void transient_test(void){
+/* False if a busy host kept the page from being freed in time, which says nothing about the wait for it. */
+static bool transient_once(bool last){
 	page*kernel=alloc_page();
-	if(!check(kernel!=NULL,"allocate a short-lived kernel page inside the requested interval"))return;
+	if(!check(kernel!=NULL,"allocate a short-lived kernel page inside the requested interval"))return true;
 	uintn_t physical=page_to_phys(kernel);
 	delayed_free job={.page=kernel,.delay_ms=MM_COMPACT_EXACT_WAIT_MS/4U};
 	task*worker=task_create_kernel_ex("range-transient",delayed_free_worker,&job,TASK_PRIORITY_DEFAULT,false);
 	if(!check(worker!=NULL,"create the task that frees the short-lived page")){
 		free_page(kernel);
-		return;
+		return true;
 	}
+	const uint64_t start=timer_read_milliseconds();
 	if(!check(!task_start(worker),"start the task that frees the short-lived page")){
 		task_free(worker);
 		free_page(kernel);
-		return;
+		return true;
 	}
 	mm_page_range_request request=exact(physical,1);
 	mm_pinned_region*region=mm_pinned_alloc_range_compact(&request);
-	check(region&&mm_pinned_phys(region)==physical,
-		"explicit compaction waits for a kernel page freed shortly after and takes its exact address");
 	int code=-1;
 	check(!task_join(worker,&code)&&!code,"the short-lived page owner exits after freeing it");
+	const bool late=!region&&job.freed_ms-start>=MM_COMPACT_EXACT_WAIT_MS*3U/4U;
+	if(late&&!last)return false;
+	check(region&&mm_pinned_phys(region)==physical,
+		"explicit compaction waits for a kernel page freed shortly after and takes its exact address");
 	mm_pinned_unref(region);
+	return true;
+}
+
+static void transient_test(void){
+	for(unsigned i=0;i<10U&&!transient_once(i==9U);i++);
 }
 
 static void arbitrary_test(void){
