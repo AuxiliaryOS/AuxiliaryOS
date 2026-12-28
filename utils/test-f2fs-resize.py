@@ -309,6 +309,10 @@ def main():
     parser.add_argument("--cut", nargs=2, metavar=("PHASE", "ACTION"),
                         help="power off once before a coordinator action and resume on reboot")
     args = parser.parse_args()
+    # A volume with an error can stop the kernel that mounts it, or leave umount hanging.
+    if os.environ.get("F2FS_HOST_MOUNT") != "1":
+        parser.error("this mounts images that AuxiliaryOS has written, with sudo and the kernel of "
+                     "this machine: set F2FS_HOST_MOUNT=1 where that may be done")
     if args.coordinator and not args.initramfs:
         parser.error("--coordinator requires --initramfs")
     if args.cut and (not args.coordinator or args.cut[0] not in ("grow", "shrink") or
