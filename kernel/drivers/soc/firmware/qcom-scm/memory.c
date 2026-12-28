@@ -11,6 +11,7 @@
 #include<limits.h>
 #include<string.h>
 #include<kernel/core/kernel.h>
+#include<kernel/core/log.h>
 #include<smccc.h>
 
 typedef struct qcom_scm_current_perm{
@@ -147,9 +148,14 @@ int qcom_scm_assign_mem(
 	uint64_t address,size_t size,uint64_t*source,
 	const qcom_scm_vmperm*destination,unsigned destination_count
 ){
-	return qcom_scm_assign_mem_state_with_transport(
+	uint64_t owners=source?*source:0;
+	int r=qcom_scm_assign_mem_state_with_transport(
 		NULL,address,size,source,destination,destination_count,NULL
 	);
+	for(unsigned i=0;destination&&i<destination_count;i++)
+		log_debug("assign 0x%"FMT_H64"+0x%"FMT_HN" from owners 0x%"FMT_H64" to VM %u with permissions 0x%x: %s",
+			address,(uintn_t)size,owners,destination[i].vmid,destination[i].perm,strerror(r));
+	return r;
 }
 
 bool qcom_scm_restore_sec_cfg_available(void){

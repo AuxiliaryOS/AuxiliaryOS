@@ -32,4 +32,14 @@ extern efi_status efi_handoff_results_reserve(efi_domain*domain);
 extern efi_status efi_handoff_results_publish(struct efi_retained_runtime*runtime);
 extern size_t efi_handoff_results_encode(uint8_t*out,size_t size);
 
+/*
+ * With fetch_scan=2, the memory that may not be run (<fetch-handoff.h>) in the
+ * same way: name AuxFetchScan, vendor {467996e1-11ed-4f6c-bd11-be4172938d71}.
+ * Until it is filled in it is all zero. Both do nothing without fetch_scan=2.
+ */
+extern const efi_guid efi_fetch_scan_guid;
+extern const char16 efi_fetch_scan_name[];
+extern efi_status efi_fetch_scan_reserve(efi_domain*domain);
+extern efi_status efi_fetch_scan_publish(struct efi_retained_runtime*runtime);
+
 #endif

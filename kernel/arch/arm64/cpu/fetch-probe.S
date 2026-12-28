@@ -4,11 +4,15 @@
  * writing one: a hardware breakpoint there has a lower priority than the
  * abort of its fetch (DDI 0487, "Prioritization of Synchronous exceptions
  * taken to AArch64 state"). See arm64_fetch_probe().
+ *
+ * A hypervisor may trap each use of a debug register, so that asking about one
+ * page costs tens of microseconds. For many pages the breakpoint stays where
+ * it is, and the pages take turns at its address.
  */
 #include<asm.h>
 #include<kernel/core/asm.h>
 
-#define FRAME      224
+#define FRAME      256
 #define F_OUT      96	/* where to say what happened, the address */
 #define F_ADDRESS  104
 #define F_EL0      112
@@ -20,6 +24,11 @@
 #define F_CONTROL  176	/* MDSCR_EL1, OSLSR_EL1 */
 #define F_FIRST    192	/* DBGBVR0_EL1, DBGBCR0_EL1 */
 #define F_SECOND   208	/* DBGBVR1_EL1, DBGBCR1_EL1 */
+#define F_ENTRY    224	/* the last-level entry of the address or 0, what to put there next */
+#define F_LEFT     240	/* pages yet to ask about */
+
+#define PROBE_SIZE 40	/* fetch_probe */
+#define PAGE       4096
 
 /* fetch-probe.h has the same */
 #define STAGE_STATE 1
@@ -37,8 +46,11 @@
 
 .text
 
-/* void arm64_fetch_probe(uintn_t address,uint64_t el0,fetch_probe*out), on one CPU with interrupts masked */
-DECL_ASM_FUNC(arm64_fetch_probe)
+/*
+ * void arm64_fetch_probe_pages(uintn_t address,uint64_t el0,fetch_probe*out,uint64_t*entry,uint64_t first,uint64_t count),
+ * on one CPU with interrupts masked
+ */
+DECL_ASM_FUNC(arm64_fetch_probe_pages)
 	stp x29, x30, [sp, #-FRAME]!
 	stp x19, x20, [sp, #16]
 	stp x21, x22, [sp, #32]
@@ -46,6 +58,8 @@ DECL_ASM_FUNC(arm64_fetch_probe)
 	stp x25, x26, [sp, #64]
 	stp x27, x28, [sp, #80]
 	stp x2, x0, [sp, #F_OUT]
+	stp x3, x4, [sp, #F_ENTRY]
+	str x5, [sp, #F_LEFT]
 	mov x9, #STAGE_STATE
 	stp x1, x9, [sp, #F_EL0]
 	mrs x9, daif
@@ -89,25 +103,41 @@ DECL_ASM_FUNC(arm64_fetch_probe)
 	bic x10, x10, #MDSCR_SS
 	bic x10, x10, #MDSCR_KDE
 	orr x10, x10, #MDSCR_MDE
-	mov x11, #STAGE_FETCH
+	mov x9, #BREAK_EL0
 	cbnz x1, 1f
 	orr x10, x10, #MDSCR_KDE
 	mov x9, #BREAK_EL1
+1:
 	msr dbgbcr0_el1, x9
 	msr dbgbcr1_el1, x9
 	msr mdscr_el1, x10
+	mov x11, #STAGE_FETCH
 	str x11, [sp, #F_STAGE]
+	isb
+
+.Lfetch:
+	ldr x0, [sp, #F_ADDRESS]
+	ldr x1, [sp, #F_EL0]
+	ldp x3, x4, [sp, #F_ENTRY]
+	cbz x3, 1f
+	/* nobody else uses the address, so what other CPUs still hold of it does not matter */
+	str xzr, [x3]
+	dsb ishst
+	ubfx x9, x0, #12, #44
+	tlbi vaae1, x9
+	dsb nsh
+	isb
+	str x4, [x3]
+	dsb ishst
+	isb
+1:
+	cbnz x1, 1f
 	msr daifclr, #8
 	isb
 	br x0
 	dsb nsh
 	isb
 1:
-	mov x9, #BREAK_EL0
-	msr dbgbcr0_el1, x9
-	msr dbgbcr1_el1, x9
-	msr mdscr_el1, x10
-	str x11, [sp, #F_STAGE]
 	mov x9, #SPSR_EL0T
 	msr spsr_el1, x9
 	msr elr_el1, x0
@@ -158,6 +188,18 @@ DECL_ASM_FUNC(arm64_fetch_probe)
 	str x10, [x11, #32]
 	cmp x10, #STAGE_SET
 	b.lo 3f
+	b.eq 4f
+	ldr x12, [sp, #F_LEFT]
+	subs x12, x12, #1
+	b.eq 4f
+	str x12, [sp, #F_LEFT]
+	add x11, x11, #PROBE_SIZE
+	str x11, [sp, #F_OUT]
+	ldr x12, [sp, #F_ENTRY+8]
+	add x12, x12, #PAGE
+	str x12, [sp, #F_ENTRY+8]
+	b .Lfetch
+4:
 	mov x12, #STAGE_RESTORE
 	str x12, [sp, #F_STAGE]
 	msr dbgbcr0_el1, xzr
@@ -186,7 +228,7 @@ DECL_ASM_FUNC(arm64_fetch_probe)
 	eret
 	dsb nsh
 	isb
-END_ASM_FUNC(arm64_fetch_probe)
+END_ASM_FUNC(arm64_fetch_probe_pages)
 
 .balign 2048
 .Lvectors:

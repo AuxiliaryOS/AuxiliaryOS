@@ -29,6 +29,7 @@
 #include<kernel/mm/tlb.h>
 #include<kernel/mm/unusable.h>
 #include<kernel/tests/selftest.h>
+#include<fetch-handoff.h>
 #include"../../arch/arm64/cpu/fmreclaim-internal.h"
 #include"../../arch/arm64/cpu/fetch-scan.h"
 #include"../../arch/arm64/cpu/previous-masters.h"
@@ -352,7 +353,8 @@ out:
 
 static void scans(void){
 	static fetch_scan found;
-	fetch_window window;
+	static fetch_window window;
+	static uint8_t record[FETCH_HANDOFF_SIZE];
 	page*tried=alloc_pages(1);
 	const uint64_t base=UINT64_C(0x880000000);
 	for(unsigned i=0;i<6;i++)fetch_scan_add(&found,base+i*PAGE_SIZE,i==1||i==2||i==5?FETCH_REFUSED:i==3?FETCH_UNKNOWN:FETCH_RUNS);
@@ -361,6 +363,10 @@ static void scans(void){
 		found.runs[2].base==base+5*PAGE_SIZE,"pages that may not be run are told as runs, apart from those that cannot be told");
 	for(unsigned i=0;i<FETCH_SCAN_RUNS;i++)fetch_scan_add(&found,2*base+2*i*PAGE_SIZE,FETCH_REFUSED);
 	check(found.run_count==FETCH_SCAN_RUNS&&found.dropped==3&&found.refused==3+FETCH_SCAN_RUNS,"a full list still counts");
+	fetch_scan_encode(&found,record);
+	check(!memcmp(record,"AXFS\1\0\x78",8)&&*(uint64_t*)(record+16)==found.refused&&*(uint32_t*)(record+40)==FETCH_SCAN_RUNS+3-FETCH_HANDOFF_RUNS&&
+		*(uint64_t*)(record+64)==base+PAGE_SIZE&&*(uint32_t*)(record+72)==2&&*(uint32_t*)(record+76)==1&&*(uint32_t*)(record+92)==2,
+		"and what does not fit in the record of the next system is counted there");
 	int r=fetch_window_open(&window);
 	bool opened=!r;
 	check(opened&&tried,"pages and a window for a scan");
@@ -368,19 +374,30 @@ static void scans(void){
 		uint32_t*data=page_to_virt(tried);
 		uint32_t users=tried->user_mappings,kernel=tried->kernel_executable_mappings;
 		for(size_t i=0;i<2U*PAGE_SIZE/sizeof(*data);i++)data[i]=0xf9000049U;
-		memzero(&found,sizeof(found));
+		check(!fetch_scan_begin(&found,&window)&&(found.levels&1U),"fetches can be asked about here");
 		r=fetch_scan_range(&found,&window,page_to_phys(tried),2U*PAGE_SIZE);
 		check(!r&&found.pages==2&&!found.refused&&!found.unknown,"pages of ours may be run");
 		for(size_t i=0;i<2U*PAGE_SIZE/sizeof(*data);i++)r+=data[i]!=0xf9000049U;
 		check(!r&&tried->user_mappings==users&&tried->kernel_executable_mappings==kernel,"and are neither run, written nor counted to find out");
-		/* as a page that may not be run answers: refused at both levels, one run */
-		table_desc entry[2]={window.entry[0],window.entry[1]};
-		for(unsigned el0=0;el0<2;el0++)window.entry[el0].block.priv_noexec=window.entry[el0].block.unpriv_noexec=true;
-		memzero(&found,sizeof(found));
-		r=fetch_scan_range(&found,&window,page_to_phys(tried),2U*PAGE_SIZE);
-		check(!r&&found.refused==2&&found.run_count==1&&found.runs[0].base==page_to_phys(tried)&&found.runs[0].pages==2,"those that may not are named");
-		window.entry[0]=entry[0],window.entry[1]=entry[1];
-		memzero(&found,sizeof(found));
+		/* pages that may not be run, one after the other at the same address */
+		unsigned refused=0,asked=0;
+		uint64_t before=debug_registers();
+		for(unsigned el0=0;el0<2;el0++){
+			uintn_t at=(uintn_t)window.at+el0*(FETCH_WINDOW/2U)+0x7f8U,irqs;
+			table_desc first=window.own_entry[el0];
+			if(!(found.levels&(1U<<el0)))continue;
+			first.page=ADDR_TO_PAGE(page_to_phys(tried));
+			first.block.priv_noexec=first.block.unpriv_noexec=true;
+			memzero(window.probes,sizeof(window.probes));
+			irqs=arch_local_irq_save();
+			arm64_fetch_probe_pages(at,el0,window.probes,&window.entry[el0]->value,first.value,2);
+			arch_local_irq_restore(irqs);
+			for(unsigned i=0;i<2;i++,asked++)refused+=fetch_probe_result(&window.probes[i],at,el0)==FETCH_REFUSED;
+			check(!window.probes[2].stage&&window.entry[el0]->page==ADDR_TO_PAGE(page_to_phys(tried)+PAGE_SIZE),"as many are asked about as were named");
+		}
+		check(asked&&refused==asked,"those that may not be run are refused");
+		check(debug_registers()==before,"the debug registers are as before");
+		check(!fetch_scan_begin(&found,&window),"the window can be used again");
 		r=fetch_scan_range(&found,&window,page_to_phys(tried),2U*PAGE_SIZE);
 		check(!r&&found.pages==2&&!found.refused&&!found.unknown,"and the next look starts anew");
 	}

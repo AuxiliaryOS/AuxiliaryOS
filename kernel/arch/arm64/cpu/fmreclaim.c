@@ -73,6 +73,7 @@
 #define ESR_EC_FETCH_ABORT_SAME_EL 0x21U
 #define ESR_EC_BREAKPOINT_LOWER_EL 0x30U
 #define ESR_EC_BREAKPOINT_SAME_EL 0x31U
+#define ESR_EC_BRK64 0x3cU
 #define ARM64_BRK 0xd4200000U
 #define FETCH_AT 0x7f8U
 #define ESR_FNV (UINT64_C(1)<<10)
@@ -117,6 +118,8 @@ fetch_result fetch_probe_result(const fetch_probe*probe,uint64_t address,bool el
 	unsigned class=(unsigned)ESR_EC(probe->esr);
 	if(probe->stage!=FETCH_STAGE_FETCH)return FETCH_UNKNOWN;
 	if(class==(el0?ESR_EC_FETCH_ABORT_LOWER_EL:ESR_EC_FETCH_ABORT_SAME_EL))return FETCH_REFUSED;
+	/* EL2 took each abort and went on with the next instruction, up to the BRK of the page behind */
+	if(class==ESR_EC_BRK64&&probe->elr==(address|(PAGE_SIZE-1))+1)return FETCH_REFUSED;
 	if(class!=(el0?ESR_EC_BREAKPOINT_LOWER_EL:ESR_EC_BREAKPOINT_SAME_EL))return FETCH_UNKNOWN;
 	if(probe->elr==address)return FETCH_RUNS;
 	/* EL2 took the abort, and resumed at the start of the page */

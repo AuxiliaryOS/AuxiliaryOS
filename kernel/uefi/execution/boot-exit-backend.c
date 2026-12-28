@@ -218,6 +218,8 @@ static void commit(kexec_plan*plan,void*context){
 	PANIC_IF(sched_handoff_commit(exit->scheduler),"EFI handoff scheduler commit failed");
 	PANIC_IF(cpu_shutdown_execute(exit->cpus,1000),"EFI handoff could not confirm secondary CPU_OFF");
 	efi_service_trace_handoff(exit->image,EFI_HANDOFF_TRACE_STOP_CPUS,EFI_SUCCESS,0,exit->key);
+	/* Whatever was lent is back, and nothing changes any more. */
+	(void)efi_fetch_scan_publish(exit->runtime->runtime);
 	log_info("EFI Runtime %llu handoff: stopped %zu DMA producers and %zu secondary CPUs",
 		(unsigned long long)exit->image->domain->id,device_handoff_count(exit->devices),cpu_shutdown_count(exit->cpus));
 	arm_disable_exceptions();

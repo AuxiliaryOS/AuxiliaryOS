@@ -304,6 +304,8 @@ static efi_status prepare_exit(efi_execution*image,const cpu_context_aarch64*cpu
 	/* Created now so the Runtime snapshot carries it; filled in after the devices stop. */
 	efi_status results=efi_handoff_results_reserve(image->domain);
 	if(results!=EFI_SUCCESS)log_warn("handoff results variable not created: %#llx",(unsigned long long)results);
+	results=efi_fetch_scan_reserve(image->domain);
+	if(results!=EFI_SUCCESS)log_warn("fetch scan variable not created: %#llx",(unsigned long long)results);
 	efi_boot_exit*exit=zalloc(sizeof(*exit));
 	if(!exit)return EFI_OUT_OF_RESOURCES;
 	exit->image=image;

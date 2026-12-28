@@ -7,7 +7,9 @@
  * handed the page can tell, but fetch-probe.S can.
  *
  * Scan on /kernel/mm/fetch looks at every page and names the ones that may
- * not be run. fetch_scan=1 does so once after the boot. Both only report.
+ * not be run. fetch_scan=1 does so once after the boot, 2 when the devices
+ * have stopped for the next EFI system, which finds the answer in a variable
+ * (fetch-handoff.h), and 3 both. It only reports.
  */
 #define TAG "fetch-scan"
 #include<defines.h>
@@ -16,6 +18,7 @@
 #include<string.h>
 #include<irqflags.h>
 #include<mmu.h>
+#include<fetch-handoff.h>
 #include<kernel/core/boot.h>
 #include<kernel/core/cmdline.h>
 #include<kernel/core/initdata.h>
@@ -33,20 +36,22 @@
 #include<kernel/time/timer.h>
 #include"fetch-scan.h"
 
-/* With interrupts masked for so many at a time. */
-#define SCAN_BATCH 32U
+#define SCAN_AFTER_BOOT 1U
+#define SCAN_AT_HANDOFF 2U
 #define SCAN_FETCH_AT 0x7f8U
 #define SCAN_LOG_RUNS 32U
 #define SCAN_BRK 0xd4200000U
 
-static uint32_t scan_at_boot;
+static uint32_t scan_when;
 static mutex scan_lock=mutex_initiator("fetch-scan");
 static fetch_scan scan;
+/* Opened when first needed, and kept: a handoff cannot allocate. */
+static fetch_window scan_window;
 
 REGISTER_CMDLINE(fetch_scan){
 	.key="fetch_scan=",.type=cmd_cb_unsigned,
-	.target.uint32=&scan_at_boot,.val_len=sizeof(scan_at_boot),
-	.min.uint32=0,.max.uint32=1,
+	.target.uint32=&scan_when,.val_len=sizeof(scan_when),
+	.min.uint32=0,.max.uint32=SCAN_AFTER_BOOT|SCAN_AT_HANDOFF,
 };
 
 void fetch_scan_add(fetch_scan*to,uint64_t base,fetch_result result){
@@ -66,22 +71,28 @@ void fetch_scan_add(fetch_scan*to,uint64_t base,fetch_result result){
 	to->runs[to->run_count++]=(fetch_scan_run){.base=base,.pages=1,.result=result};
 }
 
-/*
- * The window is mapped to our own page once, and only its addresses change.
- * Mapping each page the usual way would count it as used by the kernel, while
- * it may be freed and given to someone else at any time.
- */
-static void window_move(const fetch_window*window,bool el0,uint64_t phys,size_t pages,bool own){
-	table_desc**entries=window->entries+(el0?FETCH_WINDOW_PAGES:0);
-	for(unsigned stage=0;stage<2;stage++){
-		for(size_t i=0;i<pages;i++){
-			table_desc want=window->entry[el0];
-			if(!own)want.page=ADDR_TO_PAGE(phys+i*PAGE_SIZE);
-			entries[i]->value=stage?want.value:0;
-			cache_wb_data(entries[i],sizeof(*entries[i]));
-		}
-		mem_barrier();
-		if(!stage)arch_flush_tlb_all();
+static void put(uint8_t*at,uint64_t value,unsigned bytes){
+	for(unsigned i=0;i<bytes;i++)at[i]=(uint8_t)(value>>(8U*i));
+}
+
+void fetch_scan_encode(const fetch_scan*from,uint8_t*record){
+	unsigned count=MIN(from->run_count,FETCH_HANDOFF_RUNS);
+	memzero(record,FETCH_HANDOFF_SIZE);
+	put(record,FETCH_HANDOFF_MAGIC,4);
+	put(record+4,1,2);
+	put(record+6,count,2);
+	put(record+8,from->pages,8);
+	put(record+16,from->refused,8);
+	put(record+24,from->unknown,8);
+	put(record+32,from->milliseconds,4);
+	put(record+36,(uint32_t)from->error,4);
+	put(record+40,from->dropped+from->run_count-count,4);
+	put(record+44,from->levels,4);
+	for(unsigned i=0;i<count;i++){
+		uint8_t*at=record+64U+i*16U;
+		put(at,from->runs[i].base,8);
+		put(at+8,from->runs[i].pages,4);
+		put(at+12,from->runs[i].result,4);
 	}
 }
 
@@ -89,8 +100,7 @@ void fetch_window_close(fetch_window*window){
 	if(window->mapped)(void)mm_unmap_virt((uintn_t)window->at,window->mapped);
 	arch_flush_tlb_all();
 	if(window->own)free_page(window->own);
-	vfree(window->at);
-	free(window->entries);
+	vfree(window->area);
 	memzero(window,sizeof(*window));
 }
 
@@ -99,13 +109,13 @@ int fetch_window_open(fetch_window*window){
 	uint32_t*code;
 	int r=0;
 	memzero(window,sizeof(*window));
-	window->at=vmalloc(FETCH_WINDOW);
+	window->area=vmalloc(FETCH_WINDOW+PAGE_SIZE);
 	window->own=alloc_page();
-	window->entries=zalloc(2U*FETCH_WINDOW_PAGES*sizeof(*window->entries));
-	if(!window->at||!window->own||!window->entries){
+	if(!window->area||!window->own){
 		fetch_window_close(window);
 		return ENOMEM;
 	}
+	window->at=(uint8_t*)round_up((uintn_t)window->area,2U*PAGE_SIZE);
 	code=page_to_virt(window->own);
 	for(size_t i=0;i<PAGE_SIZE/sizeof(*code);i++)code[i]=SCAN_BRK;
 	cache_inv_ins(code,PAGE_SIZE);
@@ -113,60 +123,96 @@ int fetch_window_open(fetch_window*window){
 		mem_type type=window->mapped<FETCH_WINDOW/2U?MEM_KERNEL:MEM_USER_CODE;
 		if((r=mm_map_virt_to_phy((uintn_t)window->at+window->mapped,page_to_phys(window->own),PAGE_SIZE,type,flags)))break;
 	}
-	for(size_t i=0;!r&&i<2U*FETCH_WINDOW_PAGES;i++){
+	for(unsigned el0=0;!r&&el0<2;el0++){
 		uint8_t level;
-		size_t el0=i/FETCH_WINDOW_PAGES;
-		table_desc*entry=mmu_lookup_map((uintn_t)window->at+(i+el0)*PAGE_SIZE,&level);
+		table_desc*entry=mmu_lookup_map((uintn_t)window->at+el0*FETCH_WINDOW/2U,&level);
 		if(!entry||level!=3)r=EFAULT;
-		else window->entries[i]=entry,window->entry[el0]=*entry;
+		else window->entry[el0]=entry,window->own_entry[el0]=*entry;
 	}
 	if(r)fetch_window_close(window);
 	return r;
 }
 
-static fetch_result scan_one(uintn_t address,bool el0){
-	fetch_probe probe={0};
-	arm64_fetch_probe(address,el0,&probe);
-	return fetch_probe_result(&probe,address,el0);
-}
-
 /*
- * Both levels may be refused apart. Our own page, all BRK should a breakpoint
- * not stop what it is set on, is tried first on the same CPU each time:
- * without breakpoints the memory would run.
+ * Only the entry of the window changes. Mapping each page the usual way would
+ * count it as used by the kernel, while it may be freed and given to someone
+ * else at any time.
+ *
+ * Our own page, all BRK should a breakpoint not stop what it is set on, is
+ * tried first on the same CPU each time: without breakpoints the memory would
+ * run.
  */
-static int scan_level(const fetch_window*window,uint64_t phys,size_t pages,bool el0,uint8_t*results){
-	uintn_t base=(uintn_t)window->at+(el0?FETCH_WINDOW/2U:0),own_at=base+FETCH_WINDOW_PAGES*PAGE_SIZE;
+static int scan_batch(fetch_window*window,table_desc first,size_t pages,bool el0){
+	uintn_t at=(uintn_t)window->at+(el0?FETCH_WINDOW/2U:0)+SCAN_FETCH_AT,irqs;
+	uint64_t*entry=&window->entry[el0]->value;
 	int r=0;
-	window_move(window,el0,phys,pages,false);
-	for(size_t i=0;!r&&i<pages;i+=SCAN_BATCH){
-		uintn_t irqs=arch_local_irq_save();
-		if(scan_one(own_at+SCAN_FETCH_AT,el0)!=FETCH_RUNS)r=ENOTSUP;
-		else for(size_t at=i;at<MIN(pages,i+SCAN_BATCH);at++){
-			fetch_result result=scan_one(base+at*PAGE_SIZE+SCAN_FETCH_AT,el0);
-			if(result!=FETCH_RUNS&&results[at]!=FETCH_REFUSED)results[at]=(uint8_t)result;
-		}
-		arch_local_irq_restore(irqs);
+	memzero(window->probes,pages*sizeof(window->probes[0]));
+	irqs=arch_local_irq_save();
+	arm64_fetch_probe_pages(at,el0,window->probes,entry,window->own_entry[el0].value,1);
+	if(fetch_probe_result(window->probes,at,el0)!=FETCH_RUNS)r=ENOTSUP;
+	else{
+		memzero(window->probes,sizeof(window->probes[0]));
+		arm64_fetch_probe_pages(at,el0,window->probes,entry,first.value,pages);
 	}
-	window_move(window,el0,0,pages,true);
+	arch_local_irq_restore(irqs);
 	return r;
 }
 
-int fetch_scan_range(fetch_scan*to,const fetch_window*window,uint64_t base,uint64_t size){
+/* Nothing of the last page may stay behind, here or on another CPU that guessed at the address. */
+static void window_reset(fetch_window*window,bool el0){
+	window->entry[el0]->value=0;
+	mem_barrier();
+	arch_flush_tlb_all();
+	window->entry[el0]->value=window->own_entry[el0].value;
+	mem_barrier();
+}
+
+int fetch_scan_begin(fetch_scan*to,fetch_window*window){
+	memzero(to,sizeof(*to));
+	/* EL0 is kept out of our addresses in some tables */
+	for(unsigned el0=0;el0<2;el0++)
+		if(!scan_batch(window,window->own_entry[el0],1,el0))to->levels|=1U<<el0;
+	if(!to->levels)to->error=ENOTSUP;
+	return to->error;
+}
+
+int fetch_scan_range(fetch_scan*to,fetch_window*window,uint64_t base,uint64_t size){
 	uintn_t at=(uintn_t)base,end=(uintn_t)(base+size);
 	size_t length;
 	/* What the old system kept is mapped nowhere, and goes to nobody. */
 	while(!to->error&&at<end&&(length=mm_usable_next(&at,end))){
 		for(size_t off=0,pages;!to->error&&off<length;off+=pages*PAGE_SIZE){
-			uint8_t results[FETCH_WINDOW_PAGES];
-			pages=MIN((length-off)/PAGE_SIZE,FETCH_WINDOW_PAGES);
-			memset(results,FETCH_RUNS,sizeof(results));
-			for(unsigned el0=0;!to->error&&el0<2;el0++)to->error=scan_level(window,at+off,pages,el0,results);
-			for(size_t i=0;!to->error&&i<pages;i++)fetch_scan_add(to,at+off+i*PAGE_SIZE,(fetch_result)results[i]);
+			fetch_result results[FETCH_WINDOW_BATCH]={0};
+			pages=MIN((length-off)/PAGE_SIZE,FETCH_WINDOW_BATCH);
+			/* Both levels may be refused apart. */
+			for(unsigned el0=0;!to->error&&el0<2;el0++){
+				uintn_t fetch=(uintn_t)window->at+(el0?FETCH_WINDOW/2U:0)+SCAN_FETCH_AT;
+				table_desc first=window->own_entry[el0];
+				if(!(to->levels&(1U<<el0)))continue;
+				first.page=ADDR_TO_PAGE(at+off);
+				to->error=scan_batch(window,first,pages,el0);
+				for(size_t i=0;!to->error&&i<pages;i++){
+					fetch_result result=fetch_probe_result(&window->probes[i],fetch,el0);
+					if(result!=FETCH_RUNS&&results[i]!=FETCH_REFUSED)results[i]=result;
+				}
+			}
+			for(size_t i=0;!to->error&&i<pages;i++)fetch_scan_add(to,at+off+i*PAGE_SIZE,results[i]);
 		}
 		at+=length;
 	}
+	for(unsigned el0=0;el0<2;el0++)window_reset(window,el0);
 	return to->error;
+}
+
+static void scan_all(void){
+	static const mem_type types[]={MEM_HEAP,MEM_KERNEL};
+	uint64_t start=timer_read_milliseconds();
+	memory_map item;
+	(void)fetch_scan_begin(&scan,&scan_window);
+	for(unsigned type=0;type<ARRAY_SIZE(types);type++)
+		for(size_t id=0;!scan.error&&mm_get_phy_map_item(&item,types[type],id);id++)
+			(void)fetch_scan_range(&scan,&scan_window,item.base,item.size);
+	scan.milliseconds=timer_read_milliseconds()-start;
 }
 
 static void scan_report(void){
@@ -174,32 +220,43 @@ static void scan_report(void){
 		log_warn("cannot tell whether memory may be run: %s",strerror(scan.error));
 		return;
 	}
-	log_info("%llu pages looked at in %llu ms: %llu may not be run, %llu unknown, in %u runs%s",
-		(unsigned long long)scan.pages,(unsigned long long)scan.milliseconds,(unsigned long long)scan.refused,
+	log_info("%llu pages looked at for%s%s in %llu ms: %llu may not be run, %llu unknown, in %u runs%s",(unsigned long long)scan.pages,
+		scan.levels&1U?" EL1":"",scan.levels&2U?" EL0":"",(unsigned long long)scan.milliseconds,(unsigned long long)scan.refused,
 		(unsigned long long)scan.unknown,scan.run_count,scan.dropped?" and more":"");
 	for(unsigned i=0;i<MIN(scan.run_count,SCAN_LOG_RUNS);i++)log_warn("0x%llx: %llu pages %s",(unsigned long long)scan.runs[i].base,
 		(unsigned long long)scan.runs[i].pages,scan.runs[i].result==FETCH_REFUSED?"may not be run":"cannot be told");
 }
 
+static int scan_open(void){
+	return scan_window.at?0:fetch_window_open(&scan_window);
+}
+
 /* A worker has the kernel's root; a task's may keep EL0 out of the window (see fmr_measure_now()). */
 static void scan_work_fn(work_struct*work){
-	static const mem_type types[]={MEM_HEAP,MEM_KERNEL};
-	uint64_t start=timer_read_milliseconds();
-	fetch_window window;
-	memory_map item;
+	int r=scan_open();
 	(void)work;
-	memzero(&scan,sizeof(scan));
-	scan.error=fetch_window_open(&window);
-	if(!scan.error){
-		for(unsigned type=0;type<ARRAY_SIZE(types);type++)
-			for(size_t id=0;!scan.error&&mm_get_phy_map_item(&item,types[type],id);id++)
-				(void)fetch_scan_range(&scan,&window,item.base,item.size);
-		fetch_window_close(&window);
+	if(!r)scan_all();
+	else{
+		memzero(&scan,sizeof(scan));
+		scan.error=r;
 	}
-	scan.milliseconds=timer_read_milliseconds()-start;
 	scan_report();
 }
 static DECLARE_WORK(scan_work,scan_work_fn);
+
+bool arm64_fetch_scan_at_handoff(void){
+	return scan_when&SCAN_AT_HANDOFF;
+}
+
+void arm64_fetch_scan_handoff(uint8_t*record){
+	if(scan_window.at)scan_all();
+	else{
+		memzero(&scan,sizeof(scan));
+		scan.error=ENODEV;
+	}
+	scan_report();
+	fetch_scan_encode(&scan,record);
+}
 
 static int scan_write(ipcbus_writer*w){
 	ipcbus_write_map_begin(w);
@@ -208,6 +265,7 @@ static int scan_write(ipcbus_writer*w){
 	ipcbus_write_key(w,"unknown");ipcbus_write_int(w,scan.unknown);
 	ipcbus_write_key(w,"milliseconds");ipcbus_write_int(w,scan.milliseconds);
 	ipcbus_write_key(w,"error");ipcbus_write_int(w,scan.error);
+	ipcbus_write_key(w,"levels");ipcbus_write_int(w,scan.levels);
 	ipcbus_write_key(w,"dropped");ipcbus_write_int(w,scan.dropped);
 	ipcbus_write_key(w,"runs");ipcbus_write_array_begin(w);
 	for(unsigned i=0;i<scan.run_count;i++){
@@ -241,7 +299,12 @@ static int scan_call(ipcbus_kcall*call,void*priv){
 }
 
 static void scan_boot_fn(work_struct*work){
+	int r;
 	(void)work;
+	mutex_lock_uninterruptible(&scan_lock);
+	if((r=scan_open()))log_error("no window to look at memory through: %s",strerror(r));
+	mutex_unlock(&scan_lock);
+	if(!(scan_when&SCAN_AFTER_BOOT))return;
 	while(kernel_boot_wait_completed(60000)==ETIMEDOUT);
 	mutex_lock_uninterruptible(&scan_lock);
 	(void)schedule_work(&scan_work);
@@ -254,6 +317,6 @@ static void fetch_scan_init(void){
 	ipcbus_kmethod*method;
 	int r=ipcbus_kmethod_create_group("/kernel/mm/fetch","Scan",0,0,0700,scan_call,NULL,&method);
 	if(r)log_error("Scan is not available: %s",strerror(r));
-	if(scan_at_boot)(void)schedule_work(&scan_boot);
+	if(scan_when)(void)schedule_work(&scan_boot);
 }
 REGISTER_PROBE_INIT(fetch_scan_init);

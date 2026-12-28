@@ -112,6 +112,8 @@ if [ "$EFI_RUNTIME_VECTOR_ONLY" = 1 ]&&[ "$EFI_RUNTIME_RESET" = 0 ];then
 	boot_commandline+=' efi_runtime_fault_park=1'
 elif [ "$EFI_RUNTIME_RESET" = 1 ];then
 	boot_commandline+=' efi_runtime_fault_park=0'
+else
+	boot_commandline+=' fetch_scan=2'
 fi
 if [ "$EFI_RUNTIME_VECTOR_ONLY" = 1 ];then
 	boot_commandline+=' dyndbg="file *boot-exit.c format retained +p"'
@@ -189,6 +191,8 @@ for mmu in on off;do
 		"$QEMU" "${machine[@]}" -dtb "$case_dir/dtb.dtb" -kernel "$KERNEL_IMAGE" -initrd "$LOGDIR/initramfs.cpio" \
 		-append "$boot_commandline" -serial stdio -gdb "unix:$case_dir/gdb.sock,server=on,wait=off"
 	grep -aq "EFI_ARM64_CPUS_OFF_PASS: $((cpus-1))" "$case_dir/serial.log"
+	grep -aqE 'fetch-scan: [1-9][0-9]* pages looked at .* 0 may not be run, 0 unknown' "$case_dir/serial.log"
+	if grep -aq 'the next OS is not told which memory' "$case_dir/serial.log";then exit 1;fi
 	print_case_evidence "$case_name" "$case_dir/serial.log"
 	printf 'PASS: pending MMU %s, GIC%s and%s vCPUs\n' "$mmu" "$version" "$cpus"
 done

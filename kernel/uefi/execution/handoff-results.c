@@ -6,9 +6,28 @@
 #include<kernel/core/log.h>
 #include<kernel/firmware/efi-variable.h>
 #include<string.h>
+#include<fetch-handoff.h>
 
 const efi_guid efi_handoff_results_guid={0xe0ca458e,0xdbce,0x44c8,{0x89,0x93,0xf4,0xe6,0x1d,0x3a,0x00,0x1a}};
 const char16 efi_handoff_results_name[]=L"AuxHandoffResults";
+const efi_guid efi_fetch_scan_guid={0x467996e1,0x11ed,0x4f6c,{0xbd,0x11,0xbe,0x41,0x72,0x93,0x8d,0x71}};
+const char16 efi_fetch_scan_name[]=L"AuxFetchScan";
+
+static uint8_t fetch_record[FETCH_HANDOFF_SIZE];
+
+efi_status efi_fetch_scan_reserve(efi_domain*domain){
+	if(!arm64_fetch_scan_at_handoff())return EFI_SUCCESS;
+	memset(fetch_record,0,sizeof(fetch_record));
+	return efi_variable_set(domain,efi_fetch_scan_name,&efi_fetch_scan_guid,EFI_VARIABLE_ATTRIBUTE_BS_RT,sizeof(fetch_record),fetch_record);
+}
+
+efi_status efi_fetch_scan_publish(struct efi_retained_runtime*runtime){
+	if(!arm64_fetch_scan_at_handoff())return EFI_SUCCESS;
+	arm64_fetch_scan_handoff(fetch_record);
+	efi_status status=efi_retained_rewrite_variable(runtime,&efi_fetch_scan_guid,efi_fetch_scan_name,fetch_record,sizeof(fetch_record));
+	if(status!=EFI_SUCCESS)log_warn("the next OS is not told which memory may not be run: %#llx",(unsigned long long)status);
+	return status;
+}
 
 static void put32(uint8_t*at,uint32_t value){
 	for(unsigned i=0;i<4;i++)at[i]=(uint8_t)(value>>(8U*i));
