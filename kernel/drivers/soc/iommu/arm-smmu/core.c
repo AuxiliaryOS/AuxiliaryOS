@@ -998,8 +998,9 @@ int smmu_fence_previous_tables(arm_smmu_hw*hw){
 				unsigned level=4U-(bits-4U)/9U;
 				if(previous_tables_held(&walk,root,level,1U<<(bits-12U-9U*(3U-level))))continue;
 			}
-			dev_warn(hw->dev,"context bank %u: %s below TTBR%u %#"FMT_H64", its walks fault now",cb,
-				known?"the previous system freed a table":"tables of an unknown format",half,root);
+			/* the first is what idle GPU contexts always look like, and is dealt with here */
+			if(known)dev_debug(hw->dev,"context bank %u: the previous system freed a table below TTBR%u %#"FMT_H64", its walks fault now",cb,half,root);
+			else dev_warn(hw->dev,"context bank %u: tables of an unknown format below TTBR%u %#"FMT_H64", its walks fault now",cb,half,root);
 			tcr|=off;
 			fenced++;
 			if(smmu_write_checked(hw,base+SMMU_CB_TCR,tcr,off)){
