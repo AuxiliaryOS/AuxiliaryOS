@@ -537,13 +537,14 @@ static int shell_prefs_load_config(shell_prefs*prefs){
 		int64_t integer;
 		bool boolean;
 		text=ipcbus_value_as_string(field,&n);
+		/* One that makes no sense keeps its default, and the others count. */
 		if(text){
-			if(memchr(text,0,n)){errno=EINVAL;goto done;}
+			if(memchr(text,0,n))continue;
 		}else if(ipcbus_value_as_int(field,&integer)){
 			snprintf(number,sizeof(number),"%lld",(long long)integer);text=number;
 		}else if(ipcbus_value_as_bool(field,&boolean))text=boolean?"true":"false";
-		else{errno=EINVAL;goto done;}
-		if(shell_prefs_set_kv(&parsed,key,text,&seen)<0)goto done;
+		else continue;
+		(void)shell_prefs_set_kv(&parsed,key,text,&seen);
 	}
 	if(!(seen&(1U<<14)))
 		strcpy(parsed.theme_pack,shell_prefs_theme_pack_default(parsed.theme));
