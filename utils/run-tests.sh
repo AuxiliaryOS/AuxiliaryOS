@@ -1553,7 +1553,7 @@ run_case(){
 		compress-kernel|compress-initramfs|httpd)memory=384;;
 		video-memory|window-safe-area-smp4)memory=512;;
 		s2idle-smp1|s2idle-smp4|shmem-uncached-smp1|shmem-uncached-smp4)memory=512;;
-		display-handoff)memory=512;;
+		display-handoff|efi-block-teardown)memory=512;;
 		ff-stopped-draw|ff-idle-wakeups|activity-compat)memory=384;;
 		ff-handheld|ff-handheld-smoke|bootlogo-handoff|desktop-startup)memory=512;;
 		ufs-write-smp1|ufs-write-persist-smp1|ufs-write-bench-smp1|ufs-write-lun-smp1)memory=512;;
