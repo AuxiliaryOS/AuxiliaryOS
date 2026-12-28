@@ -30,6 +30,7 @@
 #include<kernel/mm/unusable.h>
 #include<kernel/tests/selftest.h>
 #include"../../arch/arm64/cpu/fmreclaim-internal.h"
+#include"../../arch/arm64/cpu/fetch-scan.h"
 #include"../../arch/arm64/cpu/previous-masters.h"
 
 #define FAKE_BASE UINT64_C(0x90000000)
@@ -347,6 +348,44 @@ static void real_fetches(void){
 out:
 	if(own)free_page(own);
 	vfree(window);
+}
+
+static void scans(void){
+	static fetch_scan found;
+	fetch_window window;
+	page*tried=alloc_pages(1);
+	const uint64_t base=UINT64_C(0x880000000);
+	for(unsigned i=0;i<6;i++)fetch_scan_add(&found,base+i*PAGE_SIZE,i==1||i==2||i==5?FETCH_REFUSED:i==3?FETCH_UNKNOWN:FETCH_RUNS);
+	check(found.pages==6&&found.refused==3&&found.unknown==1&&found.run_count==3&&found.runs[0].base==base+PAGE_SIZE&&
+		found.runs[0].pages==2&&found.runs[1].result==FETCH_UNKNOWN&&found.runs[1].pages==1&&
+		found.runs[2].base==base+5*PAGE_SIZE,"pages that may not be run are told as runs, apart from those that cannot be told");
+	for(unsigned i=0;i<FETCH_SCAN_RUNS;i++)fetch_scan_add(&found,2*base+2*i*PAGE_SIZE,FETCH_REFUSED);
+	check(found.run_count==FETCH_SCAN_RUNS&&found.dropped==3&&found.refused==3+FETCH_SCAN_RUNS,"a full list still counts");
+	int r=fetch_window_open(&window);
+	bool opened=!r;
+	check(opened&&tried,"pages and a window for a scan");
+	if(opened&&tried){
+		uint32_t*data=page_to_virt(tried);
+		uint32_t users=tried->user_mappings,kernel=tried->kernel_executable_mappings;
+		for(size_t i=0;i<2U*PAGE_SIZE/sizeof(*data);i++)data[i]=0xf9000049U;
+		memzero(&found,sizeof(found));
+		r=fetch_scan_range(&found,&window,page_to_phys(tried),2U*PAGE_SIZE);
+		check(!r&&found.pages==2&&!found.refused&&!found.unknown,"pages of ours may be run");
+		for(size_t i=0;i<2U*PAGE_SIZE/sizeof(*data);i++)r+=data[i]!=0xf9000049U;
+		check(!r&&tried->user_mappings==users&&tried->kernel_executable_mappings==kernel,"and are neither run, written nor counted to find out");
+		/* as a page that may not be run answers: refused at both levels, one run */
+		table_desc entry[2]={window.entry[0],window.entry[1]};
+		for(unsigned el0=0;el0<2;el0++)window.entry[el0].block.priv_noexec=window.entry[el0].block.unpriv_noexec=true;
+		memzero(&found,sizeof(found));
+		r=fetch_scan_range(&found,&window,page_to_phys(tried),2U*PAGE_SIZE);
+		check(!r&&found.refused==2&&found.run_count==1&&found.runs[0].base==page_to_phys(tried)&&found.runs[0].pages==2,"those that may not are named");
+		window.entry[0]=entry[0],window.entry[1]=entry[1];
+		memzero(&found,sizeof(found));
+		r=fetch_scan_range(&found,&window,page_to_phys(tried),2U*PAGE_SIZE);
+		check(!r&&found.pages==2&&!found.refused&&!found.unknown,"and the next look starts anew");
+	}
+	if(opened)fetch_window_close(&window);
+	if(tried)free_pages(tried,1);
 }
 
 static void takes(void){
@@ -689,6 +728,7 @@ static int fmreclaim_selftest(void){
 	not_run();
 	fetch_results();
 	real_fetches();
+	scans();
 	stops();
 	takes();
 	/* before the handover's own check, which asks for every IOMMU there is */
