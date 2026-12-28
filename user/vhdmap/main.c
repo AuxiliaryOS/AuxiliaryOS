@@ -474,12 +474,17 @@ static int create_vdisk(int bus,int fd,char*name,size_t size,int64_t*instance,in
 
 /*
  * bootmgrd looks when a disk comes, which is before its record is there, and passes over one that has none.
- * With EBUSY it is starting an image, and looks once that has returned.
+ * With EBUSY it is starting an image, and looks once that has returned. Without it there, it looks when it starts. Any other
+ * failure may pass, and nothing else would have it look until the next disk comes.
  */
 static void menu_look_again(int bus,const char*disk){
-	ipcbus_result reply={.timeout_ms=60000};
-	int r=ipcbus_call_method(bus,BOOTMGR_OBJECT,"Rescan",NULL,&reply)<0?errno:-reply.status;
-	ipcbus_result_release(bus,&reply);
+	int r=0;
+	for(unsigned i=0;i<3U;i++){
+		ipcbus_result reply={.timeout_ms=60000};
+		r=ipcbus_call_method(bus,BOOTMGR_OBJECT,"Rescan",NULL,&reply)<0?errno:-reply.status;
+		ipcbus_result_release(bus,&reply);
+		if(!r||r==EBUSY||r==ENOENT||r==EACCES||r==EPERM)break;
+	}
 	if(r&&r!=EBUSY&&r!=ENOENT)fprintf(stderr,"vhdmap: %s may be missing in the boot menu: %s\n",disk,strerror(r));
 }
 
