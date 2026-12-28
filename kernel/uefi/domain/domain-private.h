@@ -30,6 +30,14 @@
 #define EFI_PROTOCOL_BUCKETS 64U
 #define EFI_DOMAIN_RESET_DATA_MAX 256U
 
+/* Part of an execution: the disk with a GPT that its image is on, and the GUID in that. */
+typedef struct efi_media_image{
+	list node;
+	bool listed;
+	uint64_t root;
+	uint8_t guid[16];
+}efi_media_image;
+
 extern efi_status efi_domain_guest_map_locked(efi_domain*domain,efi_memory_descriptor*map,size_t*count,uint64_t*generation);
 
 typedef enum efi_allocation_source{
@@ -184,9 +192,10 @@ struct efi_domain{
 	uint64_t vm_boot_disk;
 	uint64_t vm_boot_generation;
 	uint64_t vm_timeout_ms;
-	/* While images run: the disk that the first of them is on, and the GUID in its GPT. See efi_media_hidden. */
-	uint64_t media_root;
-	uint8_t media_guid[16];
+	/* The disks that the images here came from, see efi_media_hidden; the count goes up with each that comes or goes. */
+	spinlock media_lock;
+	list*media_images;
+	uint64_t media_changes;
 #ifdef CONFIG_SELFTEST
 	unsigned vm_test_refresh_failures;
 	unsigned vm_test_refresh_attempts;

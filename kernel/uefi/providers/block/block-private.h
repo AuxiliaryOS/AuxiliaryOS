@@ -165,7 +165,7 @@ typedef struct efi_block_state{
 	size_t device_count;
 	uintn_t stubs;
 	uint64_t generation;
-	uint64_t media_root;
+	uint64_t media_changes;
 	mutex worker_start_lock;
 	spinlock queue_lock;
 	list*requests;

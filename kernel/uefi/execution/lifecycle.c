@@ -4,6 +4,7 @@
 #include"execution-private.h"
 #include"../domain/private.h"
 #include"../providers/provider-private.h"
+#include"../providers/boot-media.h"
 #include<kernel/ns/capable.h>
 #include<platform.h>
 #include"virtual.h"
@@ -196,7 +197,8 @@ static void release(exec_binding*binding,task*owner){
 		domain->dispatcher_present=false;
 		spinlock_unlock(&domain->event_lock);
 	}
-	if(image->prepared&&!--domain->prepared)__atomic_store_n(&domain->media_root,0,__ATOMIC_RELEASE);
+	if(image->prepared)domain->prepared--;
+	efi_media_image_remove(domain,&image->media);
 	dead=domain->state==EFI_DOMAIN_DYING&&!domain->active&&!domain->prepared&&!domain->dispatchers&&!domain->aps;
 	/* It was made for this image, also when that never came to run. */
 	bool ends=domain->private&&image->kind==EFI_EXECUTION_IMAGE&&!domain->active&&!domain->prepared;

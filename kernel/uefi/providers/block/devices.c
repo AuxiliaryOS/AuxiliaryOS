@@ -174,11 +174,11 @@ static int refresh_devices(efi_domain*domain,void*data,efi_provider_refresh_kind
 	if(domain->handoff==EFI_HANDOFF_VM&&!domain->vm_boot_disk)return 0;
 	(void)kind;
 	efi_block_state*state=data;
-	uint64_t generation=blk_registry_generation(),root=efi_media_root(domain);
+	uint64_t generation=blk_registry_generation(),changes=efi_media_changes(domain);
 	spinlock_lock(&state->queue_lock);
 	if(efi_event_live(domain)&&!state->worker_present&&!state->worker_starting)state->stopping=false;
 	spinlock_unlock(&state->queue_lock);
-	if(generation==state->generation&&root==state->media_root)return 0;
+	if(generation==state->generation&&changes==state->media_changes)return 0;
 	size_t written=0,total=0;
 	int r=efi_media_snapshot(domain,NULL,0,&written,&total);
 	if(r)return r;
@@ -251,7 +251,7 @@ static int refresh_devices(efi_domain*domain,void*data,efi_provider_refresh_kind
 		backing->media.media_present=false;
 		efi_protocol_remove_handle(domain,device->backing);
 	}
-	state->generation=generation,state->media_root=root;
+	state->generation=generation,state->media_changes=changes;
 done:
 	mutex_unlock(&state->devices_lock);
 	free(records);

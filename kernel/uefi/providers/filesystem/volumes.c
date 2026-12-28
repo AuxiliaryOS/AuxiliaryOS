@@ -177,9 +177,9 @@ static bool mount_hidden(efi_domain*domain,const filesystem_mount_record*mount){
 
 static int refresh_volumes(efi_domain*domain,void*data,efi_provider_refresh_kind kind){
 	efi_file_state*state=data;
-	uint64_t generation=filesystem_mount_generation(),root=efi_media_root(domain);
+	uint64_t generation=filesystem_mount_generation(),changes=efi_media_changes(domain);
 	if(domain->handoff==EFI_HANDOFF_VM&&domain->vm_boot_disk)return efi_file_refresh_block(domain,state,kind);
-	if(root!=state->media_root)state->media_root=root,state->mount_generation=state->disk_generation=0;
+	if(changes!=state->media_changes)state->media_changes=changes,state->mount_generation=state->disk_generation=0;
 	if(generation==state->mount_generation)return domain->handoff==EFI_HANDOFF_VM?0:efi_file_refresh_block(domain,state,kind);
 	/* Unmount can expose an existing disk without changing its media generation. */
 	state->disk_generation=0;

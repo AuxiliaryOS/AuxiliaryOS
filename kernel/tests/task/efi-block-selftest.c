@@ -281,19 +281,12 @@ static bool twin_shown(efi_domain*domain,const gendisk*disk,bool wanted){
 	return false;
 }
 
-/* As image preparation does it: the count is that of the images in the Runtime. */
-static void twin_image(efi_domain*domain,gendisk*disk,unsigned count){
-	mutex_lock_uninterruptible(&domain->lock);
-	domain->prepared=count;
-	mutex_unlock(&domain->lock);
-	efi_media_image_from(domain,disk);
-}
-
 /* Two disks with the same GUIDs, as a copy has them, and one with others. An image from either sees only its own. */
 static __attribute__((noinline)) void twin_disks_test(void){
 	static const char*const names[]={"efi-twin-a","efi-twin-b","efi-twin-other"};
 	gendisk*disks[3]={0};
 	efi_domain*domain=NULL;
+	efi_media_image images[2]={0},plain={0};
 	blk_partition_info*table=zalloc(sizeof(*table));
 	bool made=table!=NULL,right=true;
 	for(unsigned i=0;made&&i<ARRAY_SIZE(disks);i++){
@@ -313,7 +306,7 @@ static __attribute__((noinline)) void twin_disks_test(void){
 	efi_block_test_check(right,"without an image, all disks are shown");
 	for(unsigned own=0;own<2;own++){
 		gendisk*mine=disks[own],*twin=disks[!own];
-		twin_image(domain,mine->partitions[0],1);
+		efi_media_image_add(domain,&images[own],mine->partitions[0]);
 		efi_block_test_check(twin_shown(domain,twin,false)&&twin_shown(domain,twin->partitions[0],false),
 			"an image does not see the disk with the GUID of its own");
 		efi_block_test_check(twin_shown(domain,mine,true)&&twin_shown(domain,mine->partitions[0],true)&&
@@ -321,16 +314,22 @@ static __attribute__((noinline)) void twin_disks_test(void){
 			"but its own, and the one with another GUID");
 		efi_block_test_check(!efi_media_id_permitted(domain,twin->registry_id,PERM_READ)&&
 			efi_media_id_permitted(domain,mine->registry_id,PERM_READ),"nor may it read that disk");
+		/* A second one from the other copy needs that; whichever of them ends, the one that is left has its own again. */
+		efi_media_image_add(domain,&images[!own],twin);
+		efi_block_test_check(twin_shown(domain,mine,true)&&twin_shown(domain,twin,true),"with an image from each, both are shown");
+		efi_media_image_remove(domain,&images[own]);
+		efi_block_test_check(twin_shown(domain,mine,false)&&twin_shown(domain,twin,true),"the image that is left hides the other");
+		efi_media_image_add(domain,&images[own],mine);
+		efi_media_image_remove(domain,&images[!own]);
+		efi_block_test_check(twin_shown(domain,twin,false)&&twin_shown(domain,mine,true),"also when it was the later one");
+		efi_media_image_remove(domain,&images[own]);
+		efi_block_test_check(twin_shown(domain,twin,true)&&twin_shown(domain,mine,true),"after the last one, all are shown again");
 	}
-	twin_image(domain,disks[0],2);
-	efi_block_test_check(twin_shown(domain,disks[0],true)&&twin_shown(domain,disks[1],true),"with an image from each, both are shown");
-	twin_image(domain,disks[0],1);
-	efi_block_test_check(twin_shown(domain,disks[1],false),"the next image alone hides the other again");
-	twin_image(domain,NULL,1);
-	efi_block_test_check(twin_shown(domain,disks[1],true),"an image from no disk hides none");
+	efi_media_image_add(domain,&plain,NULL);
+	efi_block_test_check(!plain.listed&&twin_shown(domain,disks[1],true),"an image from no disk hides none");
 done:
 	if(domain){
-		twin_image(domain,NULL,0);
+		for(unsigned i=0;i<ARRAY_SIZE(images);i++)efi_media_image_remove(domain,&images[i]);
 		efi_block_test_check(!efi_domain_destroy(domain),"destroy the Runtime for disks with one GUID");
 		efi_domain_unref(domain);
 	}

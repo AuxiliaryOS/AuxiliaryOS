@@ -97,6 +97,7 @@ static efi_domain*create_domain(unsigned reserve_order,efi_execution_level execu
 	mutex_init(&domain->variable_lock,"efi-variables");
 	spinlock_init(&domain->event_lock);
 	spinlock_init(&domain->controller_lock);
+	spinlock_init(&domain->media_lock);
 	domain->controller_wait=(wait_queue)wait_queue_initiator("efi-controllers");
 	domain->event_wait=(wait_queue)wait_queue_initiator("efi-events");
 	mutex_init(&domain->dispatcher_lock,"efi-dispatcher");

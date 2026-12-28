@@ -8,14 +8,17 @@ extern bool efi_media_id_permitted(efi_domain*domain,uint64_t id,uint32_t want);
 
 /*
  * A boot manager finds the partition of its OS by the GUIDs in the GPT, and a copy of a disk has the same ones: it may go on
- * with the wrong one. While an image runs, the Runtime does not get to see the other disks with the GUID of the image's own.
+ * with the wrong one. While an image runs, the Runtime does not get to see other disks with the GUID of the image's own. Each
+ * image needs its own disk: when two came from copies of one, both are shown.
  */
 extern bool efi_media_hidden(efi_domain*domain,const gendisk*disk);
-/* An image from disk is about to be prepared, or from none; it counts in domain->prepared already. */
-extern void efi_media_image_from(efi_domain*domain,gendisk*disk);
+/* image came from disk, or from none; before the providers are refreshed for it, and until it is gone. */
+extern void efi_media_image_add(efi_domain*domain,efi_media_image*image,gendisk*disk);
+extern void efi_media_image_remove(efi_domain*domain,efi_media_image*image);
 
-static inline uint64_t efi_media_root(efi_domain*domain){
-	return __atomic_load_n(&domain->media_root,__ATOMIC_ACQUIRE);
+/* What a refresh compares: another value says that other disks may be hidden now. */
+static inline uint64_t efi_media_changes(efi_domain*domain){
+	return __atomic_load_n(&domain->media_changes,__ATOMIC_ACQUIRE);
 }
 
 static inline int efi_media_snapshot(efi_domain*domain,blk_disk_record*records,size_t capacity,size_t*written,size_t*total){

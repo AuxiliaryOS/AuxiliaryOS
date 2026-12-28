@@ -86,7 +86,7 @@ typedef struct efi_file_state{
 	size_t volume_count;
 	uint64_t mount_generation;
 	uint64_t disk_generation;
-	uint64_t media_root;
+	uint64_t media_changes;
 }efi_file_state;
 
 extern efi_status efi_file_errno(int error);

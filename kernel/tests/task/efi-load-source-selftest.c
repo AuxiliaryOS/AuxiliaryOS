@@ -3,11 +3,14 @@
 #define TAG "efi-load-source-test"
 #include"../../uefi/execution/execution-private.h"
 #include"../../uefi/domain/memory-region.h"
+#include"../../uefi/providers/boot-media.h"
+#include"../../drivers/storage/block/block-partition-private.h"
 #undef TAG
 #include"../fs/fat-selftest/fat-selftest-private.h"
 #undef TAG
 #define TAG "efi-load-source-test"
 #include<libfdt.h>
+#include<stdio.h>
 #include<kernel/mm/page.h>
 #include<kernel/mm/page-range.h>
 #include<kernel/mm/pinned-range.h>
@@ -62,7 +65,7 @@ out:
 	return r;
 }
 
-static int url_disk_create(fat_test_disk*disk){
+static int url_disk_create(fat_test_disk*disk,const char*name){
 	fat_test_mount mount={0};
 	file*source=NULL,*target=NULL;
 	void*image=NULL;
@@ -79,7 +82,8 @@ static int url_disk_create(fat_test_disk*disk){
 	if((r=create_smbios_file(mount.root)))goto out;
 	if((r=fat_test_mount_close(&mount)))goto out;
 	disk->disk.registered=false;
-	strlcpy(disk->disk.name,"efi-url-test",sizeof(disk->disk.name));
+	strlcpy(disk->disk.name,name,sizeof(disk->disk.name));
+	disk->disk.dev=blk_alloc_extended_dev();
 	r=add_disk(&disk->disk);
 out:
 	if(target)file_unref(target);
@@ -171,7 +175,7 @@ static void execute_url(void){
 	disk=zalloc(sizeof(*disk));
 	if(!check(disk!=NULL,"allocate URL-backed EFI fixtures"))goto done;
 	disk_ready=true;
-	if(!check(!url_disk_create(disk),"publish a FAT image and SMBIOS table by URL"))goto done;
+	if(!check(!url_disk_create(disk,"efi-url-test"),"publish a FAT image and SMBIOS table by URL"))goto done;
 	const char*smbios_path=
 		"vfat://[block:kernel:efi-url-test]/smbios.dtb";
 	int r=smbios_description_load(smbios_path);
@@ -219,6 +223,69 @@ done:
 	free(disk);
 	(void)efi_domain_terminate(domain);
 	efi_domain_unref(domain);
+}
+
+/* Of two disks with one GUID, the one that the image is on, and the other */
+static uint64_t twin_own,twin_other;
+static bool twin_seen,twin_right;
+
+/* The providers have been refreshed for the image. */
+static void twin_prepared(efi_domain*domain){
+	twin_seen=true;
+	twin_right=efi_media_id_permitted(domain,twin_own,PERM_READ)&&!efi_media_id_permitted(domain,twin_other,PERM_READ);
+}
+
+static void execute_twin(fat_test_disk*disks,unsigned own){
+	efi_domain*domain=efi_domain_create(10,EFI_EXECUTION_EL0);
+	if(!check(domain!=NULL,"create a Runtime to start from one of two disks with one GUID"))return;
+	if(!check(!efi_execution_tables_create(domain),"create its provider tables"))goto done;
+	char path[96];
+	snprintf(path,sizeof(path),"fat://[block:kernel:%s]/load-source-probe.efi",disks[own].disk.name);
+	char*argv[]={path,NULL};
+	twin_own=disks[own].disk.registry_id,twin_other=disks[!own].disk.registry_id;
+	twin_seen=twin_right=false;
+	domain->test_prepare_hook=twin_prepared;
+	check(efi_media_id_permitted(domain,twin_other,PERM_READ),"before an image is there, both are for the Runtime");
+	if(!check(!syscall_file_url_authorize(path),"the URL on the chosen disk may be opened"))goto done;
+	task*child=user_task_create_format_args_with_flags(
+		"efi-twin",path,argv,NULL,"efi-arm64",efi_domain_ref(domain),context_release,FILE_URL,0
+	);
+	if(!check(child!=NULL,"prepare an image from the chosen disk"))goto done;
+	task*pin=task_get(child);
+	int code=-1;
+	if(task_start(child)){
+		check(false,"start an image from the chosen disk");
+		user_task_discard(child);
+	}else{
+		int r=task_join(child,&code);
+		check(!r&&!code&&pin->image_status_valid&&pin->image_status==EFI_SUCCESS,"the image from the chosen disk completes");
+	}
+	task_put(pin);
+	check(twin_seen&&twin_right,"it had its own disk, and not the other one with that GUID");
+	check(efi_media_id_permitted(domain,twin_own,PERM_READ)&&efi_media_id_permitted(domain,twin_other,PERM_READ),
+		"with the image gone, both are for the Runtime again");
+done:
+	(void)efi_domain_terminate(domain);
+	efi_domain_unref(domain);
+}
+
+static void execute_twins(void){
+	fat_test_disk*disks=calloc(2,sizeof(*disks));
+	blk_partition_info*table=zalloc(sizeof(*table));
+	bool made=check(disks&&table,"allocate two disks with one GUID");
+	unsigned count=0;
+	for(;made&&count<2;count++){
+		char name[]="efi-twin-0";
+		name[sizeof(name)-2U]+=(char)count;
+		if(!(made=check(!url_disk_create(&disks[count],name),"publish a disk with an image")))break;
+		table->scheme=BLK_PARTITION_GPT;
+		memset(table->disk_guid,0x5a,sizeof(table->disk_guid));
+		blk_partition_note(&disks[count].disk,table);
+	}
+	for(unsigned own=0;made&&own<2;own++)execute_twin(disks,own);
+	for(unsigned i=0;disks&&i<2;i++)if(i<=count)(void)url_disk_remove(&disks[i]);
+	free(disks);
+	free(table);
 }
 
 /* Free memory in pieces, between the pages of a task that sleeps and those of a file. */
@@ -341,6 +408,7 @@ static int load_source_selftest(void){
 	execute(false);
 	execute(true);
 	execute_url();
+	execute_twins();
 	execute_fragmented();
 	log_info("EFI load source self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;

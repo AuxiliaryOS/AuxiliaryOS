@@ -183,6 +183,7 @@ typedef struct efi_execution{
 	bool explicit_domain;
 	/* Counted in the Runtime's prepared images. */
 	bool prepared;
+	efi_media_image media;
 	bool reset_to_runner;
 	/* This execution, task and image may take over the physical machine. */
 	bool handoff_authorized;
