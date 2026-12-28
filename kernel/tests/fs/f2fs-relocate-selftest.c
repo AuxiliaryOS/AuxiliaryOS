@@ -107,16 +107,20 @@ out:
 }
 
 /* The first 4096 bytes of data are scratch space. */
-static gendisk*fixture_disk(uint8_t*data){
+static gendisk*fixture_disk_of(uint8_t*data,uint64_t mib){
 	const char*names[]={"vda","vdb"};
 	for(unsigned i=0;i<ARRAY_SIZE(names);i++){
 		gendisk*disk=blk_disk_get_by_name(names[i]);
 		if(!disk)continue;
-		if(disk->capacity==96U*2048U&&!blk_read(disk,0,data,4096)&&
+		if(disk->capacity==mib*2048U&&!blk_read(disk,0,data,4096)&&
 			!memcmp(data+1024+108,fixture_uuid,sizeof(fixture_uuid)))return disk;
 		blk_disk_put(disk);
 	}
 	return NULL;
+}
+
+static gendisk*fixture_disk(uint8_t*data){
+	return fixture_disk_of(data,96);
 }
 
 /* A sparse file whose written parts straddle every kind of node boundary. */
@@ -776,9 +780,10 @@ out:
 #define FULL_FILES 4096U
 #define FULL_BYTES (16U*F2FS_BLOCK_SIZE)
 
-/* Files of so many bytes until there is no space; every write leaves Linux its free segments. */
+/* Files of so many bytes until there is no space; every write leaves Linux its free segments, or those there were. */
 static int full_fill(filesystem*fs,file*root,uint8_t*data,size_t bytes,unsigned first,unsigned*end){
 	f2fs_volume*v=f2fs_volume_of(fs->userdata);
+	uint32_t least=MIN(f2fs_reserve(v,v->cp),(uint32_t)v->free_segment_count);
 	for(unsigned i=first;i<first+FULL_FILES;i++){
 		char name[16];
 		file*made=NULL;
@@ -788,7 +793,7 @@ static int full_fill(filesystem*fs,file*root,uint8_t*data,size_t bytes,unsigned 
 		for(size_t at=0;at<bytes;at++)data[at]=(uint8_t)(i*13U+at*7U+at/F2FS_BLOCK_SIZE);
 		if(!r)r=file_pwrite(made,0,data,bytes);
 		if(made)file_unref(made);
-		if(v->free_segment_count<f2fs_reserve(v,v->cp)){
+		if(v->free_segment_count<least){
 			log_error("F2FS file %u leaves %u free segments",i,(unsigned)v->free_segment_count);
 			return EIO;
 		}
@@ -862,6 +867,69 @@ out:
 	close_fixture(&fs,&root,&child);
 	if(disk)blk_disk_put(disk);
 	f2fs_free(data,FULL_BYTES);
+	return r;
+}
+
+/* About the smallest volume of mkfs.f2fs: from the start it has no more free segments than Linux needs. */
+#define SMALL_MIB 46U
+#define SMALL_FILES 64U
+#define SMALL_WRITES 1200U	/* the segment of a log more than twice */
+
+/* It is made without the seed file. */
+static int small_open(gendisk*disk,filesystem**fs,file**root,file**child){
+	int r=open_fixture(disk,false,fs,root,child);
+	return r==ENOENT?0:r;
+}
+
+static int small_fixture(void){
+	int r=ENODEV;
+	filesystem*fs=NULL;
+	file*root=NULL,*child=NULL,*again=NULL;
+	unsigned files=0;
+	uint8_t*data=malloc(F2FS_BLOCK_SIZE);
+	if(!data)return ENOMEM;
+	gendisk*disk=fixture_disk_of(data,SMALL_MIB);
+	if(!disk)goto out;
+	if((r=small_open(disk,&fs,&root,&child)))goto out;
+	f2fs_volume*v=f2fs_volume_of(fs->userdata);
+	uint32_t before=v->free_segment_count;
+	if(before>f2fs_reserve(v,v->cp)){
+		log_error("F2FS small volume has %u free segments",(unsigned)before);
+		r=EINVAL;goto out;
+	}
+	for(unsigned round=0;round<3U;round++){
+		if((r=full_fill(fs,root,data,F2FS_BLOCK_SIZE,0,&files)))goto out;
+		if(files<SMALL_FILES){
+			log_error("F2FS small volume holds only %u files in round %u",files,round);
+			r=EIO;goto out;
+		}
+		for(unsigned i=0;!r&&i<files;i++)r=full_check(root,data,F2FS_BLOCK_SIZE,i);
+		if(r||(r=full_remove(root,0,files,1)))goto out;
+	}
+	if((r=file_create(root,&again,"again",FILE_RW,0600)))goto out;
+	for(unsigned i=0;!r&&i<SMALL_WRITES;i++){
+		memset(data,(int)(i%251U),F2FS_BLOCK_SIZE);
+		r=file_pwrite(again,0,data,F2FS_BLOCK_SIZE);
+		if(r)log_error("F2FS small volume write %u errno=%d",i,r);
+	}
+	file_unref(again);again=NULL;
+	if(r)goto out;
+	close_fixture(&fs,&root,&child);
+	if((r=small_open(disk,&fs,&root,&child))||(r=file_open(root,&again,"again",FILE_READ))||
+		(r=file_pread(again,0,data,F2FS_BLOCK_SIZE)))goto out;
+	for(unsigned i=0;i<F2FS_BLOCK_SIZE;i++)if(data[i]!=(SMALL_WRITES-1U)%251U){r=EIO;goto out;}
+	v=f2fs_volume_of(fs->userdata);
+	if(v->free_segment_count<before){
+		log_error("F2FS small volume has %u of %u free segments left",(unsigned)v->free_segment_count,(unsigned)before);
+		r=EIO;goto out;
+	}
+	log_info("F2FS small volume verified with %u files",files);
+out:
+	if(r)log_error("F2FS small volume fixture failed errno=%d",r);
+	if(again)file_unref(again);
+	close_fixture(&fs,&root,&child);
+	if(disk)blk_disk_put(disk);
+	f2fs_free(data,F2FS_BLOCK_SIZE);
 	return r;
 }
 
@@ -941,6 +1009,8 @@ out:
 
 REGISTER_DRIVER_SELFTEST(f2fs_trim,"f2fs-trim","F2FS frees a large file in steps",
 	trim_fixture,SELFTEST_EXPLICIT);
+REGISTER_DRIVER_SELFTEST(f2fs_small,"f2fs-small","F2FS writes to the smallest volumes",
+	small_fixture,SELFTEST_EXPLICIT);
 REGISTER_DRIVER_SELFTEST(f2fs_full,"f2fs-full","F2FS leaves Linux its free segments",
 	full_fixture,SELFTEST_EXPLICIT);
 REGISTER_DRIVER_SELFTEST(f2fs_relocation,"f2fs-relocation","Encrypted F2FS relocation",

@@ -226,6 +226,25 @@ static int partial_segment(f2fs_tx*tx,unsigned type,uint32_t*found,unsigned*firs
 }
 
 /*
+ * The gaps of the segment that the log is in: blocks of it that earlier commits
+ * have given up. The only place left on the smallest volumes, and going on
+ * there takes nothing that is free. first: the first of them.
+ */
+static int own_gaps(f2fs_tx*tx,unsigned type,unsigned*first){
+	uint32_t seg=tx->logs[type].segno;
+	f2fs_sit_entry live,stable;
+	if(reserved(tx,seg))return ENOSPC;
+	int r=f2fs_tx_get_sit(tx,seg,&live);
+	if(r||(r=f2fs_tx_stable_sit(tx,seg,&stable)))return r;
+	for(unsigned off=0;off<F2FS_BLOCKS_PER_SEG;off++){
+		if(f2fs_test_bit(off,live.valid)||f2fs_test_bit(off,stable.valid))continue;
+		*first=off;
+		return 0;
+	}
+	return ENOSPC;
+}
+
+/*
  * The log goes on in seg: a free segment from its start (LFS), or a partly used
  * one in its gaps (SSR), with the summaries of the blocks that are there. The
  * summaries of the segment that it leaves go to the summary area.
@@ -241,8 +260,8 @@ static int move_log(f2fs_tx*tx,unsigned type,uint32_t seg,bool ssr,unsigned firs
 	f2fs_sit_entry entry;
 	int r=f2fs_tx_get_sit(tx,log->segno,&entry);
 	if(r)return r;
-	/* The segment that is left is free if it has no block; the new one was, unless it is partly used. */
-	uint32_t free_segs=optical_le32(tx->cp+32)+!(entry.vblocks&F2FS_SIT_VBLOCKS_MASK);
+	/* The segment that is left is free if it has no block; the new one was, unless it is partly used or the same. */
+	uint32_t free_segs=optical_le32(tx->cp+32)+(seg!=log->segno&&!(entry.vblocks&F2FS_SIT_VBLOCKS_MASK));
 	if(!ssr){
 		if(!free_segs)return EUCLEAN;
 		free_segs--;
@@ -339,6 +358,9 @@ static int rotate(f2fs_tx*tx,unsigned type){
 	if(r!=ENOSPC)return r;
 	r=partial_segment(tx,type,&seg,&first);
 	if(!r)return move_log(tx,type,seg,true,first);
+	if(r!=ENOSPC)return r;
+	r=own_gaps(tx,type,&first);
+	if(!r)return move_log(tx,type,tx->logs[type].segno,true,first);
 	if(r!=ENOSPC||!tx->freeing)return r;
 	/* One that the old checkpoint has as free; what has to be left is looked at when this commits. */
 	r=free_segment(tx,type,&seg,true);
@@ -356,19 +378,18 @@ static int rotate(f2fs_tx*tx,unsigned type){
 #define REMOVAL_DATA 8U
 
 /*
- * What the logs can still take where they are. Each log has to have enough, as
- * a removal may need any of them. The smallest volumes that mkfs.f2fs makes
- * have no more than the reserve free from the start, and are written like this.
+ * What the logs can still take where they are, with what they have given up
+ * behind them, see own_gaps(). Each log has to have enough, as a removal may
+ * need any of them. The smallest volumes that mkfs.f2fs makes have no more than
+ * the reserve free from the start, and are written like this.
  */
 static int logs_have_room(f2fs_tx*tx,bool*data,bool*node){
 	*data=*node=true;
 	for(unsigned i=0;i<F2FS_LOG_COUNT;i++){
-		f2fs_log*log=&tx->logs[i];
 		f2fs_sit_entry entry;
-		unsigned count=0;
-		int r=f2fs_tx_get_sit(tx,log->segno,&entry);
+		int r=f2fs_tx_get_sit(tx,tx->logs[i].segno,&entry);
 		if(r)return r;
-		for(unsigned off=log->next;off<F2FS_BLOCKS_PER_SEG;off++)count+=!f2fs_test_bit(off,entry.valid);
+		unsigned count=F2FS_BLOCKS_PER_SEG-(entry.vblocks&F2FS_SIT_VBLOCKS_MASK);
 		if(i>=F2FS_HOT_NODE&&count<REMOVAL_NODES)*node=false;
 		if(i<F2FS_HOT_NODE&&count<REMOVAL_DATA)*data=false;
 	}

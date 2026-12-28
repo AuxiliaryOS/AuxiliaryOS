@@ -213,6 +213,21 @@ def verify_full(build, work):
     print(match[0])
 
 
+def verify_small(build, work):
+    """A volume with no more free segments than Linux needs is filled, emptied and written over."""
+    work.mkdir()
+    image = work / "fixture.img"
+    with image.open("xb") as disk:
+        disk.truncate(46 << 20)
+    run(["mkfs.f2fs", "-q", "-f", "-U", str(UUID), image], work / "mkfs.log")
+    output = boot(build, work, image, "f2fs-small", timeout=900)
+    match = re.search(r"F2FS small volume verified with \d+ files", output)
+    if not match:
+        raise RuntimeError(f"guest failed on a small volume, see {work / 'guest.log'}")
+    check_fs(image, work / "guest-fsck.log")
+    print(match[0])
+
+
 def verify_trim(build, work):
     """A large file without a name is freed in steps, over several mounts."""
     work.mkdir()
@@ -258,7 +273,7 @@ def verify(build, work):
     print(f"{match[0]}, host ciphertext verified, fsck clean")
     # Each has an image and a guest of its own.
     parts = {"contents": verify_contents, "plain": verify_plain, "cleaning": verify_cleaning,
-             "full": verify_full, "trim": verify_trim}
+             "full": verify_full, "small": verify_small, "trim": verify_trim}
     with ThreadPoolExecutor(max_workers=3) as pool:
         for part in [pool.submit(check, build, work / name) for name, check in parts.items()]:
             part.result()
