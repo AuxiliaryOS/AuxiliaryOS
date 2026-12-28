@@ -1365,6 +1365,15 @@ static bool lock_drawn_again(window_lifecycle_fixture*f){
 	}
 }
 
+/* As the window manager does, again while the output is still busy with the frame before. */
+static int lock_set(lock_input_fixture*t,bool locked){
+	selftest_wait_loop("the output takes the lock"){
+		int r=window_client_set_locked(t->lock,locked);
+		if(r!=EBUSY)return r;
+		task_yield();
+	}
+}
+
 /* A lock whose frames fail is a lock all the same: black at once, and the lock screen when it can be drawn. */
 static void test_lock_flush_error(window_lifecycle_fixture*f,lock_input_fixture*t){
 	static const int errors[]={ENOMEM,EIO};
@@ -1377,12 +1386,12 @@ static void test_lock_flush_error(window_lifecycle_fixture*f,lock_input_fixture*
 		f->flush_black=f->flush_white=0,f->flush_black_first=false;
 		/* The lock's own frame and the first try to make up for it. */
 		f->flush_error=errors[index],f->flush_errors=2;
-		r=window_client_set_locked(t->lock,true);
+		r=lock_set(t,true);
 		snprintf(what,sizeof(what),"error %d in drawing it does not undo the lock",errors[index]);
 		named_check(!r&&display_covered(&f->display)&&lock_shows_only(t,t->lock),what);
 		snprintf(what,sizeof(what),"after error %d black is shown, then the lock screen",errors[index]);
 		named_check(!r&&lock_drawn_again(f)&&f->flush_black_first&&!f->flush_errors,what);
-		if(!r)r=window_client_set_locked(t->lock,false);
+		if(!r)r=lock_set(t,false);
 	}
 	f->flush_errors=0;
 	named_check(!r&&!display_covered(&f->display)&&layer_composited(t->app),"the unlock ends the cover");
