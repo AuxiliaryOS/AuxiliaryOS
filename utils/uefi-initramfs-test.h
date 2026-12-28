@@ -32,7 +32,7 @@ static int file_write(file*f,const void*p,size_t n,size_t*wrote){
 }
 static int file_chown(file*f,uid_t uid,gid_t gid){(void)f;(void)uid;(void)gid;return 0;}
 static int file_chmod(file*f,mode_t mode){(void)f;(void)mode;return 0;}
-static int file_remove(file*f){(void)f;return ENOTSUP;}
+static int file_remove_at(file*f,file*p,const char*n){(void)f;(void)p;(void)n;return ENOTSUP;}
 static int file_symlink(file*p,file**out,const char*n,const char*t){(void)p;(void)out;(void)n;(void)t;return ENOTSUP;}
 static int file_mknod(file*p,file**out,const char*n,int t,mode_t mode,dev_t dev){
 	(void)p;(void)out;(void)n;(void)t;(void)mode;(void)dev;return ENOTSUP;
