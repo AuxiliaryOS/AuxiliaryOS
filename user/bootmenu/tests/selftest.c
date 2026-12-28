@@ -74,12 +74,15 @@ static void test_boot_counter(void){
 }
 
 static void test_vdisk_names(void){
-	static const char*const wrong[]={"vdisk","vdisk0","vdisk0a","vdiska0","vdisk000","vdisk001a","vdisk00p1","vdisk00-1","dm-0","xvdisk00"};
-	char disk[8]="";
+	static const char*const wrong[]={"vdisk","vdisk0","vdisk0a","vdiska0","vdisk000","vdisk001","vdisk00p","vdisk00p0","vdisk00p1a","vdisk00-1","dm-0","xvdisk00"};
+	char disk[8]="",name[16];
 	bool refused=true;
 	check(bootmenu_vdisk_name("vdisk00",disk)&&!strcmp(disk,"vdisk00"),"a vdisk is told by its two digits");
-	check(bootmenu_vdisk_name("vdisk121",disk)&&!strcmp(disk,"vdisk12"),"and its first partition is of it");
-	check(bootmenu_vdisk_name("vdisk0315",disk)&&!strcmp(disk,"vdisk03"),"as is its fifteenth");
+	check(bootmenu_vdisk_name("vdisk12p1",disk)&&!strcmp(disk,"vdisk12"),"and its first partition is of it");
+	check(bootmenu_vdisk_name("vdisk03p15",disk)&&!strcmp(disk,"vdisk03"),"as is its fifteenth");
+	check(bootmenu_partition_name(name,sizeof(name),"sda",12)&&!strcmp(name,"sda12"),"a number follows a letter");
+	check(bootmenu_partition_name(name,sizeof(name),"dm-1",1)&&!strcmp(name,"dm-1p1"),"and is set off from a digit");
+	check(!bootmenu_partition_name(name,7,"dm-1",12),"a name that does not fit is none");
 	for(size_t i=0;i<sizeof(wrong)/sizeof(*wrong);i++)
 		if(bootmenu_vdisk_name(wrong[i],disk))refused=false;
 	check(refused,"no other name is one of a vdisk");

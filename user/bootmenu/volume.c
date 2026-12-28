@@ -221,6 +221,13 @@ static void bootmenu_volume_source(bootmenu_volume*volume,const char*disk){
 	free(data);
 }
 
+bool bootmenu_partition_name(char*name,size_t size,const char*disk,unsigned number){
+	size_t length=strlen(disk);
+	bool digit=length&&disk[length-1U]>='0'&&disk[length-1U]<='9';
+	int used=snprintf(name,size,"%s%s%u",disk,digit?"p":"",number);
+	return used>=0&&(size_t)used<size;
+}
+
 /* Marks the partition node of entry index and adds it when it holds FAT. */
 static int bootmenu_add_partition(
 	bootmenu_device_set*devices,bootmenu_volume_set*set,const char*disk,
@@ -228,7 +235,7 @@ static int bootmenu_add_partition(
 ){
 	char name[BOOTMENU_DEVICE_MAX];
 	ssize_t found;
-	if(snprintf(name,sizeof(name),"%s%u",disk,index+1U)>=(int)sizeof(name))return 0;
+	if(!bootmenu_partition_name(name,sizeof(name),disk,index+1U))return 0;
 	if((found=bootmenu_device_index(devices,name))<0)return 0;
 	devices->covered[found]=true;
 	if(!bootmenu_device_is_fat(name))return 0;
@@ -337,7 +344,7 @@ static int bootmenu_scan_tables(bootmenu_device_set*devices,bootmenu_volume_set*
 
 bool bootmenu_vdisk_name(const char*name,char disk[8]){
 	if(strncmp(name,"vdisk",5)||name[5]<'0'||name[5]>'9'||name[6]<'0'||name[6]>'9')return false;
-	if(name[7]&&(name[7]=='0'||name[7+strspn(name+7,"0123456789")]))return false;
+	if(name[7]&&(name[7]!='p'||name[8]<'1'||name[8]>'9'||name[8+strspn(name+8,"0123456789")]))return false;
 	memcpy(disk,name,7);
 	disk[7]=0;
 	return true;
@@ -478,7 +485,7 @@ int bootmenu_scan_partitions(const char*type_guid,char(**names)[BOOTMENU_DEVICE_
 		for(uint32_t index=0;index<entry_count;index++){
 			char name[BOOTMENU_DEVICE_MAX];
 			if(memcmp(entries+(size_t)index*entry_size,guid,sizeof(guid)))continue;
-			if(snprintf(name,sizeof(name),"%s%u",devices.names[disk],index+1U)>=(int)sizeof(name))continue;
+			if(!bootmenu_partition_name(name,sizeof(name),devices.names[disk],index+1U))continue;
 			if(bootmenu_device_index(&devices,name)<0)continue;
 			if(used==capacity){
 				size_t next_capacity=capacity?capacity*2U:4U;

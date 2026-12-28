@@ -911,6 +911,25 @@ static void block_test_partition_release(void){
 	free(test);
 }
 
+/* The first partition of disk 1 next to disk 11: both have a node. */
+static __attribute__((noinline)) void block_test_partition_names(void){
+	gendisk*one=NULL,*eleven=NULL;
+	file*opened=NULL;
+	if(ramdisk_create("partition-of-1",makedev(241,170),32U*BLOCK_SECTOR_SIZE,&one)||
+		ramdisk_create("partition-of-11",makedev(241,190),16U*BLOCK_SECTOR_SIZE,&eleven)){
+		check(false,"create the disks with numbers");
+		goto out;
+	}
+	check(blk_partition_add(one,0,8U,8U,NULL,NULL)==0&&one->partitions[0]&&
+		!strcmp(one->partitions[0]->name,"partition-of-1p1"),"a partition number is set off from a digit");
+	check(file_open(NULL,&opened,"/dev/partition-of-1p1",FILE_READ)==0&&opened,"and has a node of its own");
+	if(opened)file_unref(opened);
+out:
+	if(one&&one->partitions[0])del_disk(one->partitions[0]);
+	if(one)del_disk(one);
+	if(eleven)del_disk(eleven);
+}
+
 static __attribute__((noinline)) void block_test_partition_formats(void){
 	gendisk*disk=NULL;
 	uint8_t sector[BLOCK_SECTOR_SIZE]={0};
@@ -5817,6 +5836,7 @@ static void block_selftest(void){
 	block_test_identity_lifetime();
 	block_test_virtio_sync_completion();
 	block_test_partition_release();
+	block_test_partition_names();
 	block_test_buffer_unprotected_write();
 	block_test_inline_completion_wakeup();
 	block_test_software_crypto_wait();

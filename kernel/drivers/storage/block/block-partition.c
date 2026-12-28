@@ -154,7 +154,10 @@ static int partition_alloc(gendisk*d,unsigned index,sector_t start,sector_t coun
 	if(unlikely(!d||index>=BLOCK_MAX_PARTITIONS||!count))return EINVAL;
 	if(unlikely(start>d->capacity||count>d->capacity-start||d->start_sector>UINT64_MAX-start))return ERANGE;
 	if(unlikely(!(p=zalloc(sizeof(*p)))))return ENOMEM;
-	used=snprintf(p->name,sizeof(p->name),"%s%u",d->name,index+1U);
+	/* After a digit the number is set off by a p: the first partition of dm-1 is not the disk dm-11. */
+	size_t length=strlen(d->name);
+	bool digit=length&&d->name[length-1U]>='0'&&d->name[length-1U]<='9';
+	used=snprintf(p->name,sizeof(p->name),"%s%s%u",d->name,digit?"p":"",index+1U);
 	if(unlikely(used<0||(size_t)used>=sizeof(p->name))){
 		free(p);
 		return ENAMETOOLONG;
