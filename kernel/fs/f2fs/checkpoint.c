@@ -117,6 +117,14 @@ out:
 	return r;
 }
 
+/* A nid or a segment that a journal has twice: there is no telling which entry holds. */
+static bool journal_twice(const uint8_t*data,unsigned count,size_t entry){
+	for(unsigned i=1;i<count;i++)
+		for(unsigned j=0;j<i;j++)
+			if(optical_le32(data+2U+i*entry)==optical_le32(data+2U+j*entry))return true;
+	return false;
+}
+
 static int f2fs_journal_nat(f2fs_volume*volume,const uint8_t*data,size_t size){
 	uint16_t count;
 	size_t maximum;
@@ -124,6 +132,7 @@ static int f2fs_journal_nat(f2fs_volume*volume,const uint8_t*data,size_t size){
 	count=optical_le16(data);
 	maximum=(size-2U)/F2FS_NAT_JOURNAL_ENTRY_SIZE;
 	if(count>maximum||count>volume->max_nid)return EINVAL;
+	if(journal_twice(data,count,F2FS_NAT_JOURNAL_ENTRY_SIZE))return EUCLEAN;
 	f2fs_free(volume->nat_journal,volume->nat_journal_count*sizeof(*volume->nat_journal));
 	volume->nat_journal=NULL;
 	volume->nat_journal_count=0;
@@ -160,6 +169,7 @@ static int f2fs_journal_sit(f2fs_volume*volume,const uint8_t*data,size_t size){
 	count=optical_le16(data);
 	maximum=(size-2U)/F2FS_SIT_JOURNAL_ENTRY_SIZE;
 	if(count>maximum)return EINVAL;
+	if(journal_twice(data,count,F2FS_SIT_JOURNAL_ENTRY_SIZE))return EUCLEAN;
 	f2fs_free(volume->sit_journal,volume->sit_journal_count*sizeof(*volume->sit_journal));
 	volume->sit_journal=NULL;
 	volume->sit_journal_count=0;
