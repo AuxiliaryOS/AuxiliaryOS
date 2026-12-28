@@ -245,6 +245,14 @@ static void test_view_policy_old_names(void){
 		{"dm-1p1","dm-11",true},{"dm-1p12","dm-112",true},{"dm-11p2","dm-112",true},{"dm-1p1","dm-1p1",false},{"dm-1p1","dm-12",false},
 		{"sdap1","sda1",false},{"dm-1p","dm-1",false},{"dm-1p1a","dm-11a",false},{"p1","1",false},{"dm-11","dm-1",false},
 	};
+	static const struct{const char*saved,*now;}texts[]={
+		{"windows:nvme0n11","windows:nvme0n1p1"},{"nvme0n12:bls:linux","nvme0n1p2:bls:linux"},{"windows:nvme0n1p1","windows:nvme0n1p1"},
+		{"item:a11","item:a11"},/* no partition */
+		{"windows:nvme0n112","windows:nvme0n112"},/* two had it */
+		{",x,,windows:nvme0n11,windows:nvme0n112,nvme0n12:bls:linux",",x,,windows:nvme0n1p1,windows:nvme0n112,nvme0n1p2:bls:linux"},
+		{"",""},{",",","},
+	};
+	char text[96];
 	bootmenu_list list={0};
 	bool right=true;
 	for(size_t i=0;i<sizeof(names)/sizeof(*names);i++)
@@ -252,23 +260,29 @@ static void test_view_policy_old_names(void){
 	check(right,"a partition is told by its name without the p");
 	for(size_t at=0;at<sizeof(ids)/sizeof(*ids);at++)
 		strlcpy(bootmenu_list_add(&list)->id,ids[at],sizeof(list.entries[at].id));
-	check(bootmenu_view_default_index(&list,"windows:nvme0n11",NULL)==1&&
-		bootmenu_view_default_index(&list,"nvme0n12:bls:linux",NULL)==2,"an old name means the partition of today");
-	check(bootmenu_view_default_index(&list,"item:a11",NULL)==0,"an item has no old name");
-	check(bootmenu_view_default_index(&list,"windows:nvme0n112",NULL)==0,"an old name that two had means none");
-	check(bootmenu_resolve_default(&list,"windows:nvme0n11",true)&&
-		!strcmp(bootmenu_resolve_default(&list,"windows:nvme0n11",true),"windows:nvme0n11"),"and is an entry that is there");
-	check(bootmenu_policy_hides(&list,"x,windows:nvme0n11","windows:nvme0n11")&&bootmenu_policy_hides(&list,",windows:nvme0n1p1","windows:nvme0n11")&&
-		bootmenu_policy_hides(&list,"windows:nvme0n11","windows:nvme0n1p1")&&bootmenu_policy_hides(&list,"gone","gone"),
-		"an entry is hidden by either name");
-	check(!bootmenu_policy_hides(&list,"windows:nvme0n11","windows:sda1")&&!bootmenu_policy_hides(&list,"windows:nvme0n112","windows:nvme0n1p12")&&
-		!bootmenu_policy_hides(&list,"","windows:sda1"),"and by no name of another");
-	bootmenu_view_apply(&list,&(bootmenu_view_policy){.order="nvme0n12:bls:linux,windows:nvme0n11",.hidden="windows:sda1"});
-	check(list.count==5&&!strcmp(list.entries[0].id,"nvme0n1p2:bls:linux")&&!strcmp(list.entries[1].id,"windows:nvme0n1p1"),
-		"a saved order goes on");
-	strlcpy(list.entries[2].id,"windows:nvme0n11",sizeof(list.entries[2].id));
-	bootmenu_view_apply(&list,&(bootmenu_view_policy){.hidden="windows:nvme0n11,windows:nvme0n11"});
-	check(list.count==4&&!strcmp(list.entries[1].id,"windows:nvme0n1p1"),"a disk that has the name now comes first");
+	right=true;
+	for(size_t i=0;i<sizeof(texts)/sizeof(*texts);i++){
+		strlcpy(text,texts[i].saved,sizeof(text));
+		bootmenu_settle_ids(&list,text,sizeof(text));
+		if(strcmp(text,texts[i].now)){
+			fprintf(stderr,"%s became %s\n",texts[i].saved,text);
+			right=false;
+		}
+	}
+	check(right,"saved ids get the partition names of today, and only where one partition is meant");
+	strlcpy(text,"x,windows:nvme0n11",sizeof(text));
+	bootmenu_settle_ids(&list,text,strlen(text)+1U);
+	check(!strcmp(text,"x,windows:nvme0n11"),"a list without room stays as it is");
+	/* Hidden first, one of the two that nvme0n112 was must not make it mean the other. */
+	strlcpy(text,"windows:nvme0n112",sizeof(text));
+	bootmenu_settle_ids(&list,text,sizeof(text));
+	bootmenu_view_apply(&list,&(bootmenu_view_policy){.hidden="windows:nvme0n1p12"});
+	check(list.count==5&&bootmenu_view_default_index(&list,text,NULL)==0&&
+		!strcmp(bootmenu_resolve_default(&list,text,true),BOOTMENU_ID_AUXILIARYOS),"hiding one of two does not settle it");
+	strlcpy(list.entries[0].id,"windows:nvme0n11",sizeof(list.entries[0].id));
+	strlcpy(text,"windows:nvme0n11",sizeof(text));
+	bootmenu_settle_ids(&list,text,sizeof(text));
+	check(!strcmp(text,"windows:nvme0n11"),"a disk that has the name now comes first");
 	bootmenu_list_clear(&list);
 }
 

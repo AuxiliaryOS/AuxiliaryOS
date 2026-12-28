@@ -187,7 +187,7 @@ int main(int argc,char**argv){
 			case 't':
 				if(bootmenu_parse_int(optarg,-1,3600,&ui->timeout)<0)goto usage;
 				break;
-			case 'D':ui->default_id=optarg,given=true;break;
+			case 'D':ui->default_id=ui->given=optarg,given=true;break;
 			case 'l':
 				free(ui);
 				return bootmenu_print();

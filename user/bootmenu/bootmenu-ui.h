@@ -33,6 +33,9 @@ typedef struct bootmenu_ui{
 	/* Seconds before the selected entry boots; negative waits for a choice. */
 	int timeout;
 	const char*default_id;
+	/* What --default says, and the same with the partition name of today. */
+	const char*given;
+	char given_id[BOOTMENU_ID_MAX];
 	/* Without --default, what the kernel command line asks for, and the entry that turned out to be it. */
 	bootmenu_wish wish;
 	char wish_id[BOOTMENU_ID_MAX];

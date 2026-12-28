@@ -54,7 +54,11 @@ static bool bootmenu_id_was(const char*id,const char*text,size_t length){
 	return bootmenu_partition_was(id,first,text,first-1U)&&!memcmp(colon,text+first-1U,size-first);
 }
 
-size_t bootmenu_entry_of(const bootmenu_list*list,const char*text,size_t length){
+/*
+ * The entry that a saved id means, or the count of the list. One whose partition had that id when its number was not set off
+ * from the name of the disk is meant if none has it now, and if it is the only one.
+ */
+static size_t bootmenu_entry_of(const bootmenu_list*list,const char*text,size_t length){
 	size_t found=list->count;
 	for(size_t at=0;at<list->count;at++)
 		if(length==strlen(list->entries[at].id)&&!memcmp(text,list->entries[at].id,length))return at;
@@ -66,19 +70,20 @@ size_t bootmenu_entry_of(const bootmenu_list*list,const char*text,size_t length)
 	return found;
 }
 
-bool bootmenu_policy_hides(const bootmenu_list*list,const char*ids,const char*id){
-	size_t size=strlen(id),own=bootmenu_entry_of(list,id,size);
-	while(ids&&*ids){
-		size_t length=strcspn(ids,",");
-		if(length){
-			size_t at=bootmenu_entry_of(list,ids,length);
-			if((length==size&&!memcmp(ids,id,length))||
-				(at<list->count&&own<list->count&&!strcmp(list->entries[at].id,list->entries[own].id)))return true;
+void bootmenu_settle_ids(const bootmenu_list*list,char*ids,size_t size){
+	size_t used=strlen(ids);
+	for(size_t start=0;ids[start];){
+		size_t length=strcspn(ids+start,","),at=length?bootmenu_entry_of(list,ids+start,length):list->count;
+		size_t now=at<list->count?strlen(list->entries[at].id):length;
+		/* The name of today is longer; one that does not fit stays, and names nothing. */
+		if(now>length&&used+now-length<size){
+			memmove(ids+start+now,ids+start+length,used-start-length+1U);
+			memcpy(ids+start,list->entries[at].id,now);
+			used+=now-length,length=now;
 		}
-		ids+=length;
-		if(*ids)ids++;
+		start+=length;
+		if(ids[start])start++;
 	}
-	return false;
 }
 
 const char*bootmenu_resolve_default(
@@ -86,7 +91,9 @@ const char*bootmenu_resolve_default(
 ){
 	if(requested&&requested[0]&&!strcmp(requested,BOOTMENU_ID_AUXILIARYOS))
 		return requested;
-	if(list&&requested&&requested[0]&&bootmenu_entry_of(list,requested,strlen(requested))<list->count)return requested;
+	if(list&&requested&&requested[0])
+		for(size_t index=0;index<list->count;index++)
+			if(!strcmp(list->entries[index].id,requested))return requested;
 	if(!settled)return NULL;
 	return BOOTMENU_ID_AUXILIARYOS;
 }
@@ -304,23 +311,15 @@ void bootmenu_sort_bls(bootmenu_entry*entries,size_t count){
 	if(entries&&count>1U)qsort(entries,count,sizeof(*entries),bootmenu_bls_compare);
 }
 
-/* Takes out what ids name. All are looked up first: an id must not mean another entry once its own is gone. */
-static void bootmenu_policy_hide(bootmenu_list*list,const char*ids){
-	bool hidden[BOOTMENU_ENTRY_MAX]={0};
-	size_t kept=0;
-	while(*ids){
-		size_t length=strcspn(ids,","),at=length?bootmenu_entry_of(list,ids,length):list->count;
-		for(size_t same=at;same<list->count&&same<BOOTMENU_ENTRY_MAX;same++)
-			if(!strcmp(list->entries[same].id,list->entries[at].id))hidden[same]=true;
+bool bootmenu_policy_has(const char*ids,const char*id){
+	size_t length;
+	while(ids&&*ids){
+		while(*ids==',')ids++;
+		length=strcspn(ids,",");
+		if(length==strlen(id)&&!memcmp(ids,id,length))return true;
 		ids+=length;
-		if(*ids)ids++;
 	}
-	for(size_t at=0;at<list->count;at++){
-		if(at<BOOTMENU_ENTRY_MAX&&hidden[at])continue;
-		if(kept!=at)list->entries[kept]=list->entries[at];
-		kept++;
-	}
-	list->count=kept;
+	return false;
 }
 
 void bootmenu_view_policy_merge(bootmenu_view_policy*target,const bootmenu_view_policy*source,
@@ -371,7 +370,12 @@ int bootmenu_policy_read_conf(int bus,char*order,size_t order_size,
 /* Keeps policy out of the scanner: callers supply an order and hidden-id list. */
 void bootmenu_view_apply(bootmenu_list*list,const bootmenu_view_policy*policy){
 	if(!list||!policy)return;
-	if(policy->hidden)bootmenu_policy_hide(list,policy->hidden);
+	for(size_t at=0;at<list->count;at++){
+		if(policy->hidden&&bootmenu_policy_has(policy->hidden,list->entries[at].id)){
+			memmove(list->entries+at,list->entries+at+1,(list->count-at-1U)*sizeof(*list->entries));
+			list->count--,at--;
+		}
+	}
 	if(!policy->order||!policy->order[0])return;
 	if(list->count>1U){
 		bootmenu_entry*sorted=calloc(list->count,sizeof(*sorted));
@@ -380,11 +384,14 @@ void bootmenu_view_apply(bootmenu_list*list,const bootmenu_view_policy*policy){
 		for(const char*cursor=policy->order;*cursor;){
 			size_t length=strcspn(cursor,",");
 			bool present=false;
-			size_t at=length?bootmenu_entry_of(list,cursor,length):list->count;
-			if(at<list->count){
-				for(size_t done=0;done<used;done++)
-					if(!strcmp(sorted[done].id,list->entries[at].id)){present=true;break;}
-				if(!present&&used<list->count)sorted[used++]=list->entries[at];
+			for(size_t at=0;at<list->count;at++){
+				if(length==strlen(list->entries[at].id)&&
+				   !memcmp(cursor,list->entries[at].id,length)){
+					for(size_t done=0;done<used;done++)
+						if(!strcmp(sorted[done].id,list->entries[at].id)){present=true;break;}
+					if(!present&&used<list->count)sorted[used++]=list->entries[at];
+					break;
+				}
 			}
 			cursor+=length;
 			if(*cursor)cursor++;
@@ -401,12 +408,13 @@ void bootmenu_view_apply(bootmenu_list*list,const bootmenu_view_policy*policy){
 }
 
 size_t bootmenu_view_default_index(const bootmenu_list*list,const char*default_id,const bootmenu_view_policy*policy){
-	const char*const wanted[]={policy?policy->next_id:NULL,default_id};
 	if(!list||!list->count)return 0;
-	for(size_t i=0;i<sizeof(wanted)/sizeof(*wanted);i++){
-		size_t at=wanted[i]&&wanted[i][0]?bootmenu_entry_of(list,wanted[i],strlen(wanted[i])):list->count;
-		if(at<list->count&&!list->entries[at].bad)return at;
-	}
+	if(policy&&policy->next_id)
+		for(size_t at=0;at<list->count;at++)
+			if(!list->entries[at].bad&&!strcmp(list->entries[at].id,policy->next_id))return at;
+	if(default_id)
+		for(size_t at=0;at<list->count;at++)
+			if(!list->entries[at].bad&&!strcmp(list->entries[at].id,default_id))return at;
 	for(size_t at=0;at<list->count;at++)if(!list->entries[at].bad)return at;
 	return 0;
 }
