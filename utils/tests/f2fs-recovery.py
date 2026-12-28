@@ -259,7 +259,7 @@ class F2fsImage:
 
 
 def create_base_image(image, files, directories=(), image_size=96 << 20,
-                      extra_features=""):
+                      extra_features="", checksum=True):
     tree = image.with_suffix(".tree")
     tree.mkdir()
     for name in directories:
@@ -270,7 +270,9 @@ def create_base_image(image, files, directories=(), image_size=96 << 20,
         path.write_bytes(content)
     with image.open("xb") as stream:
         stream.truncate(image_size)
-    features = "extra_attr,inode_checksum,flexible_inline_xattr"
+    features = "extra_attr,flexible_inline_xattr"
+    if checksum:
+        features += ",inode_checksum"
     if extra_features:
         features = f"{features},{extra_features}"
     run(["mkfs.f2fs", "-q", "-f", "-U", UUID, "-O", features, image])
@@ -1700,6 +1702,27 @@ def test_foreign_page(build, initramfs, work, label, reserve):
     print(f"PASS {label}: a block of the same recovery is not taken from its file", flush=True)
 
 
+def test_bad_root(build, initramfs, work):
+    """No checksum tells that the root is damaged, and there is an orphan to free."""
+    image = work / "bad-root.img"
+    create_base_image(image, {"plain": bytes(8192)}, checksum=False)
+    run_guest(build, initramfs, image, "orphan-stage", guest_log_name(work, "bad-root-stage"))
+    img = F2fsImage(image)
+    if not img.cp_flags & CP_ORPHAN:
+        raise RuntimeError("unlink did not leave an orphan checkpoint")
+    _, _, node = img.nat_lookup(img.root_ino)
+    raw = bytearray(img.read(node * BLOCK, BLOCK))
+    put64(raw, 24, 0)
+    img.write(node * BLOCK, raw)
+    with image.open("rb") as stream:
+        want = hashlib.file_digest(stream, "sha256").hexdigest()
+    run_guest(build, initramfs, image, "refused", guest_log_name(work, "bad-root"))
+    with image.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != want:
+            raise RuntimeError("the volume was written to before its root was refused")
+    print("PASS bad-root: refused, and nothing was written", flush=True)
+
+
 def test_two_victim_replacements(build,initramfs,work):
     image=work/"two-victim-replacements.img"
     create_base_image(image,{"plain":bytes(8192),"stale":bytes(4096),
@@ -2500,7 +2523,7 @@ def main():
                                            "truncate-keep-size-reserve",
                                            "bad-inode-chksum",
                                            "encrypted-dentry", "foreign-page",
-                                           "foreign-page-reserve"),
+                                           "foreign-page-reserve", "bad-root"),
                         action="append")
     args = parser.parse_args()
     build = args.build.resolve()
@@ -2525,7 +2548,7 @@ def main():
                           "nonempty-dir-fallback", "bad-dentry-slash", "bad-dentry-nul",
                           "fallback-no-space",
                           "truncate-keep-size-reserve", "bad-inode-chksum",
-                          "encrypted-dentry", "foreign-page", "foreign-page-reserve"]
+                          "encrypted-dentry", "foreign-page", "foreign-page-reserve", "bad-root"]
     for case in cases:
         if case == "fsync":
             test_fsync(build, initramfs, args.work, case, False)
@@ -2643,6 +2666,8 @@ def main():
             test_foreign_page(build, initramfs, args.work, case, False)
         elif case == "foreign-page-reserve":
             test_foreign_page(build, initramfs, args.work, case, True)
+        elif case == "bad-root":
+            test_bad_root(build, initramfs, args.work)
     print(f"F2FS-RECOVERY: {len(cases)} passed, 0 failed")
 
 

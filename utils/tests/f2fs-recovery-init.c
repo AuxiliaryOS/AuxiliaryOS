@@ -597,6 +597,15 @@ int main(void){
 	bool fallback=!strncmp(mode,"fallback-",9);
 	if(!options[0]&&!fallback)strcpy(options,"rw");
 	if(mkdir(MOUNTPOINT,0755)&&errno!=EEXIST)fail("create mountpoint");
+	// A volume whose root is damaged mounts in no way. The host sees that nothing was written.
+	if(!strcmp(mode,"refused")){
+		if(!mount(guest_fixture,MOUNTPOINT,"f2fs",0,"rw")||!mount(guest_fixture,MOUNTPOINT,"f2fs",MS_RDONLY,"ro")){
+			errno=EIO;
+			fail("a volume without a root was mounted");
+		}
+		(void)guest_result("PASS: %s",mode);
+		stop_guest(0);
+	}
 	// A log that cannot be replayed refuses rw and leaves the checkpoint readable.
 	if(fallback){
 		if(!mount(guest_fixture,MOUNTPOINT,"f2fs",0,"rw")){

@@ -264,6 +264,13 @@ static int f2fs_probe_mode(optical_super*super,bool recovery){
 			if(r||(r=f2fs_parse_super(super,raw,volume)))goto fail;
 		}
 		if(!volume->shrink_recovery){
+			/* What would be refused below, after recovery committed, is refused before it writes anything. */
+			if((r=f2fs_load_root(super))){
+				if(r!=ENOMEM)r=(int)(F2FS_RECOVERY_FALLBACK_FLAG|EUCLEAN);
+				goto fail;
+			}
+			optical_node_put(super->root);
+			super->root=NULL;
 			uint64_t checkpoint_version=volume->cp_version;
 			if((r=f2fs_recover_mount(super))){
 				if(!volume->write_poisoned&&volume->cp_version==checkpoint_version&&
