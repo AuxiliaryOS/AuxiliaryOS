@@ -460,9 +460,9 @@ def main():
         for _ in focus_budget.poll(guest.wait_diagnostics):
             if settings_window_active(focus_budget):
                 break
-        theme = await_focus(lambda line: re.match(
-            r'^window (\d+) node \d+ button focused "Theme', line))
-        current_focus = theme
+        # The first entry of the page.
+        current_focus = await_focus(lambda line: re.match(
+            r'^window (\d+) node \d+ button focused "Wi-Fi', line))
         output = guest.command("pidof settings")
         tids = re.search(r"(?m)^(\d+(?:[ \t]+\d+)*)\r?$", output)
         assert tids, output

@@ -28,8 +28,9 @@ static int radio(int bus,const char *path,bool authorized){
 	return property;
 }
 
+/* Runs as test-mock-radio.yaml, which owns these names while the network service is down. */
 static int mock_radio(void){
-	int bus=ipcbus_create();
+	int bus=ipcbus_import_service();
 	ipcbus_value *items=ipcbus_value_array(),*entry=ipcbus_value_map();
 	ipcbus_value *wifi=ipcbus_value_map(),*link=ipcbus_value_map();
 	int items_property,radio_property,link_property;

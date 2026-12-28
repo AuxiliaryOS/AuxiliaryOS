@@ -111,15 +111,12 @@ class IdleDesktop(desktop.Desktop):
                     "esysctl status netd"):
                 break
             self.command("true")
-        mock_pid = 0
+        # The unit is masked otherwise: it owns names that are the network service's.
+        mask = "/etc/esysmgr/units/test-mock-radio.yaml"
         try:
-            output = self.command(
-                "desktop-shell-network-selftest mock-radio & echo $!")
-            pids = [line.strip() for line in output.splitlines()
-                    if line.strip().isdecimal()]
-            if not pids:
-                raise RuntimeError(f"mock radio did not start: {output!r}")
-            mock_pid = int(pids[-1])
+            self.command(f"rm {mask}")
+            self.command("esysctl daemon-reload")
+            self.command("esysctl start test-mock-radio")
             self.wait_log("desktop-shell mock radio: ready")
             state = self.command(
                 "busctl --json get /system/network/Wifi/idle-test State")
@@ -131,8 +128,9 @@ class IdleDesktop(desktop.Desktop):
                     return
                 time.sleep(0.1)
         finally:
-            if mock_pid:
-                self.command(f"kill {mock_pid} 2>/dev/null || true")
+            self.command("esysctl stop test-mock-radio || true")
+            self.command(f": > {mask}")
+            self.command("esysctl daemon-reload")
             self.command("esysctl start netd")
             self.wait_netd_running("netd restarts after the radio fixture")
 

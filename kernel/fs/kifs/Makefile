@@ -35,7 +35,7 @@ kifs-test-units := test-firmware-access test-battstats test-link-abi role-probe 
 	test-role-accessibility test-role-accessibility-other \
 	test-role-service-egid test-role-accessibility-egid \
 	test-role-pending-service-egid test-role-pending-accessibility-egid \
-	test-role-missing-user test-usbd-caller \
+	test-role-missing-user test-usbd-caller test-mock-radio \
 	test-role-ipc-admin test-role-ipc-none test-role-ipc-ruid \
 	test-role-ipc-euid test-role-ipc-nocap test-role-ipc-ptrace \
 	test-role-ipc-fork \
@@ -67,7 +67,7 @@ kifs-test-units := test-firmware-access test-battstats test-link-abi role-probe 
 	test-lease-wait-blocker test-lease-waiting \
 	test-lease-restart-error test-role-ipcbus-grant
 kifs-test-programs := role-probe role-probe2 role-probe-other ktests android-images-selftest link-abi firmware-access
-kifs-test-programs += emulated-input-selftest mkfs-format-selftest
+kifs-test-programs += emulated-input-selftest mkfs-format-selftest desktop-shell-network-selftest
 ifeq ($(CONFIG_MODULE_SELFTEST),y)
 kifs-test-programs += module-commands
 kifs-test-units += test-module-commands

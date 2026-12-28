@@ -67,6 +67,7 @@ KIFS_TEST_UNIT(unit_test_role_pending_service_egid,test-role-pending-service-egi
 KIFS_TEST_UNIT(unit_test_role_pending_accessibility_egid,test-role-pending-accessibility-egid,test-role-pending-accessibility-egid)
 KIFS_TEST_UNIT(unit_test_usbd_caller,test-usbd-caller,test-usbd-caller)
 KIFS_TEST_MASKED_UNIT(unit_test_role_missing_user,test-role-missing-user,test-role-missing-user)
+KIFS_TEST_MASKED_UNIT(unit_test_mock_radio,test-mock-radio,test-mock-radio)
 KIFS_TEST_UNIT(unit_test_whoami_service,test-whoami-service,test-whoami-service)
 KIFS_TEST_UNIT(unit_apphost_input_test, apphost-input-test, apphost-input-test)
 KIFS_TEST_UNIT(unit_emulated_input_test,emulated-input-test,emulated-input-test)
@@ -168,6 +169,7 @@ KIFS_PKG_FIXTURE(wrong_key,wrong-key.zip,/tests/extpkg/fixtures/wrong-key.zip)
 #undef KIFS_PKG_FIXTURE
 #endif
 KIFS_TEST_BIN(emulated_input_selftest,emulated-input-selftest,emulated-input-selftest)
+KIFS_TEST_BIN(desktop_shell_network_selftest,desktop-shell-network-selftest,desktop-shell-network-selftest)
 KIFS_TEST_BIN(sshd_session_test,sshd-session-test,ktests)
 KIFS_TEST_BIN(android_images_selftest,android-images-selftest,android-images-selftest)
 KIFS_TEST_BIN(firmware_access,firmware-access,firmware-access)

@@ -1,0 +1,14 @@
+name: test-mock-radio
+type: service
+description: An associated radio in place of the network service, which has to be down
+after: [base]
+service:
+  mode: foreground
+  console: path
+  security:
+    role: service
+  bus-own: [/system/network/Wifi, /system/network/Links]
+  actions:
+    start:
+      command: /kifs/bin/desktop-shell-network-selftest mock-radio
+      user: root
