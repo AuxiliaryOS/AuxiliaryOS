@@ -1014,11 +1014,11 @@ static int recovery_release_block(f2fs_tx*tx,uint32_t ino,uint32_t block,
 		if(r)return r;
 		if(owner.ino!=ino||owner.log>=F2FS_HOT_NODE)return EUCLEAN;
 	}
+	/* This transaction may have given the block to another file. */
+	f2fs_write_page*p=f2fs_tx_page(tx,F2FS_TX_DATA,block,false);
+	if(p&&!p->removed&&p->ino!=ino)return EUCLEAN;
 	int r=f2fs_tx_invalidate(tx,block);
-	if(!r){
-		f2fs_write_page*p=f2fs_tx_page(tx,F2FS_TX_DATA,block,false);
-		if(p)p->removed=true;
-	}
+	if(!r&&p)p->removed=true;
 	return r;
 }
 

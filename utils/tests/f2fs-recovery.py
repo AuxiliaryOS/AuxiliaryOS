@@ -1633,6 +1633,73 @@ def test_xattr_only(build,initramfs,work):
           f"({fsck_output.count('[Ok..]')} Ok checks)",flush=True)
 
 
+def first_data_block(image, ino):
+    return inode_data_blocks(image, ino)[0]
+
+
+def patch_two_fsyncs(image, inodes, reserved=0):
+    """Each file has its first block written anew and synced, in this order; the reserved one has only a place for it."""
+    img = F2fsImage(image)
+    nodes = warm_node_blocks(img, len(inodes))
+    data = warm_data_blocks(img, len(inodes))
+    for index, ino in enumerate(inodes):
+        _, owner, block = img.nat_lookup(ino)
+        if owner != ino or not block:
+            raise RuntimeError(f"seed inode {ino} is missing")
+        raw = bytearray(img.read(block * BLOCK, BLOCK))
+        extra, _, _ = inode_layout(raw)
+        put32(raw, 360 + extra, 0xFFFFFFFF if ino == reserved else data[index])
+        raw[348:360] = bytes(12)
+        set_node_footer(raw, ino, ino, 0, NODE_COLD | NODE_FSYNC, img.node_cp_version(),
+                        0 if index == len(inodes) - 1 else nodes[index + 1])
+        refresh_inode_checksum(img, raw)
+        img.write(nodes[index] * BLOCK, raw)
+        img.write(data[index] * BLOCK, bytes([index + 1]) * BLOCK)
+
+
+def patch_first_pointer(image, ino, block):
+    """The checkpoint's own inode names another block, with a checksum that is right."""
+    img = F2fsImage(image)
+    _, _, node = img.nat_lookup(ino)
+    raw = bytearray(img.read(node * BLOCK, BLOCK))
+    extra, _, _ = inode_layout(raw)
+    put32(raw, 360 + extra, block)
+    raw[348:360] = bytes(12)
+    refresh_inode_checksum(img, raw)
+    img.write(node * BLOCK, raw)
+
+
+def test_foreign_page(build, initramfs, work, label, reserve):
+    """A damaged pointer names the block that recovery has just given to the file before."""
+    sound = work / f"{label}-sound.img"
+    create_base_image(sound, {"plain": bytes(8192), "second": b"\x5a" * 8192})
+    first, second = 4, root_entries(F2fsImage(sound)).get("second", 0)
+    if not second:
+        raise RuntimeError("the second file is missing")
+    # Recovery begins with the file that was synced last.
+    patch_two_fsyncs(sound, (second, first), second if reserve else 0)
+    image = work / f"{label}.img"
+    shutil.copyfile(sound, image)
+    # Without the damage it is replayed, and tells where the block goes.
+    before = F2fsImage(sound)
+    run_guest(build, initramfs, sound, "recover", guest_log_name(work, f"{label}-sound"))
+    fsck_clean(sound, work / f"{label}-sound.fsck.log")
+    given = first_data_block(sound, first)
+    segment, offset = divmod(given - before.main_blkaddr, 512)
+    if bit_test(before.sit_lookup(segment)[1], offset):
+        raise RuntimeError("recovery put the block where the checkpoint has one")
+    if not reserve and first_data_block(sound, second) < given:
+        raise RuntimeError("recovery took the second file first")
+    patch_first_pointer(image, second, given)
+    with image.open("rb") as stream:
+        want = hashlib.file_digest(stream, "sha256").hexdigest()
+    run_guest(build, initramfs, image, "fallback-ro", guest_log_name(work, label))
+    with image.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != want:
+            raise RuntimeError(f"{label}: the refused volume was written to")
+    print(f"PASS {label}: a block of the same recovery is not taken from its file", flush=True)
+
+
 def test_two_victim_replacements(build,initramfs,work):
     image=work/"two-victim-replacements.img"
     create_base_image(image,{"plain":bytes(8192),"stale":bytes(4096),
@@ -2432,7 +2499,8 @@ def main():
                                            "fallback-no-space",
                                            "truncate-keep-size-reserve",
                                            "bad-inode-chksum",
-                                           "encrypted-dentry"),
+                                           "encrypted-dentry", "foreign-page",
+                                           "foreign-page-reserve"),
                         action="append")
     args = parser.parse_args()
     build = args.build.resolve()
@@ -2457,7 +2525,7 @@ def main():
                           "nonempty-dir-fallback", "bad-dentry-slash", "bad-dentry-nul",
                           "fallback-no-space",
                           "truncate-keep-size-reserve", "bad-inode-chksum",
-                          "encrypted-dentry"]
+                          "encrypted-dentry", "foreign-page", "foreign-page-reserve"]
     for case in cases:
         if case == "fsync":
             test_fsync(build, initramfs, args.work, case, False)
@@ -2571,6 +2639,10 @@ def main():
             test_bad_inode_chksum(build, initramfs, args.work)
         elif case == "encrypted-dentry":
             test_encrypted_dentry(build, initramfs, args.work)
+        elif case == "foreign-page":
+            test_foreign_page(build, initramfs, args.work, case, False)
+        elif case == "foreign-page-reserve":
+            test_foreign_page(build, initramfs, args.work, case, True)
     print(f"F2FS-RECOVERY: {len(cases)} passed, 0 failed")
 
 

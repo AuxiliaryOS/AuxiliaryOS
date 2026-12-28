@@ -153,6 +153,21 @@ int f2fs_tx_read_data(f2fs_tx*tx,uint32_t ino,uint32_t logical,
 	return f2fs_tx_crypt_io(tx,BIO_READ,addr,page,crypto);
 }
 
+/*
+ * A data page of this transaction is found by its address alone, and a damaged pointer of another file may name a block
+ * that was free until this transaction gave it out. Is the page the one that was written for this pointer?
+ */
+static void page_owner(f2fs_write_page*page,uint32_t ino,uint32_t logical,uint32_t nid,uint16_t slot){
+	page->ino=ino;
+	page->logical=logical;
+	page->nid=nid;
+	page->slot=slot;
+}
+
+static bool page_of(const f2fs_write_page*page,uint32_t ino,uint32_t logical,const data_slot*slot){
+	return page->ino==ino&&page->logical==logical&&page->nid==slot->nid&&page->slot==slot->slot;
+}
+
 static int change_data(f2fs_tx*tx,uint32_t ino,uint32_t logical,
 	const bio_crypt_ctx*crypto,const void*page,bool raw){
 	data_slot slot;
@@ -162,6 +177,7 @@ static int change_data(f2fs_tx*tx,uint32_t ino,uint32_t logical,
 	uint32_t old=optical_le32(slot.addr),addr=0;
 	bool reserved=old==F2FS_NEW_ADDR;
 	f2fs_write_page*p=old?f2fs_tx_page(tx,F2FS_TX_DATA,old,false):NULL;
+	if(p&&!p->removed&&!page_of(p,ino,logical,&slot))return EUCLEAN;
 	if(p&&!p->removed&&page){
 		p->encrypted=!raw&&crypto!=NULL;
 		if(!raw&&crypto){
@@ -198,6 +214,7 @@ static int change_data(f2fs_tx*tx,uint32_t ino,uint32_t logical,
 		p=f2fs_tx_page(tx,F2FS_TX_DATA,addr,true);
 		if(!p)return ENOMEM;
 		p->address=addr;p->removed=false;
+		page_owner(p,ino,logical,slot.nid,slot.slot);
 		p->encrypted=!raw&&crypto!=NULL;
 		if(!raw&&crypto){
 			p->file_key=*crypto->bc_key;
@@ -279,7 +296,7 @@ int f2fs_tx_reserve_raw_data(f2fs_tx*tx,uint32_t ino,uint32_t logical){
 			if((r=f2fs_tx_owner(tx,old,&owner)))return tx->error=r;
 			if(owner.log>=F2FS_HOT_NODE||owner.ino!=ino||owner.nid!=slot.nid||
 				owner.slot!=slot.slot||owner.logical!=logical)return tx->error=EUCLEAN;
-		}else if(page->removed)return tx->error=EUCLEAN;
+		}else if(page->removed||!page_of(page,ino,logical,&slot))return tx->error=EUCLEAN;
 		if((r=f2fs_tx_invalidate(tx,old)))return tx->error=r;
 		if(page)page->removed=true;
 	}else{
@@ -317,6 +334,7 @@ int f2fs_tx_relocate_raw_data(f2fs_tx*tx,uint32_t block,
 		(uint64_t)block*(F2FS_BLOCK_SIZE/BLOCK_SECTOR_SIZE),page->raw,
 		F2FS_BLOCK_SIZE)))return tx->error=r;
 	page->address=address;
+	page_owner(page,owner->ino,owner->logical,slot.nid,slot.slot);
 	page->raw_view=true;
 	f2fs_put32(slot.addr,address);
 	memzero(slot.inode+348,12);

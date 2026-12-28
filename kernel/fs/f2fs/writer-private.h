@@ -17,6 +17,8 @@ typedef struct f2fs_write_page {
 	uint32_t key;       /* nid for nodes, physical address otherwise */
 	uint32_t address;   /* destination, zero until a dirty node is placed */
 	uint32_t ino;
+	uint32_t nid,logical; /* of a data page: the pointer to it is in this node, at slot */
+	uint16_t slot;
 	bool removed,new_node;
 	bool encrypted,raw_view;
 	bio_crypt_ctx crypto;
