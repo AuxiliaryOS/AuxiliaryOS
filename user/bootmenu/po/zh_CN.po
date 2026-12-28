@@ -67,6 +67,10 @@ msgid "Looking for the disk to start from..."
 msgstr "正在查找要启动的磁盘..."
 
 #: user/bootmenu/ui.c
+msgid "The selected entry is gone. Select another one."
+msgstr "所选的启动项已不存在，请重新选择。"
+
+#: user/bootmenu/ui.c
 #, c-format
 msgid "Starting %s..."
 msgstr "正在启动 %s..."

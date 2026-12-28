@@ -253,6 +253,37 @@ static unsigned bootmenu_ui_test_wish(bootmenu_ui*ui){
 	bootmenu_ui_test_publish(ui,&list);
 	EXPECT(!strcmp(ui->list.entries[0].id,"windows:sda17")&&SELECTED(BOOTMENU_ID_AUXILIARYOS),
 		"AuxiliaryOS is selected when what somebody chose is gone");
+	/* Where AuxiliaryOS is not shown, nothing is: in a folder, and in a menu that hides it. */
+	if(!(entry=bootmenu_list_add(&list)))return failures+1U;
+	strlcpy(entry->id,"folder",sizeof(entry->id));
+	entry->action=BOOTMENU_ACTION_FOLDER;
+	list.order[0]=0;
+	for(size_t at=0;at<2;at++)strlcpy(list.entries[at].parent,"folder",sizeof(list.entries[at].parent));
+	strlcpy(ui->folder,"folder",sizeof(ui->folder));
+	bootmenu_ui_test_publish(ui,&list);
+	(void)bootmenu_ui_folder(ui,"windows:sda9",true);
+	EXPECT(SELECTED("windows:sda9")&&!lv_obj_has_state(ui->boot_button,LV_STATE_DISABLED),"an entry in a folder is selected");
+	strlcpy(list.entries[0].id,"windows:sda5",sizeof(list.entries[0].id));
+	bootmenu_ui_test_publish(ui,&list);
+	EXPECT(ui->selected==ui->list.count&&lv_obj_has_state(ui->boot_button,LV_STATE_DISABLED)&&
+		!strcmp(ui->folder,"folder"),"in a folder nothing is selected when what somebody chose is gone");
+	bootmenu_ui_test_publish(ui,&list);
+	EXPECT(ui->selected==ui->list.count,"nor with the next list");
+	bootmenu_ui_boot(ui);
+	EXPECT(!ui->booting,"and nothing can be booted");
+	bootmenu_ui_select_target(ui,ui->cards[bootmenu_ui_find(ui,"windows:sda5")]);
+	EXPECT(SELECTED("windows:sda5")&&!lv_obj_has_state(ui->boot_button,LV_STATE_DISABLED),
+		"until somebody selects one");
+	ui->folder[0]=0;
+	for(size_t at=0;at<2;at++)list.entries[at].parent[0]=0;
+	strlcpy(list.hidden,BOOTMENU_ID_AUXILIARYOS,sizeof(list.hidden));
+	strlcpy(list.entries[0].id,"windows:sda6",sizeof(list.entries[0].id));
+	bootmenu_ui_test_publish(ui,&list);
+	EXPECT(ui->selected==ui->list.count&&lv_obj_has_state(ui->boot_button,LV_STATE_DISABLED),
+		"nor is anything in a menu without AuxiliaryOS");
+	list.hidden[0]=0;
+	ui->chosen=false;
+	bootmenu_ui_test_publish(ui,&list);
 	#undef EXPECT
 	#undef SELECTED
 	bootmenu_ui_cancel_countdown(ui);

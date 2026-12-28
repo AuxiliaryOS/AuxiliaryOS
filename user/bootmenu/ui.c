@@ -183,10 +183,13 @@ void bootmenu_ui_policy_copy(bootmenu_view_policy*target,
 	target->next_cli=source&&source->next_cli;
 }
 
+/* Nothing is selected when selected is no entry, and nothing can be booted until somebody selects one. */
 static void bootmenu_ui_mark_state(bootmenu_ui*ui,size_t selected){
 	for(size_t index=0;index<ui->card_count;index++)
 		aux_m3_list_item_set_selected(ui->cards[index],index==selected);
-	ui->selected=selected<ui->list.count?selected:0;
+	ui->selected=selected<ui->list.count?selected:ui->list.count;
+	if(ui->boot_button&&(ui->booting||selected>=ui->list.count))lv_obj_add_state(ui->boot_button,LV_STATE_DISABLED);
+	else if(ui->boot_button)lv_obj_remove_state(ui->boot_button,LV_STATE_DISABLED);
 	if(selected<ui->card_count)lv_obj_scroll_to_view(ui->cards[selected],LV_ANIM_OFF);
 	if(ui->boot_error[0]){
 		bootmenu_ui_set_status(ui,ui->boot_error);
@@ -287,11 +290,21 @@ static bool bootmenu_ui_key_visible(bootmenu_ui*ui,uint32_t key,size_t*next){
 	if(key==LV_KEY_UP||key==LV_KEY_LEFT||key==LV_KEY_PREV)direction=-1;
 	else if(key==LV_KEY_DOWN||key==LV_KEY_RIGHT||key==LV_KEY_NEXT)direction=1;
 	else return false;
+	/* With nothing selected, from before the first or after the last. */
+	size_t from=ui->selected<ui->list.count?ui->selected:direction>0?ui->list.count-1U:0;
 	for(size_t step=1;step<=ui->list.count;step++){
-		size_t at=(ui->selected+(direction>0?step:ui->list.count-step))%ui->list.count;
+		size_t at=(from+(direction>0?step:ui->list.count-step))%ui->list.count;
 		if(bootmenu_ui_visible(ui,at)){*next=at;return true;}
 	}
 	return false;
+}
+
+static void bootmenu_ui_select_target(bootmenu_ui*ui,const lv_obj_t*target){
+	for(size_t index=0;index<ui->list.count;index++)
+		if(ui->cards[index]==target){
+			bootmenu_ui_mark(ui,index,true);
+			return;
+		}
 }
 
 static void bootmenu_ui_key(lv_event_t*event){
@@ -304,7 +317,9 @@ static void bootmenu_ui_key(lv_event_t*event){
 		bootmenu_ui_mark(ui,next,true);
 		ui->chosen=true;
 		bootmenu_ui_cancel_countdown(ui);
-	}else if(key==LV_KEY_ENTER)bootmenu_ui_request_boot(ui,false);
+	}else if(key==LV_KEY_ENTER&&ui->selected>=ui->list.count)
+		bootmenu_ui_select_target(ui,lv_event_get_current_target(event));
+	else if(key==LV_KEY_ENTER)bootmenu_ui_request_boot(ui,false);
 	else if(bootmenu_view_is_error_key(key))bootmenu_ui_request_fallback(ui);
 	bootmenu_ui_interaction(event);
 }
@@ -317,13 +332,7 @@ static void bootmenu_ui_select_error(bootmenu_ui*ui,const char*title){
 
 static void bootmenu_ui_card_clicked(lv_event_t*event){
 	bootmenu_ui*ui=lv_event_get_user_data(event);
-	lv_obj_t*target=lv_event_get_current_target(event);
-	if(!ui||ui->booting)return;
-	for(size_t index=0;index<ui->list.count;index++)
-		if(ui->cards[index]==target){
-			bootmenu_ui_mark(ui,index,true);
-			return;
-		}
+	if(ui&&!ui->booting)bootmenu_ui_select_target(ui,lv_event_get_current_target(event));
 }
 
 static void bootmenu_ui_boot_clicked(lv_event_t*event){
@@ -488,8 +497,10 @@ static size_t bootmenu_ui_folder(bootmenu_ui*ui,const char*preferred,bool focus)
 	ui->focus_programmatic=false;
 	/* In place of an entry that is gone never another system: Boot may be pressed right now. */
 	if(selected==ui->list.count)selected=desktop;
-	if(selected==ui->list.count)selected=first;
+	if(selected==ui->list.count&&(!preferred||!ui->chosen))selected=first;
 	bootmenu_ui_mark(ui,selected,focus);
+	if(selected==ui->list.count&&first<ui->list.count&&!ui->boot_error[0])
+		bootmenu_ui_set_status(ui,_("The selected entry is gone. Select another one."));
 	return selected;
 }
 
@@ -870,7 +881,8 @@ static void bootmenu_ui_on_entries(int bus,int sub,const ipcbus_message*message,
 	if(!ui->chosen&&ui->list.count)
 		index=bootmenu_view_default_index(&ui->list,ui->default_id,&ui->policy);
 	else index=ui->selected;
-	index=bootmenu_ui_folder(ui,ui->chosen?selected:
+	/* Before the first list there was nothing to choose. */
+	index=bootmenu_ui_folder(ui,ui->chosen?(old_count?selected:NULL):
 		ui->list.count&&index<ui->list.count?ui->list.entries[index].id:ui->default_id,
 		focus_card);
 	if(focused&&(focused==ui->boot_button||focused==ui->back_button)){
@@ -881,11 +893,15 @@ static void bootmenu_ui_on_entries(int bus,int sub,const ipcbus_message*message,
 				ui->focus_programmatic=false;
 			}
 		}else{
+			/* The focus goes to a card, which does not select it. */
+			ui->focus_programmatic=true;
 			for(size_t at=0;at<ui->list.count;at++)
-				if(bootmenu_ui_visible(ui,at)){
-					bootmenu_ui_mark(ui,at,true);
+				if(bootmenu_ui_visible(ui,index<ui->list.count?index:at)){
+					lv_group_focus_obj(ui->cards[index<ui->list.count?index:at]);
 					break;
 				}
+			ui->focus_programmatic=false;
+			bootmenu_ui_mark_state(ui,index);
 		}
 	}
 	ui->entries_loaded=true;
