@@ -213,7 +213,8 @@ static void native(const char*mode){
 					}
 				}
 				mutex_lock_uninterruptible(&session->lock);
-				if(mode[0]=='J')second->maximum=0,second->value.u8=1;
+				/* its RETRIEVE may yet put another value there: none is valid */
+				if(mode[0]=='J')second->minimum=2,second->maximum=0,second->value.u8=1;
 				else{
 					efi_hii_ifr_default*value=zalloc(sizeof(*value));
 					efi_hii_ifr_expr*expr=zalloc(sizeof(*expr));
