@@ -315,9 +315,30 @@ invalid:
 	ipcbus_value_free(value);
 	(void)bootmgrd_set_policy(state,&(bootmenu_view_policy){0});
 }
+static int bootmgrd_publish_default(bootmgrd*state){
+	const char*id=bootmenu_wish_find(&state->wish,&state->list,NULL);
+	ipcbus_writer writer;
+	int result;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_string(&writer,id?id:"");
+	if(state->default_entry>=0)result=ipcbus_property_set_writer(state->default_entry,&writer);
+	else if((result=ipcbus_create_property_writer(
+		state->bus,state->path,BOOTMGR_DEFAULT_ENTRY,IPCBUS_PROP_READONLY,&writer,NULL,NULL
+	))>=0)state->default_entry=result,result=0;
+	ipcbus_writer_fini(&writer);
+	return result<0||ipcbus_chmod(state->default_entry,0444)<0?-1:0;
+}
+
+int bootmgrd_set_wish(bootmgrd*state,const bootmenu_wish*wish){
+	if(!state||!wish){errno=EINVAL;return -1;}
+	state->wish=*wish;
+	return bootmgrd_publish_default(state);
+}
+
 static int bootmgrd_publish(bootmgrd*state){
 	ipcbus_writer writer;
 	int result;
+	if(bootmgrd_publish_default(state)<0)aux_log(AUX_LOG_WARN,"bootmgrd","cannot tell the default entry: %s",strerror(errno));
 	ipcbus_writer_init(&writer,NULL,0);
 	bootmenu_wire_write(&writer,state->generation,&state->list);
 	if(state->entries>=0)result=ipcbus_property_set_writer(state->entries,&writer);
@@ -1054,7 +1075,7 @@ int bootmgrd_open(bootmgrd*state,const char*path,const bootmgrd_ops*ops){
 	memset(state,0,sizeof(*state));
 	state->ops=ops?ops:&bootmgrd_default_ops;
 	state->path=path?path:BOOTMGR_BUS_PATH;
-	state->entries=state->devices_watch=state->runtimes_watch=state->child_pipe=-1;
+	state->entries=state->default_entry=state->devices_watch=state->runtimes_watch=state->child_pipe=-1;
 	state->config_watch=state->config_method_watch=-1;
 	state->runtimes=-1;
 	state->devices_seen=-1;
@@ -1139,7 +1160,8 @@ void bootmgrd_close(bootmgrd*state){
 	if(state->bus>=0)(void)ipcbus_destroy(state->bus);
 	bootmenu_list_clear(&state->list);
 	memset(state,0,sizeof(*state));
-	state->bus=state->entries=state->runtimes=state->devices_watch=state->runtimes_watch=state->child_pipe=-1;
+	state->bus=state->entries=state->default_entry=state->runtimes=state->devices_watch=-1;
+	state->runtimes_watch=state->child_pipe=-1;
 	state->config_watch=state->config_method_watch=-1;
 }
 

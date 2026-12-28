@@ -70,6 +70,7 @@ int bootmgrd_main(int argc,char**argv){
 	};
 	const char*path=BOOTMGR_BUS_PATH;
 	static bootmgrd state;
+	bootmenu_wish wish;
 	int option,result;
 	while((option=getopt_long(argc,argv,"p:l",options,NULL))!=-1)switch(option){
 	case 'p':
@@ -95,6 +96,9 @@ int bootmgrd_main(int argc,char**argv){
 		aux_log(AUX_LOG_ERR,"bootmgrd","%s: %s",path,strerror(errno));
 		return 1;
 	}
+	/* The boot menu says so when there is an invalid one. */
+	if(!bootmenu_wish_read(&wish)&&bootmgrd_set_wish(&state,&wish)<0)
+		aux_log(AUX_LOG_WARN,"bootmgrd","cannot tell the default entry: %s",strerror(errno));
 #ifdef BOOTMGRD_TEST_FIXTURES
 	if(!access("/run/bootmgrd-firmware-selftest",F_OK)){
 		extern int bootmgrd_firmware_test(void);

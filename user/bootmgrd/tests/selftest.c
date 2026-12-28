@@ -601,6 +601,15 @@ static int read_entries(bootmenu_list*list,uint64_t*generation){
 	return r;
 }
 
+static bool default_is(const char*wanted){
+	ipcbus_result result={0};
+	if(ipcbus_read_property(client,TEST_PATH,BOOTMGR_DEFAULT_ENTRY,&result)<0)return false;
+	const char*id=ipcbus_view_string(result.value,NULL);
+	bool same=id&&!strcmp(id,wanted);
+	ipcbus_result_release(client,&result);
+	return same;
+}
+
 /* Steps the daemon until its entries reach generation. */
 static uint64_t wait_generation(uint64_t wanted){
 	test_wait_while(server.generation<wanted)if(bootmgrd_step(&server,-1)<0)break;
@@ -992,6 +1001,21 @@ static void test_entries(void){
 	);
 	check(list.count==1&&list.entries[0].boot_number_valid&&list.entries[0].boot_number==0,
 		"the daemon maps the firmware boot number");
+	check(default_is(""),"without a wish there is no default entry");
+	if(server.list.count==1){
+		bootmenu_entry*entry=&server.list.entries[0];
+		char id[BOOTMENU_ID_MAX];
+		strlcpy(id,entry->id,sizeof(id));
+		strlcpy(entry->id,"windows:dm-1p3",sizeof(entry->id));
+		check(!bootmgrd_set_wish(&server,&(bootmenu_wish){.kind=BOOTMENU_WISH_FILE,.text="/auxos/disks/a.vhdx"})&&default_is(""),
+			"nor while the disk that is wished for is not there");
+		strlcpy(entry->image,"/auxos/disks/a.vhdx",sizeof(entry->image));
+		check(!bootmgrd_set_policy(&server,&(bootmenu_view_policy){0})&&default_is("windows:dm-1p3"),
+			"the default entry is told once it is there");
+		check(!bootmgrd_set_wish(&server,&(bootmenu_wish){0})&&default_is(""),"and no more without the wish");
+		entry->image[0]=0;
+		strlcpy(entry->id,id,sizeof(entry->id));
+	}
 	check(bootmgrd_set_policy(&server,&(bootmenu_view_policy){
 		.order="disk1,disk0",.hidden="disk2",.next_id="disk1"
 	})==0&&read_entries(&list,&generation)==0&&

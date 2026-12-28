@@ -95,6 +95,8 @@ typedef struct bootmgrd{
 	const char*path;
 	int bus;
 	int entries;
+	int default_entry;
+	bootmenu_wish wish;
 	int runtimes;
 	int devices_watch;
 	int config_watch;
@@ -132,6 +134,8 @@ extern int bootmgrd_step(bootmgrd*state,int timeout_ms);
 /* Scans now and publishes what changed. */
 extern int bootmgrd_scan(bootmgrd*state);
 extern int bootmgrd_set_policy(bootmgrd*state,const bootmenu_view_policy*policy);
+/* What the kernel command line asks for, to be told as DefaultEntry. The menu decides for itself. */
+extern int bootmgrd_set_wish(bootmgrd*state,const bootmenu_wish*wish);
 extern int bootmgrd_run(bootmgrd*state,volatile sig_atomic_t*stopping);
 /* Starts an entry from a child; 0, or -errno. */
 extern int bootmgrd_start(bootmgrd*state,const bootmenu_entry*entry);

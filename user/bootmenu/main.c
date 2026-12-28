@@ -115,16 +115,7 @@ static int bootmenu_app_e2e(void){
 #endif
 
 static void bootmenu_read_wish(bootmenu_wish*wish){
-	static char cmdline[4096];
-	size_t length=0;
-	ssize_t r=0;
-	int fd=open("/proc/cmdline",O_RDONLY|O_CLOEXEC);
-	if(fd<0)return;
-	while(length<sizeof(cmdline)-1U&&((r=read(fd,cmdline+length,sizeof(cmdline)-1U-length))>0||(r<0&&errno==EINTR)))
-		if(r>0)length+=(size_t)r;
-	close(fd);
-	cmdline[length]=0;
-	if(bootmenu_wish_parse(cmdline,wish)<0&&errno!=ENOENT)
+	if(bootmenu_wish_read(wish)<0&&errno!=ENOENT)
 		aux_log(AUX_LOG_WARN,"bootmenu","%s on the command line is invalid; ignored",BOOTMENU_WISH_KEY);
 }
 

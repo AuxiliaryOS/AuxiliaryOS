@@ -4,9 +4,11 @@
 #include<conf.h>
 #include<ctype.h>
 #include<errno.h>
+#include<fcntl.h>
 #include<limits.h> /* SIZE_MAX */
 #include<stdlib.h>
 #include<string.h>
+#include<unistd.h>
 
 bootmenu_entry*bootmenu_list_add(bootmenu_list*list){
 	bootmenu_entry*entry;
@@ -170,6 +172,19 @@ int bootmenu_wish_parse(const char*cmdline,bootmenu_wish*wish){
 	}
 	errno=ENOENT;
 	return -1;
+}
+
+int bootmenu_wish_read(bootmenu_wish*wish){
+	static char cmdline[4096];
+	size_t length=0;
+	ssize_t r=0;
+	int fd=open("/proc/cmdline",O_RDONLY|O_CLOEXEC);
+	if(fd<0)return -1;
+	while(length<sizeof(cmdline)-1U&&((r=read(fd,cmdline+length,sizeof(cmdline)-1U-length))>0||(r<0&&errno==EINTR)))
+		if(r>0)length+=(size_t)r;
+	close(fd);
+	cmdline[length]=0;
+	return bootmenu_wish_parse(cmdline,wish);
 }
 
 const char*bootmenu_wish_find(const bootmenu_wish*wish,const bootmenu_list*list,bool*many){

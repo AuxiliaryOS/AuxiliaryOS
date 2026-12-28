@@ -15,6 +15,8 @@ struct lv_group_t;
 /* bootmgrd: Entries holds what it found, as bootmenu_wire_write puts it, and Boot starts one by id. */
 #define BOOTMGR_BUS_PATH "/system/bootmgr"
 #define BOOTMGR_ENTRIES "Entries"
+/* The id of the entry that bootmenu.default on the kernel command line means now, or an empty string. */
+#define BOOTMGR_DEFAULT_ENTRY "DefaultEntry"
 
 #define BOOTMENU_ID_AUXILIARYOS "auxiliaryos"
 #define BOOTMENU_DEFAULT_TIMEOUT 10
@@ -199,6 +201,8 @@ extern const char*bootmenu_resolve_default(
 );
 /* From the kernel command line; ENOENT without one there, EINVAL for one that is not as above. */
 extern int bootmenu_wish_parse(const char*cmdline,bootmenu_wish*wish);
+/* That of the running kernel */
+extern int bootmenu_wish_read(bootmenu_wish*wish);
 /* The id of the entry it means; NULL while there is none, or more than one (then *many is set). */
 extern const char*bootmenu_wish_find(const bootmenu_wish*wish,const bootmenu_list*list,bool*many);
 extern int bootmenu_list_set_policy(bootmenu_list*list,const bootmenu_view_policy*policy);
