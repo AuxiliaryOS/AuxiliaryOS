@@ -148,8 +148,10 @@ static int f2fs_parse_super(optical_super*super,const uint8_t*raw,f2fs_volume*vo
 		if(!tolerate){log_error("metadata f2fs reject field=s_errors value=nonzero");return EUCLEAN;}
 		log_warn("f2fs s_errors nonzero; tolerated under allow_mounted (read-only)");
 	}
-	if(memcmp(volume->s_stop_reason,"\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
-		sizeof(volume->s_stop_reason))){
+	/* The first counts STOP_CP_REASON_SHUTDOWN: Android stops its volume so whenever it powers off. The others are faults. */
+	bool stopped=false;
+	for(unsigned i=1;i<sizeof(volume->s_stop_reason);i++)stopped|=volume->s_stop_reason[i]!=0;
+	if(stopped){
 		if(!tolerate){log_error("metadata f2fs reject field=s_stop_reason value=nonzero");return EUCLEAN;}
 		log_warn("f2fs s_stop_reason nonzero; tolerated under allow_mounted (read-only)");
 	}

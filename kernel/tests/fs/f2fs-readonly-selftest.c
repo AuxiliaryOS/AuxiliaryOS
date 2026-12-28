@@ -292,8 +292,10 @@ static int f2fs_readonly_selftest(void){
 	check(expect_error(f,&probe,EINVAL,NULL),"checkpoint payload overflow is rejected");
 	fixture(f,1);set_super_u32(f,2794,1);
 	check(expect_error(f,&probe,EUCLEAN,&probe.reject_counter),"nonzero error counter is rejected");
-	fixture(f,1);set_super_u32(f,2762,1);
-	check(expect_error(f,&probe,EUCLEAN,&probe.reject_counter),"nonzero stop counter is rejected");
+	fixture(f,1);set_super_u32(f,2762,0xffU);
+	check(!f2fs_readonly_probe(&f->disk),"a volume that was shut down is accepted");
+	fixture(f,1);set_super_u32(f,2762,0x1ffU);
+	check(expect_error(f,&probe,EUCLEAN,&probe.reject_counter),"a volume that was stopped by a fault is rejected");
 	fixture(f,1);set_checkpoint_u32(f,32,UINT32_MAX);
 	check(expect_error(f,&probe,EUCLEAN,&probe.reject_geometry),"free segment count overflow is rejected");
 	fixture(f,1);set_checkpoint_u64(f,8,511);
