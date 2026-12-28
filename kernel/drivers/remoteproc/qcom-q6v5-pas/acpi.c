@@ -35,10 +35,9 @@
 #define AUCD_PATH "\\_SB.ADSP.ADCM.AUCD"
 #define AUCD_HID "QCOMF182"
 #define AUCD_ADDRESS 0
-#define AUCD_CODEC_COMPATIBLE "qcom,wcd9385-codec"
 #define AUCD_RESET_NAME "reset-gpios"
-#define AUCD_WAKEUP_NAME "wakeup"
-#define AUCD_CORE_NAME "core"
+#define AUCD_RESET_NODE_NAME "qcom,wcd-rst-gpio-node"
+#define AUCD_RESET_RUN_STATE "aud_active"
 #define AUCD_DMIC_COMPATIBLE "qcom,sm8550-lpass-va-macro"
 #define AUCD_DMIC_RATE_NAME "qcom,dmic-sample-rate"
 
@@ -68,6 +67,18 @@ static const struct{
 	{"spss","spss_region_region","pil-SPSS"},
 	{"video","video_region","pil-VENUS"},
 	{"global-sync","global_sync_region","pil-region-SHR0"},
+};
+
+/* A WCD codec, its links to the RX and TX SoundWire slaves, and the interrupts of the TX controller. */
+static const struct aucd_codec{
+	const char*compatible;
+	const char*rx;
+	const char*tx;
+	const char*wakeup;
+	const char*core;
+}aucd_codecs[]={
+	{"qcom,wcd9385-codec","qcom,rx-device","qcom,tx-device","wakeup","core"},
+	{"qcom,wcd939x-codec","qcom,rx-slave","qcom,tx-slave","swr_wake_irq","swr_master_irq"},
 };
 
 /* PILC and SBTD are shared by both DSPs and published once per run. */
@@ -215,23 +226,84 @@ static void adsp_add_children(aml_bytes*parent,const void*fdt,const char*bus,con
 	aml_bytes_free(&elements);
 }
 
-static bool aucd_wcd_resources(aml_bytes*resources,acpi_dt_context*context,int codec){
+static int aucd_first_phandle(const void*fdt,int node,const char*property){
+	int length;
+	const fdt32_t*cell=fdt_getprop(fdt,node,property,&length);
+	if(!cell||length<(int)sizeof(*cell))return -1;
+	return acpi_dt_node_by_phandle(fdt,fdt32_to_cpu(*cell));
+}
+
+/* The number in the first "gpioN" of @group's pins. */
+static bool aucd_group_pin(const void*fdt,int group,uint16_t*pin){
+	uint32_t number=0;
+	const char*name=fdt_stringlist_get(fdt,group,"pins",0,NULL);
+	if(!name||strncmp(name,"gpio",4)||!name[4])return false;
+	for(const char*s=name+4;*s;s++){
+		if(*s<'0'||*s>'9')return false;
+		number=number*10+(uint32_t)(*s-'0');
+		if(number>UINT16_MAX)return false;
+	}
+	*pin=(uint16_t)number;
+	return true;
+}
+
+/* The vendor tree names the reset line only in the pin state of a node of its own. Low resets the codec. */
+static bool aucd_add_state_reset(aml_bytes*resources,acpi_dt_context*context,int codec){
+	const void*fdt=context->fdt;
+	const char*controller;
+	char property[16];
+	int node,index,state,group;
+	uint16_t pin;
+	bool found;
+	node=aucd_first_phandle(fdt,codec,AUCD_RESET_NODE_NAME);
+	if(node<0||(index=fdt_stringlist_search(fdt,node,"pinctrl-names",AUCD_RESET_RUN_STATE))<0)return false;
+	snprintf(property,sizeof(property),"pinctrl-%d",index);
+	if((state=aucd_first_phandle(fdt,node,property))<0)return false;
+	found=aucd_group_pin(fdt,state,&pin);
+	if(!found)fdt_for_each_subnode(group,fdt,state)if((found=aucd_group_pin(fdt,group,&pin)))break;
+	controller=acpi_namespace_lookup(&context->namespace,acpi_dt_parent(fdt,state));
+	if(!found||!controller)return false;
+	aml_gen_rd_gpio_io(resources,pin,true,controller);
+	return true;
+}
+
+static bool aucd_add_reset(aml_bytes*resources,acpi_dt_context*context,int codec){
 	aml_bytes property;
+	bool added;
+	if(!fdt_getprop(context->fdt,codec,AUCD_RESET_NAME,NULL)){
+		added=aucd_add_state_reset(resources,context,codec);
+		if(!added)acpi_dt_warn("%s has no usable reset line",fdt_get_name(context->fdt,codec,NULL));
+		return added;
+	}
+	aml_bytes_init(&property);
+	added=dsdt_add_gpio_property(resources,&property,context,codec,AUCD_RESET_NAME,AUCD_PATH,0);
+	aml_bytes_free(&property);
+	return added;
+}
+
+/* The driver takes them in this order. */
+static bool aucd_wcd_resources(aml_bytes*resources,acpi_dt_context*context,int codec,const struct aucd_codec*kind){
 	int rx,tx;
-	bool complete;
-	rx=aucd_link_controller(context->fdt,codec,"qcom,rx-device");
-	tx=aucd_link_controller(context->fdt,codec,"qcom,tx-device");
+	rx=aucd_link_controller(context->fdt,codec,kind->rx);
+	tx=aucd_link_controller(context->fdt,codec,kind->tx);
 	if(rx<0||tx<0){
 		acpi_dt_warn("%s has no enabled RX and TX SoundWire links",fdt_get_name(context->fdt,codec,NULL));
 		return false;
 	}
-	aml_bytes_init(&property);
-	complete=dsdt_add_gpio_property(resources,&property,context,codec,AUCD_RESET_NAME,AUCD_PATH,0)&&
-		adsp_add_interrupt(resources,context->fdt,tx,AUCD_WAKEUP_NAME,true)&&
-		adsp_add_interrupt(resources,context->fdt,tx,AUCD_CORE_NAME,true)&&
+	return aucd_add_reset(resources,context,codec)&&
+		adsp_add_interrupt(resources,context->fdt,tx,kind->wakeup,true)&&
+		adsp_add_interrupt(resources,context->fdt,tx,kind->core,true)&&
 		adsp_add_interrupt(resources,context->fdt,rx,NULL,true);
-	aml_bytes_free(&property);
-	return complete;
+}
+
+static int aucd_wcd_codec(const void*fdt,const struct aucd_codec**kind){
+	for(size_t i=0;i<ARRAY_SIZE(aucd_codecs);i++){
+		int codec=acpi_dt_find_compatible(fdt,aucd_codecs[i].compatible);
+		if(codec<0||!acpi_dt_is_enabled(fdt,codec))continue;
+		*kind=&aucd_codecs[i];
+		return codec;
+	}
+	return -1;
 }
 
 static int aucd_dmic_macro(const void*fdt){
@@ -244,10 +316,11 @@ static int aucd_dmic_macro(const void*fdt){
 /* The codec: a WCD on SoundWire, or else digital microphones on the VA macro. */
 static bool aucd_add(aml_bytes*adcm,acpi_dt_context*context){
 	aml_bytes device,resources,miniport;
-	int codec=acpi_dt_find_compatible(context->fdt,AUCD_CODEC_COMPATIBLE);
+	const struct aucd_codec*kind=NULL;
+	int codec=aucd_wcd_codec(context->fdt,&kind);
 	aml_bytes_init(&resources);
-	if(codec>=0&&acpi_dt_is_enabled(context->fdt,codec)){
-		if(!aucd_wcd_resources(&resources,context,codec)){
+	if(codec>=0){
+		if(!aucd_wcd_resources(&resources,context,codec,kind)){
 			acpi_dt_warn("%s cannot be described; not published",AUCD_DEVICE_NAME);
 			aml_bytes_free(&resources);
 			return false;
