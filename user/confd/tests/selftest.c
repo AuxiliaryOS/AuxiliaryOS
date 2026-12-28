@@ -53,6 +53,25 @@ static void on_changed(int bus,int sub,const ipcbus_message*m,void*userdata){
 	if(m->type==IPCBUS_MSG_EVENT&&conf_changed(m,TEST_ROOT))events++;
 }
 
+static unsigned fps_events,language_events;
+
+static void on_shell_changed(int bus,int sub,const ipcbus_message*m,void*userdata){
+	(void)bus,(void)sub,(void)userdata;
+	if(m->type!=IPCBUS_MSG_EVENT)return;
+	if(conf_changed(m,"/desktop/shell/show_fps"))fps_events++;
+	if(conf_changed(m,"/desktop/shell/language"))language_events++;
+}
+
+/* What was not changed must not become what the user chose. */
+static void unchanged_prefs(int bus,shell_prefs*prefs){
+	int sub=conf_watch(bus,CONF_NAMESPACE_SYSTEM,on_shell_changed,NULL);
+	prefs->show_fps=!prefs->show_fps;
+	check(sub>=0&&shell_prefs_save(prefs,NULL)==0,"GUI saves one changed setting");
+	test_wait_while(!fps_events)ipcbus_poll(bus,100);
+	check(fps_events==1&&!language_events,"the settings that did not change are not written");
+	if(sub>=0)ipcbus_close(sub);
+}
+
 static pid_t start_server(int bus){
 	pid_t child;
 	int watch;
@@ -727,6 +746,7 @@ int main(void){
 	prefs.theme=SHELL_PREFS_THEME_LIGHT;
 	check(shell_prefs_save(&prefs,NULL)==0&&get_string(bus,"/desktop/shell/theme","light")&&
 		access(TEST_STORE,F_OK)<0,"GUI updates memory before storage exists");
+	unchanged_prefs(bus,&prefs);
 	permissions(bus);api(bus);transaction_tests(bus);confd_test_values(bus,check);
 	check(conf_namespace_create(bus,BOOT_ITEM_NAMESPACE,0,0,0700,CONF_NAMESPACE_MAX_QUOTA,NULL,0,false)==0,
 		"create private boot manager namespace");

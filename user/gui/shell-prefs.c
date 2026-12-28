@@ -671,8 +671,23 @@ bool shell_prefs_gesture_handle_shown(
 		prefs->gesture_handle_visible&&navigation_handle_visible;
 }
 
+static bool shell_prefs_same(const ipcbus_value*a,const ipcbus_value*b){
+	const char*text=ipcbus_value_as_string(a,NULL),*other=ipcbus_value_as_string(b,NULL);
+	int64_t number,wanted;
+	bool on,want;
+	if(text||other)return text&&other&&!strcmp(text,other);
+	if(ipcbus_value_as_int(a,&number))return ipcbus_value_as_int(b,&wanted)&&number==wanted;
+	return ipcbus_value_as_bool(a,&on)&&ipcbus_value_as_bool(b,&want)&&on==want;
+}
+
+/*
+ * Writes what differs from what is there: a value that is written counts as
+ * chosen here from then on, before any the system that started this one hands over.
+ */
 static int shell_prefs_save_config(const shell_prefs*prefs){
-	ipcbus_value*value;
+	ipcbus_value*value,*stored=NULL;
+	shell_prefs current={0};
+	bool theme_kept;
 	char path[CONF_PATH_MAX];
 	int bus,r=-1,saved;
 	if(shell_prefs_validate(prefs)<0)return -1;
@@ -706,12 +721,20 @@ static int shell_prefs_save_config(const shell_prefs*prefs){
 		ipcbus_value_set(value,"overscan_right",ipcbus_value_int(prefs->overscan_right))<0||
 		ipcbus_value_set(value,"overscan_bottom",ipcbus_value_int(prefs->overscan_bottom))<0)
 		goto done;
+	/* A theme and its pack go together, and the pack in use may follow from the theme. */
+	theme_kept=shell_prefs_load_config(&current)==0&&current.theme==prefs->theme&&
+		!strcmp(current.theme_pack,prefs->theme_pack);
 	if((bus=ipcbus_create())<0)goto done;
+	(void)conf_get(bus,CONF_NAMESPACE_SYSTEM,SHELL_PREFS_CONFIG_PATH,&stored);
 	r=0;
 	for(size_t index=0;index<ipcbus_value_count(value);index++){
 		const char*key=ipcbus_value_key_at(value,index);
+		const ipcbus_value*old;
 		int length;
 		if(!key){errno=EPROTO;r=-1;break;}
+		old=stored?ipcbus_value_get(stored,key):NULL;
+		if(old&&(!strncmp(key,"theme",5)?theme_kept:shell_prefs_same(old,ipcbus_value_get(value,key))))
+			continue;
 		length=snprintf(path,sizeof(path),"%s/%s",SHELL_PREFS_CONFIG_PATH,key);
 		if(length<0||(size_t)length>=sizeof(path)){errno=ENAMETOOLONG;r=-1;break;}
 		if(conf_set(bus,CONF_NAMESPACE_SYSTEM,path,ipcbus_value_get(value,key))<0){r=-1;break;}
@@ -721,6 +744,7 @@ static int shell_prefs_save_config(const shell_prefs*prefs){
 	errno=saved;
 done:
 	saved=errno;
+	ipcbus_value_free(stored);
 	ipcbus_value_free(value);
 	if(r<0)errno=saved;
 	return r;
