@@ -236,10 +236,10 @@ static bool gpi_leftover_freed(gpi_instance*instance){
 
 static void gpi_leftover_test(unsigned*passed,unsigned*failed){
 	/* the GPI structures are too large for the stack */
-	struct{device dev;gpi_device gpi;gpi_instance instance;}*fixture=zalloc(sizeof(*fixture));
+	struct{device dev;gpi_device gpi;gpi_instance instance[2];}*fixture=zalloc(sizeof(*fixture));
 	device*dev=fixture?&fixture->dev:NULL;
 	gpi_device*gpi=fixture?&fixture->gpi:NULL;
-	gpi_instance*instance=fixture?&fixture->instance:NULL;
+	gpi_instance*instance=fixture?fixture->instance:NULL;
 	gpi_leftover_model model={.instance=instance};
 	int r;
 	#define tx(_chid,_opcode) (uint8_t)((_opcode)|(_chid)<<4)
@@ -285,6 +285,33 @@ static void gpi_leftover_test(unsigned*passed,unsigned*failed){
 		gpi_channel_hw_state(instance,GPI_TX_CHANNEL)==GPI_STATE_NOT_ALLOCATED&&
 		gpi_channel_hw_state(instance,GPI_RX_CHANNEL)==GPI_STATE_NOT_ALLOCATED,
 		"a partial clean-up reports the event ring it could not free");
+	/* A client of serial engine 1 gets GPII 0, and the previous OS served an engine by GPII 1. */
+	for(unsigned i=0;i<6;i++){
+		bool ours=i==2,refused=i==3,half=i==4,single=i==5;
+		uint32_t left=i==1?2:1;
+		memzero(gpi->base,gpi->size);
+		model.count=0,model.refuse=refused?GPI_CH_CMD_RESET:-1;
+		for(unsigned chid=single?GPI_RX_CHANNEL:GPI_TX_CHANNEL;chid<GPI_CHANNELS_PER_INSTANCE;chid++){
+			gpi_test_set_state(gpi,GPI_CH_CONTEXT(1,chid)+GPI_CONTEXT_CONFIG,GPI_STATE_STOPPED);
+			gpi_write(gpi,GPI_CH_SCRATCH(1,chid,0),(chid^1U)<<16|(uint32_t)QCOM_GPI_I2C<<4|left);
+		}
+		gpi_test_set_state(gpi,GPI_EV_CONTEXT(1)+GPI_CONTEXT_CONFIG,GPI_STATE_ALLOCATED);
+		mutex_init(&instance->control_lock,"gpi-leftover-control");
+		instance->enabled=true;
+		instance->channels[GPI_TX_CHANNEL].resources=ours||half;
+		instance->event_ring.configured=ours;
+		instance[1].gpi=gpi;
+		instance[1].channels[GPI_TX_CHANNEL].instance=&instance[1];
+		instance[1].channels[GPI_TX_CHANNEL].seid=1;
+		gpi->instances=instance,gpi->max_instances=2;
+		gpi->test_data=&model,gpi->test_write=gpi_test_leftover_write;
+		r=gpi_test_free_engine(&instance[1].channels[GPI_TX_CHANNEL]);
+		gpi->test_write=NULL;
+		if(refused)check(r==ETIMEDOUT&&model.count==1,"an engine another GPII still serves is not served twice");
+		else if(ours||left!=1)check(!r&&model.count==0,"a GPII we set up or of another engine is left alone");
+		else check(!r&&model.count==(single?3U:5U)&&gpi_leftover_freed(instance),
+			"the GPII that served the engine before is freed, also with one channel or while its new client is half set up");
+	}
 	/* The handoff: a started channel, whose STOP leaves an error with the line already off. */
 	memzero(gpi->base,gpi->size);
 	model.count=0,model.refuse=-1,model.raise=true;
@@ -386,6 +413,7 @@ static int qcom_gpi_selftest(void){
 	spinlock_init(&instance->irq_lock);
 	mutex_init(&instance->event_lock,"gpi-test-events");
 	mutex_init(&instance->control_lock,"gpi-test-control");
+	mutex_init(&gpi->setup_lock,"gpi-test-setup");
 	INIT_WORK(&instance->event_work,gpi_event_work);
 	for(unsigned i=0;i<GPI_CHANNELS_PER_INSTANCE;i++){
 		instance->channels[i].instance=instance;

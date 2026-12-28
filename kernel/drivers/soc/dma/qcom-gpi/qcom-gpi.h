@@ -294,6 +294,8 @@ struct gpi_device{
 	uint32_t dynamic_instance_mask;
 	uint32_t static_instance_mask;
 	gpi_instance*instances;
+	/* One channel is set up at a time. Taken before any control lock. */
+	mutex setup_lock;
 	dma_device engine;
 	device_dma_handoff handoff;
 	bool downstream;
@@ -381,6 +383,7 @@ extern int gpi_test_probe(device*dev,const char*compatible);
 extern int gpi_test_remove(device*dev);
 extern int gpi_test_handoff_stop(device*dev);
 extern int gpi_test_free_leftover(gpi_instance*instance);
+extern int gpi_test_free_engine(gpi_channel*channel);
 #endif
 
 #endif

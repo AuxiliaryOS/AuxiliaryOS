@@ -738,6 +738,7 @@ static int gpi_probe(device*dev){
 	gpi->size=(size_t)dev->res->length;
 	gpi->ee_offset=variant->ee_offset;
 	gpi->downstream=variant->downstream;
+	mutex_init(&gpi->setup_lock,"qcom-gpi-setup");
 	if((r=dma_set_mask_and_coherent(dev,UINT64_MAX))!=0)return r;
 	if((r=gpi_read_topology(gpi,variant))!=0)return r;
 	for(unsigned i=0;i<gpi->max_instances;i++)

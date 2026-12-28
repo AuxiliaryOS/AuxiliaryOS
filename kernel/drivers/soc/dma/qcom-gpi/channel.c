@@ -491,9 +491,39 @@ static int gpi_free_leftover(gpi_instance*instance){
 	return r;
 }
 
+/*
+ * The previous OS may have served this serial engine by another GPII, and two of them must not. What a GPII without
+ * an event ring of ours holds was left behind, also while the first channel of its new client waits for the second.
+ * The caller holds the setup lock, so no other GPII is set up meanwhile, and no control lock.
+ */
+static int gpi_free_engine(gpi_channel*channel){
+	gpi_instance*instance=channel->instance;
+	gpi_device*gpi=instance->gpi;
+	unsigned seid=channel->seid;
+	int r=0;
+	for(unsigned i=0;i<gpi->max_instances&&gpi->instances&&!r;i++){
+		gpi_instance*other=&gpi->instances[i];
+		bool same=false;
+		if(other==instance||!other->enabled)continue;
+		if((r=mutex_lock(&other->control_lock))!=0)break;
+		if(!other->event_ring.configured){
+			for(unsigned chid=0;chid<GPI_CHANNELS_PER_INSTANCE;chid++)
+				same|=gpi_channel_hw_state(other,chid)!=GPI_STATE_NOT_ALLOCATED&&
+					(gpi_read(gpi,GPI_CH_SCRATCH(other->id,chid,0))&7U)==seid;
+			if(same)r=gpi_free_leftover(other);
+		}
+		mutex_unlock(&other->control_lock);
+	}
+	return r;
+}
+
 #ifdef CONFIG_FULL_SELFTEST
 int gpi_test_free_leftover(gpi_instance*instance){
 	return gpi_free_leftover(instance);
+}
+
+int gpi_test_free_engine(gpi_channel*channel){
+	return gpi_free_engine(channel);
 }
 #endif
 
@@ -628,7 +658,11 @@ int gpi_alloc_chan(dma_chan*chan){
 	int r=0;
 	if(!channel||(instance=channel->instance)==NULL)return EINVAL;
 	if(__atomic_load_n(&instance->quiescing,__ATOMIC_ACQUIRE))return EBUSY;
-	if((r=mutex_lock(&instance->control_lock))!=0)return r;
+	if((r=mutex_lock(&instance->gpi->setup_lock))!=0)return r;
+	if((r=gpi_free_engine(channel))!=0||(r=mutex_lock(&instance->control_lock))!=0){
+		mutex_unlock(&instance->gpi->setup_lock);
+		return r;
+	}
 	if(channel->resources)goto out;
 	previous=instance->state;
 	if((r=gpi_ring_alloc(instance->gpi,&channel->ring,GPI_TRANSFER_ELEMENTS))!=0)goto out;
@@ -672,6 +706,7 @@ int gpi_alloc_chan(dma_chan*chan){
 	if(!gpi_has_resources(instance))instance->state=GPI_SW_DISABLED;
 	out:
 	mutex_unlock(&instance->control_lock);
+	mutex_unlock(&instance->gpi->setup_lock);
 	return r;
 }
 
