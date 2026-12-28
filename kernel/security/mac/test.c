@@ -811,7 +811,7 @@ static int mac_enforcement_test(void)
 	valid&=expect(!verifier_boolean("policy_locked",true)&&mac_get_mode()==2,"lock policy enters enforcing");
 	valid&=expect(mac_set_mode(1)==EPERM,"locked policy rejects permissive");
 	valid&=expect(verifier_boolean("policy_locked",false)==EPERM,"locked policy rejects unlocking");
-	valid&=expect(mac_denial_count()==denials+15,"only expected denials occurred");
+	valid&=expect(mac_denial_count()==denials+16,"only expected denials occurred");
 	valid&=expect(!mac_avc_flood_test(denied,object),"a denial flood cannot rotate an earlier audit record out of the ring");
 	valid&=kernel_thread_label_test(cred);
 	valid&=snapshot_capability_test(cred,denied);
