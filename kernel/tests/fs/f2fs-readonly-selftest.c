@@ -698,6 +698,31 @@ static int f2fs_gate_forced_write(void){
 	return r;
 }
 
+/* Android's shutdown, the first stop reason, leaves a volume writable; a fault, as META_PAGE here, does not. */
+static int f2fs_gate_stopped(unsigned reason,int expected){
+	f2fs_gate_disk*g=zalloc(sizeof(*g));
+	file*folder=NULL;
+	filesystem*fs=NULL;
+	if(!g)return ENOMEM;
+	f2fs_gate_fixture(g,F2FS_CP_UMOUNT,F2FS_FEATURE_SB_CHKSUM);
+	g->fail_writes=false;
+	uint8_t*s=g->super[0]+F2FS_SUPER_OFFSET;
+	s[2762U+reason]=0xffU;
+	le32(s+3068,f2fs_crc32(F2FS_MAGIC,s,F2FS_SUPER_CRC_OFFSET));
+	memcpy(g->super[1],g->super[0],F2FS_BLOCK_SIZE);
+	int r=f2fs_gate_mount(g,"f2fs-gate-stopped","rw",&folder,&fs);
+	bool ok=f2fs_gate_check(r==expected&&(r?!fs&&!g->writes:fs->write_admitted&&!(fs->mount_flags&MS_RDONLY)),
+		reason?"F2FS refuses to write to a volume that a fault has stopped":
+		"F2FS writes to a volume that was shut down");
+	if(folder){
+		ok&=f2fs_gate_check(!filesystem_umount(folder),"unmount the stopped F2FS");
+		(void)file_remove(folder);
+		file_unref(folder);
+	}
+	f2fs_gate_disk_free(g);
+	return ok?0:EIO;
+}
+
 static int f2fs_gate_volatile_media(void){
 	f2fs_gate_disk*g=zalloc(sizeof(*g));
 	file*folder=NULL;
@@ -974,6 +999,8 @@ static int f2fs_gate_selftest(void){
 	if((e=f2fs_gate_default_readonly())&&!r)r=e;
 	if((e=f2fs_gate_readonly_fallback())&&!r)r=e;
 	if((e=f2fs_gate_forced_write())&&!r)r=e;
+	if((e=f2fs_gate_stopped(0,0))&&!r)r=e;
+	if((e=f2fs_gate_stopped(2,EUCLEAN))&&!r)r=e;
 	if((e=f2fs_gate_volatile_media())&&!r)r=e;
 	if((e=f2fs_gate_poison())&&!r)r=e;
 	if((e=f2fs_gate_crc_roundtrip())&&!r)r=e;

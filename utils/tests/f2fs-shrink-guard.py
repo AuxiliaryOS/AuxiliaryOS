@@ -406,7 +406,16 @@ def tail_image(work, name):
     else:
         run("mkfs.f2fs", "-q", "-f", "-U", UUID, image)
         run("sload.f2fs", "-f", work / "tree", image)
+        # As on a phone: Android has shut it down many times.
+        stop_reason(image, 0, 255)
     return image
+
+
+def stop_reason(image, reason, count):
+    with image.open("r+b") as stream:
+        for copy in range(2):
+            stream.seek(copy * BLOCK + 1024 + 2762 + reason)
+            stream.write(bytes([count]))
 
 
 def journal_room(image, target, old_blocks):
@@ -474,6 +483,16 @@ def long_tail(build, work, samples):
                 raise RuntimeError(f"a tail of {need - less} segments returned {status}, expected {want}")
             image.unlink()
             print(f"WP3b tail of {need - less} segments PASS: {status}", flush=True)
+        if name == "empty":
+            copy_image(original, image)
+            stop_reason(image, 2, 1)
+            before = digest(image)
+            _, status, _ = transaction(build, image, work / "tail-fault.log", "run",
+                                       hashlib.sha256(read_at(image, 0, BLOCK)).hexdigest(), target=target)
+            if status != errno.EUCLEAN or digest(image) != before:
+                raise RuntimeError(f"a volume that a fault has stopped returned {status}")
+            image.unlink()
+            print("WP3b volume stopped by a fault PASS: refused, bytes unchanged", flush=True)
         original.unlink()
 
 

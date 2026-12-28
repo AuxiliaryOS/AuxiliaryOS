@@ -143,7 +143,7 @@ static int layout(optical_super*super,shrink_guard*g,f2fs_resize_layout*plan){
 	r=check_primary(g->log.raw,id,cursor.page);
 	if(!r&&super->disk!=g->log.raw)r=check_primary(super->disk,id,cursor.page);
 	if(!r)r=optical_read(super,F2FS_SUPER_OFFSET,cursor.page,F2FS_SUPER_SIZE);
-	for(unsigned i=2762;!r&&i<2810;i++)if(cursor.page[i])r=EUCLEAN;
+	if(!r&&shrink_super_faulted(cursor.page))r=EUCLEAN;
 	uint32_t available=0;
 	/* Two packs, both superblocks, and the first import of the CP journals.
 	 * A relocation allocates up to five blocks including parent nodes. Each

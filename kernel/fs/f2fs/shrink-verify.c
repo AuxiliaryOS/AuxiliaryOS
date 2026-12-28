@@ -259,7 +259,7 @@ int f2fs_shrink_guard_verify(gendisk*view,uint64_t expected_blocks){
 	if(v->block_count!=expected_blocks||blocks+v->main_blkaddr!=expected_blocks||v->orphan_count||
 		optical_le32(sb+48)!=(expected_blocks-v->segment0_blkaddr)/F2FS_BLOCKS_PER_SEG||
 		reserved>=blocks||v->user_block_count!=blocks-reserved){r=EUCLEAN;goto out;}
-	for(unsigned i=2762;i<2810;i++)if(sb[i]){r=EUCLEAN;goto out;}
+	if(shrink_super_faulted(sb)){r=EUCLEAN;goto out;}
 	s.end=expected_blocks;
 	s.live=maps;
 	s.seen=s.live+map_size;

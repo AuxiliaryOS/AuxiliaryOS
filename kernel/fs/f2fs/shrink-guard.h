@@ -73,4 +73,14 @@ enum shrink_record_kind{
 
 header_func sector_t shrink_sector(uint32_t block){return (sector_t)block*SHRINK_UNIT;}
 
+/*
+ * Has Linux recorded a fault: a stop reason, or an error? The first stop reason
+ * is none. It counts F2FS_IOC_SHUTDOWN, as Android calls at each power off, and
+ * is never set back, so that every volume that has been in use would be refused.
+ */
+header_func bool shrink_super_faulted(const uint8_t*sb){
+	for(unsigned i=2762U+1U;i<2762U+F2FS_MAX_STOP_REASON+F2FS_MAX_ERRORS;i++)if(sb[i])return true;
+	return false;
+}
+
 #endif
