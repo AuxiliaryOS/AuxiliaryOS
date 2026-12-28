@@ -13,6 +13,7 @@
 #include<fcntl.h>
 #include<getopt.h>
 #include<ipcbus.h>
+#include<signal.h>
 #include<linux/dm-ioctl.h>
 #include<linux/fiemap.h>
 #include<stdbool.h>
@@ -24,6 +25,7 @@
 #include<sys/file.h>
 #include<sys/ioctl.h>
 #include<sys/stat.h>
+#include<sys/wait.h>
 #include<time.h>
 #include<unistd.h>
 
@@ -76,7 +78,9 @@ typedef struct map_options{
 	bool dry;
 	unsigned*count;/* only count the files, for the selftest */
 	const char*only;/* of what a scan finds, this file alone */
-	bool unseen;/* bootmgrd waits for this to end before it looks at all: to call it would be to wait for each other */
+	/* For the selftest: what makes the disk of a file, and the boot menu's object, instead of the real ones. */
+	int(*map)(const char*path);
+	const char*menu;
 }map_options;
 
 typedef struct scan_dirent64{
@@ -474,18 +478,15 @@ static int create_vdisk(int bus,int fd,char*name,size_t size,int64_t*instance,in
 
 /*
  * bootmgrd looks when a disk comes, which is before its record is there, and passes over one that has none.
- * With EBUSY it is starting an image, and looks once that has returned. Without it there, it looks when it starts. Any other
- * failure may pass, and nothing else would have it look until the next disk comes.
+ * It may wait for a scan to end before it starts, so this neither has it started nor waits for it. Where nobody serves
+ * the method the record is there before bootmgrd is: it makes the method first, and looks at the disks after that.
  */
-static void menu_look_again(int bus,const char*disk){
-	int r=0;
-	for(unsigned i=0;i<3U;i++){
-		ipcbus_result reply={.timeout_ms=60000};
-		r=ipcbus_call_method(bus,BOOTMGR_OBJECT,"Rescan",NULL,&reply)<0?errno:-reply.status;
-		ipcbus_result_release(bus,&reply);
-		if(!r||r==EBUSY||r==ENOENT||r==EACCES||r==EPERM)break;
-	}
-	if(r&&r!=EBUSY&&r!=ENOENT)fprintf(stderr,"vhdmap: %s may be missing in the boot menu: %s\n",disk,strerror(r));
+static void menu_look_again(const char*object,const char*path){
+	struct ipcbus_call_args call={.path=(uintptr_t)object,.name=(uintptr_t)"Rescan",
+		.flags=IPCBUS_CALL_NOREPLY|IPCBUS_CALL_NO_ACTIVATE};
+	int bus=ipcbus_create(),r=bus<0||ipcbus_sys_call(bus,&call)<0?errno:0;
+	if(bus>=0)(void)ipcbus_destroy(bus);
+	if(r&&r!=ENOENT)fprintf(stderr,"vhdmap: %s may be missing in the boot menu: %s\n",path,strerror(r));
 }
 
 /* reason: what it is about the file that only the kernel can read it */
@@ -513,7 +514,6 @@ static int map_vdisk(const char*path,int fd,const char*reason,const map_options*
 	/* The option may have gone on meanwhile. One of both sees the other: with the disk there it is refused. */
 	if(!why&&!r&&((why=write_refusal(bus))||(unrecorded=record_source(name,path,instance))))
 		undo_disk(bus,name,instance,generation);
-	else if(!why&&!r&&!(opt&&opt->unseen))menu_look_again(bus,name);
 	(void)ipcbus_destroy(bus);
 	if(why){
 		fprintf(stderr,"vhdmap: %s: it %s, so %s\n",path,reason,why);
@@ -598,15 +598,37 @@ static int map_one_vhdx(const char*path,const char*label_arg,const map_options*o
 		fprintf(stderr,"vhdmap: %s: its record could not be written: %s\n",path,strerror(r));
 		return 1;
 	}
-	if(!(opt&&opt->unseen)){
-		int bus=ipcbus_create();
-		if(bus>=0){
-			menu_look_again(bus,dm_name);
-			(void)ipcbus_destroy(bus);
-		}else fprintf(stderr,"vhdmap: %s may be missing in the boot menu: %s\n",dm_name,strerror(errno));
-	}
 	printf("created /dev/%s (%s)\n",dm_name,label);
 	return 0;
+}
+
+/*
+ * Two scans must not make a disk of the same file, so one file at a time. The lock is let go in between, as whoever
+ * starts the boot menu waits for one certain file only, and before the menu is told.
+ */
+static void map_found(const char*path,const map_options*opt,unsigned*mapped,unsigned*failed){
+	int lock=-1,r=1;
+	if(!opt->dry){
+		if(already_mapped(path))return;
+		lock=open(SCAN_LOCK,O_RDWR|O_CREAT|O_CLOEXEC,0600);
+		if(lock<0||flock(lock,LOCK_EX)<0){
+			perror(SCAN_LOCK);
+			goto out;
+		}
+		if(already_mapped(path)){
+			close(lock);
+			return;
+		}
+	}
+	printf("vhdmap: %s\n",path);
+	r=opt->map?opt->map(path):map_one_vhdx(path,NULL,opt);
+	out:
+	if(lock>=0)close(lock);
+	if(r)(*failed)++;
+	else{
+		(*mapped)++;
+		if(!opt->dry)menu_look_again(opt->menu?opt->menu:BOOTMGR_OBJECT,path);
+	}
 }
 
 static void scan_dir_tree(const char*dir,unsigned depth,const map_options*opt,
@@ -635,11 +657,7 @@ static void scan_dir_tree(const char*dir,unsigned depth,const map_options*opt,
 				if(nlen<=5||strncasecmp(de->name+nlen-5,".vhdx",5))continue;
 				if(opt->only&&strcmp(child,opt->only))continue;
 				if(opt->count)(*opt->count)++;
-				else if(opt->dry||!already_mapped(child)){
-					printf("vhdmap: %s\n",child);
-					if(map_one_vhdx(child,NULL,opt))(*failed)++;
-					else (*mapped)++;
-				}
+				else map_found(child,opt,mapped,failed);
 			}
 		}
 	}
@@ -690,7 +708,7 @@ static bool wait_mount_ready(const char*dir,unsigned seconds){
 	}
 }
 
-static int scan_mounts_locked(const char*dir,unsigned depth,const map_options*opt){
+static int scan_mounts(const char*dir,unsigned depth,const map_options*opt){
 	unsigned mapped=0,failed=0;
 	if(dir&&dir[0]&&strcmp(dir,"/")){
 		scan_volume(dir,depth,opt,&mapped,&failed);
@@ -710,26 +728,6 @@ static int scan_mounts_locked(const char*dir,unsigned depth,const map_options*op
 	fclose(fp);
 	printf("vhdmap: %u mapped, %u failed\n",mapped,failed);
 	return failed?1:0;
-}
-
-/* One scan at a time, so that two never make a disk of the same file. */
-static int scan_mounts(const char*dir,unsigned depth,const map_options*opt){
-	int lock=opt->dry?-1:open(SCAN_LOCK,O_RDWR|O_CREAT|O_CLOEXEC,0600);
-	if(!opt->dry&&(lock<0||flock(lock,LOCK_EX)<0)){
-		perror(SCAN_LOCK);
-		if(lock>=0)close(lock);
-		return 1;
-	}
-	int r=scan_mounts_locked(dir,depth,opt);
-	if(lock>=0)close(lock);
-	return r;
-}
-
-/* For the service: whatever VHDX files the userdata mounted now has. */
-static void scan_android_data(void){
-	static const map_options opt={0};
-	if(wait_mount_ready(ANDROID_DATA,0))(void)scan_mounts(ANDROID_DATA,1,&opt);
-	(void)fflush(stdout);
 }
 
 /* The kernel command line, or NULL; to be freed. */
@@ -777,6 +775,33 @@ static bool default_image(const char*line,const char*dir,char*out,size_t size){
 	}
 	out[used]=0;
 	return true;
+}
+
+/* Whether the boot menu starts a disk image by default, and it is there: what a scan of dir finds as image. */
+static bool default_there(const char*dir,char*image,size_t size){
+	struct stat st;
+	char*line=read_cmdline();
+	bool there=line&&default_image(line,dir,image,size)&&!lstat(image,&st)&&S_ISREG(st.st_mode);
+	free(line);
+	return there;
+}
+
+/*
+ * For the service: whatever VHDX files the userdata mounted now has. The one that the menu starts by default comes first
+ * here, too: vhdmap --first, which bootmgrd waits for, may be waiting for the file that this has begun with.
+ */
+static void scan_android_data(void){
+	char image[512];
+	map_options opt={0};
+	if(wait_mount_ready(ANDROID_DATA,0)){
+		if(default_there(ANDROID_DATA,image,sizeof(image))){
+			opt.only=image;
+			(void)scan_mounts(ANDROID_DATA,1,&opt);
+			opt.only=NULL;
+		}
+		(void)scan_mounts(ANDROID_DATA,1,&opt);
+	}
+	(void)fflush(stdout);
 }
 
 /* Whether word is one of the kernel command line's words. */
@@ -875,6 +900,76 @@ static int pieces_selftest(void){
 	return full&&one?0:1;
 }
 
+#define MENU_TEST "/ktest/vhdmap/bootmgr"
+static unsigned menu_told;
+
+static int32_t on_menu_told(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	(void)bus,(void)call,(void)message,(void)userdata;
+	menu_told++;
+	return 0;
+}
+
+/* Like bootmgrd, which is started after vhdmap --first and so after a scan that this one waits for. */
+static void on_menu_wanted(int bus,int sub,const ipcbus_message*message,void*userdata){
+	(void)sub,(void)userdata;
+	if(message->type!=IPCBUS_MSG_ACTIVATE)return;
+	int lock=open(SCAN_LOCK,O_RDWR|O_CREAT|O_CLOEXEC,0600);
+	if(lock>=0&&!flock(lock,LOCK_EX))(void)ipcbus_create_method(bus,MENU_TEST,"Rescan",on_menu_told,NULL);
+	if(lock>=0)close(lock);
+}
+
+static int menu_wanted_child(int ready){
+	int bus=ipcbus_create();
+	if(bus<0||ipcbus_activator(bus,"/ktest/vhdmap",on_menu_wanted,NULL)<0||write(ready,"",1)!=1)return 1;
+	while(ipcbus_poll(bus,-1)>=0||errno==EINTR);
+	return 1;
+}
+
+static int map_nothing(const char*path){
+	(void)path;
+	return 0;
+}
+
+static int menu_selftest(void){
+	static const map_options opt={.map=map_nothing,.menu=MENU_TEST};
+	char root[]="/tmp/vhdmap-menu-XXXXXX",path[64],byte;
+	struct timespec from,to;
+	int ready[2]={-1,-1},bus=-1;
+	bool good=mkdtemp(root)&&!pipe(ready);
+	for(unsigned i=0;good&&i<2;i++){
+		snprintf(path,sizeof(path),"%s/%u.vhdx",root,i);
+		good=touch(path);
+	}
+	pid_t child=good?fork():-1;
+	if(!child)_exit(menu_wanted_child(ready[1]));
+	if(ready[1]>=0)close(ready[1]);
+	good=good&&child>0&&read(ready[0],&byte,1)==1;
+	if(ready[0]>=0)close(ready[0]);
+	(void)clock_gettime(CLOCK_MONOTONIC,&from);
+	good=good&&!scan_mounts(root,0,&opt);
+	(void)clock_gettime(CLOCK_MONOTONIC,&to);
+	good=good&&to.tv_sec-from.tv_sec<5;
+	printf("%s: a scan does not wait for a boot menu that waits for a scan (%lld s)\n",good?"ok":"FAIL",
+		(long long)(to.tv_sec-from.tv_sec));
+	if(child>0){
+		(void)kill(child,SIGKILL);
+		(void)waitpid(child,NULL,0);
+	}
+	menu_told=0;
+	bool told=(bus=ipcbus_create())>=0&&ipcbus_create_method(bus,MENU_TEST,"Rescan",on_menu_told,NULL)>=0&&
+		!scan_mounts(root,0,&opt);
+	for(unsigned i=0;told&&menu_told<2&&i<50;i++)(void)ipcbus_poll(bus,100);
+	told=told&&menu_told==2;
+	printf("%s: a boot menu that is there is told of each disk\n",told?"ok":"FAIL");
+	if(bus>=0)(void)ipcbus_destroy(bus);
+	for(unsigned i=0;i<2;i++){
+		snprintf(path,sizeof(path),"%s/%u.vhdx",root,i);
+		(void)unlink(path);
+	}
+	(void)rmdir(root);
+	return good&&told?0:1;
+}
+
 static int scan_selftest(void){
 	char root[]="/tmp/vhdmap-scan-XXXXXX";
 	unsigned passed=0,failed=0;
@@ -962,11 +1057,11 @@ int main(int argc,char**argv){
 		case 'n':opt.dry=true;break;
 		case 'l':label=optarg;break;
 		case 'b':boot=true;break;
-		case 'F':first=opt.unseen=true;break;
+		case 'F':first=true;break;
 		/* Without the FBE view there is no userdata object to follow. */
 		case 'f':return cmdline_has(FBE_SWITCH)?follow_run(scan_android_data):0;
 #ifdef VHDMAP_SELFTEST
-		case 'T':{int parser=vhdx_selftest(),pieces=pieces_selftest()|record_selftest();return scan_selftest()||parser||pieces;}
+		case 'T':{int parser=vhdx_selftest(),pieces=pieces_selftest()|record_selftest()|menu_selftest();return scan_selftest()||parser||pieces;}
 #endif
 		case 'h':usage();return 0;
 		default:usage();return 2;
@@ -978,12 +1073,12 @@ int main(int argc,char**argv){
 			if(!cmdline_has(FBE_SWITCH)){printf("vhdmap: FBE view not expected on this boot\n");return 0;}
 			if(!wait_mount_ready(scan_dir,wait_sec)){printf("vhdmap: %s not mounted after %u s\n",scan_dir,wait_sec);return 0;}
 		}
-		char image[512],*line=first?read_cmdline():NULL;
-		struct stat st;
-		if(line&&default_image(line,scan_dir,image,sizeof(image))&&!lstat(image,&st)&&S_ISREG(st.st_mode))opt.only=image;
-		free(line);
+		char image[512];
+		if(first&&default_there(scan_dir,image,sizeof(image)))opt.only=image;
 		return scan_mounts(scan_dir,depth,&opt);
 	}
 	if(argc-optind!=1){usage();return 2;}
-	return map_one_vhdx(argv[optind],label,&opt);
+	int r=map_one_vhdx(argv[optind],label,&opt);
+	if(!r&&!opt.dry)menu_look_again(BOOTMGR_OBJECT,argv[optind]);
+	return r;
 }
