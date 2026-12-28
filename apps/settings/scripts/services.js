@@ -25,8 +25,9 @@
     const data = s.get('about');
     s.status('about', data.status);
     s.text('about_release', data.sysname + ' ' + data.release);
-    s.rows('about_list', [fact('Architecture', data.machine), fact('Hostname', data.nodename),
-      fact('Processor', data.cpu_name || '--')]);
+    const name = data.device_name ? [fact('Device name', data.device_name)] : [];
+    s.rows('about_list', name.concat([fact('Architecture', data.machine), fact('Hostname', data.nodename),
+      fact('Processor', data.cpu_name || '--')]));
   };
 
   // --- Wi-Fi ---

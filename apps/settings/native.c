@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* Native model bridge for the settings XML application: the C version's models and service clients. */
 
+#include <conf.h>
 #include <errno.h>
 #include <gui/apphost-native.h>
 #include <gui/bus.h>
@@ -787,9 +788,15 @@ static void get_information(struct settings_state *state, ipcbus_value *map,
 static void get_about(struct settings_state *state, ipcbus_value *map)
 {
 	const settings_system_info *info;
+	ipcbus_value *name = NULL;
 
 	(void)settings_model_refresh(&state->information.model, SETTINGS_PAGE_SYSTEM);
 	info = &state->information.model.system;
+	if (gui_bus() >= 0 &&
+	    conf_get(gui_bus(), CONF_NAMESPACE_SYSTEM, "/system/device_name", &name) == 0 &&
+	    ipcbus_value_as_string(name, NULL))
+		put_s(map, "device_name", ipcbus_value_as_string(name, NULL));
+	ipcbus_value_free(name);
 	put_s(map, "sysname", info->sysname);
 	put_s(map, "release", info->release);
 	put_s(map, "machine", info->machine);

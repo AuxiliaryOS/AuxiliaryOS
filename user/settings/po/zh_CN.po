@@ -406,6 +406,10 @@ msgid "About"
 msgstr "关于"
 
 #: user/settings/ui.c
+msgid "Device name"
+msgstr "设备名称"
+
+#: user/settings/ui.c
 msgid "Configure cutout"
 msgstr "配置挖孔"
 

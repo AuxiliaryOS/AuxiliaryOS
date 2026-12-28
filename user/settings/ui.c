@@ -22,6 +22,7 @@
 #include<gui/shell-prefs.h>
 #include<gui/wallpaper-client.h>
 #include<gui/theme-pack.h>
+#include<conf.h>
 #include<errno.h>
 #include<linux/input-event-codes.h>
 #include<lvgl.h>
@@ -2301,6 +2302,7 @@ static void settings_page_about(lv_obj_t *root)
 	lv_obj_t *card = aux_m3_card(page, AUX_M3_CARD_FILLED);
 	lv_obj_t *list, *text;
 	const settings_system_info *info;
+	ipcbus_value *name = NULL;
 	char line[160];
 
 	(void)settings_model_refresh(&settings_main.information.model, SETTINGS_PAGE_SYSTEM);
@@ -2314,6 +2316,11 @@ static void settings_page_about(lv_obj_t *root)
 	lv_label_set_long_mode(text, LV_LABEL_LONG_WRAP);
 	aux_m3_text_set_variant(text);
 	list = aux_m3_list(page);
+	/* A name for people, which a host name cannot always hold. */
+	if (gui_bus() >= 0 &&
+	    conf_get(gui_bus(), CONF_NAMESPACE_SYSTEM, "/system/device_name", &name) == 0)
+		settings_fact(list, _("Device name"), ipcbus_value_as_string(name, NULL));
+	ipcbus_value_free(name);
 	settings_fact(list, _("Architecture"), info->machine[0] ? info->machine : "--");
 	settings_fact(list, _("Hostname"), info->nodename[0] ? info->nodename : "--");
 	settings_fact(list, _("Processor"), info->cpu_name[0] ? info->cpu_name : "--");
