@@ -18,6 +18,8 @@ struct lv_group_t;
 
 #define BOOTMENU_ID_AUXILIARYOS "auxiliaryos"
 #define BOOTMENU_DEFAULT_TIMEOUT 10
+/* How long the countdown waits for the first entries when a certain disk is to be started. */
+#define BOOTMENU_ENTRIES_WAIT_MS 60000
 #define BOOTMENU_DEVICE_MAX 32U
 #define BOOTMENU_TEXT_MAX 128U
 #define BOOTMENU_ID_MAX (BOOTMENU_TEXT_MAX+8U)

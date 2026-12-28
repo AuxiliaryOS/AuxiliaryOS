@@ -1,0 +1,18 @@
+# The VHDX files that vhdmap left: they turn up in the boot menu as they are mapped.
+name: vhdmap-rest
+type: service
+description: Map the other VHDX files on Android userdata
+wanted-by:
+  - system
+after:
+  - vhdmap
+  - bootmgrd
+service:
+  mode: once
+  security:
+    role: service
+  console: log
+  actions:
+    start:
+      command: /bin/vhdmap --scan=/android-data --depth 1 --wait 1 --boot
+      user: root

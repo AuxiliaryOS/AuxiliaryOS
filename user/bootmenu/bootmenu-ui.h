@@ -71,6 +71,8 @@ typedef struct bootmenu_ui{
 	bootmenu_ui_icon icons[BOOTMENU_UI_ICONS];
 	size_t icon_count;
 	lv_timer_t*countdown;
+	/* The countdown begins with the first entries, or once this has passed. */
+	lv_timer_t*entries_wait;
 	lv_timer_t*deferred_wakeup;
 	lv_timer_t*continue_timeout;
 	bootmenu_list list;

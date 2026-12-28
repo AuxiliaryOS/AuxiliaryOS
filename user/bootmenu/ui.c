@@ -109,6 +109,11 @@ static void bootmenu_ui_set_status(bootmenu_ui*ui,const char*text){
 /* Any touch or key means someone is choosing: stop counting down. */
 static void bootmenu_ui_cancel_countdown(bootmenu_ui*ui){
 	bool cancelled=false;
+	if(ui->entries_wait){
+		lv_timer_delete(ui->entries_wait);
+		ui->entries_wait=NULL;
+		cancelled=true;
+	}
 	if(ui->countdown){
 		lv_timer_delete(ui->countdown);
 		ui->countdown=NULL;
@@ -592,6 +597,24 @@ static void bootmenu_ui_start_countdown(bootmenu_ui*ui,int seconds){
 	bootmenu_ui_update_countdown(ui);
 }
 
+static void bootmenu_ui_end_entries_wait(bootmenu_ui*ui){
+	if(!ui->entries_wait)return;
+	bootmenu_ui_cancel_countdown(ui);
+	bootmenu_ui_start_countdown(ui,ui->timeout);
+}
+
+static void bootmenu_ui_entries_late(lv_timer_t*timer){
+	bootmenu_ui_end_entries_wait(lv_timer_get_user_data(timer));
+}
+
+/* The disk that is to be started may take longer to be found than the countdown does. */
+static void bootmenu_ui_begin_countdown(bootmenu_ui*ui){
+	if(ui->wish.kind!=BOOTMENU_WISH_NONE&&ui->timeout>=0&&!ui->entries_loaded)
+		ui->entries_wait=lv_timer_create(bootmenu_ui_entries_late,BOOTMENU_ENTRIES_WAIT_MS,ui);
+	if(ui->entries_wait)bootmenu_ui_set_status(ui,_("Looking for the disk to start from..."));
+	else bootmenu_ui_start_countdown(ui,ui->timeout);
+}
+
 static void bootmenu_ui_fallback_default(bootmenu_ui*ui,const char*requested){
 	if(!ui->default_fallback_warned)aux_log(
 		AUX_LOG_WARN,"bootmenu","default entry %s was not found; using %s",
@@ -866,6 +889,7 @@ static void bootmenu_ui_on_entries(int bus,int sub,const ipcbus_message*message,
 		}
 	}
 	ui->entries_loaded=true;
+	bootmenu_ui_end_entries_wait(ui);
 	if(ui->countdown)bootmenu_ui_update_countdown(ui);
 	if(saved_boot_error[0]){
 		strlcpy(ui->boot_error,saved_boot_error,sizeof(ui->boot_error));
@@ -1193,7 +1217,7 @@ int bootmenu_ui_run(bootmenu_ui*ui){
 	if(!ui->app)bootmenu_ui_add_builtin(&ui->list);
 	if(bootmenu_ui_add_cards(ui,0)<0)goto fail;
 	bootmenu_ui_mark(ui,0,true);
-	if(!ui->app)bootmenu_ui_start_countdown(ui,ui->timeout);
+	if(!ui->app)bootmenu_ui_begin_countdown(ui);
 	if(!ui->app)bootmenu_ui_hide_for_reveal(ui);
 	if(aux_lv_window_poll(ui->window,0)<0)goto fail;
 	if(!ui->app)bootmenu_ui_take_screen(ui);

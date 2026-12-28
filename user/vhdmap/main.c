@@ -74,6 +74,7 @@ typedef struct dm_builder{
 typedef struct map_options{
 	bool dry;
 	unsigned*count;/* only count the files, for the selftest */
+	const char*only;/* of what a scan finds, this file alone */
 }map_options;
 
 typedef struct scan_dirent64{
@@ -606,6 +607,7 @@ static void scan_dir_tree(const char*dir,unsigned depth,const map_options*opt,
 			}else if(S_ISREG(st.st_mode)){
 				size_t nlen=strlen(de->name);
 				if(nlen<=5||strncasecmp(de->name+nlen-5,".vhdx",5))continue;
+				if(opt->only&&strcmp(child,opt->only))continue;
 				if(opt->count)(*opt->count)++;
 				else if(opt->dry||!already_mapped(child)){
 					printf("vhdmap: %s\n",child);
@@ -704,31 +706,83 @@ static void scan_android_data(void){
 	(void)fflush(stdout);
 }
 
-/* Whether word is one of the kernel command line's words. */
-static bool cmdline_has(const char*word){
+/* The kernel command line, or NULL; to be freed. */
+static char*read_cmdline(void){
 	char*line=malloc(8192U);
-	bool found=false;
-	if(!line)return false;
+	if(!line)return NULL;
 	int fd=open("/proc/cmdline",O_RDONLY|O_CLOEXEC);
 	ssize_t n=fd<0?-1:read(fd,line,8191U);
 	if(fd>=0)close(fd);
-	if(n>0){
-		char*save=NULL;
-		line[n]=0;
-		for(char*at=strtok_r(line," \t\n",&save);at&&!found;at=strtok_r(NULL," \t\n",&save))
-			found=!strcmp(at,word);
+	if(n<=0){free(line);return NULL;}
+	line[n]=0;
+	return line;
+}
+
+static int hex_digit(char c){
+	return c>='0'&&c<='9'?c-'0':c>='a'&&c<='f'?c-'a'+10:c>='A'&&c<='F'?c-'A'+10:-1;
+}
+
+/*
+ * The image that the boot menu starts by default, below dir: the menu's bootmenu.default=file:PATH, with %XX for what is
+ * not plain. It only says which of the files found comes first, so any other PATH is just none of them.
+ */
+static bool default_image(const char*line,const char*dir,char*out,size_t size){
+	static const char key[]="bootmenu.default=",file[]="file:/";
+	size_t used=strlen(dir);
+	const char*at=line;
+	while(strncmp(at,key,sizeof(key)-1U)){
+		at+=strcspn(at," \t\n");
+		at+=strspn(at," \t\n");
+		if(!*at)return false;
 	}
+	at+=sizeof(key)-1U;
+	if(strncmp(at,file,sizeof(file)-1U)||used>=size)return false;
+	memcpy(out,dir,used);
+	for(at+=sizeof(file)-2U;*at&&!strchr(" \t\n",*at);at++){
+		int value=(unsigned char)*at;
+		if(value=='%'){
+			int high=hex_digit(at[1]),low=high<0?-1:hex_digit(at[2]);
+			if(low<0)return false;
+			value=high<<4|low;
+			at+=2;
+		}
+		if(!value||used+1U>=size)return false;
+		out[used++]=(char)value;
+	}
+	out[used]=0;
+	return true;
+}
+
+/* Whether word is one of the kernel command line's words. */
+static bool cmdline_has(const char*word){
+	char*line=read_cmdline();
+	bool found=false;
+	if(!line)return false;
+	char*save=NULL;
+	for(char*at=strtok_r(line," \t\n",&save);at&&!found;at=strtok_r(NULL," \t\n",&save))
+		found=!strcmp(at,word);
 	free(line);
 	return found;
 }
 
 #ifdef VHDMAP_SELFTEST
-/* What a scan like the one at boot finds below dir; -1 if it fails. */
-static int scan_count(const char*dir,unsigned depth){
+/* What a scan like the one at boot finds below dir, of only alone unless NULL; -1 if it fails. */
+static int scan_count_only(const char*dir,unsigned depth,const char*only){
 	unsigned count=0,mapped=0,failed=0;
-	const map_options opt={.dry=true,.count=&count};
+	const map_options opt={.dry=true,.count=&count,.only=only};
 	scan_volume(dir,depth,&opt,&mapped,&failed);
 	return mapped||failed?-1:(int)count;
+}
+
+static int scan_count(const char*dir,unsigned depth){
+	return scan_count_only(dir,depth,NULL);
+}
+
+/* The image that line names below /d is path, or none for NULL. */
+static bool image_is(const char*line,const char*path){
+	char image[32];
+	bool found=default_image(line,"/d",image,sizeof(image));
+	return path?found&&!strcmp(image,path):!found;
 }
 
 static bool touch(const char*path){
@@ -809,6 +863,17 @@ static int scan_selftest(void){
 	check(scan_count(root,2)==1&&scan_count(root,3)==1,"a deeper scan finds it once");
 	check(!mkdir("auxos/disks/old",0700)&&touch("auxos/disks/old/b.vhdx")&&scan_count(root,1)==1,"nothing below the folder");
 	check(!mkdir("other",0700)&&touch("other/c.vhdx")&&touch("d.vhdx")&&scan_count(root,1)==3,"the old places as before");
+	char only[64];
+	snprintf(only,sizeof(only),"%s/auxos/disks/a.vhdx",root);
+	check(scan_count_only(root,1,only)==1,"one file alone");
+	snprintf(only,sizeof(only),"%s/auxos/disks/old/b.vhdx",root);
+	check(scan_count_only(root,1,only)==0,"but none that the scan does not find");
+	check(image_is("quiet bootmenu.default=file:/auxos/a%20b.vhdx x=1","/d/auxos/a b.vhdx")&&
+		image_is("bootmenu.default=file:/a.vhdx\n","/d/a.vhdx"),"the default image of the boot menu");
+	check(image_is("",NULL)&&image_is("quiet",NULL)&&image_is("bootmenu.default=partuuid:1 bootmenu.default=file:/a",NULL)&&
+		image_is("bootmenu.default=file:a",NULL)&&image_is("bootmenu.default=file:/a%2",NULL)&&
+		image_is("bootmenu.default=file:/a%00",NULL)&&image_is("xbootmenu.default=file:/a",NULL)&&
+		image_is("bootmenu.default=file:/a-name-longer-than-the-room-there-is",NULL),"no default image");
 	check(!rename("auxos/disks","away")&&!symlink("../away","auxos/disks")&&scan_count(root,1)==3,
 		"disks as a symlink is not followed");/* away/a.vhdx, other/c.vhdx, d.vhdx */
 	check(!unlink("auxos/disks")&&!rename("away","auxos/disks")&&!mkdir("deep",0700)&&!rename("auxos","deep/auxos")&&
@@ -835,6 +900,7 @@ static void usage(void){
 	puts("  -n, --dry-run     parse VHDX and FIEMAP without creating dm device");
 	puts("  -l, --label NAME  dm device name (default: file basename)");
 	puts("  -b, --boot        do nothing unless the kernel command line has " BOOT_SWITCH);
+	puts("  -F, --first       of a scan, only what the boot menu starts by default, if that is a file there");
 	puts("  -f, --follow      stay, apply the /storage/android-data settings and map as they say");
 #ifdef VHDMAP_SELFTEST
 	puts("  --selftest        run the built-in selftests of the VHDX parser and the scan");
@@ -850,6 +916,7 @@ int main(int argc,char**argv){
 		{"dry-run",no_argument,NULL,'n'},
 		{"label",required_argument,NULL,'l'},
 		{"boot",no_argument,NULL,'b'},
+		{"first",no_argument,NULL,'F'},
 		{"follow",no_argument,NULL,'f'},
 #ifdef VHDMAP_SELFTEST
 		{"selftest",no_argument,NULL,'T'},
@@ -860,15 +927,16 @@ int main(int argc,char**argv){
 	map_options opt={0};
 	const char*label=NULL,*scan_dir=NULL;
 	unsigned depth=SCAN_DEFAULT_DEPTH,wait_sec=0;
-	bool boot=false;
+	bool boot=false,first=false;
 	int c;
-	while((c=getopt_long(argc,argv,"s::d:W:nl:bfh",options,NULL))!=-1)switch(c){
+	while((c=getopt_long(argc,argv,"s::d:W:nl:bFfh",options,NULL))!=-1)switch(c){
 		case 's':scan_dir=optarg?optarg:"/";break;
 		case 'd':depth=(unsigned)strtoul(optarg,NULL,0);break;
 		case 'W':wait_sec=(unsigned)strtoul(optarg,NULL,0);break;
 		case 'n':opt.dry=true;break;
 		case 'l':label=optarg;break;
 		case 'b':boot=true;break;
+		case 'F':first=true;break;
 		/* Without the FBE view there is no userdata object to follow. */
 		case 'f':return cmdline_has(FBE_SWITCH)?follow_run(scan_android_data):0;
 #ifdef VHDMAP_SELFTEST
@@ -884,6 +952,10 @@ int main(int argc,char**argv){
 			if(!cmdline_has(FBE_SWITCH)){printf("vhdmap: FBE view not expected on this boot\n");return 0;}
 			if(!wait_mount_ready(scan_dir,wait_sec)){printf("vhdmap: %s not mounted after %u s\n",scan_dir,wait_sec);return 0;}
 		}
+		char image[512],*line=first?read_cmdline():NULL;
+		struct stat st;
+		if(line&&default_image(line,scan_dir,image,sizeof(image))&&!lstat(image,&st)&&S_ISREG(st.st_mode))opt.only=image;
+		free(line);
 		return scan_mounts(scan_dir,depth,&opt);
 	}
 	if(argc-optind!=1){usage();return 2;}
