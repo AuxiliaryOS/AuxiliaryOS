@@ -64,16 +64,42 @@ static int evacuate_section(optical_super*super,f2fs_tx*tx,uint32_t first){
 	return 0;
 }
 
+/* The next section from *first on that has a block, or the end of the volume. */
+static int find_used_section(f2fs_tx*tx,uint32_t*first){
+	const f2fs_volume*volume=tx->v;
+	for(;*first<volume->segment_count_main;*first+=volume->segs_per_sec){
+		for(uint32_t i=0;i<volume->segs_per_sec;i++){
+			f2fs_sit_entry entry;
+			int error=f2fs_tx_get_sit(tx,*first+i,&entry);
+			if(error)return error;
+			if(entry.vblocks&F2FS_SIT_VBLOCKS_MASK)return 0;
+		}
+	}
+	return 0;
+}
+
+/*
+ * A commit for each section that has blocks, the first of which takes the logs
+ * out of the end, too. An empty section needs none: there may be very many, and
+ * shrink-guard.c has room in its log for the commits that are counted there.
+ */
 static int evacuate_tail(optical_super*super,const f2fs_resize_layout*plan){
 	f2fs_volume*volume=f2fs_volume_of(super);
-	for(uint32_t first=plan->main_segments;first<volume->segment_count_main;
-		first+=volume->segs_per_sec){
+	uint32_t first=plan->main_segments;
+	while(first<volume->segment_count_main){
 		f2fs_tx*tx;
+		bool changes=false;
 		int error=f2fs_tx_begin(super,plan->main_end,&tx);
 		if(error)return error;
+		for(unsigned i=0;i<F2FS_LOG_COUNT;i++)changes|=tx->logs[i].segno>=plan->main_segments;
 		error=f2fs_tx_rotate_logs(tx);
-		if(!error)error=evacuate_section(super,tx,first);
-		if(error)f2fs_tx_abort(tx);
+		if(!error)error=find_used_section(tx,&first);
+		if(!error&&first<volume->segment_count_main){
+			error=evacuate_section(super,tx,first);
+			first+=volume->segs_per_sec;
+			changes=true;
+		}
+		if(error||!changes)f2fs_tx_abort(tx);
 		else error=f2fs_tx_commit(tx);
 		if(error)return error;
 	}

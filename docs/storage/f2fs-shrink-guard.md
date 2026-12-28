@@ -72,8 +72,11 @@ of an interrupted restore is completed first. A changed page needs at most
 one intent and one completion across all attempts; a pending intent is
 completed without another intent. Plan reserves one intent/completion pair
 per metadata page, independent of how many times recovery is interrupted,
-plus the two verification records. Originally live main-area pages have not
-been written. An installer must stop using this rollback after Android takes
+plus the two verification records. The shrink itself cannot use these: it
+stops with `ENOBUFS` before a write that would. Its own part covers one
+commit for each section past the new end that has a block, and one for the
+logs; an empty section is not committed. Originally live main-area pages have
+not been written. An installer must stop using this rollback after Android takes
 ownership of the shrunken filesystem.
 
 Verify reopens the keyed view exclusively, checks both superblocks and

@@ -385,6 +385,87 @@ def cut_matrix(build, work, original, requested, only_normal, args=None):
             print(f"WP3b cut {cut}/{steps} PASS: keyless recover={state}, protected bytes identical", flush=True)
 
 
+def tail_image(work, name):
+    image = work / f"tail-{name}.img"
+    with image.open("wb") as stream:
+        stream.truncate(4 << 30)
+    if name == "logs":
+        # Most logs and the root directory are at the end then. sload.f2fs would take the logs to the front.
+        run("mkfs.f2fs", "-q", "-f", "-U", UUID, "-a", "1", image)
+    else:
+        run("mkfs.f2fs", "-q", "-f", "-U", UUID, image)
+        run("sload.f2fs", "-f", work / "tree", image)
+    return image
+
+
+def journal_room(image, target, old_blocks):
+    """The records that a shrink has written, and how many it may without those for Recover and Verify."""
+    layout = journal_layout(image, target, old_blocks)
+    page = read_at(image, layout["block"] * BLOCK, BLOCK)
+    metadata, limit = struct.unpack_from("<I", page, 120)[0], struct.unpack_from("<I", page, 132)[0]
+    # The last one marks the volume as verified.
+    return layout, layout["records"] - 1, limit - 2 * metadata - 2
+
+
+def long_tail(build, work):
+    """More than a thousand empty sections go: they may not use up the log that Recover needs."""
+    old_blocks, target = (4 << 30) // BLOCK, (1 << 30) // BLOCK
+    need = 0
+    for name in ("empty", "logs"):
+        original = tail_image(work, name)
+        ident = hashlib.sha256(read_at(original, 0, BLOCK)).hexdigest()
+        image = work / f"tail-{name}-run.img"
+        copy_image(original, image)
+        trace, status, steps = transaction(build, image, work / f"tail-{name}.log", "run", ident,
+                                           target=target, trace=True)
+        if status:
+            raise RuntimeError(f"shrink with a long tail returned {status}, see {work / f'tail-{name}.log'}")
+        protected = protected_regions(trace)
+        in_tail = any(start + count > target for start, count in protected)
+        if in_tail != (name == "logs"):
+            raise RuntimeError(f"the {name} image has blocks in the tail: {in_tail}")
+        layout, used, room = journal_room(image, target, old_blocks)
+        if used > room:
+            raise RuntimeError(f"the shrink used {used} records, {room} are for it")
+        _, status, _ = transaction(build, image, work / f"tail-{name}-recover.log", "recover", ident, target=target)
+        if status:
+            raise RuntimeError(f"recovery of a shrink with a long tail returned {status}")
+        check_protected(original, image, protected)
+        image.unlink()
+        print(f"WP3b long tail {name} PASS: {(old_blocks - target) // 512} segments, "
+              f"{used} of {room} records", flush=True)
+        if name == "empty":
+            need = layout["backup"] + 2 * layout["logs"]
+
+        def check(cut):
+            cut_image = work / f"tail-{name}-{cut}.img"
+            copy_image(original, cut_image)
+            transaction(build, cut_image, work / f"tail-{name}-cut-{cut}.log", "run", ident, target=target, cut=cut)
+            _, state, _ = transaction(build, cut_image, work / f"tail-{name}-cut-{cut}-recover.log",
+                                      "recover", ident, target=target)
+            if state not in (0, errno.ENOENT):
+                raise RuntimeError(f"recovery after cut {cut} returned {state}")
+            check_protected(original, cut_image, protected)
+            cut_image.unlink()
+
+        cuts = sorted({1, steps} | {steps * index // 12 for index in range(1, 12)})
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            list(pool.map(check, cuts))
+        print(f"WP3b long tail {name} cuts PASS: {cuts}", flush=True)
+
+        # The tail has to hold the backup and the log: exactly enough, and one segment less.
+        for less, want in ((0, 0), (1, errno.ENOBUFS)) if name == "empty" else ():
+            copy_image(original, image)
+            before = digest(image)
+            small = old_blocks - (need - less) * 512
+            _, status, _ = transaction(build, image, work / f"tail-room-{less}.log", "run", ident, target=small)
+            if status != want or (want and digest(image) != before):
+                raise RuntimeError(f"a tail of {need - less} segments returned {status}, expected {want}")
+            image.unlink()
+            print(f"WP3b tail of {need - less} segments PASS: {status}", flush=True)
+        original.unlink()
+
+
 def oracle_run(build, work, artifacts, oracle_script):
     key = work / "test-key.img"
     key.write_bytes(bytes.fromhex((artifacts / "dm-key.hex").read_text().strip()).ljust(BLOCK, b"\0"))
@@ -430,6 +511,7 @@ def main():
     parser.add_argument("--only-negative", action="store_true")
     parser.add_argument("--only-normal", action="store_true")
     parser.add_argument("--only-recovery", action="store_true")
+    parser.add_argument("--only-long-tail", action="store_true")
     parser.add_argument("--skip-baseline-recovery", action="store_true")
     parser.add_argument("--cuts", type=int, nargs="+")
     parser.add_argument("--recover-cuts", type=int, nargs="+")
@@ -458,7 +540,10 @@ def main():
     if args.legacy_restore:
         ok = legacy_restore(args.build, args.work, original, disk) and ok
     elif ok and not args.only_negative:
-        cut_matrix(args.build, args.work, original, args.cuts, args.only_normal, args)
+        if not args.only_long_tail:
+            cut_matrix(args.build, args.work, original, args.cuts, args.only_normal, args)
+        if not args.only_normal and not args.only_recovery:
+            long_tail(args.build, args.work)
     return 0 if ok else 1
 
 

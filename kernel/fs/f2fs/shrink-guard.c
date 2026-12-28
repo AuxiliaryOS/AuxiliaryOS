@@ -9,6 +9,7 @@ typedef struct shrink_guard{
 	uint8_t*allowed[2],*old_live;
 	unsigned active;
 	uint32_t kept_segments;
+	uint32_t write_limit;		/* records: the rest is for Recover and Verify */
 	bool tail_only;
 }shrink_guard;
 
@@ -99,6 +100,8 @@ int f2fs_guard_write(optical_super*super,uint32_t block,const void*page){
 	if(r)return r;
 	if(!g||block>=g->log.metadata_blocks)return blk_write_owner(super->disk,shrink_sector(block),page,F2FS_BLOCK_SIZE,super);
 	if(!f2fs_test_bit(block,g->allowed[g->active]))return EROFS;
+	/* Nothing has been written then, and what has been can still be taken back. */
+	if(g->log.records+2U>g->write_limit)return ENOBUFS;
 	if((r=shrink_log_append(&g->log,SHRINK_REC_INTENT,block,1,NULL)))return r;
 	r=set_fence(super,g,g->active^1U,block);
 	if(!r)r=blk_write_owner(super->disk,shrink_sector(block),page,F2FS_BLOCK_SIZE,super);
@@ -164,14 +167,17 @@ static int layout(optical_super*super,shrink_guard*g,f2fs_resize_layout*plan){
 	 * Restore skips blocks already equal to the backup, so across any
 	 * number of interrupted Recover attempts each changed metadata block
 	 * consumes at most one intent and one completion. A pending intent is
-	 * completed without another intent. Reserve both verification kinds. */
-	uint64_t records=g->log.metadata_blocks/SHRINK_CHUNK_BLOCKS+2*writes+
-		2ULL*g->log.metadata_blocks+2;
+	 * completed without another intent. Reserve both verification kinds.
+	 * The writes above are those of the commits of evacuate_tail(): one for
+	 * each section with a block, and one more at most for the logs alone. */
+	uint64_t recovery=2ULL*g->log.metadata_blocks+2;
+	uint64_t records=g->log.metadata_blocks/SHRINK_CHUNK_BLOCKS+2*writes+recovery;
 	uint64_t log_pages=1+(records+SHRINK_LOG_ENTRIES-1)/SHRINK_LOG_ENTRIES;
 	uint64_t log_segs=(log_pages+F2FS_BLOCKS_PER_SEG-1)/F2FS_BLOCKS_PER_SEG;
 	if(g->log.backup_count+2*log_segs>available)return ENOBUFS;
 	g->log.log_count=log_segs;
 	g->log.record_limit=records;
+	g->write_limit=records-recovery;
 	g->log.cp_version=optical_le64(v->cp);
 	g->log.cp_crc=optical_le32(v->cp+optical_le32(v->cp+164));
 	return f2fs_resize_preflight(super,sections,plan->reserve_root);
