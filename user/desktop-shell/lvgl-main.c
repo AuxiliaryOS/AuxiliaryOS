@@ -3036,6 +3036,7 @@ static const lv_image_dsc_t*shell_pool_icon(
 	shell_icon_slot*slot;
 	gui_image_view shared;
 	void*pixels;
+	char path[256];
 	int fd=-1;
 	if(!state||!name||!name[0]||strlen(name)>=sizeof(slot->name))return NULL;
 	if(!size)size=24U;
@@ -3082,8 +3083,13 @@ static const lv_image_dsc_t*shell_pool_icon(
 	state->icons=slot;
 	return &slot->descriptor;
 missing:
-	/* Kept too, or every redraw would ask for it again. */
-	if(state->icon_missing>=SHELL_ICON_MISSING_MAX){
+	/*
+	 * A name without a file is kept too, or every redraw would ask for it again. Any other failure may pass:
+	 * while a service is not up yet, the bus answers ENOENT for it as well, so only the file itself tells.
+	 */
+	if(state->icon_missing>=SHELL_ICON_MISSING_MAX||(
+		gui_icon_path(name,path,sizeof(path))==0&&(access(path,F_OK)==0||errno!=ENOENT)
+	)){
 		free(slot);
 		return NULL;
 	}
