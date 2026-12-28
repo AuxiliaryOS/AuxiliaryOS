@@ -766,6 +766,9 @@ int ext_inode_alloc(ext_super*sb,uint16_t mode,uint32_t parent,const char*name,e
 			}
 			n->uid=uid,n->gid=gid;
 			r=ext_inode_times_load(n,zero);
+			// without a journal the power may go before the inode is written in full
+			n->csum_seed=ext_inode_csum_seed(sb,ino,0);
+			ext_inode_csum_set(n,zero);
 			if(!r)r=ext_inode_location(sb,ino,&off,NULL,NULL);
 			if(!r)r=ext_meta_write(sb,off,zero,sb->inode_size);
 			free(zero);
