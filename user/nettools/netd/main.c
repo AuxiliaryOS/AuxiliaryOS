@@ -245,6 +245,7 @@ int netd_main(int argc,char**argv){
 			(void)netd_reconcile(n);
 			dhcp_state_publish(n);
 			(void)netd_subscribe_dhcp(n);
+			netd_country_watch(n);
 			{
 				bool all_ready=n->dhcpd.ready&&n->dnsd.ready;
 				bool settled=all_ready||net_now_ms()>start_deadline;

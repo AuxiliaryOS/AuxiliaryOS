@@ -704,14 +704,12 @@ static void country_load(netd*n){
 
 static void country_event(int bus,int sub,const ipcbus_message*msg,void*data){
 	netd*n=data;
-	(void)bus;
-	if(msg->type==IPCBUS_MSG_HANGUP){
-		n->country_watch=-1;
-		ipcbus_close(sub);
-	}else if(conf_changed(msg,NETD_COUNTRY_PATH))country_load(n);
+	(void)bus;(void)sub;
+	/* The watch outlives confd, and hears UP once that is back. */
+	if(msg->type!=IPCBUS_MSG_HANGUP&&conf_changed(msg,NETD_COUNTRY_PATH))country_load(n);
 }
 
-/* confd may come back after it went: this is called again until it is heard. */
+/* confd may not be there yet: this is called again until it is. */
 void netd_country_watch(netd*n){
 	if(n->country_watch>=0)return;
 	n->country_watch=conf_watch(n->bus,CONF_NAMESPACE_SYSTEM,country_event,n);
