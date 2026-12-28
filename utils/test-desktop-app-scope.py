@@ -55,6 +55,35 @@ class ScopeDesktop(desktop.Desktop):
             {"type": "btn", "data": {"down": False, "button": "left"}}
         ]})
 
+    def key(self, name):
+        for down in (True, False):
+            self.control("input-send-event", {"events": [{"type": "key", "data": {
+                "down": down, "key": {"type": "qcode", "data": name}}}]})
+
+    def home_pixels(self):
+        """What is below the clock."""
+        return self.screenshot("home-keys").read_bytes()[-(self.height - 64) * self.width * 3:]
+
+    def check_keys(self):
+        """The boot menu had the keyboard. Once it has gone, what is typed reaches the search of the home screen."""
+        before = self.home_pixels()
+        for _ in desktop.Wait("home screen at rest").poll(self.wait_diagnostics):
+            time.sleep(1)
+            last, before = before, self.home_pixels()
+            if last == before:
+                break
+        for name in ("c", "backspace"):
+            self.key(name)
+            for _ in desktop.Wait(f"home screen after the key {name}", 15).poll(self.wait_diagnostics):
+                time.sleep(0.2)
+                pixels = self.home_pixels()
+                if pixels != before:
+                    before = pixels
+                    break
+            time.sleep(1)
+            before = self.home_pixels()
+        print("PASS keys reach the home screen after the boot menu", flush=True)
+
     def scene(self):
         output = self.command("busctl --json get /desktop/wm/0 Scene")
         for line in output.splitlines():
@@ -389,6 +418,7 @@ def run(build, output, loops):
             }))
         )
         guest.desktop()
+        guest.check_keys()
         baseline_scopes = guest.scope_count()
         assert baseline_scopes == 0, baseline_scopes
         guest.command("rm -f /tmp/desktop-app-scope-pids /tmp/desktop-app-scope-exit")
