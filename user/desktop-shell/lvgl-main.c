@@ -91,6 +91,8 @@
 #define SHELL_PANEL_CLOCK_WIDTH shell_prefs_px(176U)
 #define SHELL_WALLPAPER_POWER_POLL_MS 1000U
 #define SHELL_TASKBAR_PENDING_TIMEOUT_MS 5000U
+#define SHELL_LEFT_LAUNCH_MAX 4U
+#define SHELL_LEFT_LAUNCH_MS 30000U
 #define SHELL_PANEL_COMPACT_RIGHT_RESERVE shell_prefs_px(80U)
 #define SHELL_PANEL_SESSION_WIDTH shell_prefs_px(56U)
 #define SHELL_PANEL_SESSION_LEFT_GAP shell_prefs_px(8U)
@@ -505,6 +507,15 @@ typedef struct shell_state{
 	uint32_t launch_window_id;
 	uint64_t launch_window_birth;
 	uint64_t launch_wait_frame;
+	/* Those the user went away from before a window came; free with no time in it. */
+	struct{
+		char application[WINDOW_APPLICATION_ID_MAX];
+		pid_t pid;
+		uint64_t until_ms;
+		/* The window that came, from being put away until it is seen to be gone. */
+		uint32_t window_id;
+		uint64_t window_birth;
+	}left_launches[SHELL_LEFT_LAUNCH_MAX];
 	/* The card that answers this launch was there already, and whether it is the one with a title. */
 	bool launch_card_shown;
 	bool launch_card_titled;
@@ -1028,6 +1039,7 @@ static bool shell_refresh_held_shade(shell_state*state);
 static bool shell_refresh_shade(shell_state*state);
 static void shell_refresh_status_bar(shell_state*state);
 static bool shell_update_clock(shell_state*state);
+static void shell_leave_launch(shell_state*state);
 static void shell_build_mobile_nav_buttons(shell_state*state);
 static lv_obj_t*shell_create_ime_button(lv_obj_t*parent,int32_t extent);
 static int shell_build_ui(shell_state*state);
@@ -3116,6 +3128,7 @@ static bool shell_follow_quick_switch(
 	for(size_t index=0;index<count;index++){
 		const struct wm_window_info*window=&windows[index];
 		if(window->id!=id||!(window->flags&WINDOW_STATE_FOCUSED))continue;
+		shell_leave_launch(state);
 		state->active_window_id=window->id;
 		state->active_window_birth=window->birth;
 		strncpy(state->active_title,window->title[0]?window->title:"App",sizeof(state->active_title)-1);
@@ -5352,6 +5365,103 @@ static void shell_layout_choice_end(shell_state*state){
 		fprintf(stderr,"desktop-shell: end the layout choice of window %u: %s\n",source,strerror(errno));
 }
 
+/*
+ * The user goes elsewhere while an application starts. An open window that was
+ * to come back is put away with the others; a new one stays behind when it comes.
+ */
+static void shell_leave_launch(shell_state*state){
+	size_t slot=0;
+	if(!state->launch_waiting)return;
+	if(!state->launch_window_id&&(state->launch_application[0]||state->launch_pid)){
+		for(size_t index=1;index<SHELL_LEFT_LAUNCH_MAX;index++)
+			if(state->left_launches[index].until_ms<state->left_launches[slot].until_ms)slot=index;
+		state->left_launches[slot].pid=state->launch_pid;
+		memcpy(state->left_launches[slot].application,state->launch_application,
+			sizeof(state->left_launches[slot].application));
+		state->left_launches[slot].window_id=0;
+		state->left_launches[slot].until_ms=shell_now_ms()+SHELL_LEFT_LAUNCH_MS;
+		/* No window of it came: the next application, whoever starts it, is a change. */
+		state->mobile_foreground_app=false;
+	}
+	state->launch_window_id=0;
+	state->launch_waiting=false;
+	shell_hide_launch_overlay(state);
+}
+
+static bool shell_left_launch_pending(const shell_state*state){
+	for(size_t index=0;index<SHELL_LEFT_LAUNCH_MAX;index++)
+		if(state->left_launches[index].until_ms)return true;
+	return false;
+}
+
+/* It is started again, and wanted this time. */
+static void shell_want_left_launch(shell_state*state,const char*application){
+	for(size_t index=0;application[0]&&index<SHELL_LEFT_LAUNCH_MAX;index++)
+		if(!strcmp(state->left_launches[index].application,application))
+			state->left_launches[index].until_ms=0;
+}
+
+/* The process ended: a launcher that did its work leaves the application, anything else nothing. */
+static void shell_reap_left_launch(shell_state*state,pid_t child,bool failed){
+	for(size_t index=0;index<SHELL_LEFT_LAUNCH_MAX;index++){
+		if(!state->left_launches[index].until_ms||state->left_launches[index].pid!=child)continue;
+		state->left_launches[index].pid=0;
+		if(failed||!state->left_launches[index].application[0])state->left_launches[index].until_ms=0;
+	}
+}
+
+/* The application left before its window came that window is of. */
+static size_t shell_find_left_launch(shell_state*state,const struct wm_window_info*window){
+	uint64_t now=shell_now_ms();
+	for(size_t index=0;index<SHELL_LEFT_LAUNCH_MAX;index++){
+		if(!state->left_launches[index].until_ms)continue;
+		if(now>=state->left_launches[index].until_ms){
+			state->left_launches[index].until_ms=0;
+			continue;
+		}
+		if(state->left_launches[index].window_id){
+			if(state->left_launches[index].window_id==window->id&&
+				state->left_launches[index].window_birth==window->birth)return index;
+		}else if(desktop_shell_launch_window_matches(
+			window->application,window->owner_pid,
+			state->left_launches[index].application,state->left_launches[index].pid
+		))return index;
+	}
+	return SIZE_MAX;
+}
+
+static void shell_put_left_launches_away(
+	shell_state*state,struct wm_window_info*windows,size_t count
+){
+	if(!shell_left_launch_pending(state))return;
+	for(size_t index=0;index<count;index++){
+		struct wm_window_info*window=&windows[index];
+		size_t left=shell_find_left_launch(state,window);
+		if(left==SIZE_MAX)continue;
+		/* Neither shown nor drawn yet: it may still come up. */
+		if(!(window->flags&WINDOW_STATE_VISIBLE)&&!window->frame&&
+			!state->left_launches[left].window_id)continue;
+		/* It is behind, or the user went to this very one meanwhile. */
+		if(!(window->flags&WINDOW_STATE_VISIBLE)||(window->id==state->active_window_id&&
+			window->birth==state->active_window_birth)){
+			state->left_launches[left].until_ms=0;
+			continue;
+		}
+		if(!state->left_launches[left].window_id){
+			if(gui_wm_client_minimize(state->wm_path,window->id,window->birth)<0){
+				fprintf(stderr,"desktop-shell: keep window %u behind: %s\n",
+					window->id,strerror(errno));
+				state->left_launches[left].until_ms=0;
+				continue;
+			}
+			state->left_launches[left].window_id=window->id;
+			state->left_launches[left].window_birth=window->birth;
+		}
+		/* It is seen until its animation has ended, but it is no application in front. */
+		window->flags&=~(WINDOW_STATE_VISIBLE|WINDOW_STATE_FOCUSED);
+	}
+}
+
 static void shell_go_home_apply(shell_state*state,bool defer_present){
 	if(shell_is_handheld(state)){
 		if(state->handheld.phase==DESKTOP_SHELL_HANDHELD_PAUSED&&
@@ -5397,8 +5507,7 @@ static void shell_go_home_apply(shell_state*state,bool defer_present){
 	state->active_window_id=0;
 	state->active_window_birth=0;
 	state->active_title[0]=0;
-	/* An open window left before it was seen: there is nothing more to wait for. */
-	if(state->launch_window_id)state->launch_window_id=0,state->launch_waiting=false;
+	shell_leave_launch(state);
 	shell_close_shade_immediate(state);
 	shell_hide_launch_overlay(state);
 	if(from_app&&state->mobile_home_layer&&
@@ -5669,6 +5778,7 @@ static void shell_begin_launch(
 		strncpy(state->launch_application,app->id,sizeof(state->launch_application)-1U);
 		state->launch_application[sizeof(state->launch_application)-1U]=0;
 	}
+	shell_want_left_launch(state,state->launch_application);
 	state->launch_window_id=window?window->id:0;
 	state->launch_window_birth=window?window->birth:0;
 	state->launch_wait_frame=window?window->frame:0;
@@ -6978,6 +7088,7 @@ static int shell_activate_task_id(uint32_t id,uint64_t birth,const char*title){
 		}
 		if(shell_motion_enabled(&shell_main))
 			shell_main.wm_transition_quiet_until_ms=shell_now_ms()+340U;
+		shell_leave_launch(&shell_main);
 		if(shell_go_app(&shell_main,id,birth,title?:"App")<0){
 			free(windows);
 			return -1;
@@ -8909,6 +9020,7 @@ static void shell_nav_tasks(lv_event_t*event){
 		fprintf(stderr,"desktop-shell: mobile history: %s\n",strerror(errno));
 		return;
 	}
+	shell_leave_launch(&shell_main);
 	shell_main.mobile_tasks_enter_anim=true;
 	shell_refresh_mobile_workspace(&shell_main);
 	if (from_app && shell_motion_enabled(&shell_main))
@@ -9211,6 +9323,7 @@ static int shell_cycle_mobile_previous(shell_state*state){
 		free(windows);
 		return -1;
 	}
+	shell_leave_launch(state);
 	state->active_window_id=id;
 	state->active_window_birth=birth;
 	snprintf(state->active_title,sizeof(state->active_title),"%s",title);
@@ -14066,6 +14179,7 @@ static bool shell_refresh_tasks(shell_state*state){
 		shell_abort_launch(state,"closed before it was seen");
 		return true;
 	}
+	shell_put_left_launches_away(state,windows,count);
 	if(state->launch_waiting&&
 		(state->launch_window_id||state->launch_application[0]||state->launch_pid)){
 		for(size_t index=0;index<count;index++){
@@ -17778,6 +17892,7 @@ int desktop_shell_main(int argc,char**argv){
 				bool launch_failed=WIFSIGNALED(status)||
 					(WIFEXITED(status)&&WEXITSTATUS(status)!=0);
 				desktop_shell_taskbar_launch_reap(&shell_main.taskbar_launches,child);
+				shell_reap_left_launch(&shell_main,child,launch_failed);
 				if(child==shell_main.launch_pid&&shell_main.launch_waiting){
 					if(!shell_main.launch_application[0]||launch_failed)
 						shell_abort_launch(&shell_main,launch_failed?
@@ -17916,6 +18031,10 @@ int desktop_shell_main(int argc,char**argv){
 			)&&shell_main.mobile_view==SHELL_MOBILE_HOME&&!shell_main.shade_open&&
 				shell_refresh_tasks(&shell_main))
 				changed=true;
+			else if(tasks_changed&&shell_left_launch_pending(&shell_main)&&
+				(shell_main.mobile_view!=SHELL_MOBILE_TASKS||shell_main.shade_open))
+				/* Recents looks at the windows below. */
+				(void)shell_refresh_tasks(&shell_main);
 			bool app_gone=false;
 			if (shell_main.mobile_view == SHELL_MOBILE_APP && tasks_changed &&
 			    !shell_main.launch_waiting &&

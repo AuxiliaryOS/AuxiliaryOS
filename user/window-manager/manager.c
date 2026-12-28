@@ -933,6 +933,9 @@ int wm_dispatch_frame_request(wm_state*state,uint32_t type,uint32_t id){
 		/* A phone's windows have no frame: one minimized plays its close animation first. */
 		if(type==WM_FRAME_REQUEST_MINIMIZE&&state->mobile_layout){
 			gui_window_manager_window window;
+			/* One that plays it already does not begin again. */
+			if(state->transition.active&&state->transition.closing&&
+				state->transition.target.id==id)return 0;
 			if(wm_transitions_enabled(state)&&
 				gui_window_client_manager_window(
 					&state->manager,WINDOW_QUERY_BY_ID,0,id,0,&window
