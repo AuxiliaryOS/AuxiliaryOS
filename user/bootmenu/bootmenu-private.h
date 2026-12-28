@@ -182,6 +182,13 @@ extern int bootmenu_bls_entry_id(char*out,size_t size,const char*device,const ch
 extern bootmenu_entry*bootmenu_list_add(bootmenu_list*list);
 extern void bootmenu_list_clear(bootmenu_list*list);
 /* Resolves the requested id; NULL means discovery is still pending. */
+/*
+ * The entry that a saved id means, or the count of the list. One whose partition had that id when its number was not set off
+ * from the name of the disk is meant if none has it now, and if it is the only one.
+ */
+extern size_t bootmenu_entry_of(const bootmenu_list*list,const char*text,size_t length);
+/* Whether ids, with commas between them, name what id does. */
+extern bool bootmenu_policy_hides(const bootmenu_list*list,const char*ids,const char*id);
 extern const char*bootmenu_resolve_default(
 	const bootmenu_list*list,const char*requested,bool settled
 );

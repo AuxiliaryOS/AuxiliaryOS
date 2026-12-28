@@ -273,17 +273,6 @@ static bool bootmenu_ui_visible(const bootmenu_ui*ui,size_t index){
 		!lv_obj_has_flag(ui->cards[index],LV_OBJ_FLAG_HIDDEN);
 }
 
-static bool bootmenu_ui_policy_has_id(const char*ids,const char*id){
-	size_t length;
-	while(ids&&*ids){
-		while(*ids==',')ids++;
-		length=strcspn(ids,",");
-		if(length==strlen(id)&&!memcmp(ids,id,length))return true;
-		ids+=length;
-	}
-	return false;
-}
-
 static bool bootmenu_ui_key_visible(bootmenu_ui*ui,uint32_t key,size_t*next){
 	int direction=0;
 	if(!next||!ui->list.count)return false;
@@ -762,9 +751,8 @@ static void bootmenu_ui_build(bootmenu_ui*ui){
 }
 
 static size_t bootmenu_ui_find(const bootmenu_ui*ui,const char*id){
-	for(size_t index=0;id&&index<ui->list.count;index++)
-		if(!strcmp(ui->list.entries[index].id,id))return index;
-	return 0;
+	size_t index=id&&*id?bootmenu_entry_of(&ui->list,id,strlen(id)):ui->list.count;
+	return index<ui->list.count?index:0;
 }
 
 static bool bootmenu_ui_focused_card(const bootmenu_ui*ui){
@@ -835,7 +823,7 @@ static void bootmenu_ui_on_entries(int bus,int sub,const ipcbus_message*message,
 	}
 	if(!ui->app&&!ui->chosen){
 		const char*requested=ui->default_id?:BOOTMENU_ID_AUXILIARYOS;
-		if(ui->policy.hidden&&bootmenu_ui_policy_has_id(ui->policy.hidden,requested)){
+		if(ui->policy.hidden&&bootmenu_policy_hides(&list,ui->policy.hidden,requested)){
 			aux_log(AUX_LOG_WARN,"bootmenu","default entry %s is hidden; automatic boot disabled",
 				requested);
 			bootmenu_ui_cancel_countdown(ui);
@@ -1074,13 +1062,10 @@ static void bootmenu_ui_boot(bootmenu_ui*ui){
 	bootmenu_ui_cancel_countdown(ui);
 	if(!ui->app){
 		const char*requested=ui->default_id?:BOOTMENU_ID_AUXILIARYOS;
-		if(ui->policy.next_once&&ui->policy.next_id)
-			for(size_t at=0;at<ui->list.count;at++)
-				if(!ui->list.entries[at].bad&&
-				   !strcmp(ui->list.entries[at].id,ui->policy.next_id)){
-					requested=ui->policy.next_id;
-					break;
-				}
+		if(ui->policy.next_once&&ui->policy.next_id&&*ui->policy.next_id){
+			size_t at=bootmenu_entry_of(&ui->list,ui->policy.next_id,strlen(ui->policy.next_id));
+			if(at<ui->list.count&&!ui->list.entries[at].bad)requested=ui->policy.next_id;
+		}
 		const char*resolved=bootmenu_resolve_default(&ui->list,requested,true);
 		if(!ui->chosen&&resolved&&strcmp(resolved,requested)){
 			bootmenu_ui_fallback_default(ui,requested);

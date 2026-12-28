@@ -54,11 +54,7 @@ static bool bootmenu_id_was(const char*id,const char*text,size_t length){
 	return bootmenu_partition_was(id,first,text,first-1U)&&!memcmp(colon,text+first-1U,size-first);
 }
 
-/*
- * The entry that a saved id means, or the count of the list. One whose partition had that id when its number was not set off
- * from the name of the disk is meant if none has it now, and if it is the only one.
- */
-static size_t bootmenu_entry_of(const bootmenu_list*list,const char*text,size_t length){
+size_t bootmenu_entry_of(const bootmenu_list*list,const char*text,size_t length){
 	size_t found=list->count;
 	for(size_t at=0;at<list->count;at++)
 		if(length==strlen(list->entries[at].id)&&!memcmp(text,list->entries[at].id,length))return at;
@@ -68,6 +64,21 @@ static size_t bootmenu_entry_of(const bootmenu_list*list,const char*text,size_t 
 		found=at;
 	}
 	return found;
+}
+
+bool bootmenu_policy_hides(const bootmenu_list*list,const char*ids,const char*id){
+	size_t size=strlen(id),own=bootmenu_entry_of(list,id,size);
+	while(ids&&*ids){
+		size_t length=strcspn(ids,",");
+		if(length){
+			size_t at=bootmenu_entry_of(list,ids,length);
+			if((length==size&&!memcmp(ids,id,length))||
+				(at<list->count&&own<list->count&&!strcmp(list->entries[at].id,list->entries[own].id)))return true;
+		}
+		ids+=length;
+		if(*ids)ids++;
+	}
+	return false;
 }
 
 const char*bootmenu_resolve_default(

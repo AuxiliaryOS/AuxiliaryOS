@@ -258,6 +258,11 @@ static void test_view_policy_old_names(void){
 	check(bootmenu_view_default_index(&list,"windows:nvme0n112",NULL)==0,"an old name that two had means none");
 	check(bootmenu_resolve_default(&list,"windows:nvme0n11",true)&&
 		!strcmp(bootmenu_resolve_default(&list,"windows:nvme0n11",true),"windows:nvme0n11"),"and is an entry that is there");
+	check(bootmenu_policy_hides(&list,"x,windows:nvme0n11","windows:nvme0n11")&&bootmenu_policy_hides(&list,",windows:nvme0n1p1","windows:nvme0n11")&&
+		bootmenu_policy_hides(&list,"windows:nvme0n11","windows:nvme0n1p1")&&bootmenu_policy_hides(&list,"gone","gone"),
+		"an entry is hidden by either name");
+	check(!bootmenu_policy_hides(&list,"windows:nvme0n11","windows:sda1")&&!bootmenu_policy_hides(&list,"windows:nvme0n112","windows:nvme0n1p12")&&
+		!bootmenu_policy_hides(&list,"","windows:sda1"),"and by no name of another");
 	bootmenu_view_apply(&list,&(bootmenu_view_policy){.order="nvme0n12:bls:linux,windows:nvme0n11",.hidden="windows:sda1"});
 	check(list.count==5&&!strcmp(list.entries[0].id,"nvme0n1p2:bls:linux")&&!strcmp(list.entries[1].id,"windows:nvme0n1p1"),
 		"a saved order goes on");
