@@ -1220,6 +1220,9 @@ def camss(source, output):
                   verify=serial_power(False), warnings=(reason,))
     cases.add("camss-serial-no-bus", serial(lambda dtb: fdtput(dtb, "-d", bus, "reg")), split_plan, resources=no_pmic,
               verify=serial_power(False), warnings=("camera@10: unpublished camera bus, omitting the sensor",))
+    # A disabled bus takes its clients with it, and must not take the other cameras.
+    cases.add("camss-serial-disabled-bus", serial(prop(bus, "status", "disabled")), split_plan, resources=no_pmic,
+              verify=serial_power(False), warnings=("i2c@888000: disabled camera bus",))
     cases.add("camss-serial-unpowered", serial(lambda dtb: fdtput(dtb, "-d", front, "cam_vana-supply")),
               front_plan(0), resources=pmic,
               warnings=("incomplete supplies", "camera@10: not powered by the platform, omitting its connection"))
