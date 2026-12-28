@@ -402,7 +402,7 @@ void test_truncate_unmap_close_race(void){
 		check(false,"start the munmap half of the truncate race");
 		goto release;
 	}
-	for(unsigned i=0;i<256&&!storage.close_entered;i++)task_yield();
+	selftest_wait_while(!storage.close_entered)task_yield();
 	close_seen=storage.close_entered;
 	truncate_task=task_create_kernel_ex("truncate-mapping",truncate_mapping_worker,
 		&race,TASK_PRIORITY_DEFAULT,false);
@@ -410,10 +410,9 @@ void test_truncate_unmap_close_race(void){
 		check(false,"start the truncate half of the truncate race");
 		goto release;
 	}
-	for(unsigned i=0;i<256&&!truncate_done;i++){
-		truncate_done=race.truncate_result==0;
-		if(!truncate_done)task_yield();
-	}
+	selftest_wait_while_state(__atomic_load_n(&race.truncate_result,__ATOMIC_ACQUIRE)!=0,
+		"truncate_result=%d",race.truncate_result)task_yield();
+	truncate_done=true;
 	complete(&race.consumer_go);
 	if(consumer_task){
 		int consumer_result=-1;
