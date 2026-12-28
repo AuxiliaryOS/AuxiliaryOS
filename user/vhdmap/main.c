@@ -32,6 +32,7 @@
 #define VDISK_OBJECT "/kernel/storage/virtual-disk"
 #define UNDO_TRIES 30U
 #define SOURCE_DIR "/run/vhdmap"
+#define SOURCE_NEW "/run/vhdmap.new" /* under SCAN_LOCK, or of a single run */
 #define SCAN_LOCK "/run/vhdmap.lock"
 #define ANDROID_DATA "/android-data"
 #define USERDATA_VIEW "/dev/userdata-view"
@@ -295,26 +296,32 @@ static uint32_t storage_sector(const char*path){
 	return (uint32_t)size;
 }
 
-/* A vdisk has an instance as well, since its name is used again after it: the second line. */
-static void record_source(const char*disk,const char*path,int64_t instance){
-	char dev[128]="vhdx";
+/*
+ * A vdisk has an instance as well, since its name is used again after it: the second line. Nobody starts from a disk
+ * without its record, so it is there as a whole or the disk has to go: the caller sees to that.
+ */
+static int record_source(const char*disk,const char*path,int64_t instance){
+	char dev[128]="vhdx",out_path[256],line[768];
+	int n,r=0;
 	(void)resolve_mount_source(path,dev,sizeof(dev));
 	(void)mkdir(SOURCE_DIR,0755);
-	char out_path[256];
-	snprintf(out_path,sizeof(out_path),"%s/%s",SOURCE_DIR,disk);
-	int fd=open(out_path,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0644);
-	if(fd<0){perror(out_path);return;}
-	char line[640];
-	int n=snprintf(line,sizeof(line),"%s %s\n",dev,path);
-	if(instance&&n>0&&n<(int)sizeof(line)){
-		int more=snprintf(line+n,sizeof(line)-(size_t)n,"instance %lld\n",(long long)instance);
-		n=more>0?n+more:-1;
+	n=snprintf(out_path,sizeof(out_path),"%s/%s",SOURCE_DIR,disk);
+	if(n<0||(size_t)n>=sizeof(out_path))return ENAMETOOLONG;
+	n=instance?snprintf(line,sizeof(line),"%s %s\ninstance %lld\n",dev,path,(long long)instance):
+		snprintf(line,sizeof(line),"%s %s\n",dev,path);
+	if(n<0||(size_t)n>=sizeof(line))return ENAMETOOLONG;
+	int fd=open(SOURCE_NEW,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0644);
+	if(fd<0)return errno;
+	for(size_t at=0;!r&&at<(size_t)n;){
+		ssize_t wrote=write(fd,line+at,(size_t)n-at);
+		if(wrote>0)at+=(size_t)wrote;
+		else if(!wrote)r=EIO;
+		else if(errno!=EINTR)r=errno;
 	}
-	if(n>0){
-		size_t wr=(size_t)(n<(int)sizeof(line)?n:(int)sizeof(line)-1);
-		if(write(fd,line,wr)<0)perror(out_path);
-	}
-	close(fd);
+	if(close(fd)<0&&!r)r=errno;
+	if(!r&&rename(SOURCE_NEW,out_path)<0)r=errno;
+	if(r)(void)unlink(SOURCE_NEW);
+	return r;
 }
 
 /* Whether the vdisk that has this name now is the one of the record. */
@@ -402,15 +409,25 @@ static int detach_vdisk(int bus,int64_t instance,int64_t generation){
 	return r;
 }
 
-/* Whoever looks for partitions or filesystems on a new disk has it open for a moment. */
-static void undo_vdisk(int bus,const char*name,int64_t instance,int64_t generation){
+static int remove_dm(const char*label){
+	struct dm_ioctl io;
+	int ctl=open(DM_CTL_PATH,O_RDWR|O_CLOEXEC);
+	if(ctl<0)return errno;
+	init_dm_header(&io,sizeof(io),label,0);
+	int r=ioctl(ctl,DM_DEV_REMOVE,&io)<0?errno:0;
+	close(ctl);
+	return r;
+}
+
+/* Whoever looks for partitions or filesystems on a new disk has it open for a moment. instance 0: name is a dm label. */
+static void undo_disk(int bus,const char*name,int64_t instance,int64_t generation){
 	int r=EBUSY;
 	for(unsigned i=0;i<UNDO_TRIES&&r==EBUSY;i++){
 		if(i){
 			struct timespec t={0,100000000};
 			nanosleep(&t,NULL);
 		}
-		r=detach_vdisk(bus,instance,generation);
+		r=instance?detach_vdisk(bus,instance,generation):remove_dm(name);
 	}
 	if(r)fprintf(stderr,"vhdmap: ERROR: /dev/%s could not be removed again: %s; do not start from it\n",name,strerror(r));
 }
@@ -455,7 +472,7 @@ static int map_vdisk(const char*path,int fd,const char*reason,const map_options*
 	char name[64];
 	int64_t instance=0,generation=0;
 	const char*why;
-	int r;
+	int r,unrecorded=0;
 	if(strchr(path,'\n')){
 		fprintf(stderr,"vhdmap: a file with a line break in its name is not mapped\n");
 		return 1;
@@ -473,7 +490,8 @@ static int map_vdisk(const char*path,int fd,const char*reason,const map_options*
 	why=write_refusal(bus);
 	r=why?0:create_vdisk(bus,fd,name,sizeof(name),&instance,&generation);
 	/* The option may have gone on meanwhile. One of both sees the other: with the disk there it is refused. */
-	if(!why&&!r&&(why=write_refusal(bus)))undo_vdisk(bus,name,instance,generation);
+	if(!why&&!r&&((why=write_refusal(bus))||(unrecorded=record_source(name,path,instance))))
+		undo_disk(bus,name,instance,generation);
 	(void)ipcbus_destroy(bus);
 	if(why){
 		fprintf(stderr,"vhdmap: %s: it %s, so %s\n",path,reason,why);
@@ -484,8 +502,11 @@ static int map_vdisk(const char*path,int fd,const char*reason,const map_options*
 			r==ESTALE?"the disk it differs from was changed since":r==ENOENT?"the disk it differs from is not next to it":strerror(r));
 		return 1;
 	}
+	if(unrecorded){
+		fprintf(stderr,"vhdmap: %s: its record could not be written: %s\n",path,strerror(unrecorded));
+		return 1;
+	}
 	printf("created /dev/%s\n",name);
-	record_source(name,path,instance);
 	return 0;
 }
 
@@ -550,8 +571,12 @@ static int map_one_vhdx(const char*path,const char*label_arg,const map_options*o
 		fprintf(stderr,"vhdmap: %s: dm create failed: %s\n",path,strerror(r));
 		return 1;
 	}
+	if((r=record_source(dm_name,path,0))){
+		undo_disk(-1,label,0,0);
+		fprintf(stderr,"vhdmap: %s: its record could not be written: %s\n",path,strerror(r));
+		return 1;
+	}
 	printf("created /dev/%s (%s)\n",dm_name,label);
-	record_source(dm_name,path,0);
 	return 0;
 }
 
@@ -709,6 +734,25 @@ static bool touch(const char*path){
 	return fd>=0&&!close(fd);
 }
 
+/* A record is whole or not there. */
+static int record_selftest(void){
+	static const char disk[]="vhdmap-selftest",at[]=SOURCE_DIR "/vhdmap-selftest";
+	char longer[1024],line[256]={0};
+	memset(longer,'x',sizeof(longer)-1U);
+	longer[0]='/';longer[sizeof(longer)-1U]=0;
+	bool good=record_source(disk,longer,7)==ENAMETOOLONG&&access(at,F_OK)<0&&access(SOURCE_NEW,F_OK)<0;
+	good=good&&!record_source(disk,"/a disk.vhdx",7)&&access(SOURCE_NEW,F_OK)<0;
+	int fd=open(at,O_RDONLY|O_CLOEXEC);
+	good=good&&fd>=0&&read(fd,line,sizeof(line)-1U)>0&&strstr(line," /a disk.vhdx\ninstance 7\n");
+	if(fd>=0)close(fd);
+	(void)unlink(at);
+	/* Where a folder is in its place, it cannot be put there. */
+	good=good&&!mkdir(at,0700)&&record_source(disk,"/a disk.vhdx",7)&&access(SOURCE_NEW,F_OK)<0;
+	(void)rmdir(at);
+	printf("%s: the record of a disk is whole or not there\n",good?"ok":"FAIL");
+	return good?0:1;
+}
+
 /* Every other block of a disk is there, each behind the one before: as many pieces as blocks. */
 static int pieces_selftest(void){
 	struct fiemap_extent all={.fe_physical=1ULL<<30,.fe_length=(MAX_DM_TARGETS+8ULL)<<20};
@@ -808,7 +852,7 @@ int main(int argc,char**argv){
 		/* Without the FBE view there is no userdata object to follow. */
 		case 'f':return cmdline_has(FBE_SWITCH)?follow_run(scan_android_data):0;
 #ifdef VHDMAP_SELFTEST
-		case 'T':{int parser=vhdx_selftest(),pieces=pieces_selftest();return scan_selftest()||parser||pieces;}
+		case 'T':{int parser=vhdx_selftest(),pieces=pieces_selftest()|record_selftest();return scan_selftest()||parser||pieces;}
 #endif
 		case 'h':usage();return 0;
 		default:usage();return 2;

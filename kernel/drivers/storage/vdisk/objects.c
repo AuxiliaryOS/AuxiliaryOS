@@ -487,6 +487,11 @@ static int vdisk_create_call(ipcbus_kcall*call,void*priv){
 	if(!(r=w.error))r=ipcbus_writer_finish(&w,&data,&len);
 	if(!r)r=ipcbus_kcall_reply(call,data,len);
 	ipcbus_writer_fini(&w);
+	if(r){
+		/* The caller never hears its name, so nobody would remove it. */
+		int left=vdisk_device_detach_slot(result.slot,result.instance,result.generation,true,true);
+		if(left)log_warn("%s was made for nobody and stays: r=%d",result.name,left);
+	}
 out:
 	if(backing)file_unref(backing);
 	return r?-r:0;
