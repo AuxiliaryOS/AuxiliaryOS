@@ -89,6 +89,8 @@ static int tx_begin(optical_super*super,uint32_t block_limit,bool recovery,
 		tx->orphan_count=v->orphan_count;
 	}
 	if((r=f2fs_tx_load_logs(tx))||(r=f2fs_tx_import_journals(tx)))goto fail;
+	/* wait: it reclaims what was removed. Recovery takes free segments, too, and checks at the end. */
+	if((wait||recovery)&&(r=f2fs_tx_gives_up(tx)))goto fail;
 	*out=tx;
 	return 0;
 fail:
@@ -133,6 +135,7 @@ int f2fs_tx_commit(f2fs_tx*tx){
 	if(!tx)return EINVAL;
 	int r=tx->error;
 	if(!r)r=f2fs_tx_place_nodes(tx);
+	if(!r&&!tx->geometry.block_count)r=f2fs_tx_check_room(tx);
 	if(!r)r=tx->geometry.block_count?f2fs_tx_resize_pack(tx):f2fs_tx_pack(tx);
 	f2fs_tx_abort(tx);
 	return r;

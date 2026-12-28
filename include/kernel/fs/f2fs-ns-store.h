@@ -49,6 +49,8 @@ typedef struct f2fs_ns_store_ops{
 	int(*begin)(void*ctx);
 	void(*abort)(void*ctx);
 	int(*commit)(void*ctx,uint32_t flags);
+	/* Before the first change of a transaction that removes or cuts something. May be NULL. */
+	int(*gives_up)(void*ctx);
 	int(*inode_get)(void*ctx,uint32_t ino,f2fs_ns_inode*inode);
 	int(*inode_create)(void*ctx,uint32_t parent,mode_t mode,f2fs_ns_inode*inode);
 	int(*inode_write)(void*ctx,const f2fs_ns_inode*inode);

@@ -5,7 +5,8 @@ static int load_summary(f2fs_tx*tx,uint32_t seg,unsigned off,uint8_t*raw,unsigne
 	const uint8_t*summary=NULL;
 	uint8_t*scratch=NULL;
 	for(unsigned i=0;i<F2FS_LOG_COUNT;i++)if(tx->logs[i].segno==seg){
-		if(i!=type)return EUCLEAN;
+		/* Its type can be that of before, when the log has not put a block there yet: the kind has to fit. */
+		if((i>=F2FS_HOT_NODE)!=(type>=F2FS_HOT_NODE))return EUCLEAN;
 		summary=tx->logs[i].summary;
 	}
 	if(!summary){

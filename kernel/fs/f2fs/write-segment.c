@@ -33,7 +33,7 @@ static int load_summary(f2fs_tx*tx,uint32_t block,f2fs_log*log,bool node){
 	return log->summary[F2FS_SUM_TYPE]==(node?1U:0U)?0:EUCLEAN;
 }
 
-static int load_node_summary(f2fs_tx*tx,f2fs_log*log,unsigned type){
+static int load_node_summary(f2fs_tx*tx,f2fs_log*log){
 	f2fs_volume*v=tx->v;
 	f2fs_sit_entry sit;
 	uint8_t*raw;
@@ -41,7 +41,7 @@ static int load_node_summary(f2fs_tx*tx,f2fs_log*log,unsigned type){
 	int r;
 	if((r=f2fs_sit_lookup(tx->super,log->segno,&sit)))return r;
 	valid=sit.vblocks&F2FS_SIT_VBLOCKS_MASK;
-	if(valid&&(sit.vblocks>>10)!=type)return EUCLEAN;
+	if(valid&&(sit.vblocks>>10)<F2FS_HOT_NODE)return EUCLEAN;
 	memzero(log->summary,F2FS_BLOCK_SIZE);
 	log->summary[F2FS_SUM_TYPE]=1;
 	if(!valid)return 0;
@@ -115,16 +115,55 @@ int f2fs_tx_load_logs(f2fs_tx*tx){
 			if((r=load_summary(tx,footer-6+i,&tx->logs[i],true)))return r;
 	}else{
 		for(unsigned i=3;i<F2FS_LOG_COUNT;i++)
-			if((r=load_node_summary(tx,&tx->logs[i],i)))return r;
+			if((r=load_node_summary(tx,&tx->logs[i])))return r;
 	}
 	return 0;
 }
 
-static int rotate(f2fs_tx*tx,unsigned type){
-	f2fs_log*log=&tx->logs[type];
+/* A partly used segment with this many free blocks is good enough: no need to look for a better one. */
+#define SSR_ENOUGH (F2FS_BLOCKS_PER_SEG/8U)
+/* With such a one of another type found, how much further one of the right type is looked for. */
+#define SSR_LOOK 4096U
+
+/*
+ * May a log of this type go on in this free segment? Linux's cleaner takes the
+ * type of the section's first segment for all of the section
+ * (do_garbage_collect()), so a section holds data or nodes, never both, and a
+ * section that is free is begun at its first segment. Of a free section only
+ * where those may be taken.
+ */
+static int section_takes(f2fs_tx*tx,unsigned type,uint32_t seg,bool sections,bool*takes){
+	uint32_t per=tx->v->segs_per_sec,first=seg/per*per;
+	bool node=type>=F2FS_HOT_NODE,whole=true,first_node=node;
+	*takes=false;
+	for(uint32_t i=first;i<first+per;i++){
+		f2fs_sit_entry entry;
+		int r=f2fs_tx_get_sit(tx,i,&entry);
+		if(r)return r;
+		bool other=(entry.vblocks>>10)>=F2FS_HOT_NODE;
+		if(i==first)first_node=other;
+		if(!(entry.vblocks&F2FS_SIT_VBLOCKS_MASK)&&!current(tx,i))continue;
+		whole=false;
+		for(unsigned log=0;log<F2FS_LOG_COUNT;log++)if(tx->logs[log].segno==i)other=log>=F2FS_HOT_NODE;
+		if(other!=node)return 0;
+	}
+	*takes=whole?sections&&seg==first:seg==first||first_node==node;
+	return 0;
+}
+
+/* A smaller volume is being made: resize-layout.c has counted on the first free segments below the limit, and on no other. */
+static bool resizing(const f2fs_tx*tx){
+	const f2fs_volume*v=tx->v;
+	return tx->super->write_context||tx->limit<v->main_blkaddr+v->segment_count_main*F2FS_BLOCKS_PER_SEG;
+}
+
+/* A segment without a block, now and in the checkpoint; of a free section only where those may be taken. */
+static int free_segment(f2fs_tx*tx,unsigned type,uint32_t*found,bool sections){
 	f2fs_volume*v=tx->v;
 	uint32_t max=(tx->limit-v->main_blkaddr)/F2FS_BLOCKS_PER_SEG;
-	for(uint32_t seg=0;seg<max;seg++){
+	uint32_t from=!resizing(tx)&&v->seek<max?v->seek:0;
+	for(uint32_t i=0;i<max;i++){
+		uint32_t seg=(uint32_t)(((uint64_t)from+i)%max);
 		if(current(tx,seg)||reserved(tx,seg))continue;
 		f2fs_sit_entry live,stable;
 		int r=f2fs_tx_get_sit(tx,seg,&live);
@@ -132,32 +171,222 @@ static int rotate(f2fs_tx*tx,unsigned type){
 		if(live.vblocks&F2FS_SIT_VBLOCKS_MASK)continue;
 		if((r=f2fs_tx_stable_sit(tx,seg,&stable)))return r;
 		if(stable.vblocks&F2FS_SIT_VBLOCKS_MASK)continue;
+		if(v->segs_per_sec>1U){
+			bool takes;
+			if((r=section_takes(tx,type,seg,sections,&takes)))return r;
+			if(!takes)continue;
+		}
 		uint32_t base=v->main_blkaddr+seg*F2FS_BLOCKS_PER_SEG;
 		if(tx->super->write_context){
 			unsigned off=0;
 			while(off<F2FS_BLOCKS_PER_SEG&&!f2fs_guard_old_live(tx->super,base+off))off++;
 			if(off!=F2FS_BLOCKS_PER_SEG)continue;
 		}
-		uint32_t addr=v->ssa_blkaddr+log->segno;
-		f2fs_write_page*p=f2fs_tx_page(tx,F2FS_TX_SSA,addr,true);
-		if(!p)return ENOMEM;
-		p->address=addr;
-		memcpy(p->raw,log->summary,F2FS_BLOCK_SIZE);
-		if((r=f2fs_tx_get_sit(tx,log->segno,&live)))return r;
-		uint32_t free_segs=optical_le32(tx->cp+32);
-		if(live.vblocks&F2FS_SIT_VBLOCKS_MASK){
-			if(!free_segs)return EUCLEAN;
-			f2fs_put32(tx->cp+32,free_segs-1);
-		}
-		log->segno=seg;
-		log->next=0;
-		tx->cp[176+type]=0;
-		memzero(log->summary,F2FS_BLOCK_SIZE);
-		log->summary[F2FS_SUM_TYPE]=type>=F2FS_HOT_NODE;
-		f2fs_sit_entry new_entry={.vblocks=(uint16_t)(type<<10)};
-		return f2fs_tx_set_sit(tx,seg,&new_entry);
+		*found=seg;
+		return 0;
 	}
 	return ENOSPC;
+}
+
+/*
+ * A segment in use with blocks that are free now and in the checkpoint, as
+ * Linux takes one when it has no free segment (SSR): of the same type if there
+ * is one, else of the same kind, data or node. first: the first such block.
+ */
+static int partial_segment(f2fs_tx*tx,unsigned type,uint32_t*found,unsigned*first){
+	f2fs_volume*v=tx->v;
+	uint32_t max=(tx->limit-v->main_blkaddr)/F2FS_BLOCKS_PER_SEG;
+	uint32_t from=v->ssr_seek<max?v->ssr_seek:0;
+	unsigned best=0,best_count=0;
+	for(uint32_t i=0;i<max;i++){
+		uint32_t seg=(uint32_t)(((uint64_t)from+i)%max);
+		if(best_count>=SSR_ENOUGH&&i>=SSR_LOOK)break;
+		if(current(tx,seg)||reserved(tx,seg))continue;
+		f2fs_sit_entry live,stable;
+		int r=f2fs_tx_get_sit(tx,seg,&live);
+		if(r)return r;
+		unsigned valid=live.vblocks&F2FS_SIT_VBLOCKS_MASK,other=live.vblocks>>10;
+		if(!valid||valid>=F2FS_BLOCKS_PER_SEG||(other>=F2FS_HOT_NODE)!=(type>=F2FS_HOT_NODE))continue;
+		unsigned bonus=other==type?F2FS_BLOCKS_PER_SEG:0;
+		if(F2FS_BLOCKS_PER_SEG-valid+bonus<=best)continue;
+		if((r=f2fs_tx_stable_sit(tx,seg,&stable)))return r;
+		unsigned count=0,at=F2FS_BLOCKS_PER_SEG;
+		for(unsigned off=0;off<F2FS_BLOCKS_PER_SEG;off++){
+			if(f2fs_test_bit(off,live.valid)||f2fs_test_bit(off,stable.valid))continue;
+			if(!count++)at=off;
+		}
+		if(!count||count+bonus<=best)continue;
+		best=count+bonus;
+		best_count=count;
+		*found=seg;
+		*first=at;
+		if(bonus&&count>=SSR_ENOUGH)break;
+	}
+	return best?0:ENOSPC;
+}
+
+/*
+ * The log goes on in seg: a free segment from its start (LFS), or a partly used
+ * one in its gaps (SSR), with the summaries of the blocks that are there. The
+ * summaries of the segment that it leaves go to the summary area.
+ */
+static int move_log(f2fs_tx*tx,unsigned type,uint32_t seg,bool ssr,unsigned first){
+	f2fs_log*log=&tx->logs[type];
+	f2fs_volume*v=tx->v;
+	uint32_t addr=v->ssa_blkaddr+log->segno;
+	f2fs_write_page*p=f2fs_tx_page(tx,F2FS_TX_SSA,addr,true);
+	if(!p)return ENOMEM;
+	p->address=addr;
+	memcpy(p->raw,log->summary,F2FS_BLOCK_SIZE);
+	f2fs_sit_entry entry;
+	int r=f2fs_tx_get_sit(tx,log->segno,&entry);
+	if(r)return r;
+	/* The segment that is left is free if it has no block; the new one was, unless it is partly used. */
+	uint32_t free_segs=optical_le32(tx->cp+32)+!(entry.vblocks&F2FS_SIT_VBLOCKS_MASK);
+	if(!ssr){
+		if(!free_segs)return EUCLEAN;
+		free_segs--;
+	}
+	f2fs_put32(tx->cp+32,free_segs);
+	log->segno=seg;
+	log->next=first;
+	tx->cp[176+type]=ssr;
+	memzero(log->summary,F2FS_BLOCK_SIZE);
+	if(ssr){
+		/* This transaction may have left the segment itself. Only the entries: the journals are the log's own. */
+		addr=v->ssa_blkaddr+seg;
+		p=f2fs_tx_page(tx,F2FS_TX_SSA,addr,false);
+		uint8_t*old=malloc(F2FS_BLOCK_SIZE);
+		if(!old)return ENOMEM;
+		if(p)memcpy(old,p->raw,F2FS_BLOCK_SIZE);
+		else r=f2fs_tx_read_block(tx,addr,old);
+		if(!r&&old[F2FS_SUM_TYPE]!=(type>=F2FS_HOT_NODE))r=EUCLEAN;
+		if(!r)memcpy(log->summary,old,F2FS_SUM_JOURNAL);
+		f2fs_free(old,F2FS_BLOCK_SIZE);
+		if(r)return r;
+		v->ssr_seek=seg;
+		if((r=f2fs_tx_get_sit(tx,seg,&entry)))return r;
+		entry.vblocks=(uint16_t)((type<<10)+(entry.vblocks&F2FS_SIT_VBLOCKS_MASK));
+	}else{
+		v->seek=seg;
+		entry=(f2fs_sit_entry){.vblocks=(uint16_t)(type<<10)};
+	}
+	log->summary[F2FS_SUM_TYPE]=type>=F2FS_HOT_NODE;
+	return f2fs_tx_set_sit(tx,seg,&entry);
+}
+
+/*
+ * The free segments that are Linux's: no write takes the last of them, so that
+ * whatever is left behind, Linux can mount, write its first checkpoint and
+ * clean. Without a free section its get_new_segment() ends in f2fs_bug_on().
+ * As it counts:
+ * - has_not_enough_free_secs() has f2fs_gc() run while free_sections() is not
+ *   above reserved_sections(), rsvd_segment_count of the checkpoint, and what
+ *   the dirty node and dentry pages need, a section each, begun.
+ * - Between a mount and the first section that its cleaner has freed, with no
+ *   gap of the kind to write into, it takes 3 for the data logs after
+ *   roll-forward (f2fs_allocate_new_segments()), 3 for the node logs, 2 for
+ *   what the first victim held and 1 for what was dirty before.
+ * That makes 9; 8 are the least that rsvd_segment_count counts for, and 2 come
+ * on top. Below this, writes go into the gaps of used segments, and where
+ * there is none, there is no space. What adds to the volume stops FREEING_KEEPS
+ * above it: those are for removing and cutting files, which write nodes, too.
+ */
+#define FREEING_KEEPS 2U
+uint32_t f2fs_reserve(const f2fs_volume*v,const uint8_t*cp){
+	return MAX(optical_le32(cp+24),8U*v->segs_per_sec)+2U*v->segs_per_sec;
+}
+
+/* Free segments as Linux can use them: those of sections that are free as a whole. */
+int f2fs_tx_free_room(f2fs_tx*tx,uint32_t*room){
+	f2fs_volume*v=tx->v;
+	*room=optical_le32(tx->cp+32);
+	if(v->segs_per_sec==1U)return 0;
+	*room=0;
+	for(uint32_t first=0;first+v->segs_per_sec<=v->segment_count_main;first+=v->segs_per_sec){
+		uint32_t i=0;
+		for(;i<v->segs_per_sec;i++){
+			f2fs_sit_entry entry;
+			int r=f2fs_tx_get_sit(tx,first+i,&entry);
+			if(r)return r;
+			if((entry.vblocks&F2FS_SIT_VBLOCKS_MASK)||current(tx,first+i))break;
+		}
+		if(i==v->segs_per_sec)*room+=v->segs_per_sec;
+	}
+	return 0;
+}
+
+int f2fs_tx_gives_up(f2fs_tx*tx){
+	if(!tx)return EINVAL;
+	tx->freeing=true;
+	return f2fs_tx_free_room(tx,&tx->room_before);
+}
+
+/* Free segments while there are more than Linux's, then the gaps of used ones. */
+static int rotate(f2fs_tx*tx,unsigned type){
+	uint32_t seg=0,room=0,per=tx->v->segs_per_sec;
+	unsigned first=0;
+	int r;
+	if(resizing(tx)){
+		r=free_segment(tx,type,&seg,true);
+		return r?r:move_log(tx,type,seg,false,0);
+	}
+	if((r=f2fs_tx_free_room(tx,&room)))return r;
+	/* A segment of a free section takes the whole of it out of what is free; a scattered one costs nothing. */
+	r=room>=f2fs_reserve(tx->v,tx->cp)+(FREEING_KEEPS+1U)*per?free_segment(tx,type,&seg,true):
+		per>1U?free_segment(tx,type,&seg,false):ENOSPC;
+	if(!r)return move_log(tx,type,seg,false,0);
+	if(r!=ENOSPC)return r;
+	r=partial_segment(tx,type,&seg,&first);
+	if(!r)return move_log(tx,type,seg,true,first);
+	if(r!=ENOSPC||!tx->freeing)return r;
+	/* One that the old checkpoint has as free; what has to be left is looked at when this commits. */
+	r=free_segment(tx,type,&seg,true);
+	return r?r:move_log(tx,type,seg,false,0);
+}
+
+/*
+ * Linux sees only what a checkpoint has made valid, so what counts is what is
+ * free after the commit. A transaction that gives blocks up leaves no fewer
+ * free sections than the reserve, or than there were before. One that adds
+ * below the reserve leaves the logs that a removal writes with room: what was
+ * made has to be removable.
+ */
+#define REMOVAL_NODES 64U
+#define REMOVAL_DATA 8U
+
+/* The blocks that can be written without taking from what is free: in the gaps, as they will be after the commit. */
+static int gaps(f2fs_tx*tx,uint32_t*data,uint32_t*node){
+	f2fs_volume*v=tx->v;
+	*data=*node=0;
+	for(uint32_t seg=0;seg<v->segment_count_main&&(*data<REMOVAL_DATA||*node<REMOVAL_NODES);seg++){
+		f2fs_sit_entry entry;
+		if(current(tx,seg))continue;
+		int r=f2fs_tx_get_sit(tx,seg,&entry);
+		if(r)return r;
+		unsigned valid=entry.vblocks&F2FS_SIT_VBLOCKS_MASK;
+		if(!valid){
+			bool for_data=false,for_node=false;	/* a free segment of a section in use */
+			if(v->segs_per_sec>1U&&((r=section_takes(tx,F2FS_HOT_DATA,seg,false,&for_data))||
+				(r=section_takes(tx,F2FS_HOT_NODE,seg,false,&for_node))))return r;
+			if(for_data)*data+=F2FS_BLOCKS_PER_SEG;
+			if(for_node)*node+=F2FS_BLOCKS_PER_SEG;
+		}else if((entry.vblocks>>10)<F2FS_HOT_NODE)*data+=F2FS_BLOCKS_PER_SEG-valid;
+		else *node+=F2FS_BLOCKS_PER_SEG-valid;
+	}
+	return 0;
+}
+
+int f2fs_tx_check_room(f2fs_tx*tx){
+	uint32_t room=0,data,node;
+	int r;
+	if(resizing(tx)||(!tx->freeing&&optical_le64(tx->cp+16U)<=tx->v->valid_block_count))return 0;
+	if((r=f2fs_tx_free_room(tx,&room)))return r;
+	if(tx->freeing)return room>=MIN(tx->room_before,f2fs_reserve(tx->v,tx->cp))?0:ENOSPC;
+	/* Above the reserve a removal may take a free segment; at it and below, it needs gaps. */
+	if(room>f2fs_reserve(tx->v,tx->cp))return 0;
+	if((r=gaps(tx,&data,&node)))return r;
+	return data>=REMOVAL_DATA&&node>=REMOVAL_NODES?0:ENOSPC;
 }
 
 int f2fs_tx_rotate_logs(f2fs_tx*tx){
@@ -174,7 +403,7 @@ int f2fs_tx_rotate_recovery(f2fs_tx*tx){
 	if(!tx)return EINVAL;
 	for(unsigned i=0;i<F2FS_LOG_COUNT;i++){
 		f2fs_log*log=&tx->logs[i];
-		if(reserved(tx,log->segno)||tx->cp[176+i]||log->next==F2FS_BLOCKS_PER_SEG){
+		if(reserved(tx,log->segno)||log->next==F2FS_BLOCKS_PER_SEG){
 			int r=rotate(tx,i);
 			if(r)return r;
 		}
@@ -204,7 +433,12 @@ int f2fs_tx_allocate(f2fs_tx*tx,const f2fs_block_owner*owner,uint32_t*address){
 	if((r=f2fs_tx_stable_sit(tx,log->segno,&stable)))return r;
 	if(f2fs_test_bit(log->next,stable.valid))return EUCLEAN;
 	if(f2fs_test_bit(log->next,entry.valid))return EUCLEAN;
-	if((entry.vblocks&F2FS_SIT_VBLOCKS_MASK)&&entry.vblocks>>10!=type)return EUCLEAN;
+	/*
+	 * The type of a segment that a log fills in its gaps is the log's from the
+	 * first block on, as in Linux, which may checkpoint in between. Data and
+	 * nodes are never mixed.
+	 */
+	if((entry.vblocks&F2FS_SIT_VBLOCKS_MASK)&&(entry.vblocks>>10>=F2FS_HOT_NODE)!=(type>=F2FS_HOT_NODE))return EUCLEAN;
 	entry.vblocks=(type<<10)+1+(entry.vblocks&F2FS_SIT_VBLOCKS_MASK);
 	entry.valid[log->next/8]|=0x80U>>(log->next%8);
 	if((r=f2fs_tx_set_sit(tx,log->segno,&entry)))return r;

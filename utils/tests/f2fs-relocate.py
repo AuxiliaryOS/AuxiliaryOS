@@ -199,6 +199,18 @@ def verify_cleaning(build, work):
     print(match[0])
 
 
+def verify_full(build, work):
+    """However full the guest makes it, the segments that Linux needs stay free."""
+    work.mkdir()
+    image, _ = seed_image(work)
+    output = boot(build, work, image, "f2fs-full")
+    match = re.search(r"F2FS full volume verified with \d+, \d+ and \d+ files", output)
+    if not match:
+        raise RuntimeError(f"guest failed on a full volume, see {work / 'guest.log'}")
+    check_fs(image, work / "guest-fsck.log")
+    print(match[0])
+
+
 def verify(build, work):
     image, ino = seed_image(work)
     output = boot(build, work, image, "f2fs-namespace,f2fs-relocation")
@@ -233,6 +245,7 @@ def verify(build, work):
     verify_contents(build, work / "contents")
     verify_plain(build, work / "plain")
     verify_cleaning(build, work / "cleaning")
+    verify_full(build, work / "full")
 
 
 if __name__ == "__main__":

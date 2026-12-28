@@ -1637,6 +1637,11 @@ static int ns_store_begin_hook(void*ctx){
 	return f2fs_tx_begin(store->super,0,&store->tx);
 }
 
+static int ns_store_gives_up_hook(void*ctx){
+	f2fs_ns_store*store=ns_store_from_ctx(ctx);
+	return store&&store->tx?f2fs_tx_gives_up(store->tx):EINVAL;
+}
+
 static void ns_store_abort_hook(void*ctx){
 	f2fs_ns_store*store=ns_store_from_ctx(ctx);
 	f2fs_tx*tx=store?store->tx:NULL;
@@ -1665,6 +1670,7 @@ int f2fs_ns_store_bind(f2fs_ns_store*store,optical_super*super,
 	ops->begin=ns_store_begin_hook;
 	ops->abort=ns_store_abort_hook;
 	ops->commit=ns_store_commit_hook;
+	ops->gives_up=ns_store_gives_up_hook;
 	ops->inode_get=ns_inode_get_hook;
 	ops->inode_create=ns_inode_create_hook;
 	ops->inode_write=ns_inode_write_hook;
@@ -1692,6 +1698,10 @@ static int ns_tx_begin(const f2fs_ns_store_ops*ops,bool*transaction){
 	int r=ops->begin(ops->ctx);
 	if(!r)*transaction=true;
 	return r;
+}
+
+static int ns_tx_gives_up(const f2fs_ns_store_ops*ops){
+	return ops->gives_up?ops->gives_up(ops->ctx):0;
 }
 
 static void ns_tx_abort(const f2fs_ns_store_ops*ops,bool transaction){
@@ -2517,6 +2527,7 @@ int f2fs_ns_unlink_expected(const f2fs_ns_store_ops*ops,uint32_t parent,
 		if((r=ns_dir_empty_store(ops,inode.ino,&empty)))goto fail;
 		if(!empty){r=ENOTEMPTY;goto fail;}
 	}
+	if((r=ns_tx_gives_up(ops)))goto fail;
 	if((r=ns_dir_remove_name(ops,parent,&prepared,NULL)))goto fail;
 	if(S_ISDIR(inode.mode)){
 		if(!parent_inode.links){r=EIO;goto fail;}
@@ -2605,6 +2616,7 @@ int f2fs_ns_rename_expected_target(const f2fs_ns_store_ops*ops,
 			if((r=ns_dir_empty_store(ops,victim.ino,&empty)))goto fail;
 			if(!empty){r=ENOTEMPTY;goto fail;}
 		}
+		if((r=ns_tx_gives_up(ops)))goto fail;
 		if((r=ns_dir_remove_name(ops,new_parent,&new_prepared,NULL)))goto fail;
 		if(S_ISDIR(victim.mode)){
 			if(!new_dir.links){r=EIO;goto fail;}
@@ -2680,6 +2692,7 @@ int f2fs_ns_truncate(const f2fs_ns_store_ops*ops,uint32_t ino,uint64_t size){
 	if((r=ns_tx_begin(ops,&transaction)))return r;
 	if((r=ops->inode_get(ops->ctx,ino,&inode)))goto fail;
 	if(!S_ISREG(inode.mode)&&!S_ISLNK(inode.mode)){r=EISDIR;goto fail;}
+	if(size<inode.size&&(r=ns_tx_gives_up(ops)))goto fail;
 	if((r=ops->data_truncate(ops->ctx,ino,size)))goto fail;
 	/* The data hook may change inline flags while clearing or growing data. */
 	if((r=ops->inode_get(ops->ctx,ino,&inode)))goto fail;

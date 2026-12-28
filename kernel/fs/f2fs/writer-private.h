@@ -53,6 +53,8 @@ struct f2fs_tx {
 	uint8_t*reserved_segments;
 	f2fs_resize_geometry geometry;
 	bool recovery;
+	bool freeing;		/* see f2fs_tx_gives_up() */
+	uint32_t room_before;	/* whole free sections, in segments, when it began */
 	int error;
 	/* The key of queued encrypted pages, held until commit or abort. */
 	f2fs_inode_crypt_ref*crypt;
@@ -101,6 +103,13 @@ extern int f2fs_tx_allocate(f2fs_tx*tx,const f2fs_block_owner*owner,uint32_t*add
 extern int f2fs_tx_invalidate(f2fs_tx*tx,uint32_t address);
 extern int f2fs_tx_reserve_block(f2fs_tx*tx,uint32_t block);
 extern int f2fs_tx_rotate_recovery(f2fs_tx*tx);
+/* To be called before anything is changed: this one removes or moves blocks, and may use free segments kept for that. */
+extern int f2fs_tx_gives_up(f2fs_tx*tx);
+/* The free segments that are left to Linux, and those that it can use. */
+extern uint32_t f2fs_reserve(const f2fs_volume*v,const uint8_t*cp);
+extern int f2fs_tx_free_room(f2fs_tx*tx,uint32_t*room);
+/* ENOSPC when a commit would leave too few of them. */
+extern int f2fs_tx_check_room(f2fs_tx*tx);
 extern int f2fs_tx_new_inode_at(f2fs_tx*tx,uint32_t ino,uint8_t**raw);
 extern int f2fs_tx_data_block(f2fs_tx*tx,uint32_t ino,uint32_t logical,uint32_t*block);
 extern void f2fs_tx_refresh_inode_checksum(f2fs_tx*tx,uint8_t*raw);

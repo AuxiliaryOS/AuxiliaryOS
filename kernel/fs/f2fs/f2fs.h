@@ -209,6 +209,10 @@ typedef struct f2fs_volume{
 	bool write_claim;
 	bool write_poisoned;
 	bool shrink_recovery;
+	uint32_t seek;		/* the last free segment that a log took */
+	uint32_t ssr_seek;	/* and the last one that was only partly used */
+	/* The state in which the cleaner last gained nothing, so that it is not run again for the same one. */
+	struct{bool set;uint32_t free;uint64_t valid;size_t bytes;}cleaned;
 	uint32_t*orphans;
 	size_t orphan_count;
 	/* Open handles per inode, under write_lock: an orphan with one keeps its blocks. */

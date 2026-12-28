@@ -69,19 +69,39 @@ static int clean_pass(optical_super*super,uint8_t*skip){
 	f2fs_tx*tx;
 	int r=f2fs_tx_begin(super,0,&tx);
 	if(r)return r;
-	if(!(r=choose(tx,skip,victims,&count))&&!count)r=ENOSPC;
+	/* It may copy into a free segment as long as no fewer are free afterwards. */
+	if(!(r=f2fs_tx_gives_up(tx))&&!(r=choose(tx,skip,victims,&count))&&!count)r=ENOSPC;
 	for(unsigned i=0;!r&&i<count;i++){
 		if(live&&live+victims[i].live>F2FS_BLOCKS_PER_SEG)break;
+		if(in_log(tx,victims[i].seg))continue;
+		/* Nothing is moved into the gaps of what is being emptied. */
+		if((r=f2fs_tx_reserve_block(tx,tx->v->main_blkaddr+victims[i].seg*F2FS_BLOCKS_PER_SEG)))break;
 		r=f2fs_tx_evacuate(tx,victims[i].seg);
 		if(r==ETXTBSY){
 			/* A pinned file keeps its blocks: go on without this segment. */
 			skip[victims[i].seg/8U]|=0x80U>>(victims[i].seg%8U);
 			r=0;
+		}else if(r==ENOSPC){
+			/* No room for what is in this one, nodes perhaps: others may be fine. What was begun is dropped. */
+			skip[victims[i].seg/8U]|=0x80U>>(victims[i].seg%8U);
+			f2fs_tx_abort(tx);
+			return 0;
 		}else live+=victims[i].live;
 	}
 	if(!r&&live)return f2fs_tx_commit(tx);
 	f2fs_tx_abort(tx);
 	return r;
+}
+
+/* With large sections, free segments that are scattered are of no use: whole free sections are what counts. */
+static uint32_t free_now(optical_super*super){
+	f2fs_volume*v=f2fs_volume_of(super);
+	uint32_t room=v->free_segment_count;
+	f2fs_tx*tx;
+	if(v->segs_per_sec==1U||f2fs_tx_begin(super,0,&tx))return room;
+	if(f2fs_tx_free_room(tx,&room))room=0;
+	f2fs_tx_abort(tx);
+	return room;
 }
 
 void f2fs_make_room(optical_super*super,size_t bytes){
@@ -90,11 +110,25 @@ void f2fs_make_room(optical_super*super,size_t bytes){
 	if(!v||!v->write_claim||super->write_context)return;
 	uint64_t wanted=MAX(MIN(v->segment_count_main/16U,(uint32_t)F2FS_LOG_COUNT),2U)+
 		bytes/((uint64_t)F2FS_BLOCKS_PER_SEG*F2FS_BLOCK_SIZE);
+	/* Above what growth stops at (f2fs_tx_check_room), so that it is tried before there is "no space". */
+	wanted=MAX(wanted,(uint64_t)f2fs_reserve(v,v->cp)+3U*v->segs_per_sec+
+		bytes/((uint64_t)F2FS_BLOCKS_PER_SEG*F2FS_BLOCK_SIZE));
+	/*
+	 * A run that gained nothing is not repeated until something has changed: a segment taken or freed, a segment's worth of
+	 * blocks given up, or more asked for. Else every operation on a full volume would look at all of it.
+	 */
+	if(v->cleaned.set&&v->free_segment_count==v->cleaned.free&&bytes<=v->cleaned.bytes&&
+		v->valid_block_count+F2FS_BLOCKS_PER_SEG>v->cleaned.valid)return;
 	/* A hint only: each pass looks again under write_lock. */
-	if(v->free_segment_count>wanted)return;
+	uint32_t start=free_now(super);
+	if(start>wanted)return;
 	uint8_t*skip=zalloc((v->segment_count_main+7U)/8U);
 	if(!skip)return;
-	for(unsigned i=0;i<CLEAN_PASSES&&v->free_segment_count<=wanted;i++)
+	for(unsigned i=0;i<CLEAN_PASSES&&free_now(super)<=wanted;i++)
 		if(clean_pass(super,skip))break;
 	free(skip);
+	v->cleaned.set=free_now(super)<=start;
+	v->cleaned.free=v->free_segment_count;
+	v->cleaned.valid=v->valid_block_count;
+	v->cleaned.bytes=bytes;
 }

@@ -773,6 +773,100 @@ out:
 	return r;
 }
 
+#define FULL_FILES 4096U
+#define FULL_BYTES (16U*F2FS_BLOCK_SIZE)
+
+/* Files of so many bytes until there is no space; every write leaves Linux its free segments. */
+static int full_fill(filesystem*fs,file*root,uint8_t*data,size_t bytes,unsigned first,unsigned*end){
+	f2fs_volume*v=f2fs_volume_of(fs->userdata);
+	for(unsigned i=first;i<first+FULL_FILES;i++){
+		char name[16];
+		file*made=NULL;
+		snprintf(name,sizeof(name),"full%u",i);
+		int r=file_create(root,&made,name,FILE_RW,0600);
+		bool there=!r;
+		for(size_t at=0;at<bytes;at++)data[at]=(uint8_t)(i*13U+at*7U+at/F2FS_BLOCK_SIZE);
+		if(!r)r=file_pwrite(made,0,data,bytes);
+		if(made)file_unref(made);
+		if(v->free_segment_count<f2fs_reserve(v,v->cp)){
+			log_error("F2FS file %u leaves %u free segments",i,(unsigned)v->free_segment_count);
+			return EIO;
+		}
+		if(!r)continue;
+		*end=i;
+		if(r!=ENOSPC)return r;
+		return there?file_remove_name_kernel(root,name):0;
+	}
+	return EFBIG;
+}
+
+static int full_check(file*root,uint8_t*data,size_t bytes,unsigned i){
+	char name[16];
+	file*made=NULL;
+	snprintf(name,sizeof(name),"full%u",i);
+	int r=file_open(root,&made,name,FILE_READ);
+	if(!r)r=file_pread(made,0,data,bytes);
+	for(size_t at=0;!r&&at<bytes;at++)if(data[at]!=(uint8_t)(i*13U+at*7U+at/F2FS_BLOCK_SIZE))r=EIO;
+	if(made)file_unref(made);
+	if(r)log_error("F2FS file %u errno=%d",i,r);
+	return r;
+}
+
+static int full_remove(file*root,unsigned from,unsigned to,unsigned step){
+	for(unsigned i=from;i<to;i+=step){
+		char name[16];
+		snprintf(name,sizeof(name),"full%u",i);
+		int r=file_remove_name_kernel(root,name);
+		if(r){
+			log_error("F2FS file %u of a full volume cannot be removed errno=%d",i,r);
+			return r;
+		}
+	}
+	return 0;
+}
+
+static int full_fixture(void){
+	int r=ENODEV;
+	filesystem*fs=NULL;
+	file*root=NULL,*child=NULL;
+	unsigned large=0,small=0,again=0;
+	uint8_t*data=malloc(FULL_BYTES);
+	if(!data)return ENOMEM;
+	gendisk*disk=fixture_disk(data);
+	if(!disk)goto out;
+	if((r=open_fixture(disk,false,&fs,&root,&child))||
+		(r=full_fill(fs,root,data,FULL_BYTES,0,&large)))goto out;
+	/* Gaps in used segments are what the next files have to go into. */
+	if((r=full_remove(root,0,large,2))||
+		(r=full_fill(fs,root,data,F2FS_BLOCK_SIZE,large,&small)))goto out;
+	if(large<16U||small-large<16U){
+		log_error("F2FS holds %u files, and %u more in the gaps",large,small-large);
+		r=EIO;goto out;
+	}
+	for(unsigned i=1;!r&&i<large;i+=2)r=full_check(root,data,FULL_BYTES,i);
+	for(unsigned i=large;!r&&i<small;i++)r=full_check(root,data,F2FS_BLOCK_SIZE,i);
+	if(r)goto out;
+	close_fixture(&fs,&root,&child);
+	if((r=open_fixture(disk,false,&fs,&root,&child)))goto out;
+	for(unsigned i=1;!r&&i<large;i+=2)r=full_check(root,data,FULL_BYTES,i);
+	if(r||(r=full_remove(root,1,large,2))||(r=full_remove(root,large+1U,small,2))||
+		(r=full_fill(fs,root,data,FULL_BYTES,small,&again)))goto out;
+	if(again-small<large/2U){
+		log_error("F2FS holds only %u files after the removal",again-small);
+		r=EIO;goto out;
+	}
+	for(unsigned i=large;!r&&i<small;i+=2)r=full_check(root,data,F2FS_BLOCK_SIZE,i);
+	if(!r)log_info("F2FS full volume verified with %u, %u and %u files",large,small-large,again-small);
+out:
+	if(r)log_error("F2FS full volume fixture failed errno=%d",r);
+	close_fixture(&fs,&root,&child);
+	if(disk)blk_disk_put(disk);
+	f2fs_free(data,FULL_BYTES);
+	return r;
+}
+
+REGISTER_DRIVER_SELFTEST(f2fs_full,"f2fs-full","F2FS leaves Linux its free segments",
+	full_fixture,SELFTEST_EXPLICIT);
 REGISTER_DRIVER_SELFTEST(f2fs_relocation,"f2fs-relocation","Encrypted F2FS relocation",
 	relocate_fixture,SELFTEST_EXPLICIT);
 REGISTER_DRIVER_SELFTEST(f2fs_clean,"f2fs-clean","F2FS cleaning of partly used segments",
