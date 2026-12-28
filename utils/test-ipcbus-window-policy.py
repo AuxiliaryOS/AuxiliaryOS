@@ -23,6 +23,7 @@ code=r'''
 #include <stddef.h>
 #include <errno.h>
 #include <stdio.h>
+#include <string.h>
 typedef struct {const void*at;} ipcbus_view;
 typedef struct {uint32_t uid,tgid;uint64_t bus;ipcbus_view value;} ipcbus_message;
 typedef int ipcbus_call;
@@ -31,18 +32,21 @@ typedef struct {uint32_t id;uint64_t birth;} wm_window_ref;
 typedef struct {uint32_t id;uint64_t birth;uint32_t owner_uid,owner_pid,flags,desktop_id,activity;int x,y;} gui_window_manager_window;
 typedef struct {int x,y;} wm_frame_geometry;
 typedef struct {bool active,closing,waiting_first_frame;wm_window_ref target;} wm_transition;
-typedef struct {uint32_t id;uint64_t birth,bus;uint32_t uid,tgid;ipcbus_call*call;} wm_show_request;
+typedef enum {WM_FRAME_SNAP_NONE,WM_FRAME_SNAP_LEFT,WM_FRAME_SNAP_RIGHT} wm_frame_snap;
+typedef struct {uint32_t id;uint64_t birth,bus;uint32_t uid,tgid;ipcbus_call*call;bool quiet,maximized;wm_frame_snap snap;} wm_show_request;
 typedef struct {bool active;uint32_t window_id;} wm_kiosk;
 typedef struct {int manager;uint32_t ime_target,ime_last_target,raised_focus_id,shell_window_id;
  uint64_t ime_target_birth,ime_last_birth,shell_window_birth;
  bool ime_visible,ime_target_active,ime_requested,ime_terminal,ime_shown_visible,shell_window_shown,scene_dirty;
  wm_transition transition;
  wm_kiosk kiosk;
+ bool locked;uint32_t modal_id;
  size_t show_count;wm_show_request shows[4];} wm_state;
 typedef struct {uint32_t client_id;uint64_t client_birth;bool visible,minimized;} wm_frame;
 #define WINDOW_QUERY_BY_ID 1
 #define WINDOW_STATE_VISIBLE 1
 #define WM_SHOW_QUEUE_MAX 4U
+#define WM_SHOW_QUIET_MAX 2U
 #define WM_FRAME_REQUEST_MINIMIZE 1
 #define WM_FRAME_REQUEST_TOGGLE_MAXIMIZE 2
 #define WM_FRAME_REQUEST_SNAP_LEFT 3
@@ -116,16 +120,26 @@ static void ipcbus_write_map_end(ipcbus_writer*w){(void)w;}
 static void wm_bus_bool(ipcbus_writer*w,const char*k,bool b){(void)w;(void)k;(void)b;}
 static int32_t wm_bus_reply(ipcbus_call*c,ipcbus_writer*w){(void)c;(void)w;return 0;}
 static ipcbus_call*ipcbus_defer(ipcbus_call*c){(void)c;edits++;return (void*)1;}
-static ipcbus_view ipcbus_view_get(ipcbus_view v,const char*k){(void)v;(void)k;return (ipcbus_view){0};}
-static bool ipcbus_view_int(ipcbus_view v,int64_t*out){(void)v;(void)out;return false;}
+/* With quiet_show the call asks to be shown without the focus, by the birth of the target. */
+static bool quiet_show;
+static ipcbus_view ipcbus_view_get(ipcbus_view v,const char*k){
+ (void)v;return (ipcbus_view){quiet_show&&(!strcmp(k,"focus")||!strcmp(k,"birth"))?"":NULL};
+}
+static bool ipcbus_view_bool(ipcbus_view v,bool*out){(void)v;*out=false;return true;}
+static const char*ipcbus_view_string(ipcbus_view v,size_t*n){(void)v;(void)n;return NULL;}
+static bool ipcbus_view_int(ipcbus_view v,int64_t*out){if(!v.at)return false;*out=(int64_t)target*10;return true;}
 static int wm_scene_known(wm_state*s,uint64_t rev){(void)s;(void)rev;return 0;}
 static int wm_manager_query_ref(wm_state*s,wm_window_ref ref,gui_window_manager_window*w){
  return gui_window_client_manager_window(&s->manager,WINDOW_QUERY_BY_ID,0,ref.id,0,w);
 }
 static void wm_focus_observe(wm_state*s,uint32_t id,bool user){(void)s;(void)id;(void)user;}
 static int wm_manager_close(wm_state*s,uint32_t id,bool ask){(void)s;(void)id;(void)ask;edits++;return 0;}
-static int wm_show_fullscreen_window(wm_state*s,uint32_t id,bool system_surface){(void)s;(void)id;(void)system_surface;edits++;return 0;}
+static int wm_show_fullscreen_window(wm_state*s,uint32_t id,uint64_t birth,bool system_surface){
+ (void)s;(void)id;(void)birth;(void)system_surface;edits++;return 0;
+}
 '''
+for name in ['wm_show_blocked','wm_show_read','wm_show_quiet_count']:
+    code+=function(name)
 if 'wm_bus_owned(' in source:
     code+=function('wm_bus_owned')
 if 'static int wm_authorize_window_control(' in source:
@@ -155,7 +169,14 @@ int main(void){
   state=(wm_state){.ime_target=2};target=2;edits=0;
   check(handlers[i](0,NULL,&system,&state)==0,"service UID manages windows");
  }
- printf("WM actual handler ownership: %u failures in %u scenarios\n",failed,3*count);return !!failed;
+ /* One that takes no focus may wait for the lock to end, but no other UID may have it wait. */
+ quiet_show=true;target=1;
+ wm_state locked={.locked=true};
+ check(wm_on_show(0,NULL,&other,&locked)==-EACCES&&!locked.show_count,"another UID cannot have a window wait");
+ check(wm_on_show(0,NULL,&owner,&locked)==0&&locked.show_count==1&&locked.shows[0].quiet,"own UID has its window wait");
+ check(wm_on_show(0,NULL,&owner,&locked)==0&&wm_on_show(0,NULL,&owner,&locked)==-EBUSY&&locked.show_count==2,
+  "the windows that wait are limited");
+ printf("WM actual handler ownership: %u failures in %u scenarios\n",failed,3*count+3);return !!failed;
 }
 '''
 out=Path(os.environ['O'])
