@@ -455,6 +455,8 @@ struct gendisk{
 	bool raw_write_claim;
 	/* This raw write deliberately bypasses a mounted filesystem's claim. */
 	bool raw_write_unprotected;
+	/* Of the whole disk: the writes of that kind that have ended. */
+	uint64_t unprotected_writes;
 	/* Protects publication and open/request users during hot removal. */
 	spinlock lifetime_lock;
 	unsigned openers;

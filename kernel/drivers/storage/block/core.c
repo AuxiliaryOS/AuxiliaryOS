@@ -872,6 +872,15 @@ void blk_test_set_bio_endio_hook(void(*hook)(bio*,void*),void*context){
 }
 #endif
 
+/*
+ * Before whoever submitted it hears that it is done: once for each of them, here for one that a driver ends by itself and in
+ * blk_finish_request() for those of a request. One that failed may have written a part.
+ */
+static void blk_count_unprotected(const bio*b){
+	if(unlikely(b->raw_write_unprotected)&&b->disk&&b->op!=BIO_READ)
+		__atomic_add_fetch(&whole_disk(b->disk)->unprotected_writes,1U,__ATOMIC_RELEASE);
+}
+
 void bio_endio(bio*b,int status){
 	if(unlikely(!b))return;
 	if(b->request){
@@ -913,6 +922,7 @@ void bio_endio(bio*b,int status){
 	}
 	blk_stat_end(b);
 	b->status=status;
+	blk_count_unprotected(b);
 	completion*waiter=b->waiter;
 	int*wait_status=b->wait_status;
 	b->waiter=NULL,b->wait_status=NULL;
@@ -1109,6 +1119,7 @@ static void blk_finish_request(request*r,bool wake){
 		next=b->bi_next;
 		b->bi_next=NULL,b->status=status;
 		b->waiter=NULL,b->wait_status=NULL;
+		blk_count_unprotected(b);
 		if(wait_status)*wait_status=status;
 		if((b->op==BIO_WRITE&&!b->buffer_write)||b->op==BIO_DISCARD||b->op==BIO_SECURE_ERASE)
 			bdev_written(b);

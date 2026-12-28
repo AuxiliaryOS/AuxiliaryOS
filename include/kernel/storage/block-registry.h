@@ -165,6 +165,8 @@ extern bool blk_raw_write_protected(gendisk*disk);
 extern bool blk_raw_write_while_mounted_allowed(void);
 extern void blk_raw_write_set_while_mounted_allowed(bool allowed);
 extern bool blk_raw_write_is_unprotected(gendisk*disk,void*token);
+/* Grows with each write past the claims, once it is on the disk: what a mount keeps in memory may then be out of date. */
+extern uint64_t blk_unprotected_writes(gendisk*disk);
 extern bool blk_write_protected_range(gendisk*disk,sector_t start,sector_t count);
 /*
  * Whether the disk is only partly claimed, for the caller that holds

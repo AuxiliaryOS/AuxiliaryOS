@@ -216,6 +216,8 @@ static void f2fs_release(optical_node*node){
 	f2fs_wipe(node->link,link_size);
 	f2fs_free(inode->entries,inode->entry_capacity*sizeof(*inode->entries));
 	f2fs_free(inode->raw,F2FS_BLOCK_SIZE);
+	if(inode->map)f2fs_map_cache_drop(inode->map);
+	free(inode->map);
 	f2fs_free(inode,sizeof(*inode));
 	node->private=NULL;
 }
@@ -557,31 +559,67 @@ int f2fs_for_each_block(f2fs_inode*inode,int(*fn)(void*arg,uint64_t logical,uint
 	return r;
 }
 
-int f2fs_plain_read(f2fs_inode*inode,uint64_t offset,void*data,size_t length){
-	uint8_t*bytes=data;
+/* Where a block of plain contents is, 0 for a hole. */
+static int plain_block(f2fs_inode*inode,f2fs_map_cache*cache,uint64_t logical,uint32_t*block){
+	int r;
+	if(logical>UINT32_MAX)return EFBIG;
+	if((r=f2fs_map_block_cached(inode,cache,logical,block)))return r;
+	if(*block==F2FS_NEW_ADDR)*block=0;
+	if(!*block)return 0;
+	return *block==F2FS_COMPRESS_ADDR?EIO:f2fs_valid_block_cached(inode->super,cache,*block);
+}
+
+/* Blocks that are neighbours on the disk, too, are read at once. */
+static int plain_read(f2fs_inode*inode,f2fs_map_cache*cache,uint64_t offset,uint8_t*bytes,size_t length){
 	while(length){
 		uint64_t logical=offset/F2FS_BLOCK_SIZE;
 		size_t inside=(size_t)(offset%F2FS_BLOCK_SIZE),part=MIN(length,F2FS_BLOCK_SIZE-inside);
-		uint32_t block;
+		uint32_t block,next,count=1;
 		int r;
-		if(logical>UINT32_MAX)return EFBIG;
-		if((r=f2fs_map_block(inode,logical,&block)))return r;
-		if(!block)memzero(bytes,part);
-		else{
-			if(block==F2FS_NEW_ADDR){
-				memzero(bytes,part);
-			}else{
-				if(block==F2FS_COMPRESS_ADDR)return EIO;
-				if((r=f2fs_valid_block(inode->super,block)))return r;
-				if((r=optical_read(inode->super,
-					(uint64_t)block*F2FS_BLOCK_SIZE+inside,bytes,part)))return r;
-			}
+		if((r=plain_block(inode,cache,logical,&block)))return r;
+		while(block&&part<length){
+			if((r=plain_block(inode,cache,logical+count,&next)))return r;
+			if(next!=block+count)break;
+			part+=MIN(length-part,(size_t)F2FS_BLOCK_SIZE);
+			count++;
 		}
+		if(!block)memzero(bytes,part);
+		else if((r=optical_read(inode->super,(uint64_t)block*F2FS_BLOCK_SIZE+inside,bytes,part)))return r;
 		bytes+=part;
 		offset+=part;
 		length-=part;
 	}
 	return 0;
+}
+
+/*
+ * Finding a block reads up to three nodes, each with its NAT and SIT entry. A disk image is read in many small parts, so on
+ * a volume that nobody writes to these stay with the inode of a large file until the next read.
+ */
+#define PLAIN_KEEP_SIZE (16ULL<<20)
+
+int f2fs_plain_read(f2fs_inode*inode,uint64_t offset,void*data,size_t length){
+	f2fs_map_cache own={0},*cache=NULL;
+	bool keep=f2fs_keeps_lookups(inode->super)&&inode->size>=PLAIN_KEEP_SIZE;
+	uint64_t stamp=f2fs_lookup_stamp(inode->super);
+	int r;
+	if(keep&&!(cache=__atomic_exchange_n(&inode->map,NULL,__ATOMIC_ACQ_REL)))cache=zalloc(sizeof(*cache));
+	if(!cache){
+		r=plain_read(inode,&own,offset,data,length);
+		f2fs_map_cache_drop(&own);
+		return r;
+	}
+	/* It was written to in between. */
+	if(cache->stamp!=stamp)f2fs_map_cache_drop(cache);
+	cache->stamp=stamp;
+	r=plain_read(inode,cache,offset,data,length);
+	if(r)f2fs_map_cache_drop(cache);
+	/* Two that read at a time have one each: the last one stays. */
+	if((cache=__atomic_exchange_n(&inode->map,cache,__ATOMIC_ACQ_REL))){
+		f2fs_map_cache_drop(cache);
+		free(cache);
+	}
+	return r;
 }
 
 int f2fs_read(optical_node*node,uint64_t offset,void*data,size_t length){

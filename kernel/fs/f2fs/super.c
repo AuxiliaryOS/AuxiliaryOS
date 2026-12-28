@@ -318,6 +318,7 @@ static int f2fs_probe_mode(optical_super*super,bool recovery){
 	super->blocks=volume->block_count>volume->segment0_blkaddr?volume->block_count-volume->segment0_blkaddr:0;
 	super->free_blocks=volume->user_block_count>volume->valid_block_count?volume->user_block_count-volume->valid_block_count:0;
 	super->free_files=volume->max_nid>volume->valid_node_count?volume->max_nid-volume->valid_node_count:0;
+	volume->mounted=true;
 out:
 	if(second){crypto_memzero(second,F2FS_SUPER_SIZE);free(second);}
 	crypto_memzero(raw,F2FS_SUPER_SIZE);
@@ -344,6 +345,7 @@ static int f2fs_recover_probe(optical_super*super){return f2fs_probe_mode(super,
 static void f2fs_destroy(optical_super*super){
 	f2fs_volume*volume=f2fs_volume_of(super);
 	if(!volume)return;
+	f2fs_tables_drop(volume);
 	free(volume->orphans);
 	free(volume->opens);
 	f2fs_keyring_destroy(volume);

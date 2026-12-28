@@ -30,6 +30,11 @@ bool blk_raw_write_is_unprotected(gendisk*disk,void*token){
 	return unprotected;
 }
 
+uint64_t blk_unprotected_writes(gendisk*disk){
+	gendisk*root=whole_disk(disk);
+	return root?__atomic_load_n(&root->unprotected_writes,__ATOMIC_ACQUIRE):0;
+}
+
 static bool raw_transaction_match(
 	gendisk*root,gendisk*disk,void*owner,void*token
 ){

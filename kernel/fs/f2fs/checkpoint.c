@@ -311,8 +311,46 @@ fail:
 	return r;
 }
 
+static f2fs_table_block**table_slot(f2fs_volume*volume,uint64_t address){
+	return &volume->tables[address%F2FS_TABLE_BLOCKS];
+}
+
+/* Every block of a file is looked up in both tables, and the neighbours are in the same few blocks of them. */
+static int table_take(optical_super*super,uint64_t address,f2fs_table_block**out){
+	f2fs_volume*volume=f2fs_volume_of(super);
+	f2fs_table_block*table=NULL;
+	uint64_t stamp=f2fs_lookup_stamp(super);
+	int r;
+	if(f2fs_keeps_lookups(super))table=__atomic_exchange_n(table_slot(volume,address),NULL,__ATOMIC_ACQ_REL);
+	*out=table;
+	if(table&&table->address==address&&table->stamp==stamp)return 0;
+	if(!table&&!(table=malloc(sizeof(*table))))return ENOMEM;
+	*out=NULL;
+	if((r=optical_read(super,address*F2FS_BLOCK_SIZE,table->raw,F2FS_BLOCK_SIZE))){
+		f2fs_free(table,sizeof(*table));
+		return r;
+	}
+	table->address=address,table->stamp=stamp;
+	*out=table;
+	return 0;
+}
+
+static void table_put(optical_super*super,f2fs_table_block*table){
+	f2fs_volume*volume=f2fs_volume_of(super);
+	if(f2fs_keeps_lookups(super))table=__atomic_exchange_n(table_slot(volume,table->address),table,__ATOMIC_ACQ_REL);
+	if(table)f2fs_free(table,sizeof(*table));
+}
+
+void f2fs_tables_drop(f2fs_volume*volume){
+	for(unsigned i=0;i<F2FS_TABLE_BLOCKS;i++){
+		if(volume->tables[i])f2fs_free(volume->tables[i],sizeof(*volume->tables[i]));
+		volume->tables[i]=NULL;
+	}
+}
+
 int f2fs_nat_lookup(optical_super*super,uint32_t nid,f2fs_nat_entry*entry){
 	f2fs_volume*volume=f2fs_volume_of(super);
+	f2fs_table_block*table;
 	uint8_t*block;
 	uint32_t block_offset;
 	uint64_t address;
@@ -328,21 +366,19 @@ int f2fs_nat_lookup(optical_super*super,uint32_t nid,f2fs_nat_entry*entry){
 	address=(uint64_t)volume->nat_blkaddr+(block_offset<<1)-(block_offset&(F2FS_BLOCKS_PER_SEG-1U));
 	if(f2fs_test_bit(block_offset,volume->nat_bitmap))address+=F2FS_BLOCKS_PER_SEG;
 	if(address<volume->nat_blkaddr||address>=volume->nat_blkaddr+(uint64_t)volume->segment_count_nat*F2FS_BLOCKS_PER_SEG)return EIO;
-	if(!(block=malloc(F2FS_BLOCK_SIZE)))return ENOMEM;
-	if((r=optical_read(super,address*F2FS_BLOCK_SIZE,block,F2FS_BLOCK_SIZE))){
-		f2fs_free(block,F2FS_BLOCK_SIZE);
-		return r;
-	}
+	if((r=table_take(super,address,&table)))return r;
+	block=table->raw;
 	offset=(nid%F2FS_NAT_ENTRY_PER_BLOCK)*F2FS_NAT_ENTRY_SIZE;
 	entry->version=block[offset];
 	entry->ino=optical_le32(block+offset+1);
 	entry->block=optical_le32(block+offset+5);
-	f2fs_free(block,F2FS_BLOCK_SIZE);
+	table_put(super,table);
 	return 0;
 }
 
 int f2fs_sit_lookup(optical_super*super,uint32_t segno,f2fs_sit_entry*entry){
 	f2fs_volume*volume=f2fs_volume_of(super);
+	f2fs_table_block*table;
 	uint8_t*block;
 	uint32_t block_offset;
 	uint64_t address;
@@ -360,16 +396,13 @@ int f2fs_sit_lookup(optical_super*super,uint32_t segno,f2fs_sit_entry*entry){
 	if(volume->sit_bitmap&&f2fs_test_bit(block_offset,volume->sit_bitmap))
 		address+=volume->sit_blocks;
 	if(address<volume->sit_blkaddr||address>=volume->sit_blkaddr+(uint64_t)volume->segment_count_sit*F2FS_BLOCKS_PER_SEG)return EIO;
-	if(!(block=malloc(F2FS_BLOCK_SIZE)))return ENOMEM;
-	if((r=optical_read(super,address*F2FS_BLOCK_SIZE,block,F2FS_BLOCK_SIZE))){
-		f2fs_free(block,F2FS_BLOCK_SIZE);
-		return r;
-	}
+	if((r=table_take(super,address,&table)))return r;
+	block=table->raw;
 	offset=(segno%F2FS_SIT_ENTRY_PER_BLOCK)*F2FS_SIT_ENTRY_SIZE;
 	entry->vblocks=optical_le16(block+offset);
 	memcpy(entry->valid,block+offset+2,sizeof(entry->valid));
 	entry->mtime=optical_le64(block+offset+66);
-	f2fs_free(block,F2FS_BLOCK_SIZE);
+	table_put(super,table);
 	return f2fs_sit_check(entry);
 }
 

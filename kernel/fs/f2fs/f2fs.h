@@ -9,6 +9,7 @@
 #include<kernel/fs/f2fs-ns-store.h>
 #include<kernel/fs/unicode.h>
 #include<kernel/mm/memory.h>
+#include<kernel/storage/block-registry.h>
 
 header_func void f2fs_wipe(void*data,size_t size){
 	if(data&&size)crypto_memzero(data,size);
@@ -147,6 +148,13 @@ typedef struct f2fs_sit_journal{
 	f2fs_sit_entry entry;
 }f2fs_sit_journal;
 
+/* A block of the NAT or SIT, as it was at that f2fs_lookup_stamp(). */
+#define F2FS_TABLE_BLOCKS 16U
+typedef struct f2fs_table_block{
+	uint64_t address,stamp;
+	uint8_t raw[F2FS_BLOCK_SIZE];
+}f2fs_table_block;
+
 typedef struct f2fs_volume{
 	uint32_t feature;
 	uint16_t encoding;
@@ -209,6 +217,9 @@ typedef struct f2fs_volume{
 	fscrypt_keyring fscrypt_keys;
 	mutex fscrypt_lock;
 	fs_unicode_map encoding_map;
+	/* The table blocks read last, by address. One that is in use is taken out. */
+	f2fs_table_block*tables[F2FS_TABLE_BLOCKS];
+	bool mounted;	/* only from here on is anything kept */
 }f2fs_volume;
 
 typedef struct f2fs_dirent{
@@ -240,6 +251,8 @@ typedef struct f2fs_inode{
 	bool encrypted;
 	bool truncated;
 	bool compressed;
+	/* What the last read of a large file looked up; whoever reads takes it out, and puts it back. See f2fs_plain_read. */
+	struct f2fs_map_cache*map;
 }f2fs_inode;
 
 /* The node blocks and the segment one read looked up last. Belongs to a single
@@ -250,6 +263,7 @@ typedef struct f2fs_map_cache{
 	uint32_t segment;
 	bool segment_known;
 	f2fs_sit_entry entry;
+	uint64_t stamp;	/* of one that is kept: f2fs_lookup_stamp() before it was filled */
 }f2fs_map_cache;
 
 extern int f2fs_inode_crypt_from_node(optical_super*super,struct f2fs_tx*tx,uint32_t ino,
@@ -269,6 +283,21 @@ header_func f2fs_volume*f2fs_volume_of(optical_super*super){
 	return super?super->private:NULL;
 }
 
+/*
+ * Whether what was looked up holds for the next read, too. The claim of a mount that only reads keeps every writer off
+ * its disk: another mount that writes, and any other write but those past the claims, which the stamp counts. A mount
+ * without a claim, as for a probe, keeps nothing. As with any filesystem, writes to what lies below the disk are not seen.
+ */
+header_func bool f2fs_keeps_lookups(optical_super*super){
+	f2fs_volume*volume=f2fs_volume_of(super);
+	return volume->mounted&&!volume->write_claim&&super->claim_held;
+}
+
+/* What was kept is good for as long as this stays the same. Both parts only grow. */
+header_func uint64_t f2fs_lookup_stamp(optical_super*super){
+	return f2fs_volume_of(super)->cp_version+blk_unprotected_writes(super->disk);
+}
+
 header_func bool f2fs_test_bit(unsigned bit,const uint8_t*bitmap){
 	return bitmap[bit/8U]&(0x80U>>(bit&7U));
 }
@@ -277,6 +306,7 @@ extern uint32_t f2fs_crc32(uint32_t seed,const void*data,size_t length);
 extern int f2fs_verify_checkpoint_copy(gendisk*disk,uint32_t start,uint32_t payload,
 	uint64_t block_count,uint64_t*version);
 extern int f2fs_load_checkpoint(optical_super*super);
+extern void f2fs_tables_drop(f2fs_volume*volume);
 extern int f2fs_nat_lookup(optical_super*super,uint32_t nid,f2fs_nat_entry*entry);
 extern int f2fs_sit_lookup(optical_super*super,uint32_t segno,f2fs_sit_entry*entry);
 extern int f2fs_valid_block(optical_super*super,uint32_t block);
