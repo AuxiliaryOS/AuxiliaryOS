@@ -3,7 +3,13 @@
 Writable mounts scan the warm-node fsync chain after checkpoint and geometry
 validation. They replay nodes for each fsynced inode through its last FSYNC
 mark, then checkpoint the recovered data, inode metadata and dentries. Orphan
-inodes are removed in the same recovery transaction.
+inodes are removed in the same recovery transaction, except plain files of
+more than 256 MiB: those stay on the list and are freed from the end, 128
+direct nodes at a time, each step with a checkpoint. A mount and an unmount
+take a few steps each and leave the rest to the next ones, or to Linux. The
+last close of an unlinked file takes all of them. Compressed files go at once.
+An offline resize refuses a volume while either of its two checkpoints lists
+orphans, as before: it has to be mounted writable until they are gone.
 
 The recovery planner estimates required user blocks before starting writes.
 `NEW_ADDR` remains an F2FS reserved block with no physical data allocation;

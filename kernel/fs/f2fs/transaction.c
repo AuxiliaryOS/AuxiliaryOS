@@ -52,13 +52,16 @@ int f2fs_tx_submit_block(f2fs_tx*tx,uint32_t block,const void*data){
 }
 
 f2fs_write_page*f2fs_tx_page(f2fs_tx*tx,f2fs_page_kind kind,uint32_t key,bool create){
-	for(f2fs_write_page*p=tx->pages;p;p=p->next)
+	f2fs_write_page**bucket=&tx->index[(key*7U+(uint32_t)kind)%F2FS_TX_INDEX_BUCKETS];
+	for(f2fs_write_page*p=*bucket;p;p=p->chain)
 		if(p->kind==kind&&p->key==key)return p;
 	if(!create)return NULL;
 	f2fs_write_page*p=zalloc(sizeof(*p));
 	if(p){
 		p->kind=kind;p->key=key;p->next=tx->pages;
 		tx->pages=p;
+		p->chain=*bucket;
+		*bucket=p;
 	}
 	return p;
 }
@@ -114,14 +117,19 @@ int f2fs_tx_begin_reclaim(optical_super*super,f2fs_tx**out){
 	return tx_begin(super,0,false,true,out);
 }
 
-void f2fs_tx_abort(f2fs_tx*tx){
-	if(!tx)return;
-	f2fs_volume*v=tx->v;
+void f2fs_tx_drop_pages(f2fs_tx*tx){
 	while(tx->pages){
 		f2fs_write_page*p=tx->pages;
 		tx->pages=p->next;
 		f2fs_free(p,sizeof(*p));
 	}
+	memzero(tx->index,sizeof(tx->index));
+}
+
+void f2fs_tx_abort(f2fs_tx*tx){
+	if(!tx)return;
+	f2fs_volume*v=tx->v;
+	f2fs_tx_drop_pages(tx);
 	f2fs_tx_drop_cache(tx);
 	f2fs_inode_crypt_put(tx->crypt);
 	free(tx->orphans);

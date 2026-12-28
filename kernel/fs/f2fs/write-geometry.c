@@ -104,9 +104,7 @@ int f2fs_tx_resize_pack(f2fs_tx*tx){
 	/* Evacuations and sanitized SIT pages are now durable with the old
 	 * capacity. No reader observes the intermediate publication. */
 	if((r=f2fs_tx_pack(tx)))goto out;
-	while(tx->pages){
-		f2fs_write_page*p=tx->pages;tx->pages=p->next;f2fs_free(p,sizeof(*p));
-	}
+	f2fs_tx_drop_pages(tx);
 	if(end>old&&(r=mirror_growth(tx,old,end,page)))goto out;
 	publishing=true;
 	if((r=f2fs_write_super(tx->super,sb,1))||

@@ -215,14 +215,13 @@ static int shrink_allocator_probe(optical_super*super,f2fs_volume*volume,
 	uint8_t*checkpoint,const f2fs_sit_entry*entries,unsigned type,
 	unsigned allocations,unsigned*completed){
 	uint32_t table=volume->sit_blkaddr+volume->sit_blocks;
-	f2fs_write_page*sit_page=zalloc(sizeof(*sit_page));
 	f2fs_tx*tx=zalloc(sizeof(*tx));
+	f2fs_write_page*sit_page=tx?f2fs_tx_page(tx,F2FS_TX_TABLE,table,true):NULL;
 	int result=ENOMEM;
-	if(!sit_page||!tx)goto out;
-	sit_page->kind=F2FS_TX_TABLE;sit_page->key=table;
+	if(!sit_page)goto out;
 	tx->super=super;tx->v=volume;
 	tx->limit=volume->main_blkaddr+8U*F2FS_BLOCKS_PER_SEG;
-	tx->pages=sit_page;tx->cp=checkpoint;
+	tx->cp=checkpoint;
 	memzero(sit_page->raw,sizeof(sit_page->raw));
 	for(unsigned i=0;i<volume->segment_count_main;i++){
 		size_t offset=(size_t)i*F2FS_SIT_ENTRY_SIZE;
@@ -248,12 +247,10 @@ static int shrink_allocator_probe(optical_super*super,f2fs_volume*volume,
 	}
 	result=0;
 out:
-	if(tx)while(tx->pages){
-		f2fs_write_page*page=tx->pages;
-		tx->pages=page->next;
-		f2fs_free(page,sizeof(*page));
+	if(tx){
+		f2fs_tx_drop_pages(tx);
+		f2fs_free(tx,sizeof(*tx));
 	}
-	if(tx)f2fs_free(tx,sizeof(*tx));
 	return result;
 }
 

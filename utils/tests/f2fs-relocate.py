@@ -211,6 +211,18 @@ def verify_full(build, work):
     print(match[0])
 
 
+def verify_trim(build, work):
+    """A large file without a name is freed in steps, over several mounts."""
+    work.mkdir()
+    image, _ = seed_image(work)
+    output = boot(build, work, image, "f2fs-trim")
+    match = re.search(r"F2FS large unlinked file freed over \d+ mounts", output)
+    if not match:
+        raise RuntimeError(f"guest failed to free a large file, see {work / 'guest.log'}")
+    check_fs(image, work / "guest-fsck.log")
+    print(match[0])
+
+
 def verify(build, work):
     image, ino = seed_image(work)
     output = boot(build, work, image, "f2fs-namespace,f2fs-relocation")
@@ -246,6 +258,7 @@ def verify(build, work):
     verify_plain(build, work / "plain")
     verify_cleaning(build, work / "cleaning")
     verify_full(build, work / "full")
+    verify_trim(build, work / "trim")
 
 
 if __name__ == "__main__":

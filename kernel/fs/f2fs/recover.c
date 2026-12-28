@@ -43,6 +43,7 @@ typedef struct recovery_plan{
 	f2fs_volume*v;
 	uint32_t*orphans;
 	size_t orphan_count;
+	bool*large;	/* by orphan: not freed here, see recovery_large() */
 	uint8_t*reserved;
 	recovery_inode*inodes;
 	recovery_inode**inode_map;
@@ -187,7 +188,7 @@ static void recovery_plan_free(recovery_plan*plan){
 		plan->dnodes=dnode->next;
 		free(dnode);
 	}
-	free(plan->orphans);free(plan->reserved);
+	free(plan->orphans);free(plan->reserved);free(plan->large);
 	free(plan->inode_map);free(plan->dnode_map);free(plan->dentry_order);
 	memset(plan,0,sizeof(*plan));
 }
@@ -334,12 +335,25 @@ static void recovery_orphan_sort(uint32_t*values,size_t count){
 }
 
 /*
+ * Freeing a large file is much for the one transaction of a recovery, while the
+ * mount waits. Such an orphan stays one, and f2fs_reclaim_some() frees it in
+ * steps. Not encrypted ones, nor by anything but the size: winvdisks opens its
+ * images for writing only when all orphans are such files.
+ */
+#define RECOVERY_LARGE (256ULL<<20)
+static bool recovery_large(const uint8_t*raw){
+	return S_ISREG(optical_le16(raw))&&!(raw[2]&4U)&&!(raw[3]&F2FS_INLINE_DATA)&&
+		!(optical_le32(raw+80U)&F2FS_COMPR_FL)&&optical_le64(raw+16U)>RECOVERY_LARGE;
+}
+
+/*
  * An orphan block says nothing of the checkpoint it is from. In a volume which
  * something else wrote badly it may be an old one, and name inodes in use again
  * by now. An orphan has no link left; whatever has one stays.
  */
 static int recovery_keep_linked(recovery_plan*plan,uint32_t*orphans,size_t*count,uint8_t*raw){
 	size_t kept=0;
+	if(*count&&!(plan->large=calloc(*count,sizeof(*plan->large))))return ENOMEM;
 	for(size_t i=0;i<*count;i++){
 		f2fs_nat_entry nat;
 		int r;
@@ -353,6 +367,7 @@ static int recovery_keep_linked(recovery_plan*plan,uint32_t*orphans,size_t*count
 				log_warn("inode %u is in the orphan list with %u links: it stays",orphans[i],optical_le32(raw+12U));
 				continue;
 			}
+			plan->large[kept]=recovery_large(raw);
 		}
 		orphans[kept++]=orphans[i];
 	}
@@ -1102,6 +1117,70 @@ int f2fs_tx_remove_inode(f2fs_tx*tx,uint32_t ino){
 	return recovery_remove_inode(tx,ino);
 }
 
+typedef struct trim_state{
+	f2fs_tx*tx;
+	uint32_t ino;
+	unsigned left;		/* direct nodes that may still be freed */
+	uint64_t nodes;		/* freed, indirect ones as well */
+}trim_state;
+
+/* The node at noffset and what is below it, from the end. *gone: all of it is freed, and the link to it has to go. */
+static int trim_node(trim_state*t,uint32_t nid,uint32_t noffset,unsigned depth,bool*gone){
+	uint8_t*raw;
+	int r;
+	*gone=false;
+	if(!t->left)return 0;
+	if(!depth){
+		if((r=recovery_free_direct(t->tx,t->ino,nid,noffset,false,true)))return r;
+		t->left--;
+	}else{
+		if((r=recovery_tx_node(t->tx,nid,t->ino,noffset,&raw)))return r;
+		for(unsigned i=F2FS_ADDRS_PER_BLOCK;i--;){
+			uint32_t child=optical_le32(raw+i*4U);
+			bool below;
+			if(!child)continue;
+			r=trim_node(t,child,noffset+1U+i*(depth>1U?F2FS_ADDRS_PER_BLOCK+1U:1U),depth-1U,&below);
+			if(r||!below)return r;
+			f2fs_put32(raw+i*4U,0);
+		}
+		if((r=f2fs_tx_drop_node(t->tx,nid)))return r;
+	}
+	t->nodes++;
+	*gone=true;
+	return 0;
+}
+
+int f2fs_tx_trim_inode(f2fs_tx*tx,uint32_t ino,unsigned nodes,bool*more){
+	static const uint32_t first[5]={1U,2U,3U,4U+F2FS_ADDRS_PER_BLOCK,5U+2U*F2FS_ADDRS_PER_BLOCK};
+	static const uint8_t depths[5]={0,0,1,1,2};
+	trim_state t={.tx=tx,.ino=ino,.left=nodes};
+	uint8_t*raw;
+	int r;
+	*more=false;
+	if(ino<=tx->v->root_ino||ino>=tx->v->max_nid)return EINVAL;
+	if((r=recovery_tx_node(tx,ino,ino,0,&raw)))return r;
+	/* A compressed file has a count of the blocks it saved, which Linux compares with the others: it goes at once. */
+	if((raw[3]&(F2FS_INLINE_DATA|F2FS_INLINE_DENTRY))||(optical_le32(raw+80U)&F2FS_COMPR_FL))return 0;
+	uint64_t valid=optical_le64(tx->cp+16U);
+	for(unsigned i=5;i--&&!*more;){
+		uint8_t*link=raw+F2FS_INODE_NID_OFFSET+i*4U;
+		uint32_t nid=optical_le32(link);
+		bool gone;
+		if(!nid)continue;
+		if((r=trim_node(&t,nid,first[i],depths[i],&gone)))return r;
+		if(gone)f2fs_put32(link,0);
+		else *more=true;
+	}
+	if(!t.nodes)return 0;
+	/* Dropped nodes are counted when they are placed; so far only the data is off the checkpoint. */
+	uint64_t freed=valid-optical_le64(tx->cp+16U)+t.nodes,blocks=optical_le64(raw+24U);
+	if(blocks<=freed)return EUCLEAN;
+	f2fs_put64(raw+24U,blocks-freed);
+	memzero(raw+348U,12U);	/* the cached extent may be gone */
+	f2fs_tx_refresh_inode_checksum(tx,raw);
+	return 0;
+}
+
 static int recovery_zero_data(f2fs_tx*tx,recovery_inode*inode,uint8_t*raw){
 	uint32_t extra,xattrs,direct;
 	size_t start,end;
@@ -1455,7 +1534,8 @@ int f2fs_recover_mount(optical_super*super){
 	for(size_t i=0;i<plan.orphan_count;i++){
 		plan.failed_ino=plan.orphans[i];
 		plan.failed_block=0;
-		if((r=recovery_remove_inode(tx,plan.orphans[i])))goto fail;
+		r=plan.large[i]?f2fs_tx_orphan(tx,plan.orphans[i],true):recovery_remove_inode(tx,plan.orphans[i]);
+		if(r)goto fail;
 	}
 	stage="claim_inodes";
 	for(recovery_inode*inode=plan.inodes;inode;inode=inode->next){

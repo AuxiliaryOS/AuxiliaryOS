@@ -865,6 +865,82 @@ out:
 	return r;
 }
 
+/* A block for each direct node of a file of 8 GiB: more than a mount and an unmount free. */
+#define TRIM_NODES 2048U
+#define TRIM_APART (1018ULL*F2FS_BLOCK_SIZE)
+
+/* Without its name, as after a power cut before the last close: nothing has freed any of it yet. */
+static int trim_unlink(filesystem*fs,file*root,const char*name){
+	f2fs_ns_store store;
+	f2fs_ns_store_ops ops={0};
+	int r=f2fs_ns_store_bind(&store,fs->userdata,&ops);
+	return r?r:f2fs_ns_unlink(&ops,(uint32_t)((optical_node*)root->userdata)->location,
+		(const uint8_t*)name,strlen(name),false);
+}
+
+static int trim_fixture(void){
+	int r=ENODEV;
+	filesystem*fs=NULL;
+	file*root=NULL,*child=NULL,*large=NULL;
+	unsigned mounts=0;
+	uint64_t used=0,before=0;
+	uint8_t*data=calloc(1,F2FS_BLOCK_SIZE);
+	if(!data)return ENOMEM;
+	gendisk*disk=fixture_disk(data);
+	if(!disk)goto out;
+	if((r=open_fixture(disk,false,&fs,&root,&child)))goto out;
+	f2fs_volume*v=f2fs_volume_of(fs->userdata);
+	used=v->valid_block_count;
+	if((r=file_create(root,&large,"large",FILE_RW,0600)))goto out;
+	for(unsigned i=0;!r&&i<TRIM_NODES;i++){
+		memset(data,(int)(i+1U),F2FS_BLOCK_SIZE);
+		r=file_pwrite(large,i*TRIM_APART,data,F2FS_BLOCK_SIZE);
+	}
+	file_unref(large);large=NULL;
+	if(r)goto out;
+	if(v->valid_block_count<used+2U*TRIM_NODES){r=EIO;goto out;}
+	if((r=trim_unlink(fs,root,"large")))goto out;
+	for(;;){
+		before=v->valid_block_count;
+		if(v->orphan_count!=1U){
+			log_error("F2FS mount %u has %zu unlinked files",mounts,v->orphan_count);
+			r=EIO;goto out;
+		}
+		close_fixture(&fs,&root,&child);
+		if((r=open_fixture(disk,false,&fs,&root,&child)))goto out;
+		v=f2fs_volume_of(fs->userdata);
+		mounts++;
+		if(!v->orphan_count)break;
+		if(v->valid_block_count>=before||mounts>TRIM_NODES/128U){
+			log_error("F2FS mount %u frees nothing: %"FMT_U64" of %"FMT_U64" blocks",mounts,v->valid_block_count,before);
+			r=EIO;goto out;
+		}
+	}
+	if(mounts<2U||v->valid_block_count!=used){
+		log_error("F2FS after %u mounts %"FMT_U64" blocks, %"FMT_U64" before",mounts,v->valid_block_count,used);
+		r=EIO;goto out;
+	}
+	/* What is removed while the volume is mounted goes at once. */
+	if((r=file_create(root,&large,"large",FILE_RW,0600)))goto out;
+	for(unsigned i=0;!r&&i<TRIM_NODES/4U;i++)r=file_pwrite(large,i*4U*TRIM_APART,data,F2FS_BLOCK_SIZE);
+	file_unref(large);large=NULL;
+	if(r||(r=file_remove_name_kernel(root,"large")))goto out;
+	if(v->orphan_count||v->valid_block_count!=used){
+		log_error("F2FS removal leaves %zu unlinked files, %"FMT_U64" blocks",v->orphan_count,v->valid_block_count);
+		r=EIO;goto out;
+	}
+	log_info("F2FS large unlinked file freed over %u mounts",mounts);
+out:
+	if(r)log_error("F2FS trim fixture failed errno=%d",r);
+	if(large)file_unref(large);
+	close_fixture(&fs,&root,&child);
+	if(disk)blk_disk_put(disk);
+	f2fs_free(data,F2FS_BLOCK_SIZE);
+	return r;
+}
+
+REGISTER_DRIVER_SELFTEST(f2fs_trim,"f2fs-trim","F2FS frees a large file in steps",
+	trim_fixture,SELFTEST_EXPLICIT);
 REGISTER_DRIVER_SELFTEST(f2fs_full,"f2fs-full","F2FS leaves Linux its free segments",
 	full_fixture,SELFTEST_EXPLICIT);
 REGISTER_DRIVER_SELFTEST(f2fs_relocation,"f2fs-relocation","Encrypted F2FS relocation",

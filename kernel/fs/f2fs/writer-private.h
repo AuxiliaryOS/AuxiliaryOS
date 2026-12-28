@@ -13,6 +13,7 @@ typedef enum f2fs_page_kind {
 
 typedef struct f2fs_write_page {
 	struct f2fs_write_page*next;
+	struct f2fs_write_page*chain;	/* the next one of its bucket in f2fs_tx.index */
 	f2fs_page_kind kind;
 	uint32_t key;       /* nid for nodes, physical address otherwise */
 	uint32_t address;   /* destination, zero until a dirty node is placed */
@@ -32,6 +33,7 @@ typedef struct f2fs_log {
 	uint8_t summary[F2FS_BLOCK_SIZE];
 } f2fs_log;
 
+#define F2FS_TX_INDEX_BUCKETS 1024U
 #define F2FS_TX_CACHE_BUCKETS 64U
 #define F2FS_TX_CACHE_MAX 1024U
 
@@ -46,6 +48,7 @@ struct f2fs_tx {
 	f2fs_volume*v;
 	uint32_t limit;
 	f2fs_write_page*pages;
+	f2fs_write_page*index[F2FS_TX_INDEX_BUCKETS];	/* the same pages by kind and key */
 	uint8_t*cp;
 	f2fs_log logs[F2FS_LOG_COUNT];
 	uint32_t*orphans;
@@ -82,6 +85,7 @@ header_func void f2fs_put64(uint8_t*p,uint64_t x){
 }
 extern f2fs_write_page*f2fs_tx_page(f2fs_tx*tx,f2fs_page_kind kind,uint32_t key,bool create);
 extern int f2fs_tx_read_block(f2fs_tx*tx,uint32_t block,void*data);
+extern void f2fs_tx_drop_pages(f2fs_tx*tx);
 extern void f2fs_tx_drop_cache(f2fs_tx*tx);
 /* What the last checkpoint says, as f2fs_sit_lookup and f2fs_valid_block. */
 extern int f2fs_tx_stable_sit(f2fs_tx*tx,uint32_t segno,f2fs_sit_entry*entry);
@@ -94,6 +98,15 @@ extern int f2fs_tx_begin_recovery(optical_super*super,f2fs_tx**out);
 extern int f2fs_tx_begin_reclaim(optical_super*super,f2fs_tx**out);
 /* Drop an inode no name refers to, with its data, node tree and xattr node. */
 extern int f2fs_tx_remove_inode(f2fs_tx*tx,uint32_t ino);
+/* Free up to so many direct nodes of such an inode with their data, from the end. *more: some are left. */
+extern int f2fs_tx_trim_inode(f2fs_tx*tx,uint32_t ino,unsigned nodes,bool*more);
+/*
+ * Free orphans that nothing has open, in at most so many transactions. A mount
+ * and an unmount do not wait for all of a large file: the rest is done at the
+ * next ones, or by Linux.
+ */
+#define F2FS_RECLAIM_STEPS 4U
+extern void f2fs_reclaim_some(optical_super*super,unsigned steps);
 extern int f2fs_tx_import_journals(f2fs_tx*tx);
 extern int f2fs_tx_get_nat(f2fs_tx*tx,uint32_t nid,f2fs_nat_entry*entry);
 extern int f2fs_tx_set_nat(f2fs_tx*tx,uint32_t nid,const f2fs_nat_entry*entry);

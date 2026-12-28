@@ -3,6 +3,7 @@
 #define TAG "f2fs"
 #include"f2fs.h"
 #include "resize.h"
+#include "writer-private.h"
 #include<kernel/core/cmdline.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/log.h>
@@ -281,13 +282,16 @@ static int f2fs_probe_mode(optical_super*super,bool recovery){
 		}
 		uint32_t known=F2FS_CP_UMOUNT|F2FS_CP_COMPACT_SUM|F2FS_CP_NAT_BITS|
 			F2FS_CP_LARGE_NAT_BITMAP|0x340U; /* recovery CRC, trimmed, no-CRC */
+		if(volume->orphan_count)known|=F2FS_CP_ORPHAN_PRESENT; /* large ones, see f2fs_reclaim_some() */
 		if(!(volume->cp_flags&F2FS_CP_UMOUNT)||(volume->cp_flags&~known)||
-			volume->cp_pack_start!=volume->cp_payload+1){r=EUCLEAN;goto fail;}
+			volume->cp_pack_start!=volume->cp_payload+1+f2fs_orphan_page_count(volume->orphan_count)){r=EUCLEAN;goto fail;}
 		volume->write_claim=true;
 		volume->root_reserved=MIN(volume->root_reserved,volume->user_block_count>>3);
 		f2fs_tx*tx;
 		if((r=f2fs_tx_begin(super,0,&tx)))goto fail;
 		f2fs_tx_abort(tx);
+		f2fs_reclaim_some(super,F2FS_RECLAIM_STEPS);
+		if(volume->write_poisoned){r=EUCLEAN;goto fail;}
 	}
 	if(optical_option(super->mount_options,"clean_checkpoint")){
 		char errors[F2FS_MAX_ERRORS*2U+1U],stop[F2FS_MAX_STOP_REASON*2U+1U];

@@ -61,9 +61,13 @@ static bool open_put(f2fs_volume*v,uint32_t ino){
 	return true;
 }
 
-/* Free an unlinked inode nothing has open; what fails is left to the next mount. */
-static int f2fs_reclaim_orphan(optical_super*super,uint32_t ino){
+/* Direct nodes that one transaction frees, for half a GiB of data. */
+#define RECLAIM_NODES 128U
+
+/* One transaction of freeing an unlinked inode nothing has open. *more: some of it is left. */
+static int f2fs_reclaim_step(optical_super*super,uint32_t ino,bool*more){
 	f2fs_tx*tx;
+	*more=false;
 	int r=f2fs_tx_begin_reclaim(super,&tx);
 	if(r)return r;
 	bool orphan=false;
@@ -72,12 +76,35 @@ static int f2fs_reclaim_orphan(optical_super*super,uint32_t ino){
 		f2fs_tx_abort(tx);
 		return 0;
 	}
-	if((r=f2fs_tx_remove_inode(tx,ino))||(r=f2fs_tx_orphan(tx,ino,false))){
+	r=f2fs_tx_trim_inode(tx,ino,RECLAIM_NODES,more);
+	if(!r&&!*more&&!(r=f2fs_tx_remove_inode(tx,ino)))r=f2fs_tx_orphan(tx,ino,false);
+	if(r){
 		f2fs_tx_abort(tx);
 		log_warn("cannot free unlinked inode %u: %s",ino,strerror(r));
 		return r;
 	}
 	return f2fs_tx_commit(tx);
+}
+
+/* All of it; what fails is left to the next mount. */
+static int f2fs_reclaim_orphan(optical_super*super,uint32_t ino){
+	bool more;
+	int r;
+	do r=f2fs_reclaim_step(super,ino,&more);while(!r&&more);
+	return r;
+}
+
+void f2fs_reclaim_some(optical_super*super,unsigned steps){
+	f2fs_volume*v=f2fs_volume_of(super);
+	/* One that cannot be freed, or is open, does not keep the others from it. */
+	for(size_t at=0;steps&&at<v->orphan_count&&!v->write_poisoned;){
+		size_t count=v->orphan_count;
+		bool more=true;
+		int r=0;
+		for(uint32_t ino=v->orphans[at];!r&&more&&steps;steps--)r=f2fs_reclaim_step(super,ino,&more);
+		if(v->orphan_count>=count)at++;
+	}
+	if(v->orphan_count)log_debug("%zu unlinked inodes are left to be freed",v->orphan_count);
 }
 
 int f2fs_file_close(file*fo){
@@ -96,12 +123,7 @@ int f2fs_file_close(file*fo){
 int f2fs_umount(filesystem*fs){
 	optical_super*super=fs?fs->userdata:NULL;
 	f2fs_volume*v=super?f2fs_volume_of(super):NULL;
-	/* Leave no orphan behind: a clean checkpoint has none. */
-	if(v&&v->write_claim)
-		while(v->orphan_count){
-			size_t left=v->orphan_count;
-			if(f2fs_reclaim_orphan(super,v->orphans[0])||v->orphan_count>=left)break;
-		}
+	if(v&&v->write_claim)f2fs_reclaim_some(super,v->orphan_count+F2FS_RECLAIM_STEPS);
 	return optical_umount(fs);
 }
 
