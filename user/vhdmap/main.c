@@ -2,8 +2,8 @@
  *
  * Map VHDX files on mounted filesystems as partition-scanned device-mapper
  * disks using in-tree VHDX parsing, Linux FS_IOC_FIEMAP, and Linux /dev/mapper/control.
- * One that differs from another disk has no fixed places, and one that was not closed has changes in
- * its log, so the kernel reads those as a vdisk.
+ * One that differs from another disk has no fixed places, one that was not closed has changes in its
+ * log, and one that grew bit by bit has too many pieces, so the kernel reads those as a vdisk.
  */
 
 #include"follow.h"
@@ -523,6 +523,11 @@ static int map_one_vhdx(const char*path,const char*label_arg,const map_options*o
 	dm_builder b={.extents=&ext};
 	r=vhdx_for_each_block(fd,&info,map_block_cb,&b);
 	free(ext.items); /* the entries only compared these pointers */
+	if(r==E2BIG){
+		free(b.entries);
+		r=map_vdisk(path,fd,"is in too many pieces",opt);
+		close(fd);return r;
+	}
 	if(r){
 		fprintf(stderr,"vhdmap: %s: block map failed: %s\n",path,strerror(r));
 		free(b.entries);close(fd);return 1;
@@ -704,6 +709,28 @@ static bool touch(const char*path){
 	return fd>=0&&!close(fd);
 }
 
+/* Every other block of a disk is there, each behind the one before: as many pieces as blocks. */
+static int pieces_selftest(void){
+	struct fiemap_extent all={.fe_physical=1ULL<<30,.fe_length=(MAX_DM_TARGETS+8ULL)<<20};
+	const file_extents extents={.items=&all,.count=1,.cap=1};
+	dm_builder b={.extents=&extents};
+	uint64_t block=0,whole;
+	int r=0;
+	while(!r&&block<MAX_DM_TARGETS+8U){
+		r=map_block_cb(&b,block<<20,(block/2U)<<20,1ULL<<20,!(block&1U));
+		if(!r)block++;
+	}
+	bool full=r==E2BIG&&block==MAX_DM_TARGETS&&b.count==MAX_DM_TARGETS;
+	free(b.entries);
+	b=(dm_builder){.extents=&extents};
+	for(r=0,block=0;!r&&block<MAX_DM_TARGETS+8U;block++)r=map_block_cb(&b,block<<20,block<<20,1ULL<<20,true);
+	whole=b.count?b.entries[0].length:0;
+	bool one=!r&&b.count==1&&whole==(MAX_DM_TARGETS+8ULL)<<11;
+	free(b.entries);
+	printf("%s: a disk in too many pieces is for the kernel, one in a single piece is not\n",full&&one?"ok":"FAIL");
+	return full&&one?0:1;
+}
+
 static int scan_selftest(void){
 	char root[]="/tmp/vhdmap-scan-XXXXXX";
 	unsigned passed=0,failed=0;
@@ -781,7 +808,7 @@ int main(int argc,char**argv){
 		/* Without the FBE view there is no userdata object to follow. */
 		case 'f':return cmdline_has(FBE_SWITCH)?follow_run(scan_android_data):0;
 #ifdef VHDMAP_SELFTEST
-		case 'T':{int parser=vhdx_selftest();return scan_selftest()||parser;}
+		case 'T':{int parser=vhdx_selftest(),pieces=pieces_selftest();return scan_selftest()||parser||pieces;}
 #endif
 		case 'h':usage();return 0;
 		default:usage();return 2;
