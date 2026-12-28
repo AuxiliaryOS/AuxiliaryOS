@@ -160,7 +160,7 @@ static confd_node*clone_node(const confd_node*old){
 	n->gui_readable = old->gui_readable;
 	n->mode=old->mode;n->schema=old->schema;
 	n->save=old->save;n->include=old->include;n->deleted=old->deleted;n->runtime=old->runtime;
-	n->attributes=old->attributes;n->handover=old->handover;
+	n->attributes=old->attributes;n->handover=old->handover;n->untouched=old->untouched;
 	if(old->value&&!(n->value=copy_value(old->value)))goto fail;
 	for(size_t i=0;i<old->count;i++){
 		confd_node*c=clone_node(old->children[i]);
@@ -265,7 +265,7 @@ static int writable(confd_store*s,confd_node*n){
 }
 
 static void mark_deleted(confd_node*n){
-	n->deleted=true;n->handover=false;
+	n->deleted=true;n->handover=false;n->untouched=false;
 	ipcbus_value_free(n->value);n->value=NULL;
 	for(size_t i=0;i<n->count;i++)mark_deleted(n->children[i]);
 }
@@ -285,7 +285,7 @@ static int assign(confd_store*s,confd_node*n,ipcbus_view value,bool tree){
 		for(size_t i=0;i<n->count;i++)confd_node_free(n->children[i]);
 		free(n->children);n->children=NULL;n->count=0;
 	}
-	n->directory=dir;n->deleted=false;n->include=false;n->handover=false;
+	n->directory=dir;n->deleted=false;n->include=false;n->handover=false;n->untouched=false;
 	ipcbus_value_free(n->value);n->value=NULL;
 	if(!dir)return (n->value=ipcbus_value_from_view(value))?0:-1;
 	for(size_t i=0;i<n->count;i++)
@@ -605,7 +605,7 @@ static int meta_set(confd_store*s,confd_node*n,const char*field,ipcbus_view valu
 			n->gid=v;
 		}else{errno=EINVAL;return -1;}
 	}
-	n->attributes=true;n->include=false;
+	n->attributes=true;n->include=false;n->untouched=false;
 	return 0;
 }
 
@@ -618,6 +618,11 @@ int confd_meta(confd_store*s,const char*path,const char*field,ipcbus_view value)
 	r=confd_commit(s,&next);
 done:
 	saved=errno;confd_clear(&next);errno=saved;return r;
+}
+
+static void touch(confd_node*n){
+	n->untouched=false;
+	for(size_t i=0;i<n->count;i++)touch(n->children[i]);
 }
 
 int confd_rename(confd_store*s,const char*path,const char*to){
@@ -637,6 +642,8 @@ int confd_rename(confd_store*s,const char*path,const char*to){
 	free(copy->name);copy->name=strdup(dest->name);
 	if(!copy->name)goto done;
 	copy->runtime=true;copy->include=false;
+	/* No file of defaults has it under its new name. */
+	touch(copy);
 	if(confd_insert(dest->parent,copy)<0)goto done;
 	copy=NULL;mark_deleted(old);old->runtime=true;old->include=false;
 	r=confd_commit(s,&next);
@@ -662,6 +669,8 @@ static int merge_node(confd_node*old,confd_node*in,bool defaults){
 		old->uid=in->uid;old->gid=in->gid;old->mode=in->mode;
 		old->save=in->save;old->include=in->include;
 	}
+	/* The directories on the way to a value handed over are not set by that. */
+	if(!in->handover||!in->directory)old->untouched=defaults;
 	old->deleted=in->deleted;old->handover=in->handover;
 	if(defaults&&!in->deleted)old->schema=type;
 	else if(in->schema)old->schema=in->schema;
@@ -677,6 +686,7 @@ static int merge_node(confd_node*old,confd_node*in,bool defaults){
 		confd_node*c=in->children[i],*dest=confd_child(old,c->name);
 		if(!dest){
 			if(!(dest=confd_node_new(c->name,c->directory)))return -1;
+			dest->untouched=true;
 			dest->read_gid=old->read_gid;
 			if(dest->read_gid)
 				dest->mode=(dest->mode&~050U)|(dest->directory?050:040);
@@ -711,7 +721,8 @@ int confd_handover(confd_store*s,const char*path,const ipcbus_value*value){
 	if(!r)r=confd_set(&input,path,ipcbus_view_root(w.buf,w.len,NULL),false);
 	if(!r&&!(n=confd_lookup(&input,path,0)))r=-1;
 	if(!r){
-		n->runtime=false;n->handover=true;
+		n->runtime=false;
+		for(;n;n=n->parent)n->handover=true;
 		r=confd_merge(s,input.root,false);
 	}
 	saved=errno;confd_clear(&input);ipcbus_writer_fini(&w);errno=saved;return r;

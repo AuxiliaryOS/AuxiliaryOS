@@ -33,6 +33,8 @@ typedef struct confd_node{
 	bool gui_readable;
 	/* The value came with the handover: it is not saved. */
 	bool handover;
+	/* As a file of defaults has it: nobody has set anything of it since. */
+	bool untouched;
 }confd_node;
 
 typedef struct confd_store{
@@ -46,6 +48,8 @@ typedef struct confd_store{
 	bool inherit_owner;
 	/* The caller is no full administrator: a commit refuses to change what only one may switch. */
 	bool limited;
+	/* Its defaults are loaded at every start: a saved file has only what was set. */
+	bool save_set_only;
 }confd_store;
 
 typedef struct confd_namespace confd_namespace;

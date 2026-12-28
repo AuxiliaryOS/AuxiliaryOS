@@ -679,6 +679,7 @@ int confd_run(confd_store*store,volatile sig_atomic_t*stop){
 	int bus,r=-1,saved;
 	char state_path[CONF_PATH_MAX];int state_path_length;
 	store->quota=CONFD_MAX_STORE;
+	store->save_set_only=true;
 	confd_namespace_registry_init(&s.namespaces,store);
 	if(!s.namespaces.system){errno=ENOMEM;return -1;}
 	if((bus=ipcbus_create())<0)return -1;

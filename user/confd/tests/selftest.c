@@ -623,6 +623,41 @@ static void handover(void){
 	unlink("/tmp/confd-handover.conf");unlink(HANDOVER_FILE);unlink(HANDOVER_STORE);
 }
 
+#define SET_DEFAULTS "/tmp/confd-set-defaults.conf"
+#define SET_STORE "/tmp/confd-set-store.json"
+
+/* Saves s and reads the file into disk, which has nothing else. */
+static bool saved_as(confd_store*s,confd_store*disk){
+	confd_clear(disk);
+	return confd_save(s,SET_STORE,NULL)==0&&confd_load(disk,SET_STORE,NULL,false,false)==0;
+}
+
+/* The system's saved file has what somebody set, and not the defaults. */
+static void set_only(void){
+	confd_store s={.save_set_only=true},old={.save_set_only=true},disk={0};
+	confd_node*n;
+	bool ok=write_file(SET_DEFAULTS,"shell.language = 'en'\nshell.brightness = 100\nother.deep.key = 1\n")&&
+		confd_load(&s,SET_DEFAULTS,NULL,true,false)==0&&confd_load(&old,SET_DEFAULTS,NULL,true,false)==0;
+	check(ok&&saved_as(&s,&disk)&&!disk.root->count,"defaults that nobody touched are not saved");
+	check(hand_over(&s,"{\"shell\":{\"language\":\"zh-CN\"},\"new\":{\"key\":true}}")&&saved_as(&s,&disk)&&
+		!disk.root->count,"nor are the directories of what was handed over");
+	check(store_value(&s,"/shell/brightness",ipcbus_value_int(100),false)==0&&saved_as(&s,&disk)&&
+		confd_lookup(&disk,"/shell/brightness",0)&&!confd_lookup(&disk,"/shell/language",0)&&
+		!confd_lookup(&disk,"/other",0),"a value set to what is the default is saved, and it alone");
+	check(confd_rename(&s,"/other/deep","/moved")==0&&saved_as(&s,&disk)&&confd_lookup(&disk,"/moved/key",0)&&
+		(n=confd_lookup_all(&disk,"/other/deep",0))&&n->deleted,"a default that was moved is saved where it is now");
+	check(write_file(SET_STORE,"{\"$confd\":[0,0,493,true,false,false,-1,true,{"
+		"\"shell\":[0,0,448,true,false,false,-1,true,{"
+		"\"language\":[0,0,384,true,false,false,5,false,\"zh-TW\"],"
+		"\"brightness\":[0,0,384,true,false,false,3,false,100]}]}]}")&&
+		confd_load(&old,SET_STORE,NULL,false,false)==0&&store_text(&old,"/shell/language","zh-TW"),
+		"a file that was saved with the defaults in it still wins");
+	check(saved_as(&old,&disk)&&store_text(&disk,"/shell/language","zh-TW")&&
+		confd_lookup(&disk,"/shell/brightness",0)&&!confd_lookup(&disk,"/other",0),"and keeps all it had");
+	confd_clear(&s);confd_clear(&old);confd_clear(&disk);
+	unlink(SET_DEFAULTS);unlink(SET_STORE);unlink(HANDOVER_FILE);
+}
+
 #define ZONE_FILE "/tmp/confd-TZ"
 
 static bool zone_file_is(const char*wanted){
@@ -760,7 +795,7 @@ int main(void){
 	confd_test_boot_items(bus,check);
 	confd_test_boot_item_list(bus,check);
 	confd_test_boot_item_gui(bus,check);
-	files(bus);large_tree();atomic_set();handover();zone();
+	files(bus);large_tree();atomic_set();handover();set_only();zone();
 	admin_switches();admin_switch_calls(bus);
 	confd_test_savedstate(check);
 	confd_test_savedstate_ipc(bus,check);

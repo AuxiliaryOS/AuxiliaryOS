@@ -32,7 +32,16 @@ static void clear_runtime(confd_node*n){
 	for(size_t i=0;i<n->count;i++)clear_runtime(n->children[i]);
 }
 
-static void encode_node(confd_node*n,ipcbus_writer*w){
+/* Whether the file gets a node; a directory that nobody set only for the sake of what is in it. */
+static bool saved_node(const confd_node*n,bool set_only){
+	if(!n->save)return false;
+	if(!n->directory)return n->runtime||!(n->include||n->handover||(set_only&&n->untouched));
+	if(!set_only||!n->untouched)return true;
+	for(size_t i=0;i<n->count;i++)if(saved_node(n->children[i],set_only))return true;
+	return false;
+}
+
+static void encode_node(confd_node*n,ipcbus_writer*w,bool set_only){
 	ipcbus_write_array_begin(w);
 	ipcbus_write_int(w,n->uid);ipcbus_write_int(w,n->gid);ipcbus_write_int(w,n->mode);
 	ipcbus_write_bool(w,n->save);ipcbus_write_bool(w,n->include);
@@ -42,8 +51,8 @@ static void encode_node(confd_node*n,ipcbus_writer*w){
 		ipcbus_write_map_begin(w);
 		for(size_t i=0;i<n->count;i++){
 			confd_node*c=n->children[i];
-			if(!c->save||(!c->directory&&(c->include||c->handover)&&!c->runtime))continue;
-			ipcbus_write_key(w,c->name);encode_node(c,w);
+			if(!saved_node(c,set_only))continue;
+			ipcbus_write_key(w,c->name);encode_node(c,w,set_only);
 		}
 		ipcbus_write_map_end(w);
 	}else if(n->deleted)ipcbus_write_null(w);
@@ -331,11 +340,11 @@ int confd_save(confd_store*s,const char*path,const char*format){
 	if(!s->root){
 		confd_store empty={0};
 		if(confd_clone(s,&empty)<0)goto done;
-		encode_node(empty.root,&w);confd_clear(&empty);
+		encode_node(empty.root,&w,s->save_set_only);confd_clear(&empty);
 	}else{
 		confd_node root=*s->root;
 		if(!root.save)root.count=0;
-		encode_node(&root,&w);
+		encode_node(&root,&w,s->save_set_only);
 	}
 	ipcbus_write_map_end(&w);
 	if(w.error){errno=w.error;goto done;}
