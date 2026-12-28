@@ -61,25 +61,36 @@ static const char*bootmenu_volume_name(const bootmenu_volume*volume){
 	return volume->label[0]?volume->label:volume->device;
 }
 
+/* Bytes for a name after title; 0 when not even a device would fit. */
+static size_t bootmenu_title_room(const char*title){
+	size_t used=strlen(title)+sizeof(" ()");
+	if(used+BOOTMENU_DEVICE_MAX>BOOTMENU_TEXT_MAX)return 0;
+	return BOOTMENU_TEXT_MAX-used<BOOTMENU_TITLE_NAME_MAX?BOOTMENU_TEXT_MAX-used:BOOTMENU_TITLE_NAME_MAX;
+}
+
 void bootmenu_tell_apart(bootmenu_list*list,const bootmenu_volume*volumes,size_t count){
 	const bootmenu_volume*from[BOOTMENU_ENTRY_MAX]={0};
 	bool same[BOOTMENU_ENTRY_MAX]={0},again[BOOTMENU_ENTRY_MAX]={0};
 	size_t entries=list->count<BOOTMENU_ENTRY_MAX?list->count:BOOTMENU_ENTRY_MAX;
+	char name[BOOTMENU_IMAGE_MAX],second[BOOTMENU_IMAGE_MAX];
 	for(size_t at=0;at<entries;at++)from[at]=bootmenu_entry_volume(&list->entries[at],volumes,count);
 	for(size_t at=0;at<entries;at++)
 		for(size_t other=0;from[at]&&other<entries;other++){
 			/* Several of one volume, such as kernels of different versions, are not told apart by it. */
 			if(!from[other]||from[other]==from[at]||strcmp(list->entries[at].title,list->entries[other].title))continue;
+			size_t room=bootmenu_title_room(list->entries[at].title);
+			if(!room)break;
 			same[at]=true;
-			if(!strcmp(bootmenu_volume_name(from[at]),bootmenu_volume_name(from[other])))again[at]=true;
+			/* As they will be shown: names that differ in the middle only may look the same. */
+			bootmenu_shorten(name,room,bootmenu_volume_name(from[at]));
+			bootmenu_shorten(second,room,bootmenu_volume_name(from[other]));
+			if(!strcmp(name,second))again[at]=true;
 		}
 	for(size_t at=0;at<entries;at++){
-		char*title=list->entries[at].title,name[BOOTMENU_IMAGE_MAX];
-		size_t used=strlen(title),room=sizeof(list->entries[at].title)-1U;
-		if(!same[at]||used+3U+16U>room)continue;
-		room-=used+3U;
-		bootmenu_shorten(name,room<BOOTMENU_TITLE_NAME_MAX?room:BOOTMENU_TITLE_NAME_MAX,
-			again[at]?from[at]->device:bootmenu_volume_name(from[at]));
+		char*title=list->entries[at].title;
+		size_t used=strlen(title);
+		if(!same[at])continue;
+		bootmenu_shorten(name,bootmenu_title_room(title),again[at]?from[at]->device:bootmenu_volume_name(from[at]));
 		snprintf(title+used,sizeof(list->entries[at].title)-used," (%s)",name);
 	}
 }

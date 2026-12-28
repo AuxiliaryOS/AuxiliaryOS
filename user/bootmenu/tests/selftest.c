@@ -296,6 +296,10 @@ static void test_tell_apart(void){
 		{.device="dm-2p1",.root="fat://[block:kernel:dm-2p1]",.source="sda1 /other/test.vhdx",.image="/other/test.vhdx"},
 		{.device="dm-3p1",.root="fat://[block:kernel:dm-3p1]",
 			.image="/a/一個名字很長很長很長很長很長很長很長很長的磁碟映像檔-第二份.vhdx"},
+		{.device="dm-4p1",.root="fat://[block:kernel:dm-4p1]",
+			.image="/a/a-long-name-that-goes-on-for-a-while-ONE-before-it-comes-to-its-end.vhdx"},
+		{.device="dm-5p1",.root="fat://[block:kernel:dm-5p1]",
+			.image="/a/a-long-name-that-goes-on-for-a-while-TWO-before-it-comes-to-its-end.vhdx"},
 	};
 	static const struct{unsigned volume;const char*title,*want;}cases[]={
 		{0,"Windows Boot Manager","Windows Boot Manager (dm-1p1)"},
@@ -305,6 +309,7 @@ static void test_tell_apart(void){
 		{4,"Windows Boot Manager","Windows Boot Manager (dm-2p1)"},
 		{0,"UEFI OS (ESP)","UEFI OS (ESP) (test.vhdx)"},{1,"UEFI OS (ESP)","UEFI OS (ESP) (windows11.vhdx)"},
 		{2,"Linux","Linux"},{2,"Linux","Linux"},{3,"Only one","Only one"},
+		{6,"Long","Long (dm-4p1)"},{7,"Long","Long (dm-5p1)"},
 	};
 	bootmenu_list list={0};
 	bool right=true;
