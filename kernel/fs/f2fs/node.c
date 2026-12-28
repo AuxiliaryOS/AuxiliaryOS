@@ -6,6 +6,7 @@
 #include<kernel/fs/fiemap.h>
 #include<kernel/core/log.h>
 #include<kernel/fs/disk-acl.h>
+#include<kernel/task/handoff.h>
 #include<kernel/task/perm.h>
 #include<kernel/mm/memory.h>
 
@@ -444,6 +445,8 @@ static int fiemap_walk_node(f2fs_fiemap_walk*w,uint32_t nid,unsigned levels){
 	uint8_t*block=NULL;
 	int r=0;
 	if(w->ctx->stop||w->logical>=w->end)return w->ctx->error;
+	/* With its nodes in the cache a large file is walked without a wait: the next system would find this running. */
+	sched_handoff_checkpoint();
 	uint64_t span=fiemap_subtree_blocks(w->inode,levels);
 	if(!nid||(w->logical+span)*F2FS_BLOCK_SIZE<=w->ctx->start){
 		uint64_t skip=MIN(span,w->end-w->logical);
