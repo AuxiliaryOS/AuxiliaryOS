@@ -31,6 +31,8 @@ struct lv_group_t;
 /* What the kernel command line has the menu start by itself: see bootmenu_wish. */
 #define BOOTMENU_WISH_KEY "bootmenu.default="
 #define BOOTMENU_IMAGE_MAX 512U
+/* Bytes of a name that is put after a title. */
+#define BOOTMENU_TITLE_NAME_MAX 48U
 #define BOOTMENU_ANDROID_DATA "/android-data"
 
 /* The removable-media file name UEFI looks for on this architecture. */
@@ -253,5 +255,7 @@ extern void bootmenu_wire_write(ipcbus_writer*writer,uint64_t generation,const b
 extern int bootmenu_wire_read(ipcbus_view value,uint64_t*generation,bootmenu_list*list);
 
 extern int bootmenu_scan(bootmenu_list*list);
+/* Entries of different volumes with one title get the name of their disk image, volume or device after it. */
+extern void bootmenu_tell_apart(bootmenu_list*list,const bootmenu_volume*volumes,size_t count);
 
 #endif

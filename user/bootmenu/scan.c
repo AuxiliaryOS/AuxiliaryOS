@@ -26,6 +26,64 @@ int bootmenu_backend_register(const bootmenu_backend*backend){
 	return 0;
 }
 
+/* Where the character starts that has the byte at. */
+static size_t bootmenu_char_start(const char*text,size_t at){
+	while(at&&((unsigned char)text[at]&0xc0U)==0x80U)at--;
+	return at;
+}
+
+/* name in no more than limit bytes: of a longer one its start and its end, as names of copies often differ there. */
+static void bootmenu_shorten(char*out,size_t limit,const char*name){
+	static const char dots[]="…";
+	size_t length=strlen(name),half,tail;
+	if(length<=limit){memcpy(out,name,length+1U);return;}
+	half=(limit-(sizeof(dots)-1U))/2U;
+	tail=length-half;
+	while(tail<length&&((unsigned char)name[tail]&0xc0U)==0x80U)tail++;
+	half=bootmenu_char_start(name,half);
+	memcpy(out,name,half);
+	memcpy(out+half,dots,sizeof(dots)-1U);
+	memcpy(out+half+sizeof(dots)-1U,name+tail,length-tail+1U);
+}
+
+static const bootmenu_volume*bootmenu_entry_volume(const bootmenu_entry*entry,const bootmenu_volume*volumes,size_t count){
+	for(size_t at=0;at<count;at++){
+		size_t length=strlen(volumes[at].root);
+		if(length&&!strncmp(entry->path,volumes[at].root,length))return &volumes[at];
+	}
+	return NULL;
+}
+
+/* The file of the disk image that it is in, or else its label, or else its device. */
+static const char*bootmenu_volume_name(const bootmenu_volume*volume){
+	const char*file=volume->image[0]?volume->image:volume->source,*slash=strrchr(file,'/');
+	if(slash&&slash[1])return slash+1;
+	return volume->label[0]?volume->label:volume->device;
+}
+
+void bootmenu_tell_apart(bootmenu_list*list,const bootmenu_volume*volumes,size_t count){
+	const bootmenu_volume*from[BOOTMENU_ENTRY_MAX]={0};
+	bool same[BOOTMENU_ENTRY_MAX]={0},again[BOOTMENU_ENTRY_MAX]={0};
+	size_t entries=list->count<BOOTMENU_ENTRY_MAX?list->count:BOOTMENU_ENTRY_MAX;
+	for(size_t at=0;at<entries;at++)from[at]=bootmenu_entry_volume(&list->entries[at],volumes,count);
+	for(size_t at=0;at<entries;at++)
+		for(size_t other=0;from[at]&&other<entries;other++){
+			/* Several of one volume, such as kernels of different versions, are not told apart by it. */
+			if(!from[other]||from[other]==from[at]||strcmp(list->entries[at].title,list->entries[other].title))continue;
+			same[at]=true;
+			if(!strcmp(bootmenu_volume_name(from[at]),bootmenu_volume_name(from[other])))again[at]=true;
+		}
+	for(size_t at=0;at<entries;at++){
+		char*title=list->entries[at].title,name[BOOTMENU_IMAGE_MAX];
+		size_t used=strlen(title),room=sizeof(list->entries[at].title)-1U;
+		if(!same[at]||used+3U+16U>room)continue;
+		room-=used+3U;
+		bootmenu_shorten(name,room<BOOTMENU_TITLE_NAME_MAX?room:BOOTMENU_TITLE_NAME_MAX,
+			again[at]?from[at]->device:bootmenu_volume_name(from[at]));
+		snprintf(title+used,sizeof(list->entries[at].title)-used," (%s)",name);
+	}
+}
+
 int bootmenu_scan(bootmenu_list*list){
 	bootmenu_volume*volumes;
 	size_t count;
@@ -39,6 +97,7 @@ int bootmenu_scan(bootmenu_list*list){
 			list->count=before;
 		}
 	}
+	bootmenu_tell_apart(list,volumes,count);
 	/*
 	 * Looking at a volume through its URL mounts it until it is unmounted.
 	 * Every volume is let go again, so a long-lived scanner does not keep a

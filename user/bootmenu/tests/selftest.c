@@ -272,6 +272,56 @@ static void test_view_policy_old_names(void){
 	bootmenu_list_clear(&list);
 }
 
+/* Entries with one title, from volumes of which each is told by its image, its label or its device */
+static void test_tell_apart(void){
+	static const bootmenu_volume volumes[]={
+		{.device="dm-1p1",.root="fat://[block:kernel:dm-1p1]",.label="ESP",.source="sda1 /auxos/disks/test.vhdx",.image="/auxos/disks/test.vhdx"},
+		{.device="vdisk00p1",.root="fat://[block:kernel:vdisk00p1]",.label="ESP",.source="sda1 /auxos/disks/windows11.vhdx"},
+		{.device="sda7",.root="fat://[block:kernel:sda7]",.label="SYSTEM"},
+		{.device="sda8",.root="fat://[block:kernel:sda8]"},
+		{.device="dm-2p1",.root="fat://[block:kernel:dm-2p1]",.source="sda1 /other/test.vhdx",.image="/other/test.vhdx"},
+		{.device="dm-3p1",.root="fat://[block:kernel:dm-3p1]",
+			.image="/a/一個名字很長很長很長很長很長很長很長很長的磁碟映像檔-第二份.vhdx"},
+	};
+	static const struct{unsigned volume;const char*title,*want;}cases[]={
+		{0,"Windows Boot Manager","Windows Boot Manager (dm-1p1)"},
+		{1,"Windows Boot Manager","Windows Boot Manager (windows11.vhdx)"},
+		{2,"Windows Boot Manager","Windows Boot Manager (SYSTEM)"},
+		{3,"Windows Boot Manager","Windows Boot Manager (sda8)"},
+		{4,"Windows Boot Manager","Windows Boot Manager (dm-2p1)"},
+		{0,"UEFI OS (ESP)","UEFI OS (ESP) (test.vhdx)"},{1,"UEFI OS (ESP)","UEFI OS (ESP) (windows11.vhdx)"},
+		{2,"Linux","Linux"},{2,"Linux","Linux"},{3,"Only one","Only one"},
+	};
+	bootmenu_list list={0};
+	bool right=true;
+	for(size_t at=0;at<sizeof(cases)/sizeof(*cases);at++){
+		bootmenu_entry*entry=bootmenu_list_add(&list);
+		strlcpy(entry->title,cases[at].title,sizeof(entry->title));
+		snprintf(entry->path,sizeof(entry->path),"%s/EFI/BOOT/BOOTAA64.EFI",volumes[cases[at].volume].root);
+		snprintf(entry->id,sizeof(entry->id),"id%zu",at);
+	}
+	bootmenu_tell_apart(&list,volumes,sizeof(volumes)/sizeof(*volumes));
+	for(size_t at=0;at<sizeof(cases)/sizeof(*cases);at++)
+		if(strcmp(list.entries[at].title,cases[at].want)||strncmp(list.entries[at].id,"id",2)){
+			fprintf(stderr,"title %zu: %s\n",at,list.entries[at].title);
+			right=false;
+		}
+	check(right,"entries with one title are told apart, others are left alone");
+	bootmenu_list_clear(&list);
+	for(unsigned at=0;at<2;at++){
+		bootmenu_entry*entry=bootmenu_list_add(&list);
+		strlcpy(entry->title,"Windows",sizeof(entry->title));
+		snprintf(entry->path,sizeof(entry->path),"%s/x.efi",volumes[at?5:2].root);
+	}
+	bootmenu_tell_apart(&list,volumes,sizeof(volumes)/sizeof(*volumes));
+	const char*title=list.entries[1].title;
+	size_t length=strlen(title);
+	check(length<=strlen("Windows ()")+BOOTMENU_TITLE_NAME_MAX&&!strncmp(title,"Windows (一個名字",strlen("Windows (一個名字"))&&
+		strstr(title,"…")&&length>strlen("第二份.vhdx)")&&!strcmp(title+length-strlen("第二份.vhdx)"),"第二份.vhdx)"),
+		"a long name keeps its start and its end, in whole characters");
+	bootmenu_list_clear(&list);
+}
+
 static void test_wire_policy(void){
 	bootmenu_list source={0},copy={0};
 	bootmenu_entry*entry=bootmenu_list_add(&source);
@@ -774,6 +824,7 @@ int main(void){
 	test_view_policy();
 	test_view_policy_duplicate_order();
 	test_view_policy_old_names();
+	test_tell_apart();
 	test_wire_policy();
 	test_wire_bounds();
 	test_wire_rejects_truncation();
