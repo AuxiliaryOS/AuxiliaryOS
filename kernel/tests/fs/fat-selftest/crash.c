@@ -843,6 +843,11 @@ static int crash_sync_retry(void){
 			goto out;
 		}
 	}
+	/* The failed write was not for the file's own sync: that tells it, once, although all is written now. */
+	if(!check(file_sync(fo)==EIO&&file_sync(fo)==0,"fsync tells the file once of the write that failed")){
+		r=EIO;
+		goto out;
+	}
 	/* An append leaves metadata which has not been written back yet. */
 	if((r=file_write(fo,payload,sizeof(payload),&done))||done!=sizeof(payload)){
 		r=r?:EIO;
