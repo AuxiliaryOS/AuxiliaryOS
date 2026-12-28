@@ -1,0 +1,116 @@
+# Traditional Chinese messages for log-viewer.
+# SPDX-License-Identifier: LGPL-3.0-or-later
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: log-viewer\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-10-23 10:35+0800\n"
+"PO-Revision-Date: 2026-12-28 23:00+0800\n"
+"Last-Translator: Automatically generated\n"
+"Language-Team: none\n"
+"Language: zh_TW\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: user/log-viewer/main.c user/log-viewer/ui.c
+msgid "Log Viewer"
+msgstr "日誌檢視器"
+
+#: user/log-viewer/ui.c
+msgid "All"
+msgstr "全部"
+
+#: user/log-viewer/ui.c
+msgid "Errors"
+msgstr "錯誤"
+
+#: user/log-viewer/ui.c
+msgid "Warnings"
+msgstr "警告"
+
+#: user/log-viewer/ui.c
+#, c-format
+msgid "%zu of %zu lines"
+msgstr "顯示 %zu / %zu 列"
+
+#: user/log-viewer/ui.c
+msgid "Newest"
+msgstr "最新"
+
+#: user/log-viewer/ui.c
+msgid "Refresh"
+msgstr "重新整理"
+
+#: user/log-viewer/ui.c apps/log-viewer
+msgid "Control"
+msgstr "控制"
+
+#: user/log-viewer/ui.c apps/log-viewer
+msgid "Lines per page"
+msgstr "每頁列數"
+
+#: user/log-viewer/ui.c apps/log-viewer
+msgid "Cancel"
+msgstr "取消"
+
+#: user/log-viewer/ui.c apps/log-viewer
+msgid "Apply"
+msgstr "套用"
+
+#: user/log-viewer/ui.c apps/log-viewer
+msgid "Enter at least 64 lines"
+msgstr "請至少輸入 64 列"
+
+#: user/log-viewer/ui.c apps/log-viewer
+msgid "First page"
+msgstr "第一頁"
+
+#: user/log-viewer/ui.c apps/log-viewer
+msgid "Previous page"
+msgstr "上一頁"
+
+#: user/log-viewer/ui.c apps/log-viewer
+msgid "Next page"
+msgstr "下一頁"
+
+#: user/log-viewer/ui.c apps/log-viewer
+msgid "Last page"
+msgstr "最後一頁"
+
+#: apps/log-viewer
+msgid "Follow"
+msgstr "追蹤"
+
+#: apps/log-viewer
+msgid "Stop following"
+msgstr "停止追蹤"
+
+#: apps/log-viewer
+msgid "Smaller text"
+msgstr "縮小文字"
+
+#: apps/log-viewer
+msgid "Larger text"
+msgstr "放大文字"
+
+#: apps/log-viewer
+msgid "Filter"
+msgstr "篩選"
+
+#: apps/log-viewer
+msgid "Keyword or tag..."
+msgstr "關鍵字或標籤..."
+
+#: apps/log-viewer
+msgid "Operation failed"
+msgstr "操作失敗"
+
+#: apps/log-viewer
+msgid "Write the display option in full: -d or --display"
+msgstr "請完整寫出顯示器選項：-d 或 --display"
+
+#: apps/log-viewer
+msgid "Invalid startup arguments"
+msgstr "啟動參數無效"

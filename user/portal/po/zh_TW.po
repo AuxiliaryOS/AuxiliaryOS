@@ -1,0 +1,104 @@
+# Traditional Chinese messages for portal.
+# SPDX-License-Identifier: LGPL-3.0-or-later
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: portal\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-10-28 12:00+0800\n"
+"PO-Revision-Date: 2026-12-28 23:00+0800\n"
+"Last-Translator: AuxiliaryOS\n"
+"Language-Team: none\n"
+"Language: zh_TW\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: user/portal/chooser.c
+msgid "Up"
+msgstr "上層"
+
+#: user/portal/chooser.c
+msgid "Hidden files"
+msgstr "隱藏檔案"
+
+#: user/portal/chooser.c
+msgid "List"
+msgstr "清單"
+
+#: user/portal/chooser.c
+msgid "Grid"
+msgstr "格狀"
+
+#: user/portal/chooser.c
+msgid "Name A-Z"
+msgstr "名稱 A-Z"
+
+#: user/portal/chooser.c
+msgid "Name Z-A"
+msgstr "名稱 Z-A"
+
+#: user/portal/chooser.c
+msgid "Home"
+msgstr "主目錄"
+
+#: user/portal/chooser.c
+msgid "Volumes"
+msgstr "磁碟區"
+
+#: user/portal/chooser.c
+msgid "Recent"
+msgstr "最近使用"
+
+#: user/portal/chooser.c
+msgid "Root"
+msgstr "根目錄"
+
+#: user/portal/chooser.c
+msgid "Cancel"
+msgstr "取消"
+
+#: user/portal/chooser.c
+msgid "Open"
+msgstr "開啟"
+
+#: user/portal/chooser.c
+msgid "Save"
+msgstr "儲存"
+
+#: user/portal/chooser.c
+msgid "Select folder"
+msgstr "選擇資料夾"
+
+#: user/portal/chooser.c
+#, c-format
+msgid "%zu selected"
+msgstr "已選取 %zu 個項目"
+
+#: user/portal/chooser.c
+msgid "Replace existing file?"
+msgstr "要取代現有檔案嗎？"
+
+#: user/portal/chooser.c
+msgid "Replace"
+msgstr "取代"
+
+#: user/portal/chooser.c
+msgid "Let the application change this file?"
+msgstr "要允許應用程式變更此檔案嗎？"
+
+#: user/portal/chooser.c
+msgid "Allow"
+msgstr "允許"
+
+#: user/portal/chooser.c
+msgid "The application can change this file."
+msgstr "應用程式將可變更此檔案。"
+
+#: user/portal/chooser.c
+msgid "The application can change the file you choose."
+msgstr "應用程式將可變更您選擇的檔案。"
+
+#: user/portal/chooser.c
+msgid "Files here cannot be changed"
+msgstr "此處的檔案無法變更"

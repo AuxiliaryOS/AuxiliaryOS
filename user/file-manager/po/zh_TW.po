@@ -1,0 +1,95 @@
+# Traditional Chinese messages for file-manager.
+# SPDX-License-Identifier: LGPL-3.0-or-later
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: file-manager\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-10-23 10:37+0800\n"
+"PO-Revision-Date: 2026-12-28 23:00+0800\n"
+"Last-Translator: Automatically generated\n"
+"Language-Team: none\n"
+"Language: zh_TW\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: user/file-manager/main.c
+msgid "Files"
+msgstr "檔案"
+
+#: user/file-manager/ui.c
+msgid "Directory contents"
+msgstr "目錄內容"
+
+#: user/file-manager/ui.c
+msgid "Modified"
+msgstr "修改時間"
+
+#: user/file-manager/ui.c
+msgid "Name"
+msgstr "名稱"
+
+#: user/file-manager/ui.c
+msgid "Size"
+msgstr "大小"
+
+#: user/file-manager/ui.c
+msgid "Type"
+msgstr "類型"
+
+#: user/file-manager/ui.c
+msgid "selected"
+msgstr "已選取"
+
+#: user/file-manager/ui.c
+msgid "items"
+msgstr "個項目"
+
+#: user/file-manager/ui.c
+msgid "Open"
+msgstr "開啟"
+
+#: user/file-manager/ui.c
+msgid "Rename"
+msgstr "重新命名"
+
+#: user/file-manager/ui.c
+msgid "Copy"
+msgstr "複製"
+
+#: user/file-manager/ui.c
+msgid "Move"
+msgstr "移動"
+
+#: user/file-manager/ui.c
+msgid "Delete"
+msgstr "刪除"
+
+#: user/file-manager/ui.c
+msgid "New folder"
+msgstr "新增資料夾"
+
+#: user/file-manager/ui.c
+msgid "Open location"
+msgstr "開啟位置"
+
+#: user/file-manager/ui.c
+msgid "Cancel"
+msgstr "取消"
+
+#: user/file-manager/ui.c
+msgid "Confirm"
+msgstr "確認"
+
+#: user/file-manager/ui.c
+msgid "Hidden files"
+msgstr "隱藏檔案"
+
+#: user/file-manager/ui.c
+msgid "Grid or list"
+msgstr "格狀或清單"
+
+#: user/file-manager/ui.c
+msgid "Refresh"
+msgstr "重新整理"

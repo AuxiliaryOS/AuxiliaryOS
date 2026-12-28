@@ -1,0 +1,213 @@
+# Traditional Chinese messages for registry-editor.
+# SPDX-License-Identifier: LGPL-3.0-or-later
+msgid ""
+msgstr ""
+"Project-Id-Version: registry-editor\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-10-28 09:50+0800\n"
+"PO-Revision-Date: 2026-12-28 23:00+0800\n"
+"Last-Translator: Automatically generated\n"
+"Language-Team: none\n"
+"Language: zh_TW\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: user/registry-editor/main.c user/registry-editor/ui.c
+msgid "Registry Editor"
+msgstr "登錄編輯程式"
+
+#: user/registry-editor/ui.c
+msgid "Registry prefix"
+msgstr "登錄前綴"
+
+#: user/registry-editor/ui.c
+msgid "Value"
+msgstr "值"
+
+#: user/registry-editor/ui.c
+msgid "Open a hive to begin"
+msgstr "請先開啟 Hive"
+
+#: user/registry-editor/ui.c
+msgid "Cannot read hive"
+msgstr "無法讀取 Hive"
+
+#: user/registry-editor/ui.c
+msgid "Cannot show values"
+msgstr "無法顯示值"
+
+#: user/registry-editor/ui.c
+msgid "Cancel"
+msgstr "取消"
+
+#: user/registry-editor/ui.c
+msgid "Save"
+msgstr "儲存"
+
+#: user/registry-editor/ui.c
+msgid "Commit failed"
+msgstr "提交失敗"
+
+#: user/registry-editor/ui.c
+msgid "Invalid value"
+msgstr "值無效"
+
+#: user/registry-editor/ui.c
+msgid "Edit value"
+msgstr "編輯值"
+
+#: user/registry-editor/ui.c
+msgid "Cannot open value dialog"
+msgstr "無法開啟值編輯對話框"
+
+#: user/registry-editor/ui.c
+msgid "Cannot open dialog"
+msgstr "無法開啟對話框"
+
+#: user/registry-editor/ui.c
+msgid "Value name"
+msgstr "值名稱"
+
+#: user/registry-editor/ui.c
+msgid "Number base"
+msgstr "進位制"
+
+#: user/registry-editor/ui.c
+msgid "Octal"
+msgstr "八進位"
+
+#: user/registry-editor/ui.c
+msgid "Decimal"
+msgstr "十進位"
+
+#: user/registry-editor/ui.c
+msgid "Hexadecimal"
+msgstr "十六進位"
+
+#: user/registry-editor/ui.c
+msgid "Strings, one per line"
+msgstr "每列一個字串"
+
+#: user/registry-editor/ui.c
+msgid "Cannot create key"
+msgstr "無法新增機碼"
+
+#: user/registry-editor/ui.c
+msgid "Cannot create value"
+msgstr "無法新增值"
+
+#: user/registry-editor/ui.c
+msgid "Invalid registry prefix"
+msgstr "登錄前綴無效"
+
+#: user/registry-editor/ui.c
+msgid "File operation failed"
+msgstr "檔案操作失敗"
+
+#: user/registry-editor/ui.c
+msgid "Open hive"
+msgstr "開啟 Hive"
+
+#: user/registry-editor/ui.c
+msgid "Hive file"
+msgstr "Hive 檔案"
+
+#: user/registry-editor/ui.c
+msgid "Import .reg"
+msgstr "匯入 .reg"
+
+#: user/registry-editor/ui.c
+msgid "File"
+msgstr "檔案"
+
+#: user/registry-editor/ui.c
+msgid "Export .reg"
+msgstr "匯出 .reg"
+
+#: user/registry-editor/ui.c
+msgid "New key"
+msgstr "新增機碼"
+
+#: user/registry-editor/ui.c
+msgid "Key path"
+msgstr "機碼路徑"
+
+#: user/registry-editor/ui.c
+msgid "New value"
+msgstr "新增值"
+
+#: user/registry-editor/ui.c
+msgid "Name"
+msgstr "名稱"
+
+#: user/registry-editor/ui.c
+msgid "Cannot delete key"
+msgstr "無法刪除機碼"
+
+#: user/registry-editor/ui.c
+msgid "Cannot delete value"
+msgstr "無法刪除值"
+
+#: user/registry-editor/ui.c
+msgid "Cannot rename value"
+msgstr "無法重新命名值"
+
+#: user/registry-editor/ui.c
+msgid "Cannot find key"
+msgstr "找不到機碼"
+
+#: user/registry-editor/ui.c
+msgid "Value already exists"
+msgstr "值已存在"
+
+#: user/registry-editor/ui.c
+msgid "Cannot stage value"
+msgstr "無法暫存值的變更"
+
+#: user/registry-editor/ui.c
+msgid "Open"
+msgstr "開啟"
+
+#: user/registry-editor/ui.c
+msgid "Import"
+msgstr "匯入"
+
+#: user/registry-editor/ui.c
+msgid "Import registry file"
+msgstr "匯入登錄檔案"
+
+#: user/registry-editor/ui.c
+msgid "Export"
+msgstr "匯出"
+
+#: user/registry-editor/ui.c
+msgid "Export registry file"
+msgstr "匯出登錄檔案"
+
+#: user/registry-editor/ui.c
+msgid "Key"
+msgstr "機碼"
+
+#: user/registry-editor/ui.c
+msgid "Edit"
+msgstr "編輯"
+
+#: user/registry-editor/ui.c
+msgid "Delete key"
+msgstr "刪除機碼"
+
+#: user/registry-editor/ui.c
+msgid "Delete selected value"
+msgstr "刪除選取的值"
+
+#: user/registry-editor/ui.c
+msgid "Previous keys"
+msgstr "上一批機碼"
+
+#: user/registry-editor/ui.c
+msgid "Next keys"
+msgstr "下一批機碼"
+
+msgid "Saved, but not yet safe on disk"
+msgstr "已寫入，但尚未確認存到磁碟"

@@ -1,0 +1,156 @@
+# Traditional Chinese messages for terminal.
+# SPDX-License-Identifier: LGPL-3.0-or-later
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: terminal\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-10-23 10:35+0800\n"
+"PO-Revision-Date: 2026-12-28 23:00+0800\n"
+"Last-Translator: Automatically generated\n"
+"Language-Team: none\n"
+"Language: zh_TW\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: user/terminal/accessibility.c
+msgid "Terminal output"
+msgstr "終端機輸出"
+
+#: user/terminal/accessibility.c
+msgid "Find"
+msgstr "尋找"
+
+#: user/terminal/accessibility.c
+msgid "Previous match"
+msgstr "上一個相符項目"
+
+#: user/terminal/accessibility.c
+msgid "Next match"
+msgstr "下一個相符項目"
+
+#: user/terminal/accessibility.c
+msgid "Close search"
+msgstr "關閉搜尋"
+
+#: user/terminal/application.c user/terminal/ui.c
+msgid "Terminal"
+msgstr "終端機"
+
+#: user/terminal/ui.c
+msgid "Search scrollback"
+msgstr "搜尋捲動記錄"
+
+#: user/terminal/ui.c
+msgid "No matches"
+msgstr "沒有相符項目"
+
+#: user/terminal/ui.c
+msgid "System clipboard unavailable"
+msgstr "系統剪貼簿無法使用"
+
+#: user/terminal/ui.c apps/terminal
+msgid "Open serial port"
+msgstr "開啟序列埠"
+
+#: user/terminal/ui.c apps/terminal
+msgid "Serial port"
+msgstr "序列埠"
+
+#: user/terminal/ui.c apps/terminal
+msgid "Baud rate"
+msgstr "鮑率"
+
+#: user/terminal/ui.c apps/terminal
+msgid "Cancel"
+msgstr "取消"
+
+#: user/terminal/ui.c apps/terminal
+msgid "Connect"
+msgstr "連線"
+
+#: user/terminal/ui.c
+msgid "Discovered: %s"
+msgstr "偵測到的裝置：%s"
+
+#: user/terminal/ui.c
+msgid "No serial port selected"
+msgstr "未選取序列埠"
+
+#: user/terminal/ui.c
+msgid "Enter a serial device under /dev"
+msgstr "請輸入 /dev 下的序列裝置"
+
+#: user/terminal/ui.c
+msgid "Select a baud rate"
+msgstr "請選取鮑率"
+
+#: user/terminal/application.c
+#, c-format
+msgid "Serial %s"
+msgstr "序列埠 %s"
+
+#: apps/terminal
+msgid "Discovered"
+msgstr "偵測到的裝置"
+
+#: apps/terminal
+msgid "Copy"
+msgstr "複製"
+
+#: apps/terminal
+msgid "Paste"
+msgstr "貼上"
+
+#: apps/terminal
+msgid "Smaller text"
+msgstr "縮小文字"
+
+#: apps/terminal
+msgid "Larger text"
+msgstr "放大文字"
+
+#: apps/terminal
+msgid "Up"
+msgstr "上"
+
+#: apps/terminal
+msgid "Down"
+msgstr "下"
+
+#: apps/terminal
+msgid "Left"
+msgstr "左"
+
+#: apps/terminal
+msgid "Right"
+msgstr "右"
+
+#: apps/terminal
+msgid "Run"
+msgstr "執行"
+
+#: apps/terminal
+msgid "Run command"
+msgstr "執行指令"
+
+#: apps/terminal
+msgid "Select text first"
+msgstr "請先選取文字"
+
+#: apps/terminal
+msgid "Operation failed"
+msgstr "操作失敗"
+
+#: apps/terminal
+msgid "Invalid serial port or baud rate"
+msgstr "序列埠或鮑率無效"
+
+#: apps/terminal
+msgid "Write the display option in full: -d or --display"
+msgstr "請完整寫出顯示器選項：-d 或 --display"
+
+#: apps/terminal
+msgid "Invalid startup arguments"
+msgstr "啟動參數無效"

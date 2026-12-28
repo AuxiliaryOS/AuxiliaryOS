@@ -1,0 +1,209 @@
+# Traditional Chinese messages for desktop-shell.
+# SPDX-License-Identifier: LGPL-3.0-or-later
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: desktop-shell\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-10-23 10:40+0800\n"
+"PO-Revision-Date: 2026-12-28 23:00+0800\n"
+"Last-Translator: Automatically generated\n"
+"Language-Team: none\n"
+"Language: zh_TW\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: user/desktop-shell/lock.c
+msgid "AM"
+msgstr "上午"
+
+#: user/desktop-shell/lock.c
+msgid "PM"
+msgstr "下午"
+
+#: user/desktop-shell/lock.c
+msgid "Wrong PIN"
+msgstr "PIN 錯誤"
+
+#: user/desktop-shell/lock.c
+msgid "Enter PIN"
+msgstr "輸入 PIN"
+
+#: user/desktop-shell/lock.c
+msgid "Swipe up to unlock"
+msgstr "向上滑動解鎖"
+
+#: user/desktop-shell/lvgl-main.c
+#, c-format
+msgid "%d:%02d AM"
+msgstr "上午 %d:%02d"
+
+#: user/desktop-shell/lvgl-main.c
+#, c-format
+msgid "%d:%02d PM"
+msgstr "下午 %d:%02d"
+
+#: user/desktop-shell/lvgl-main.c
+msgid "Bluetooth"
+msgstr "藍牙"
+
+#: user/desktop-shell/lvgl-main.c
+msgid "Mute"
+msgstr "靜音"
+
+#: user/desktop-shell/lvgl-main.c
+msgid "Rotation"
+msgstr "旋轉"
+
+#: user/desktop-shell/lvgl-main.c
+msgid "Theme"
+msgstr "主題"
+
+#: user/desktop-shell/lvgl-main.c
+msgid "WiFi"
+msgstr "Wi-Fi"
+
+#: user/desktop-shell/lvgl-main.c
+msgid "Connected"
+msgstr "已連線"
+
+#: user/desktop-shell/lvgl-main.c
+msgid "Enabled"
+msgstr "已啟用"
+
+#: user/desktop-shell/lvgl-main.c
+msgid "Disabled"
+msgstr "已停用"
+
+#: user/desktop-shell/lvgl-main.c
+msgid "Light"
+msgstr "淺色"
+
+#: user/desktop-shell/lvgl-main.c
+msgid "Dark"
+msgstr "深色"
+
+#: user/desktop-shell/lvgl-main.c
+msgid "Error"
+msgstr "錯誤"
+
+#: user/desktop-shell/lvgl-main.c
+msgid "; WiFi connected"
+msgstr "；Wi-Fi 已連線"
+
+#: user/desktop-shell/lvgl-main.c
+msgid "; WiFi enabled"
+msgstr "；Wi-Fi 已啟用"
+
+#: user/desktop-shell/lvgl-main.c
+msgid "; WiFi disabled"
+msgstr "；Wi-Fi 已停用"
+
+#: user/desktop-shell/lvgl-main.c
+msgid "; Bluetooth connected"
+msgstr "；藍牙已連線"
+
+#: user/desktop-shell/lvgl-main.c
+msgid "; Bluetooth enabled"
+msgstr "；藍牙已啟用"
+
+#: user/desktop-shell/lvgl-main.c
+msgid "; Bluetooth disabled"
+msgstr "；藍牙已停用"
+
+#: user/desktop-shell/lvgl-main.c
+msgid "Clear notifications"
+msgstr "清除通知"
+
+#: user/desktop-shell/lvgl-main.c
+msgid "No notifications"
+msgstr "沒有通知"
+
+#: user/desktop-shell/lvgl-main.c
+msgid "Search applications"
+msgstr "搜尋應用程式"
+
+#: user/desktop-shell/lvgl-main.c
+msgid "No applications"
+msgstr "沒有應用程式"
+
+#: user/desktop-shell/lvgl-main.c
+msgid "App"
+msgstr "應用程式"
+
+#: user/desktop-shell/lvgl-main.c
+msgid "No open applications"
+msgstr "沒有開啟中的應用程式"
+
+#: user/desktop-shell/lvgl-main.c
+msgid "Split screen"
+msgstr "分割畫面"
+
+#: user/desktop-shell/lvgl-main.c
+msgid "Floating window"
+msgstr "浮動視窗"
+
+#: user/desktop-shell/lvgl-main.c
+msgid "Close"
+msgstr "關閉"
+
+#: user/desktop-shell/lvgl-main.c
+msgid "Choose an app for split screen"
+msgstr "選擇要分割畫面的應用程式"
+
+#: user/desktop-shell/lvgl-main.c
+msgid "Apps"
+msgstr "應用程式"
+
+#: user/desktop-shell/session-menu.c
+msgid "Lock"
+msgstr "鎖定"
+
+#: user/desktop-shell/session-menu.c
+msgid "Boot Menu"
+msgstr "開機選單"
+
+#: user/desktop-shell/session-menu.c
+msgid "Log Out"
+msgstr "登出"
+
+#: user/desktop-shell/session-menu.c
+msgid "Restart"
+msgstr "重新啟動"
+
+#: user/desktop-shell/session-menu.c
+msgid "Power Off"
+msgstr "關機"
+
+#: user/desktop-shell/session-menu.c
+msgid "End this desktop session?"
+msgstr "要結束此桌面工作階段嗎？"
+
+#: user/desktop-shell/session-menu.c
+msgid "Restart the system?"
+msgstr "要重新啟動系統嗎？"
+
+#: user/desktop-shell/session-menu.c
+msgid "Power off the system?"
+msgstr "要將系統關機嗎？"
+
+#: user/desktop-shell/session-menu.c
+msgid "Choose an action"
+msgstr "選擇操作"
+
+#: user/desktop-shell/session-menu.c
+msgid "Confirm"
+msgstr "確認"
+
+#: user/desktop-shell/session-menu.c
+msgid "Back"
+msgstr "返回"
+
+#: user/desktop-shell/session-menu.c
+msgid "Cancel"
+msgstr "取消"
+
+#: user/desktop-shell/session-menu.c
+msgid "Session"
+msgstr "工作階段"

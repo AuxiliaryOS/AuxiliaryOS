@@ -1,0 +1,123 @@
+# Traditional Chinese messages for text-editor.
+# SPDX-License-Identifier: LGPL-3.0-or-later
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: text-editor\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-10-28 08:01+0800\n"
+"PO-Revision-Date: 2026-12-28 23:00+0800\n"
+"Last-Translator: Automatically generated\n"
+"Language-Team: none\n"
+"Language: zh_TW\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: user/text-editor/labels.c
+msgid "Open file"
+msgstr "開啟檔案"
+
+#: user/text-editor/labels.c
+msgid "Save file as"
+msgstr "另存新檔"
+
+#: user/text-editor/labels.c
+msgid "Find text"
+msgstr "尋找文字"
+
+#: user/text-editor/labels.c
+msgid "Replace with"
+msgstr "取代為"
+
+#: user/text-editor/labels.c user/text-editor/ui.c
+msgid "Open"
+msgstr "開啟"
+
+#: user/text-editor/labels.c user/text-editor/ui.c
+msgid "Save"
+msgstr "儲存"
+
+#: user/text-editor/labels.c user/text-editor/ui.c
+msgid "Find"
+msgstr "尋找"
+
+#: user/text-editor/labels.c
+msgid "Next"
+msgstr "下一個"
+
+#: user/text-editor/labels.c user/text-editor/ui.c
+msgid "Replace"
+msgstr "取代"
+
+#: user/text-editor/labels.c
+msgid "Replace all"
+msgstr "全部取代"
+
+#: user/text-editor/labels.c user/text-editor/ui.c
+msgid "Discard"
+msgstr "捨棄"
+
+#: user/text-editor/main.c
+msgid "Text Editor"
+msgstr "文字編輯器"
+
+#: user/text-editor/ui.c
+msgid "Untitled"
+msgstr "未命名"
+
+#: user/text-editor/ui.c
+msgid "Save changes?"
+msgstr "要儲存變更嗎？"
+
+#: user/text-editor/ui.c
+msgid "Cancel"
+msgstr "取消"
+
+#: user/text-editor/ui.c
+msgid "Col"
+msgstr "欄"
+
+#: user/text-editor/ui.c
+msgid "Ln"
+msgstr "列"
+
+#: user/text-editor/ui.c
+msgid "New"
+msgstr "新增"
+
+#: user/text-editor/ui.c
+msgid "Save As"
+msgstr "另存新檔"
+
+#: user/text-editor/ui.c
+msgid "Undo"
+msgstr "復原"
+
+#: user/text-editor/ui.c
+msgid "Redo"
+msgstr "重做"
+
+#: user/text-editor/ui.c
+msgid "Document"
+msgstr "文件"
+
+#: user/text-editor/ui.c
+msgid "Menu"
+msgstr "選單"
+
+#: user/text-editor/ui.c
+msgid "Copy selected"
+msgstr "複製選取內容"
+
+#: user/text-editor/ui.c
+msgid "Cut selected"
+msgstr "剪下選取內容"
+
+#: user/text-editor/ui.c
+msgid "Paste"
+msgstr "貼上"
+
+#: user/text-editor/ui.c
+msgid "New file"
+msgstr "新增檔案"
