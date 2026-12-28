@@ -68,7 +68,8 @@ enum wm_frame_request{
 #define WM_CUTOUT_EXTEND_MAX 16U
 #define WM_MINIMIZED_MAX 64U
 #define WM_TRANSIENT_MAX 64U
-#define WM_ICON_POOL_ENTRIES 24U
+/* Of those that only clients asked for; what the manager draws has no limit. */
+#define WM_ICON_POOL_CLIENT_ENTRIES 64U
 #define WM_ICON_DEFAULT_SIZE shell_prefs_px(16U)
 #define WM_ICON_MAX_SIZE 128U
 #define WM_SHOW_QUEUE_MAX 32U
@@ -351,6 +352,7 @@ struct wm_snapshot{
 };
 
 struct wm_icon_entry{
+	struct wm_icon_entry*next;
 	char name[WM_ICON_NAME_MAX];
 	uint32_t size;
 	struct wm_icon_info info;
@@ -360,11 +362,12 @@ struct wm_icon_entry{
 	gui_image_view view;
 	gui_image*image;
 	lv_image_dsc_t descriptor;
+	/* the manager shows it itself */
+	bool drawn;
 };
 
 struct wm_icon_pool{
-	wm_icon_entry entries[WM_ICON_POOL_ENTRIES];
-	size_t count;
+	wm_icon_entry*entries;
 };
 
 struct wm_configuration_entry{
