@@ -94,6 +94,35 @@ static bool other_slot_capture(log_level level,const char*str,size_t length,void
 	return true;
 }
 
+/* Some boards keep firmware in the odm partition; that of the boot slot goes before any of the other slot. */
+static void odm_partition(fat_test_disk*td,size_t expected){
+	const firmware*fw=NULL;
+	gendisk*existing=blk_disk_get_by_partlabel("odm_b"),*partition;
+	log_backend*backend;
+	unsigned warnings=0;
+	int error;
+	if(existing){blk_disk_put(existing);return;}
+	if(!check((partition=zalloc(sizeof(*partition)))!=NULL,"allocate odm_b partition fixture"))return;
+	strlcpy(partition->name,"fat-ro-odm-b",sizeof(partition->name));
+	strlcpy(partition->part_label,"odm_b",sizeof(partition->part_label));
+	partition->capacity=td->disk.capacity;
+	partition->logical_block_size=td->disk.logical_block_size;
+	partition->queue=&td->queue;partition->ops=&readonly_ops;
+	partition->private=td;partition->parent=&td->disk;
+	if(check(!add_disk(partition),"register odm_b partition fixture")){
+		backend=log_register_flush_cb_no_replay("fat-ro-odm-test",LOG_DEBUG,other_slot_capture,&warnings);
+		error=qcom_request_firmware_partitions(&fw,"firmware.bin",NULL);
+		if(backend)(void)log_unregister_flush_cb(backend);
+		check(backend&&!error&&fw&&fw->size==expected&&!warnings,"firmware comes from the odm partition of the boot slot");
+		if(fw)release_firmware(fw),fw=NULL;
+		error=qcom_request_firmware_partitions_max(&fw,"firmware.bin",NULL,expected-1U);
+		check(error==EFBIG&&!fw,"a file there that cannot be used ends the search");
+		if(fw)release_firmware(fw);
+		if(!check(!remove_disk(partition),"remove odm_b partition fixture"))return;
+	}
+	free(partition);
+}
+
 /* Booted from slot b with only slot a installed: vendor_b and vendor are absent. */
 static void other_slot_vendor_partition(
 	fat_test_disk*td,const char*payload,size_t expected
@@ -139,10 +168,13 @@ static void other_slot_vendor_partition(
 			!memcmp(gpu.fw[0]->data,payload,expected),
 			"Adreno firmware loads through the shared vendor_a fallback");
 		if(gpu.fw[0])release_firmware(gpu.fw[0]),gpu.fw[0]=NULL;
+		bool removed=check(!remove_disk(partition),"remove vendor_a partition fixture");
+		/* The fixtures lie at the same place, so one at a time. */
+		if(removed)odm_partition(td,expected);
 		snprintf(line,sizeof(line),"androidboot.slot_suffix=%s",saved);
 		cmdline_apply_lines(line,strlen(line),"androidboot.",INITDATA_CMDLINE);
 		check(!strcmp(board_slot_suffix(),saved),"restore the boot slot suffix");
-		if(!check(!remove_disk(partition),"remove vendor_a partition fixture"))return;
+		if(!removed)return;
 	}
 	free(partition);
 }

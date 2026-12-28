@@ -191,8 +191,11 @@ void vcodec_core_fail(vcodec_core*core,int error){
 	mutex_lock_uninterruptible(&core->pub_lock);
 	if(core->media)media_device_fail(core->media,error);
 	mutex_unlock(&core->pub_lock);
-	if(error==ENOENT||error==ENOTDIR)
-		dev_warn(core->dev,"%s video codec unavailable: firmware %s missing",core->soc->name,firmware_name(core));
+	if(error==ENOENT||error==ENOTDIR){
+		const char*vendor=core->fw.remote?NULL:core->soc->vendor_firmware;
+		dev_warn(core->dev,"%s video codec unavailable: firmware %s%s%s is not in /lib/firmware, nor in the modem, odm or vendor partition",
+			core->soc->name,firmware_name(core),vendor?" or ":"",vendor?:"");
+	}
 	else dev_warn(core->dev,"%s video codec failed to start with firmware %s: %s",core->soc->name,firmware_name(core),strerror(error));
 }
 

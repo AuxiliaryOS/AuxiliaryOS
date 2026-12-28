@@ -59,7 +59,7 @@ static bool capture(log_level level,const char*str,size_t length,void*data){
 	(void)length;(void)data;
 	if(level!=LOG_WARNING||!strstr(str,DEVICE_ID))return true;
 	fake.warnings++;
-	if(strstr(str,"missing"))fake.missing++;
+	if(strstr(str," is not in /lib/firmware"))fake.missing++;
 	if(strstr(str,"recovered"))fake.recovered++;
 	return true;
 }

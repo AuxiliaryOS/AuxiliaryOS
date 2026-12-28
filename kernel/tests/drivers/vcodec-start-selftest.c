@@ -219,7 +219,7 @@ static bool capture(log_level level,const char*str,size_t length,void*data){
 	if(level==LOG_INFO&&strstr(str,"ready"))fake.ready++;
 	if(level!=LOG_WARNING)return true;
 	fake.warnings++;
-	if(strstr(str,"missing"))fake.missing++;
+	if(strstr(str," is not in /lib/firmware"))fake.missing++;
 	if(strstr(str,"system error"))fake.sys_error_lines++;
 	if(g&&strstr(str,"cmd=")&&strstr(str,g->version_cmd)&&strstr(str,"unanswered"))fake.cmd_lines++;
 	if(strstr(str,"power collapse failed"))fake.collapse_lines++;
