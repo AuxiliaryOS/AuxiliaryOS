@@ -418,6 +418,26 @@ unsigned bootmenu_ui_selftest(void){
 					"bootmenu UI test C: interaction calls CancelAutoboot\n"
 				);
 				else printf("FAIL: bootmenu UI test C: interaction cancellation\n");
+				before=failures;
+				for(unsigned told=0;told<2;told++){
+					ipcbus_writer writer;
+					int property;
+					ipcbus_writer_init(&writer,NULL,0);
+					ipcbus_write_bool(&writer,told);
+					property=ipcbus_create_property_writer(server.bus,BOOTMGR_BUS_PATH,
+						BOOTMGR_AUTOBOOT_CANCELLED,IPCBUS_PROP_READONLY,&writer,NULL,NULL);
+					ipcbus_writer_fini(&writer);
+					if(property<0)failures++;
+					ui->autoboot_cancelled=ui->chosen=ui->countdown_armed=ui->boot_requested=false;
+					bootmenu_ui_start_countdown(ui,5);
+					if(ui->countdown)bootmenu_ui_tick(ui->countdown);
+					if(!ui->countdown!=(bool)told||ui->chosen!=(bool)told||ui->boot_requested)failures++;
+					bootmenu_ui_cancel_countdown(ui);
+					if(property>=0)ipcbus_close(property);
+				}
+				ui->countdown_armed=false;
+				if(failures==before)printf("bootmenu UI test C2: a cancel by someone else ends the countdown\n");
+				else printf("FAIL: bootmenu UI test C2: a cancel by someone else\n");
 			}
 			if(running){
 				__atomic_store_n(&server.stop,1,__ATOMIC_RELEASE);
@@ -558,7 +578,7 @@ unsigned bootmenu_ui_selftest(void){
 		else printf("FAIL: entries update steals Boot button focus\n");
 		ui->boot_error[0]=0;
 		test_method_active=true,test_method_result=-1;
-		bootmenu_ui_start_efi(ui,&ui->list.entries[2]);
+		bootmenu_ui_start_efi(ui,&ui->list.entries[2],false);
 		test_method_active=false;
 		ui->chosen=false;
 		before=failures;
@@ -567,6 +587,18 @@ unsigned bootmenu_ui_selftest(void){
 		   !strstr(lv_label_get_text(ui->status),"Cannot start Windows")||ui->chosen)failures++;
 		if(failures==before)printf("bootmenu UI test F: synchronous Boot failure survives Entries refresh\n");
 		else printf("FAIL: synchronous Boot failure is overwritten by Entries refresh\n");
+		{
+			const ipcbus_message refused={.status=-ECANCELED};
+			bool bad=ui->list.entries[2].bad;
+			ui->boot_error[0]=0;
+			ui->chosen=ui->fallback_requested=false;
+			before=failures;
+			bootmenu_ui_booted(-1,0,&refused,ui);
+			if(!ui->chosen||ui->boot_error[0]||ui->fallback_requested||ui->list.entries[2].bad!=bad)failures++;
+			ui->autoboot_cancelled=false;
+			if(failures==before)printf("bootmenu UI test F: a cancelled automatic start leaves the menu as it is\n");
+			else printf("FAIL: a cancelled automatic start counts as a failed one\n");
+		}
 		strlcpy(ui->folder,"external-linux/item",sizeof(ui->folder));
 		(void)bootmenu_ui_folder(ui,NULL,true);
 		ui->chosen=false;

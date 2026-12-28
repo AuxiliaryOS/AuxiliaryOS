@@ -103,6 +103,7 @@ typedef struct bootmgrd{
 	int bus;
 	int entries;
 	int default_entry;
+	int autoboot_cancel_told;
 	bool default_untold;
 	bootmenu_wish wish;
 	int runtimes;

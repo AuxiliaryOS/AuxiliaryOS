@@ -141,6 +141,19 @@ static void bootmenu_ui_cancel_autoboot(bootmenu_ui*ui){
 	ipcbus_result_release(bus,&result);
 }
 
+/* Someone else, a program over adb say, may have cancelled the automatic start: then nothing starts until it is chosen. */
+static bool bootmenu_ui_told_to_stay(bootmenu_ui*ui){
+	ipcbus_result result={0};
+	bool cancelled=false;
+	int bus;
+	if(ui->app||(bus=gui_bus())<0||
+		ipcbus_read_property(bus,BOOTMGR_BUS_PATH,BOOTMGR_AUTOBOOT_CANCELLED,&result)<0)return false;
+	if(!ipcbus_view_bool(result.value,&cancelled))cancelled=false;
+	ipcbus_result_release(bus,&result);
+	if(cancelled)ui->chosen=ui->autoboot_cancelled=true;
+	return cancelled;
+}
+
 static void bootmenu_ui_interaction(lv_event_t*event){
 	bootmenu_ui*ui=lv_event_get_user_data(event);
 	if(!ui||ui->focus_programmatic)return;
@@ -167,7 +180,7 @@ static void bootmenu_ui_deferred_boot(lv_timer_t*timer){
 	bootmenu_ui*ui=lv_timer_get_user_data(timer);
 	if(ui->deferred_wakeup==timer)ui->deferred_wakeup=NULL;
 	lv_timer_delete(timer);
-	if(!ui->chosen)bootmenu_ui_request_boot(ui,true);
+	if(!ui->chosen&&!bootmenu_ui_told_to_stay(ui))bootmenu_ui_request_boot(ui,true);
 }
 
 void bootmenu_ui_policy_copy(bootmenu_view_policy*target,
@@ -573,6 +586,10 @@ static void bootmenu_ui_update_countdown(bootmenu_ui*ui){
 
 static void bootmenu_ui_tick(lv_timer_t*timer){
 	bootmenu_ui*ui=lv_timer_get_user_data(timer);
+	if(bootmenu_ui_told_to_stay(ui)){
+		bootmenu_ui_cancel_countdown(ui);
+		return;
+	}
 	if(!ui->entries_loaded&&!ui->app&&ui->remaining<=2&&!ui->entries_error[0]){
 		strlcpy(ui->entries_error,gettext("Boot service did not publish entries; using AuxiliaryOS"),
 			sizeof(ui->entries_error));
@@ -592,7 +609,7 @@ static void bootmenu_ui_start_countdown(bootmenu_ui*ui,int seconds){
 	ui->countdown_armed=true;
 	if(!seconds){
 		ui->deferred_wakeup=lv_timer_create(bootmenu_ui_deferred_boot,1,ui);
-		if(!ui->deferred_wakeup)bootmenu_ui_request_boot(ui,true);
+		if(!ui->deferred_wakeup&&!bootmenu_ui_told_to_stay(ui))bootmenu_ui_request_boot(ui,true);
 		return;
 	}
 	ui->remaining=seconds;
@@ -927,6 +944,12 @@ static void bootmenu_ui_booted(int bus,int async,const ipcbus_message*message,vo
 		bootmenu_ui_set_empty(ui,!ui->list.count);
 		(void)bootmenu_ui_folder(ui,NULL,focus_card);
 	}
+	/* Someone cancelled the automatic start just before it. */
+	if(message->status==-ECANCELED){
+		ui->chosen=ui->autoboot_cancelled=true;
+		bootmenu_ui_set_status(ui,NULL);
+		return;
+	}
 	if(error){
 		snprintf(text,sizeof(text),_("Cannot start %s: %s"),ui->booting_title,strerror(error));
 		for(size_t at=0;at<ui->list.count;at++)
@@ -949,7 +972,7 @@ static void bootmenu_ui_booted(int bus,int async,const ipcbus_message*message,vo
 }
 
 /* bootmgrd starts the image; the menu keeps drawing until it answers, if the image returns. */
-static void bootmenu_ui_start_efi(bootmenu_ui*ui,const bootmenu_entry*entry){
+static void bootmenu_ui_start_efi(bootmenu_ui*ui,const bootmenu_entry*entry,bool automatic){
 	char text[BOOTMENU_TEXT_MAX+128U];
 	ipcbus_writer writer;
 	int bus=gui_bus(),r=-1,saved=errno;
@@ -966,6 +989,9 @@ static void bootmenu_ui_start_efi(bootmenu_ui*ui,const bootmenu_entry*entry){
 		ipcbus_write_map_begin(&writer);
 		ipcbus_write_key(&writer,"id");
 		ipcbus_write_string(&writer,entry->id);
+		/* Refused if someone cancelled it since the menu last looked. */
+		ipcbus_write_key(&writer,"automatic");
+		ipcbus_write_bool(&writer,automatic);
 		ipcbus_write_map_end(&writer);
 		/* The image runs for as long as it likes before it returns, if it ever does. */
 		ipcbus_set_timeout(bus,-1);
@@ -1085,6 +1111,7 @@ static void bootmenu_ui_continue(bootmenu_ui*ui){
 
 static void bootmenu_ui_boot(bootmenu_ui*ui){
 	const bootmenu_entry*entry;
+	const bool automatic=ui->automatic_boot_requested;
 	ui->boot_requested=false,ui->automatic_boot_requested=false;
 	if(ui->booting||ui->selected>=ui->list.count)return;
 	bootmenu_ui_cancel_countdown(ui);
@@ -1122,7 +1149,7 @@ static void bootmenu_ui_boot(bootmenu_ui*ui){
 		bootmenu_ui_continue(ui);
 		return;
 	}
-	bootmenu_ui_start_efi(ui,entry);
+	bootmenu_ui_start_efi(ui,entry,automatic);
 }
 
 static void bootmenu_ui_fallback(bootmenu_ui*ui){

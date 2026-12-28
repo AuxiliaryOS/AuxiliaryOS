@@ -17,6 +17,8 @@ struct lv_group_t;
 #define BOOTMGR_ENTRIES "Entries"
 /* The id of the entry that bootmenu.default on the kernel command line means now, or an empty string. */
 #define BOOTMGR_DEFAULT_ENTRY "DefaultEntry"
+/* Whether someone called CancelAutoboot. The menu counts down itself, and starts nothing on its own then. */
+#define BOOTMGR_AUTOBOOT_CANCELLED "AutobootCancelled"
 
 #define BOOTMENU_ID_AUXILIARYOS "auxiliaryos"
 #define BOOTMENU_DEFAULT_TIMEOUT 10

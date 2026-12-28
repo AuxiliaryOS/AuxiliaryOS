@@ -611,6 +611,15 @@ static bool default_is(const char*wanted){
 	return same;
 }
 
+static bool cancelled_is(bool wanted){
+	ipcbus_result result={0};
+	bool value=!wanted;
+	if(ipcbus_read_property(client,TEST_PATH,BOOTMGR_AUTOBOOT_CANCELLED,&result)<0)return false;
+	bool same=ipcbus_view_bool(result.value,&value)&&value==wanted;
+	ipcbus_result_release(client,&result);
+	return same;
+}
+
 /* Steps the daemon until its entries reach generation. */
 static uint64_t wait_generation(uint64_t wanted){
 	test_wait_while(server.generation<wanted)if(bootmgrd_step(&server,-1)<0)break;
@@ -1158,13 +1167,26 @@ static void test_autoboot(void){
 	server.autoboot_failed=false;
 	server.autoboot_waiting=false;
 	{
+		check(cancelled_is(false),"nobody has cancelled the automatic start yet");
 		reply=call("CancelAutoboot",NULL);
 		check(reply.done&&!reply.status&&!server.autoboot_pending,
 			"the boot menu cancels the daemon's pending autoboot");
+		check(cancelled_is(true),"and a menu that counts down itself is told");
 	}
 	(void)bootmgrd_step(&server,0);
 	check(!server.child&&!server.autoboot_failed,
 		"a cancelled autoboot does not start or reboot at its deadline");
+	{
+		ipcbus_writer writer;
+		ipcbus_writer_init(&writer,NULL,0);
+		ipcbus_write_map_begin(&writer);
+		ipcbus_write_key(&writer,"id");ipcbus_write_string(&writer,"disk0");
+		ipcbus_write_key(&writer,"automatic");ipcbus_write_bool(&writer,true);
+		ipcbus_write_map_end(&writer);
+		reply=transact("Boot",&writer);
+		check(reply.done&&reply.status==-ECANCELED&&!server.child,
+			"nor does the menu's own countdown start one that it asks for too late");
+	}
 	strlcpy(server.autoboot_id,"disk0",sizeof(server.autoboot_id));
 	/* Later than any wait of this test, however long the system has been up. */
 	deadline=test_wait_now()+2*TEST_WAIT_MS;

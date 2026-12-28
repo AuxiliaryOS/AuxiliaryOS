@@ -331,6 +331,19 @@ static int bootmgrd_publish_default(bootmgrd*state){
 	return state->default_untold?-1:0;
 }
 
+static int bootmgrd_publish_cancelled(bootmgrd*state){
+	ipcbus_writer writer;
+	int result;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_bool(&writer,state->autoboot_cancelled);
+	if(state->autoboot_cancel_told>=0)result=ipcbus_property_set_writer(state->autoboot_cancel_told,&writer);
+	else if((result=ipcbus_create_property_writer(
+		state->bus,state->path,BOOTMGR_AUTOBOOT_CANCELLED,IPCBUS_PROP_READONLY,&writer,NULL,NULL
+	))>=0)state->autoboot_cancel_told=result,result=ipcbus_chmod(result,0444);
+	ipcbus_writer_fini(&writer);
+	return result<0?-1:0;
+}
+
 int bootmgrd_set_wish(bootmgrd*state,const bootmenu_wish*wish){
 	if(!state||!wish){errno=EINVAL;return -1;}
 	state->wish=*wish;
@@ -854,6 +867,7 @@ static int32_t bootmgrd_on_boot(int bus,ipcbus_call*call,const ipcbus_message*me
 	char id[BOOTMENU_ID_MAX];
 	const char*text;
 	size_t length=0;
+	bool automatic=false;
 	(void)bus;
 	/* The kernel checks the method's group, including supplementary groups. */
 	if(ipcbus_call_authorized(call)<0||
@@ -864,6 +878,8 @@ static int32_t bootmgrd_on_boot(int bus,ipcbus_call*call,const ipcbus_message*me
 	memcpy(id,text,length);
 	id[length]=0;
 	if(state->child>0)return bootmgrd_reply_error(call,EBUSY);
+	if(ipcbus_view_bool(ipcbus_view_get(message->value,"automatic"),&automatic)&&automatic&&state->autoboot_cancelled)
+		return bootmgrd_reply_error(call,ECANCELED);
 	if(!(entry=bootmgrd_find(state,id)))return bootmgrd_reply_error(call,ENOENT);
 	if(bootmgrd_start(state,entry)<0)return bootmgrd_reply_error(call,errno);
 	state->autoboot_pending=false;
@@ -913,11 +929,13 @@ static int32_t bootmgrd_on_cancel_autoboot(
 	bootmgrd*state=userdata;
 	(void)bus,(void)message;
 	if(ipcbus_call_authorized(call)<0)return bootmgrd_reply_error(call,errno);
-	if(state->autoboot_started)return bootmgrd_reply_error(call,EBUSY);
+	/* Too late as well for what the menu has started. */
+	if(state->autoboot_started||state->child>0)return bootmgrd_reply_error(call,EBUSY);
 	state->autoboot_pending=false;
 	state->autoboot_deadline_ms=0;
 	state->autoboot_wait_deadline_ms=0;
 	state->autoboot_cancelled=true;
+	if(bootmgrd_publish_cancelled(state)<0)return bootmgrd_reply_error(call,errno?:EIO);
 	aux_log(AUX_LOG_NOTICE,"bootmgrd","autoboot cancelled by the boot menu");
 	return 0;
 }
@@ -1079,12 +1097,14 @@ int bootmgrd_open(bootmgrd*state,const char*path,const bootmgrd_ops*ops){
 	state->ops=ops?ops:&bootmgrd_default_ops;
 	state->path=path?path:BOOTMGR_BUS_PATH;
 	state->entries=state->default_entry=state->devices_watch=state->runtimes_watch=state->child_pipe=-1;
+	state->autoboot_cancel_told=-1;
 	state->config_watch=state->config_method_watch=-1;
 	state->runtimes=-1;
 	state->devices_seen=-1;
 	if((state->bus=ipcbus_create())<0)return -1;
 	if(ipcbus_set_mode(state->bus,0500)<0)goto fail;
 	if(ipcbus_set_policy(state->bus,state->path,0,-1)<0)goto fail;
+	if(bootmgrd_publish_cancelled(state)<0)goto fail;
 	/* Only the boot menu group may start an image; anyone may ask for a scan. */
 	if((method=ipcbus_create_method(state->bus,state->path,"Boot",bootmgrd_on_boot,state))<0||
 		bootmgrd_restrict(method,0710)<0||
@@ -1164,7 +1184,7 @@ void bootmgrd_close(bootmgrd*state){
 	bootmenu_list_clear(&state->list);
 	memset(state,0,sizeof(*state));
 	state->bus=state->entries=state->default_entry=state->runtimes=state->devices_watch=-1;
-	state->runtimes_watch=state->child_pipe=-1;
+	state->runtimes_watch=state->child_pipe=state->autoboot_cancel_told=-1;
 	state->config_watch=state->config_method_watch=-1;
 }
 
