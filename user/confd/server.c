@@ -571,10 +571,12 @@ static int32_t dispatch(int bus,ipcbus_call*call,const ipcbus_message*m,void*use
 			return -saved;
 		}
 		if(defaults&&!strcmp(ns->name,CONF_NAMESPACE_SYSTEM)&&
-			!strcmp(path,CONFD_DEFAULTS)&&
-				(confd_settings_permissions(store,AUX_SETTINGS_GID)<0||
+			!strcmp(path,CONFD_DEFAULTS)){
+			confd_handover_load(store,CONFD_HANDOVER);
+			if(confd_settings_permissions(store,AUX_SETTINGS_GID)<0||
 				 confd_config_read_permissions(store,AUX_CONFIG_READ_GID)<0||
-				 confd_app_permissions(store)<0))return -errno;
+				 confd_app_permissions(store)<0)return -errno;
+		}
 		confd_namespace_mark_dirty(ns);
 		changed(s,ns,"/",false);return 0;
 	}

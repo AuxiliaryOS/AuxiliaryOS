@@ -299,6 +299,7 @@ static void permissions(int bus){
 		if(conf_get(b,CONF_NAMESPACE_SYSTEM,"/network/config",&out)<0)_exit(3);
 		ipcbus_value_free(out);out=NULL;
 		if(!get_int(b,"/network/config/runtime_probe",42))_exit(16);
+		if(!get_string(b,"/system/device_name","")||!get_string(b,"/time/zone",""))_exit(17);
 		if(conf_get(b,CONF_NAMESPACE_SYSTEM,"/gui/clipboard/history",&out)>=0||
 			errno!=EACCES)_exit(4);
 		ipcbus_value_free(out);out=NULL;
@@ -328,6 +329,9 @@ static void permissions(int bus){
 		if(conf_get(b,CONF_NAMESPACE_SYSTEM,"/desktop/shell/lock_pin_hash",&out)>=0||
 			errno!=EACCES)_exit(5);
 		if(set_value(b,"/desktop/shell/dpi",ipcbus_value_int(96))>=0||errno!=EACCES)_exit(6);
+		if(conf_get(b,CONF_NAMESPACE_SYSTEM,"/time/clock_24h",&out)<0)_exit(8);
+		ipcbus_value_free(out);out=NULL;
+		if(conf_get(b,CONF_NAMESPACE_SYSTEM,"/time/zone",&out)>=0||errno!=EACCES)_exit(9);
 		if(shell_prefs_load(&prefs,NULL)<0)_exit(7);
 		ipcbus_destroy(b);_exit(0);
 	}
@@ -551,6 +555,55 @@ static bool store_on(confd_store*s,const char*path){
 	return n&&n->value&&ipcbus_value_as_bool(n->value,&on)&&on;
 }
 
+static bool store_text(confd_store*s,const char*path,const char*wanted){
+	confd_node*n=confd_lookup(s,path,0);
+	const char*text=n&&n->value?ipcbus_value_as_string(n->value,NULL):NULL;
+	return text&&!strcmp(text,wanted);
+}
+
+#define HANDOVER_FILE "/tmp/confd-handover.json"
+#define HANDOVER_STORE "/tmp/confd-handover-store.json"
+
+static bool hand_over(confd_store*s,const char*text){
+	if(!write_file(HANDOVER_FILE,text)||chmod(HANDOVER_FILE,0644)<0)return false;
+	confd_handover_load(s,HANDOVER_FILE);
+	return true;
+}
+
+static void handover(void){
+	static const char given[]="{\"shell\":{\"language\":\"zh-CN\",\"brightness\":\"5\",\"bad key\":1},"
+		"\"time\":{\"zone\":\"<+01>-1<+02>-2,M3.5.0\\/2:00,M10.5.0\\/3:00\"},\"new\":{\"key\":true}}";
+	confd_store s={0},disk={0};
+	int64_t number=0;
+	confd_node*n;
+	bool ok=write_file("/tmp/confd-handover.conf","shell.language = 'en'\nshell.brightness = 100\ntime.zone = ''\n")&&
+		confd_load(&s,"/tmp/confd-handover.conf",NULL,true,false)==0;
+	unlink(HANDOVER_FILE);
+	confd_handover_load(&s,HANDOVER_FILE);
+	check(ok&&store_text(&s,"/shell/language","en"),"without a handover the defaults stay");
+	check(hand_over(&s,"{\"shell\":{\"language\":\"zh-CN\"}")&&store_text(&s,"/shell/language","en"),
+		"nothing is taken from a broken handover");
+	check(hand_over(&s,given)&&store_text(&s,"/shell/language","zh-CN")&&store_on(&s,"/new/key")&&
+		store_text(&s,"/time/zone","<+01>-1<+02>-2,M3.5.0/2:00,M10.5.0/3:00"),"a handover takes the place of defaults");
+	n=confd_lookup(&s,"/shell/brightness",0);
+	check(n&&ipcbus_value_as_int(n->value,&number)&&number==100,"a value of another type is left out alone");
+	check(confd_save(&s,HANDOVER_STORE,NULL)==0&&confd_load(&disk,HANDOVER_STORE,NULL,false,false)==0&&
+		!confd_lookup(&disk,"/shell/language",0)&&!confd_lookup(&disk,"/time/zone",0)&&
+		!confd_lookup(&disk,"/new/key",0)&&confd_lookup(&disk,"/shell/brightness",0),"what was handed over is not saved");
+	confd_clear(&disk);
+	check(store_value(&s,"/shell/language",ipcbus_value_string("zh-CN"),false)==0&&
+		confd_save(&s,HANDOVER_STORE,NULL)==0&&confd_load(&disk,HANDOVER_STORE,NULL,false,false)==0&&
+		store_text(&disk,"/shell/language","zh-CN")&&!confd_lookup(&disk,"/time/zone",0),"it is once it was set here");
+	confd_clear(&disk);
+	check(write_file(HANDOVER_STORE,"{\"time\":{\"zone\":\"UTC0\"},\"new\":{\"key\":\"text\"}}")&&
+		confd_load(&s,HANDOVER_STORE,NULL,false,false)==0&&store_text(&s,"/time/zone","UTC0")&&
+		store_text(&s,"/new/key","text"),"saved values come before a handover, whatever their type");
+	check(confd_save(&s,HANDOVER_STORE,NULL)==0&&confd_load(&disk,HANDOVER_STORE,NULL,false,false)==0&&
+		store_text(&disk,"/time/zone","UTC0"),"and stay saved");
+	confd_clear(&disk);confd_clear(&s);
+	unlink("/tmp/confd-handover.conf");unlink(HANDOVER_FILE);unlink(HANDOVER_STORE);
+}
+
 /* {name:true}, in a map called parent if there is one. */
 static ipcbus_value*switch_tree(const char*parent,const char*name){
 	ipcbus_value*inner=ipcbus_value_map(),*outer;
@@ -652,7 +705,7 @@ int main(void){
 	confd_test_boot_items(bus,check);
 	confd_test_boot_item_list(bus,check);
 	confd_test_boot_item_gui(bus,check);
-	files(bus);large_tree();atomic_set();
+	files(bus);large_tree();atomic_set();handover();
 	admin_switches();admin_switch_calls(bus);
 	confd_test_savedstate(check);
 	confd_test_savedstate_ipc(bus,check);

@@ -12,6 +12,8 @@
 #define CONFD_MAX_TEXT (4U*CONFD_MAX_STORE)
 #define CONFD_MAX_DEPTH 16
 #define CONFD_DEFAULTS "/kifs/etc/confd"
+#define CONFD_HANDOVER "/etc/confd/handover.json"
+#define CONFD_HANDOVER_MAX 4096U
 
 typedef struct confd_node{
 	struct confd_node*parent;
@@ -26,6 +28,8 @@ typedef struct confd_node{
 	int schema;
 	bool directory,save,include,deleted,runtime,attributes;
 	bool gui_readable;
+	/* The value came with the handover: it is not saved. */
+	bool handover;
 }confd_node;
 
 typedef struct confd_store{
@@ -101,6 +105,8 @@ extern int confd_set(confd_store*store,const char*path,ipcbus_view value,bool tr
 extern int confd_set_save(confd_store*store,const char*path,ipcbus_view value,bool tree,bool save);
 extern int confd_transaction(confd_store*store,const char*path,bool exists,ipcbus_view expected,ipcbus_view operations);
 extern int confd_default(confd_store*store,const char*path,ipcbus_view value,bool tree);
+extern int confd_handover(confd_store*store,const char*path,const ipcbus_value*value);
+extern void confd_handover_load(confd_store*store,const char*file);
 extern int confd_delete(confd_store*store,const char*path);
 extern int confd_hide(confd_store*store,const char*path);
 extern int confd_rename(confd_store*store,const char*path,const char*to);

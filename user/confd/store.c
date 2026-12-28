@@ -160,7 +160,7 @@ static confd_node*clone_node(const confd_node*old){
 	n->gui_readable = old->gui_readable;
 	n->mode=old->mode;n->schema=old->schema;
 	n->save=old->save;n->include=old->include;n->deleted=old->deleted;n->runtime=old->runtime;
-	n->attributes=old->attributes;
+	n->attributes=old->attributes;n->handover=old->handover;
 	if(old->value&&!(n->value=copy_value(old->value)))goto fail;
 	for(size_t i=0;i<old->count;i++){
 		confd_node*c=clone_node(old->children[i]);
@@ -265,7 +265,7 @@ static int writable(confd_store*s,confd_node*n){
 }
 
 static void mark_deleted(confd_node*n){
-	n->deleted=true;
+	n->deleted=true;n->handover=false;
 	ipcbus_value_free(n->value);n->value=NULL;
 	for(size_t i=0;i<n->count;i++)mark_deleted(n->children[i]);
 }
@@ -285,7 +285,7 @@ static int assign(confd_store*s,confd_node*n,ipcbus_view value,bool tree){
 		for(size_t i=0;i<n->count;i++)confd_node_free(n->children[i]);
 		free(n->children);n->children=NULL;n->count=0;
 	}
-	n->directory=dir;n->deleted=false;n->include=false;
+	n->directory=dir;n->deleted=false;n->include=false;n->handover=false;
 	ipcbus_value_free(n->value);n->value=NULL;
 	if(!dir)return (n->value=ipcbus_value_from_view(value))?0:-1;
 	for(size_t i=0;i<n->count;i++)
@@ -662,7 +662,7 @@ static int merge_node(confd_node*old,confd_node*in,bool defaults){
 		old->uid=in->uid;old->gid=in->gid;old->mode=in->mode;
 		old->save=in->save;old->include=in->include;
 	}
-	old->deleted=in->deleted;
+	old->deleted=in->deleted;old->handover=in->handover;
 	if(defaults&&!in->deleted)old->schema=type;
 	else if(in->schema)old->schema=in->schema;
 	ipcbus_value_free(old->value);old->value=NULL;
@@ -697,6 +697,26 @@ int confd_merge(confd_store*s,confd_node*root,bool defaults){
 	saved=errno;confd_clear(&next);errno=saved;return r;
 }
 
+/*
+ * Takes the place of a default, and gives way to what is set or loaded later. It declares no
+ * type of its own: a saved file must never fail to load for what another system handed over.
+ */
+int confd_handover(confd_store*s,const char*path,const ipcbus_value*value){
+	confd_store input={0};
+	ipcbus_writer w;
+	confd_node*n=NULL;
+	int r,saved;
+	ipcbus_writer_init(&w,NULL,0);
+	r=confd_result(ipcbus_value_write(value,&w));
+	if(!r)r=confd_set(&input,path,ipcbus_view_root(w.buf,w.len,NULL),false);
+	if(!r&&!(n=confd_lookup(&input,path,0)))r=-1;
+	if(!r){
+		n->runtime=false;n->handover=true;
+		r=confd_merge(s,input.root,false);
+	}
+	saved=errno;confd_clear(&input);ipcbus_writer_fini(&w);errno=saved;return r;
+}
+
 int confd_settings_permissions(confd_store*store,gid_t gid){
 	static const char*const paths[]={
 		"/desktop","/desktop/shell","/desktop/shell/mode",
@@ -715,6 +735,7 @@ int confd_settings_permissions(confd_store*store,gid_t gid){
 		"/desktop/shell/show_fps",
 		"/desktop/shell/overscan_left","/desktop/shell/overscan_top",
 		"/desktop/shell/overscan_right","/desktop/shell/overscan_bottom",
+		"/time/zone","/time/clock_24h","/system/device_name",
 	};
 	confd_store next;
 	int result=-1,saved;
@@ -736,8 +757,11 @@ done:
 
 static bool config_read_allowed(const char*path){
 	static const char*const roots[]={"/desktop","/network"};
+	static const char*const keys[]={"/time/zone","/time/clock_24h","/system/device_name"};
 	for(size_t i=0;i<sizeof(roots)/sizeof(*roots);i++)
 		if(confd_contains(roots[i],path))return true;
+	for(size_t i=0;i<sizeof(keys)/sizeof(*keys);i++)
+		if(!strcmp(keys[i],path))return true;
 	return false;
 }
 
@@ -745,7 +769,7 @@ static bool config_gui_read_allowed(const char*path){
 	static const char*const appearance[]={
 		"/desktop/shell/theme","/desktop/shell/theme_pack",
 		"/desktop/shell/language","/desktop/shell/dpi",
-		"/desktop/shell/font",
+		"/desktop/shell/font","/time/clock_24h",
 	};
 	if(!strcmp(path,"/")||!strcmp(path,"/desktop")||
 		!strcmp(path,"/desktop/shell"))return true;
@@ -789,6 +813,9 @@ int confd_config_read_permissions(confd_store*store,gid_t gid){
 
 int confd_app_permissions(confd_store*store){
 	static const struct{const char*path;gid_t gid;mode_t mode;} paths[]={
+		/* Open to walk through only: each key there says itself who reads it. */
+		{"/time",0,0711},
+		{"/system",0,0711},
 		{"/gui",0,0711},
 		{"/gui/clipboard",AUX_CLIPBOARD_CONFIG_GID,0750},
 		{"/gui/clipboard/history",AUX_CLIPBOARD_CONFIG_GID,0660},

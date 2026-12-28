@@ -42,7 +42,7 @@ static void encode_node(confd_node*n,ipcbus_writer*w){
 		ipcbus_write_map_begin(w);
 		for(size_t i=0;i<n->count;i++){
 			confd_node*c=n->children[i];
-			if(!c->save||(!c->directory&&c->include&&!c->runtime))continue;
+			if(!c->save||(!c->directory&&(c->include||c->handover)&&!c->runtime))continue;
 			ipcbus_write_key(w,c->name);encode_node(c,w);
 		}
 		ipcbus_write_map_end(w);

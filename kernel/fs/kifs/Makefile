@@ -120,6 +120,7 @@ kifs-user-files := \
 	$(TOPDIR)/user/confd/defaults/android-data.yaml \
 	$(TOPDIR)/user/confd/defaults/desktop.conf \
 	$(TOPDIR)/user/confd/defaults/network.conf \
+	$(TOPDIR)/user/confd/defaults/system.conf \
 	$(TOPDIR)/user/confd/defaults/httpd.yaml $(TOPDIR)/user/sshd/sshd.conf \
 	$(TOPDIR)/data/audio/policy.conf
 ifeq ($(XML_APPS),1)
