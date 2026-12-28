@@ -424,6 +424,32 @@ fail:
 	return -1;
 }
 
+void bootmenu_follow_partition(char*path,size_t size){
+	static const char tag[]="[block:kernel:";
+	bootmenu_device_set devices;
+	const char*found=NULL;
+	char*name=strstr(path,tag);
+	size_t length;
+	if(!name)return;
+	name+=sizeof(tag)-1U;
+	length=strcspn(name,"]");
+	if(name[length]!=']'||strlen(path)+1U>=size||bootmenu_list_block_devices(&devices)<0)return;
+	for(size_t index=0;index<devices.count;index++){
+		const char*now=devices.names[index];
+		if(strlen(now)==length&&!memcmp(now,name,length)){found=NULL;break;}
+		if(!bootmenu_partition_was(now,strlen(now),name,length))continue;
+		/* dm-1p12 and dm-11p2 were both dm-112. */
+		if(found){found="";continue;}
+		found=now;
+	}
+	if(found&&found[0]){
+		memmove(name+length+1U,name+length,strlen(name+length)+1U);
+		memcpy(name,found,length+1U);
+	}
+	free(devices.names);
+	free(devices.covered);
+}
+
 static int bootmenu_volume_order(const void*first_volume,const void*second_volume){
 	const bootmenu_volume*first=first_volume,*second=second_volume;
 	static const int rank[]={

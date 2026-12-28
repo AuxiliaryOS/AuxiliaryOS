@@ -217,6 +217,10 @@ extern void bootmenu_strip_boot_counter(char*name,bool*bad);
 extern bool bootmenu_vdisk_name(const char*name,char disk[8]);
 /* The node of a partition of disk, by its number: sda1, dm-1p1. False when it does not fit. */
 extern bool bootmenu_partition_name(char*name,size_t size,const char*disk,unsigned number);
+/* Whether old, of length bytes, is what the partition name, of size bytes, was called without a p: dm-11 for dm-1p1. */
+extern bool bootmenu_partition_was(const char*name,size_t size,const char*old,size_t length);
+/* Has a saved fat://[block:kernel:NAME]/... with such an old name use the present one, if only one partition is meant. */
+extern void bootmenu_follow_partition(char*path,size_t size);
 extern int bootmenu_guid_parse(const char*text,uint8_t guid[16]);
 extern void bootmenu_guid_text(const uint8_t guid[16],char text[37]);
 extern int bootmenu_scan_volumes(bootmenu_volume**volumes,size_t*count);

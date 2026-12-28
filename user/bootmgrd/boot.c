@@ -200,6 +200,7 @@ int bootmgrd_boot_entry(const bootmenu_entry*entry,int32_t*exit_code,uint64_t*st
 		if(!(efi=calloc(1,sizeof(*efi))))goto done;
 		efi->action=BOOTMENU_ACTION_EFI;
 		strlcpy(efi->path,item->extra.efi.path,sizeof(efi->path));
+		bootmenu_follow_partition(efi->path,sizeof(efi->path));
 		result=bootmgrd_boot_efi(efi,exit_code,status);
 	}else errno=EOPNOTSUPP;
 done:

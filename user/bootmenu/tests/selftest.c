@@ -238,6 +238,35 @@ static void test_view_policy_duplicate_order(void){
 	bootmenu_list_clear(&list);
 }
 
+/* Ids that were saved when the partition nvme0n1p1 was called nvme0n11 */
+static void test_view_policy_old_names(void){
+	static const char*const ids[]={"windows:sda1","windows:nvme0n1p1","nvme0n1p2:bls:linux","item:a1p1","windows:nvme0n1p12","windows:nvme0n11p2"};
+	static const struct{const char*name,*old;bool was;}names[]={
+		{"dm-1p1","dm-11",true},{"dm-1p12","dm-112",true},{"dm-11p2","dm-112",true},{"dm-1p1","dm-1p1",false},{"dm-1p1","dm-12",false},
+		{"sdap1","sda1",false},{"dm-1p","dm-1",false},{"dm-1p1a","dm-11a",false},{"p1","1",false},{"dm-11","dm-1",false},
+	};
+	bootmenu_list list={0};
+	bool right=true;
+	for(size_t i=0;i<sizeof(names)/sizeof(*names);i++)
+		if(bootmenu_partition_was(names[i].name,strlen(names[i].name),names[i].old,strlen(names[i].old))!=names[i].was)right=false;
+	check(right,"a partition is told by its name without the p");
+	for(size_t at=0;at<sizeof(ids)/sizeof(*ids);at++)
+		strlcpy(bootmenu_list_add(&list)->id,ids[at],sizeof(list.entries[at].id));
+	check(bootmenu_view_default_index(&list,"windows:nvme0n11",NULL)==1&&
+		bootmenu_view_default_index(&list,"nvme0n12:bls:linux",NULL)==2,"an old name means the partition of today");
+	check(bootmenu_view_default_index(&list,"item:a11",NULL)==0,"an item has no old name");
+	check(bootmenu_view_default_index(&list,"windows:nvme0n112",NULL)==0,"an old name that two had means none");
+	check(bootmenu_resolve_default(&list,"windows:nvme0n11",true)&&
+		!strcmp(bootmenu_resolve_default(&list,"windows:nvme0n11",true),"windows:nvme0n11"),"and is an entry that is there");
+	bootmenu_view_apply(&list,&(bootmenu_view_policy){.order="nvme0n12:bls:linux,windows:nvme0n11",.hidden="windows:sda1"});
+	check(list.count==5&&!strcmp(list.entries[0].id,"nvme0n1p2:bls:linux")&&!strcmp(list.entries[1].id,"windows:nvme0n1p1"),
+		"a saved order goes on");
+	strlcpy(list.entries[2].id,"windows:nvme0n11",sizeof(list.entries[2].id));
+	bootmenu_view_apply(&list,&(bootmenu_view_policy){.hidden="windows:nvme0n11,windows:nvme0n11"});
+	check(list.count==4&&!strcmp(list.entries[1].id,"windows:nvme0n1p1"),"a disk that has the name now comes first");
+	bootmenu_list_clear(&list);
+}
+
 static void test_wire_policy(void){
 	bootmenu_list source={0},copy={0};
 	bootmenu_entry*entry=bootmenu_list_add(&source);
@@ -739,6 +768,7 @@ int main(void){
 	test_wish();
 	test_view_policy();
 	test_view_policy_duplicate_order();
+	test_view_policy_old_names();
 	test_wire_policy();
 	test_wire_bounds();
 	test_wire_rejects_truncation();
