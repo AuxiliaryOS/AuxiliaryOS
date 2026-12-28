@@ -317,6 +317,33 @@ class ScopeDesktop(desktop.Desktop):
     def tap_home(self):
         self.tap(self.width // 2, self.height - 24)
 
+    def go_home(self):
+        """Until the application is gone from the screen, a tap on an icon lands in it."""
+        self.tap_home()
+        for wait in Wait("no application is before the home screen", timeout=20).poll(
+                self.wait_diagnostics):
+            self.check_running()
+            tasks = self.scene()["tasks"]
+            if not any(task.get("visible") for task in tasks):
+                return
+            wait.check({**self.wait_diagnostics(), "tasks": tasks})
+        raise AssertionError("unreachable")
+
+    def visit_calculator(self):
+        """Opens Calculator, sees it drawn, and leaves it open behind the home screen."""
+        self.go_home()
+        self.tap_calculator()
+        for wait in Wait("Calculator is drawn", timeout=20).poll(self.wait_diagnostics):
+            self.check_running()
+            tasks = self.scene()["tasks"]
+            drawn = [task["pid"] for task in tasks if task.get("title") == "Calculator"
+                     and task.get("visible") and task.get("frame")]
+            if drawn:
+                self.go_home()
+                return drawn[0]
+            wait.check({**self.wait_diagnostics(), "tasks": tasks})
+        raise AssertionError("unreachable")
+
     def scope_count(self):
         # A line sent at once must fit the UART's 256 byte receive ring.
         output = self.command(
@@ -355,10 +382,7 @@ class ScopeDesktop(desktop.Desktop):
 
 def check_shell_restart(guest, number):
     """Applications stay open when the shell which started them is not there any more."""
-    guest.tap_home()
-    guest.tap_calculator()
-    calculator = guest.wait_task_pid("Calculator")
-    guest.tap_home()
+    calculator = guest.visit_calculator()
     guest.tap_fixture()
     _, descendant, scope = guest.wait_fixture_launch(number)
 
@@ -388,10 +412,7 @@ def check_shell_restart(guest, number):
 
 def check_session_end(guest, number):
     """What outlives a shell still ends with the desktop session, long before that is given up on."""
-    guest.tap_home()
-    guest.tap_calculator()
-    calculator = guest.wait_task_pid("Calculator")
-    guest.tap_home()
+    calculator = guest.visit_calculator()
     guest.tap_fixture()
     _, descendant, scope = guest.wait_fixture_launch(number)
     shell = guest.shell_pid()
