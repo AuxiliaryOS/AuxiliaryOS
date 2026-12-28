@@ -2,7 +2,8 @@
  *
  * Map VHDX files on mounted filesystems as partition-scanned device-mapper
  * disks using in-tree VHDX parsing, Linux FS_IOC_FIEMAP, and Linux /dev/mapper/control.
- * One that differs from another disk has no fixed places, so the kernel reads it as a vdisk.
+ * One that differs from another disk has no fixed places, and one that was not closed has changes in
+ * its log, so the kernel reads those as a vdisk.
  */
 
 #include"follow.h"
@@ -414,15 +415,15 @@ static void undo_vdisk(int bus,const char*name,int64_t instance,int64_t generati
 	if(r)fprintf(stderr,"vhdmap: ERROR: /dev/%s could not be removed again: %s; do not start from it\n",name,strerror(r));
 }
 
-/* Why no disk with snapshots may be made now, NULL when it may. */
+/* Why no vdisk may be made now, NULL when it may. */
 static const char*write_refusal(int bus){
 	bool on=false;
 	int r=follow_query(bus,FOLLOW_NEXT_OS_WRITE,&on);
 	if(r){
 		fprintf(stderr,"vhdmap: ask for next-os-write: %s\n",strerror(r));
-		return "whether next-os-write is on is not known";
+		return "next-os-write has to be off, and whether it is is not known";
 	}
-	return on?"a disk with snapshots does not start with next-os-write on; turn that off, or delete its snapshots":NULL;
+	return on?"next-os-write has to be off to start from it":NULL;
 }
 
 /* Makes a read-only disk of the file and those it differs from, which the kernel looks for next to it. */
@@ -449,7 +450,8 @@ static int create_vdisk(int bus,int fd,char*name,size_t size,int64_t*instance,in
 	return r;
 }
 
-static int map_differing(const char*path,int fd,const map_options*opt){
+/* reason: what it is about the file that only the kernel can read it */
+static int map_vdisk(const char*path,int fd,const char*reason,const map_options*opt){
 	char name[64];
 	int64_t instance=0,generation=0;
 	const char*why;
@@ -459,7 +461,7 @@ static int map_differing(const char*path,int fd,const map_options*opt){
 		return 1;
 	}
 	if(opt&&opt->dry){
-		printf("vhdmap: dry-run %s: it differs from another disk\n",path);
+		printf("vhdmap: dry-run %s: it %s\n",path,reason);
 		return 0;
 	}
 	int bus=ipcbus_create();
@@ -474,7 +476,7 @@ static int map_differing(const char*path,int fd,const map_options*opt){
 	if(!why&&!r&&(why=write_refusal(bus)))undo_vdisk(bus,name,instance,generation);
 	(void)ipcbus_destroy(bus);
 	if(why){
-		fprintf(stderr,"vhdmap: %s: %s\n",path,why);
+		fprintf(stderr,"vhdmap: %s: it %s, so %s\n",path,reason,why);
 		return 1;
 	}
 	if(r){
@@ -497,8 +499,8 @@ static int map_one_vhdx(const char*path,const char*label_arg,const map_options*o
 	}
 	vhdx_info info;
 	int r=vhdx_open(fd,(uint64_t)st.st_size,&info);
-	if(r==ENOTSUP&&info.has_parent){
-		r=map_differing(path,fd,opt);
+	if(r==ENOTSUP&&(info.has_log||info.has_parent)){
+		r=map_vdisk(path,fd,info.has_log?"was not closed":"differs from another disk",opt);
 		close(fd);return r;
 	}
 	if(r){

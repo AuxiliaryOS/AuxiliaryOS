@@ -17,9 +17,11 @@ it along, and it does not come back with the keys.
 
 A VHDX that differs from another one, which is what a snapshot leaves, is not mapped by its place on
 the storage: the kernel reads it and its parents as a read-only `vdisk`. The parents have to be plain
-files in the same folder. The next OS gives such a disk new blocks as it writes, and none of those
-could be on the list of `next-os-write`. So with that option on, vhdmap reports the disk and does not
-make it, and while there is a read-only `vdisk` with partitions, switching the option on gives `EBUSY`.
+files in the same folder. So it is with one that was not closed, as after a crash of Windows: its log
+is applied to what is read, and the file stays as it is. The next OS gives such a disk new blocks as
+it writes, and none of those could be on the list of `next-os-write`. So with that option on, vhdmap
+reports the disk and does not make it, and while there is a read-only `vdisk` with partitions,
+switching the option on gives `EBUSY`.
 
 ## Interface
 

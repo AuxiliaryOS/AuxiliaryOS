@@ -36,6 +36,7 @@ DISK_ID = uuid.UUID("beca12ab-b2e6-4523-93ef-c309e000c746").bytes_le
 LOCATOR = uuid.UUID("a8d35f2d-b30b-454d-abf7-d3d84834ab0c").bytes_le
 LOCATOR_VHDX = uuid.UUID("b04aefb7-d19e-4a81-b789-25b8e9445913").bytes_le
 ITEMS = [PARAMETERS, DISK_SIZE, LOGICAL, PHYSICAL, DISK_ID, LOCATOR]
+LOG_GUID = b"\7" * 16
 
 CRC = []
 for n in range(256):
@@ -56,6 +57,29 @@ def seal(data):
     data[4:8] = bytes(4)
     data[4:8] = struct.pack("<I", crc32c(data))
     return data
+
+
+def log_entry(sequence, changes, guid, tail, flushed):
+    """changes: (offset in the file, 4 KiB for it, or how many zeros)"""
+    descriptors, data = b"", b""
+    for offset, what in changes:
+        if isinstance(what, int):
+            descriptors += struct.pack("<4s4xQQQ", b"zero", what, offset, sequence)
+            continue
+        descriptors += struct.pack("<4s4s8sQQ", b"desc", what[-4:], what[:8], offset, sequence)
+        data += struct.pack("<4sI", b"data", sequence >> 32) + what[8:-4] + struct.pack("<I", sequence & 0xFFFFFFFF)
+    size = (64 + len(descriptors) + PAGE - 1) // PAGE * PAGE
+    raw = struct.pack("<4sIIIQI4x16sQQ", b"loge", 0, size + len(data), tail, sequence, len(changes), guid,
+                      flushed, flushed)
+    return bytes(seal((raw + descriptors).ljust(size, b"\0") + data))
+
+
+def reseal(entry, *patches):
+    """The entry with other bytes at some places, and a checksum that is right for them."""
+    entry = bytearray(entry)
+    for at, data in patches:
+        entry[at:at + len(data)] = data
+    return bytes(seal(entry))
 
 
 def noise(size, seed):
@@ -147,15 +171,25 @@ class Vhdx:
                 content[at:end] = data[:end - at] if state == PRESENT else bytes(end - at)
         self.content = bytes(content)
 
-    def header(self, i, sequence, guid=None, log=bytes(16), version=1):
+    def header(self, i, sequence, guid=None, log=bytes(16), version=1, log_version=0, log_length=MIB):
         raw = bytearray(4096)
         guid = (guid or self.guid).bytes_le
         struct.pack_into("<4sIQ16s16s16sHHIQ", raw, 0, b"head", 0, sequence, guid, guid, log,
-                         0, version, MIB, MIB)
+                         log_version, version, log_length, MIB)
         return seal(raw)
 
     def headers(self, **change):
         return [(0x10000 << i, self.header(i, 7 + i, **change)) for i in range(2)]
+
+    def page(self, at):
+        return bytes(self.data[at:at + PAGE])
+
+    def write_log(self, at, *entries):
+        """Entries behind each other in the log, which goes round. Where the next one goes."""
+        for byte_at in range(0, sum(map(len, entries)), PAGE):
+            where = MIB + (at + byte_at) % MIB
+            self.data[where:where + PAGE] = b"".join(entries)[byte_at:byte_at + PAGE]
+        return (at + sum(map(len, entries))) % MIB
 
     def entry(self, n):
         return BAT + (n + n // self.per_chunk) * 8
@@ -184,6 +218,43 @@ class Vhdx:
     def relocate(self, **change):
         raw = self.locator(**change)
         return [(self.item[5], raw), (META + 32 + 5 * 32 + 20, struct.pack("<I", len(raw)))]
+
+
+def cut_off(d, start, sequence, bitmap=0):
+    """The power went: the tables in their places are half written, and right with the log alone, which begins at start.
+
+    bitmap: where one of two pages is, the second of them all zeros."""
+    end, junk = len(d.data), noise(PAGE, 99)
+    items = META + 65536
+    tables = [items, BAT] + ([bitmap] if bitmap else [])
+    right = [(at, d.page(at)) for at in tables]
+    # What the last time round and another log left, and an entry that is not whole.
+    for at, number, guid in (40, 3, LOG_GUID), (60, sequence + 9, b"\x09" * 16):
+        at = (start + at * PAGE) % MIB
+        d.write_log(at, log_entry(number, [(BAT, junk)], guid, at, end))
+    first = [(items, junk), (BAT, PAGE)] + ([(bitmap, MIB)] if bitmap else [])
+    at = d.write_log(start,
+                     log_entry(sequence, first, LOG_GUID, start, end),
+                     log_entry(sequence + 1, [(BAT, junk), right[0]], LOG_GUID, start, end),
+                     log_entry(sequence + 2, right[1:], LOG_GUID, start, end))
+    torn = bytearray(log_entry(sequence + 3, [(BAT, junk)], LOG_GUID, start, end))
+    torn[PAGE + 100] ^= 1
+    d.write_log(at, bytes(torn))
+    for at in tables + ([bitmap + PAGE] if bitmap else []):
+        d.data[at:at + PAGE] = junk
+    for at, raw in d.headers(log=LOG_GUID):
+        d.data[at:at + PAGE] = raw
+
+
+def sparse(at, data):
+    """Patches for what of data is not zero."""
+    out, pages = [], [data[i:i + PAGE] for i in range(0, len(data), PAGE)]
+    for i, page in enumerate(pages):
+        head, tail = page[:512].rstrip(b"\0"), page[-4:]
+        assert not any(page[512:-4])
+        out += [(at + i * PAGE, head)] if head else []
+        out += [(at + (i + 1) * PAGE - 4, tail)] if any(tail) else []
+    return out
 
 
 def region(d, i, **change):
@@ -236,6 +307,25 @@ def main():
     top4k = Vhdx(2 * MIB, {0: (PARTLY, noise(MIB, 51), [0, 5, *range(8, 40), 255]),
                            1: (PARTLY, noise(MIB, 52), [3])}, sector=4096, parent=below4k, name="below4k.avhdx")
     good("top4k.vhdx", top4k, 1)
+    # Not closed. The log goes round its end, and its numbers go over 32 bits.
+    logged = Vhdx(5 * MIB, {0: (PRESENT, noise(MIB, 60), None), 1: (PRESENT, noise(MIB, 61), None),
+                            3: (ZERO, b"", None), 4: (PRESENT, noise(MIB, 62), None)}, name="logged")
+    cut_off(logged, MIB - 2 * PAGE, (1 << 32) - 1)
+    good("logged.vhdx", logged)
+    child = Vhdx(18 * MIB, {0: (PARTLY, noise(MIB, 63), [0, 9, *range(500, 900)]), 5: (PRESENT, noise(MIB, 64), None),
+                            16: (PARTLY, noise(MIB, 65), [])}, parent=base, name=".\\base.avhdx")
+    cut_off(child, 0, 1, bitmap=len(child.data) - MIB)
+    good("loggedchild.vhdx", child, 1)
+    # A log that nothing was written to yet, and one of which the first entry was cut off.
+    for name, torn in ("newlog.vhdx", False), ("tornlog.vhdx", True):
+        disk = Vhdx(2 * MIB, {1: (PRESENT, noise(MIB, 66), None)}, name=name)
+        for at, raw in disk.headers(log=LOG_GUID):
+            disk.data[at:at + PAGE] = raw
+        if torn:
+            raw = bytearray(log_entry(1, [(BAT, noise(PAGE, 99))], LOG_GUID, 0, len(disk.data)))
+            raw[PAGE + 100] ^= 1
+            disk.write_log(0, bytes(raw))
+        good(name, disk)
     os.symlink("below4k.avhdx", out / "link.avhdx")
     (out / "folder.avhdx").mkdir()
 
@@ -245,7 +335,8 @@ def main():
         ("EINVAL", [(0, b"vhdxfilf")]),
         ("EUCLEAN", [(0x10004, b"\1\2\3\4"), (0x20004, b"\1\2\3\4")]),
         ("EUCLEAN", s.headers(version=2)),
-        ("ENOTSUP", s.headers(log=b"\7" * 16)),
+        ("ENOTSUP", s.headers(log=LOG_GUID, log_version=1)),
+        ("EUCLEAN", s.headers(log=LOG_GUID, log_length=0)),
         ("EUCLEAN", [(0x30010, b"\0"), (0x40010, b"\0")]),
         ("ENOTSUP", region(s, 0, guid=b"\5" * 16)),
         ("EUCLEAN", region(s, 0, guid=REGION_META)),
@@ -290,6 +381,42 @@ def main():
         ("EUCLEAN", [(s.entry(0), u64(s.place[0] | PARTLY))]),
     ]:
         bad(errno, one, one, *patches)
+    # A log of one entry or two, all with a checksum that is right but for the first. The last ones change what no log may.
+    end = len(s.data)
+    zeros = log_entry(5, [(BAT, PAGE)], LOG_GUID, 0, end)
+    data = log_entry(5, [(BAT, bytes(PAGE))], LOG_GUID, 0, end)
+    for log in [
+        b"".join(zeros[:4] + b"\1\2\3\4" + zeros[8:] for _ in range(2)),
+        log_entry(5, [(BAT, PAGE)], LOG_GUID, 8 * PAGE, end),
+        log_entry(5, [(BAT, PAGE)], LOG_GUID, 0, end + MIB),
+        reseal(zeros, (8, u32(0))),
+        reseal(zeros, (8, u32(100))),
+        reseal(zeros, (8, u32(2 * MIB))),
+        reseal(zeros, (12, u32(MIB))),
+        reseal(zeros, (12, u32(1))),
+        reseal(zeros, (16, u64(0))),
+        reseal(zeros, (24, u32(0xFFFFFFFF))),
+        reseal(zeros, (24, u32(2))),                          # the second one is empty
+        reseal(zeros, (64, b"zerp")),
+        reseal(zeros, (64, b"desc")),                         # without data
+        reseal(zeros, (64 + 8, u64(0))),
+        reseal(zeros, (64 + 8, u64(100))),
+        reseal(zeros, (64 + 8, u64((1 << 64) - PAGE))),
+        reseal(zeros, (64 + 16, u64(BAT + 512))),
+        reseal(zeros, (64 + 16, u64(end))),
+        reseal(zeros, (64 + 16, u64((1 << 64) - PAGE))),
+        reseal(zeros, (64 + 24, u64(4))),
+        reseal(data, (PAGE, b"date")),
+        reseal(data, (PAGE + 4, u32(1))),
+        reseal(data, (2 * PAGE - 4, u32(6))),
+        log_entry(5, [(0x10000, PAGE)], LOG_GUID, 0, end),
+        log_entry(5, [(0x30000, PAGE)], LOG_GUID, 0, end),
+        log_entry(5, [(MIB + 512 * 1024, PAGE)], LOG_GUID, 0, end),
+        log_entry(5, [(META, 2 * MIB)], LOG_GUID, 0, end),
+        log_entry(5, [(s.place[0], PAGE)], LOG_GUID, 0, end),
+        log_entry(5, [(s.place[5] + MIB - PAGE, PAGE)], LOG_GUID, 0, end),
+    ]:
+        bad("EUCLEAN", one, one, *s.headers(log=LOG_GUID), *sparse(MIB, log))
     t, child = top4k, "top4k.vhdx"
     for errno, patches in [
         ("ESTALE", t.relocate(link="{%s}" % uuid.UUID(int=5))),
@@ -333,11 +460,12 @@ def main():
     # What happens to the parent alone.
     b = below4k
     bad("ESTALE", child, "below4k.avhdx", *b.headers(guid=uuid.UUID(int=9)))
-    bad("ENOTSUP", child, "below4k.avhdx", *b.headers(log=b"\7" * 16))
+    bad("ENOTSUP", child, "below4k.avhdx", *b.headers(log=LOG_GUID, log_version=1))
     bad("EUCLEAN", child, "below4k.avhdx", (b.item[1], u64(2 * MIB - 4096)))
     bad("EUCLEAN", child, "below4k.avhdx", (b.item[2], u32(512)))
     lines.append("fuzz single.vhdx 100")
     lines.append("fuzz top4k.vhdx 200")
+    lines.append("fuzz loggedchild.vhdx 200")
     (out / "vhdx.pack").write_bytes(b"".join(packed))
     (out / "vhdx.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
 

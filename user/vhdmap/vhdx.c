@@ -338,9 +338,9 @@ int vhdx_open(int fd,uint64_t file_size,vhdx_info*out){
 	bool v1=header_valid(h1,&s1),v2=header_valid(h2,&s2);
 	if(!v1&&!v2){free(hdrs);return EBADMSG;}
 	const uint8_t*hdr=(v1&&(!v2||s1>=s2))?h1:h2;
-	bool log_active=!guid_is_zero(hdr+48);
+	out->has_log=!guid_is_zero(hdr+48);
 	free(hdrs);
-	if(log_active)return ENOTSUP;
+	if(out->has_log)return ENOTSUP;
 
 	uint64_t meta_off=0;
 	uint32_t meta_len=0;

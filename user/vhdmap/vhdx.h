@@ -15,7 +15,9 @@ typedef struct vhdx_info{
 	uint64_t num_blocks;
 	uint64_t bat_offset;
 	uint32_t bat_length;
-	bool has_parent; /* it differs from another disk; vhdx_open then fails with ENOTSUP */
+	/* With one of these vhdx_open fails with ENOTSUP, but the kernel may read it. */
+	bool has_log; /* it was not closed, and its tables may be in the log; no more is known then */
+	bool has_parent; /* it differs from another disk */
 }vhdx_info;
 
 typedef int(*vhdx_block_cb)(void*ctx,uint64_t virt_off,uint64_t file_off,

@@ -2,8 +2,8 @@
 /*
  * Microsoft VHDX, read-only, with the disks that differ from another one.
  * No table of the file is trusted: all are checked when it is opened, and an
- * entry once more when it is used. A log is not replayed: such a file belongs
- * to Windows, which was not shut down.
+ * entry once more when it is used. What the log of a file that was not closed
+ * has for the tables is read from there, see vhdx-log.c.
  */
 #define TAG "vdisk-vhdx"
 #include<defines.h>
@@ -19,6 +19,7 @@
 #include<kernel/mm/memory.h>
 #include<kernel/storage/vdisk.h>
 #include"vdisk-private.h"
+#include"vhdx-log.h"
 
 #define VHDX_MIB (1ULL<<20)
 #define VHDX_MAX_FILE (8ULL<<40)
@@ -53,6 +54,7 @@ typedef struct vhdx_state{
 	uint32_t chunk_blocks; /* data blocks before each entry for a bitmap */
 	uint8_t data_guid[16];
 	uint8_t parent_guid[16];
+	vhdx_log*log; /* NULL without one; the metadata, the BAT and the bitmaps are read through it */
 	/* What the pages hold, by offset in the file; UINT64_MAX for nothing. */
 	uint64_t bat_at,bitmap_at;
 	uint8_t bat_page[VHDX_PAGE];
@@ -63,6 +65,7 @@ typedef struct vhdx_state{
 typedef struct vhdx_claims{
 	uint64_t file_size;
 	uint8_t*bits;
+	uint8_t*data; /* those of the disk's data and of the log alone, only with a log */
 }vhdx_claims;
 
 typedef struct vhdx_region{
@@ -151,12 +154,19 @@ static int vhdx_claim(vhdx_claims*c,uint64_t offset,uint64_t length){
 	return 0;
 }
 
+static void vhdx_mark(uint8_t*bits,uint64_t offset,uint64_t length){
+	for(uint64_t at=offset/VHDX_MIB,end=at+length/VHDX_MIB;at<end;at++)
+		bits[at/8U]|=(uint8_t)(1U<<(at%8U));
+}
+
 /* The newer one of both headers that is whole. */
 static int vhdx_read_header(vdisk_source*source,vhdx_state*s,vhdx_claims*c){
 	uint8_t*raw=malloc(VHDX_HEADER_BYTES);
+	uint8_t log[16]={0};
 	uint64_t newest=0,log_offset=0;
 	uint32_t log_length=0;
-	bool found=false,log=false;
+	unsigned log_version=0;
+	bool found=false;
 	int r=0;
 	if(!raw)return ENOMEM;
 	for(unsigned i=1;i<=2;i++){
@@ -169,13 +179,20 @@ static int vhdx_read_header(vdisk_source*source,vhdx_state*s,vhdx_claims*c){
 		found=true;
 		newest=sequence;
 		memcpy(s->data_guid,raw+32,16);
-		log=!vhdx_is(raw+48,vhdx_none);
+		memcpy(log,raw+48,16);
+		log_version=vhdx_le16(raw+64);
 		log_length=vhdx_le32(raw+68);
 		log_offset=vhdx_le64(raw+72);
 	}
 	if(!found)r=EUCLEAN;
-	else if(log)r=ENOTSUP;
 	else if(log_length)r=vhdx_claim(c,log_offset,log_length);
+	if(!r&&!vhdx_is(log,vhdx_none))
+		r=log_version?ENOTSUP:vhdx_log_open(source,log,log_offset,log_length,&s->log);
+	/* The changes may not be of the disk's data, which is read from the file alone. */
+	if(!r&&s->log){
+		if((c->data=kvzalloc((size_t)(c->file_size/VHDX_MIB/8U+1U))))vhdx_mark(c->data,log_offset,log_length);
+		else r=ENOMEM;
+	}
 out:
 	free(raw);
 	return r;
@@ -314,7 +331,7 @@ static int vhdx_read_metadata(vdisk_source*source,const vhdx_region*region,
 	uint32_t count,parameters;
 	int r;
 	if(region->length<VHDX_TABLE_BYTES)return EUCLEAN;
-	if((r=vdisk_source_read(source,region->offset,table,VHDX_TABLE_BYTES)))return r;
+	if((r=vhdx_log_read(s->log,source,region->offset,table,VHDX_TABLE_BYTES)))return r;
 	if(memcmp(table,"metadata",8))return EUCLEAN;
 	count=vhdx_le16(table+10);
 	if(!count||count>VHDX_TABLE_ITEMS)return EUCLEAN;
@@ -342,19 +359,19 @@ static int vhdx_read_metadata(vdisk_source*source,const vhdx_region*region,
 	}
 	#define item_at(k) (region->offset+vhdx_le32(items[k]+16))
 	if(!items[PARAMETERS]||!items[DISK_SIZE]||!items[LOGICAL])return EUCLEAN;
-	if((r=vdisk_source_read(source,item_at(PARAMETERS),value,8)))return r;
+	if((r=vhdx_log_read(s->log,source,item_at(PARAMETERS),value,8)))return r;
 	s->block_size=vhdx_le32(value);
 	parameters=vhdx_le32(value+4);
 	if(s->block_size<VHDX_MIB||s->block_size>256*VHDX_MIB||
 	   (s->block_size&(s->block_size-1)))return EUCLEAN;
-	if((r=vdisk_source_read(source,item_at(DISK_SIZE),value,8)))return r;
+	if((r=vhdx_log_read(s->log,source,item_at(DISK_SIZE),value,8)))return r;
 	image->virtual_size=vhdx_le64(value);
-	if((r=vdisk_source_read(source,item_at(LOGICAL),value,4)))return r;
+	if((r=vhdx_log_read(s->log,source,item_at(LOGICAL),value,4)))return r;
 	s->sector_size=vhdx_le32(value);
 	if(s->sector_size!=512&&s->sector_size!=4096)return EUCLEAN;
 	if(items[PHYSICAL]){
 		uint32_t size;
-		if((r=vdisk_source_read(source,item_at(PHYSICAL),value,4)))return r;
+		if((r=vhdx_log_read(s->log,source,item_at(PHYSICAL),value,4)))return r;
 		size=vhdx_le32(value);
 		if(size!=512&&size!=4096)return EUCLEAN;
 	}
@@ -367,7 +384,7 @@ static int vhdx_read_metadata(vdisk_source*source,const vhdx_region*region,
 	count=vhdx_le32(items[LOCATOR]+20);
 	if(count>VHDX_TABLE_BYTES)return EFBIG;
 	locator=table;
-	if((r=vdisk_source_read(source,item_at(LOCATOR),locator,count)))return r;
+	if((r=vhdx_log_read(s->log,source,item_at(LOCATOR),locator,count)))return r;
 	#undef item_at
 	strlcpy(image->backing_format,"vhdx",sizeof(image->backing_format));
 	image->backing_sibling=true;
@@ -399,7 +416,7 @@ static int vhdx_check_bat(vdisk_source*source,const vhdx_region*region,uint8_t*b
 		const bool bitmap=i%group==s->chunk_blocks;
 		uint64_t entry;
 		unsigned state;
-		if(!in&&(r=vdisk_source_read(source,region->offset+i*8U,buffer,
+		if(!in&&(r=vhdx_log_read(s->log,source,region->offset+i*8U,buffer,
 		   (size_t)MIN(entries-i,(uint64_t)VHDX_TABLE_BYTES/8U)*8U)))return r;
 		/* The last group may be for more blocks than the disk has. */
 		if(bitmap?!image->has_backing:i-i/group>=s->blocks)continue;
@@ -415,6 +432,25 @@ static int vhdx_check_bat(vdisk_source*source,const vhdx_region*region,uint8_t*b
 		}else if(state>VHDX_UNMAPPED&&state!=VHDX_PRESENT)return EUCLEAN;
 		if(state<VHDX_PRESENT)continue;
 		if((r=vhdx_claim(c,entry&~(VHDX_MIB-1),bitmap?VHDX_MIB:s->block_size)))return r;
+		if(c->data&&!bitmap)vhdx_mark(c->data,entry,s->block_size);
+	}
+	return 0;
+}
+
+static bool vhdx_within(const vhdx_region*region,uint64_t offset,uint64_t length){
+	return offset>=region->offset&&length<=region->length&&offset-region->offset<=region->length-length;
+}
+
+/*
+ * The log may only change the metadata, the BAT and bitmaps. Those are one MiB each, and what one was before it was moved
+ * is of no use to anybody. The disk's data is not read through the log, so a change of that would go unseen.
+ */
+static int vhdx_check_log(const vhdx_state*s,const vhdx_region*bat,const vhdx_region*metadata,const vhdx_claims*c){
+	uint64_t offset,length;
+	for(uint32_t i=0;vhdx_log_change(s->log,i,&offset,&length);i++){
+		const uint64_t mib=offset/VHDX_MIB;
+		if(vhdx_within(bat,offset,length)||vhdx_within(metadata,offset,length))continue;
+		if(!mib||length>VHDX_MIB-offset%VHDX_MIB||c->data[mib/8U]>>(mib%8U)&1U)return EUCLEAN;
 	}
 	return 0;
 }
@@ -425,7 +461,7 @@ static int vhdx_entry(vdisk_image*image,uint64_t index,uint64_t*entry){
 	int r;
 	if(s->bat_at!=start){
 		s->bat_at=UINT64_MAX;
-		if((r=vdisk_source_read(image->source,start,s->bat_page,VHDX_PAGE)))return r;
+		if((r=vhdx_log_read(s->log,image->source,start,s->bat_page,VHDX_PAGE)))return r;
 		s->bat_at=start;
 	}
 	*entry=vhdx_le64(s->bat_page+(at-start));
@@ -447,7 +483,7 @@ static int vhdx_sectors(vdisk_image*image,uint64_t block,uint64_t sector,uint64_
 	start+=bit/VHDX_PAGE_SECTORS*VHDX_PAGE;
 	if(s->bitmap_at!=start){
 		s->bitmap_at=UINT64_MAX;
-		if((r=vdisk_source_read(image->source,start,s->bitmap_page,VHDX_PAGE)))return r;
+		if((r=vhdx_log_read(s->log,image->source,start,s->bitmap_page,VHDX_PAGE)))return r;
 		s->bitmap_at=start;
 	}
 	#define is_here(n) (s->bitmap_page[(n)/8U]>>((n)%8U)&1U)
@@ -516,8 +552,10 @@ static int vhdx_probe(vdisk_source*source,vdisk_probe_result*result){
 }
 
 static void vhdx_close(vdisk_image*image){
+	vhdx_state*s;
 	if(!image)return;
-	kvfree(image->private);
+	if((s=image->private))vhdx_log_close(s->log);
+	kvfree(s);
 	image->private=NULL;
 }
 
@@ -551,13 +589,16 @@ static int vhdx_open(vdisk_source*source,const vdisk_open_options*options,
 	   (r=vhdx_read_metadata(source,&metadata,buffer,image,s)))goto out;
 	s->blocks=vhdx_div_up(image->virtual_size,s->block_size);
 	s->chunk_blocks=(uint32_t)((uint64_t)VHDX_CHUNK_SECTORS*s->sector_size/s->block_size);
-	if((r=vhdx_check_bat(source,&bat,buffer,image,s,&claims)))goto out;
+	if((r=vhdx_check_bat(source,&bat,buffer,image,s,&claims))||
+	   (r=vhdx_check_log(s,&bat,&metadata,&claims)))goto out;
 	image->logical_block_size=s->sector_size;
 	image->cluster_size=s->block_size;
 out:
 	kvfree(claims.bits);
+	kvfree(claims.data);
 	kvfree(buffer);
 	if(r){
+		if(s)vhdx_log_close(s->log);
 		kvfree(s);
 		free(image);
 	}else *out=image;

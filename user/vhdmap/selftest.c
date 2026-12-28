@@ -187,12 +187,12 @@ int vhdx_selftest(void){
 	build_valid_vhdx(img);
 	img[0x10000+48]=0x11;img[0x20000+48]=0x11;
 	sign_headers(img);
-	scheck(test_open_img(fd,img,&info)==ENOTSUP,"reject active non-zero LogGuid at offset 48");
+	scheck(test_open_img(fd,img,&info)==ENOTSUP&&info.has_log,"a LogGuid at offset 48 is for the kernel");
 
 	build_valid_vhdx(img);
 	img[0x10000+56]=0x01;img[0x20000+56]=0x01;
 	sign_headers(img);
-	scheck(test_open_img(fd,img,&info)==ENOTSUP,"reject active LogGuid with byte 56 set");
+	scheck(test_open_img(fd,img,&info)==ENOTSUP&&info.has_log,"and so is one with byte 56 alone set");
 
 	build_valid_vhdx(img);
 	w16(img+0x10000+66,2U);w16(img+0x20000+66,2U);
@@ -208,7 +208,8 @@ int vhdx_selftest(void){
 	w16(img+OFF_META+10,4U);
 	memcpy(img+OFF_META+128,g_parent_loc,16);
 	w32(img+OFF_META+128+16,65600U);w32(img+OFF_META+128+20,16U);w32(img+OFF_META+128+24,0U);
-	scheck(test_open_img(fd,img,&info)==ENOTSUP&&info.has_parent,"a parent locator tells that the disk differs from another");
+	scheck(test_open_img(fd,img,&info)==ENOTSUP&&info.has_parent&&!info.has_log,
+		"a parent locator tells that the disk differs from another");
 
 	build_valid_vhdx(img);
 	w32(img+OFF_META+65540U,2U);
