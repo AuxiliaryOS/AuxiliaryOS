@@ -380,6 +380,21 @@ class ScopeDesktop(desktop.Desktop):
         raise AssertionError("unreachable")
 
 
+def check_left_launch(guest):
+    """An application that is left before its window comes stays behind the home screen."""
+    guest.go_home()
+    guest.tap_calculator()
+    guest.tap_home()
+    guest.wait_task_pid("Calculator")
+    # It has drawn by then, if it still does: one that is put away before need not.
+    time.sleep(3)
+    tasks = guest.scene()["tasks"]
+    left = [task for task in tasks if task.get("title") == "Calculator"]
+    assert len(left) == 1 and not left[0].get("visible"), tasks
+    print("PASS: an application left while it starts stays behind the home screen",
+          flush=True)
+
+
 def check_shell_restart(guest, number):
     """Applications stay open when the shell which started them is not there any more."""
     calculator = guest.visit_calculator()
@@ -467,6 +482,7 @@ def run(build, output, loops):
             f"PASS: {loops} mobile app launches and closes left no session scopes",
             flush=True,
         )
+        check_left_launch(guest)
         check_shell_restart(guest, loops + 1)
         check_session_end(guest, loops + 2)
         guest.poweroff()
