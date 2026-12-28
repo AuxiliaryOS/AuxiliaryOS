@@ -9,7 +9,11 @@
  * Scan on /kernel/mm/fetch looks at every page and names the ones that may
  * not be run. fetch_scan=1 does so once after the boot, 2 when the devices
  * have stopped for the next EFI system, which finds the answer in a variable
- * (fetch-handoff.h), and 3 both. It only reports.
+ * (fetch-handoff.h). These only report. 4 also keeps such memory from that
+ * system: it is reserved when the loader exits the boot services, which then
+ * has to read the memory map again, and nothing is started when that cannot
+ * be done. The numbers add up. Nothing is looked at unless asked for, as it
+ * takes seconds.
  */
 #define TAG "fetch-scan"
 #include<defines.h>
@@ -23,6 +27,7 @@
 #include<kernel/core/cmdline.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/kernel.h>
+#include<kernel/core/kexec.h>
 #include<kernel/core/log.h>
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/mm/cache.h>
@@ -38,6 +43,7 @@
 
 #define SCAN_AFTER_BOOT 1U
 #define SCAN_AT_HANDOFF 2U
+#define SCAN_WITHHOLD 4U
 #define SCAN_FETCH_AT 0x7f8U
 #define SCAN_LOG_RUNS 32U
 #define SCAN_BRK 0xd4200000U
@@ -51,7 +57,7 @@ static fetch_window scan_window;
 REGISTER_CMDLINE(fetch_scan){
 	.key="fetch_scan=",.type=cmd_cb_unsigned,
 	.target.uint32=&scan_when,.val_len=sizeof(scan_when),
-	.min.uint32=0,.max.uint32=SCAN_AFTER_BOOT|SCAN_AT_HANDOFF,
+	.min.uint32=0,.max.uint32=SCAN_AFTER_BOOT|SCAN_AT_HANDOFF|SCAN_WITHHOLD,
 };
 
 void fetch_scan_add(fetch_scan*to,uint64_t base,fetch_result result){
@@ -227,6 +233,22 @@ static void scan_report(void){
 		(unsigned long long)scan.runs[i].pages,scan.runs[i].result==FETCH_REFUSED?"may not be run":"cannot be told");
 }
 
+/* There is room for few ranges: the last one goes over all that is left, good memory in between included. */
+int fetch_scan_withhold(const fetch_scan*from,int(*reserve)(uint64_t base,uint64_t size),fetch_scan_owned owned,void*context){
+	int first=0;
+	/* The memory map tells what the loader has as the loader's, reserved or not. */
+	for(unsigned i=0;i<from->run_count;i++)
+		if(owned(from->runs[i].base,from->runs[i].pages*PAGE_SIZE,context))return EBUSY;
+	for(unsigned i=0;i<from->run_count;i++){
+		const fetch_scan_run*run=&from->runs[i],*last=run;
+		int r;
+		if(i==FETCH_WITHHOLD_RANGES-1U)last=&from->runs[from->run_count-1U];
+		if((r=reserve(run->base,last->base+last->pages*PAGE_SIZE-run->base))&&!first)first=r;
+		if(last!=run)break;
+	}
+	return !first&&from->dropped?E2BIG:first;
+}
+
 static int scan_open(void){
 	return scan_window.at?0:fetch_window_open(&scan_window);
 }
@@ -256,6 +278,20 @@ void arm64_fetch_scan_handoff(uint8_t*record){
 	}
 	scan_report();
 	fetch_scan_encode(&scan,record);
+}
+
+int arm64_fetch_scan_withhold(fetch_scan_owned owned,void*context){
+	int r;
+	if(!(scan_when&SCAN_WITHHOLD))return 0;
+	if(!scan_window.at){
+		log_warn("cannot tell whether memory may be run: %s",strerror(ENODEV));
+		return 0;
+	}
+	scan_all();
+	scan_report();
+	if((r=fetch_scan_withhold(&scan,kexec_reserve_physical,owned,context)))
+		log_error("memory that may not be run cannot be kept from the next OS: %s",strerror(r));
+	return r;
 }
 
 static int scan_write(ipcbus_writer*w){

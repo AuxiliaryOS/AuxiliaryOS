@@ -8,6 +8,7 @@
 #include<kernel/storage/block-registry.h>
 #include<kernel/time/timer.h>
 #include<platform.h>
+#include<fetch-handoff.h>
 #include"arm64/cpu-state.h"
 #include"service-trace.h"
 #include"handoff-results.h"
@@ -131,6 +132,10 @@ static int prepare(kexec_plan*plan,void*context){
 	return status==EFI_SUCCESS?0:ENOMEM;
 }
 
+static bool loader_owns(uint64_t base,uint64_t size,void*context){
+	return efi_inventory_owns(context,base,size);
+}
+
 static int quiesce(kexec_plan*plan,void*context){
 	efi_boot_exit*exit=context;
 	int error=0;
@@ -146,6 +151,7 @@ static int quiesce(kexec_plan*plan,void*context){
 	efi_service_trace_handoff(exit->image,EFI_HANDOFF_TRACE_DRAIN_DEVICES,error?EFI_DEVICE_ERROR:EFI_SUCCESS,error,exit->key);
 	if(error)return error;
 	efi_domain*domain=exit->image->domain;
+	if((error=arm64_fetch_scan_withhold(loader_owns,domain)))return error;
 	if(!efi_domain_map_key_current(domain,exit->key))return ESTALE;
 	uintn_t key;
 	efi_status status=efi_execution_retained_arm(exit->runtime,kexec_plan_target(plan)->level,&key);

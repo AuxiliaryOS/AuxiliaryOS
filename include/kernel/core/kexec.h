@@ -103,7 +103,7 @@ extern void kexec_plan_track_reserved_generation(kexec_plan*plan,uint64_t genera
 /* The image's DTB was built from this reservation-map snapshot. */
 extern void kexec_plan_track_physical_reservation_generation(kexec_plan*plan,uint64_t generation);
 /* Memory that hardware keeps using after handoff; the next OS must not reuse it. */
-#define KEXEC_RESERVED_MAX 32U
+#define KEXEC_RESERVED_MAX 48U
 #define KEXEC_RESERVED_SEAL_MAX 128U
 typedef struct kexec_reserved_range{
 	uint64_t base;

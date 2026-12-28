@@ -4,6 +4,7 @@
 #include<stdint.h>
 #include<stddef.h>
 #include<mmu.h>
+#include<fetch-handoff.h>
 #include<kernel/mm/page.h>
 #include"fetch-probe.h"
 
@@ -29,6 +30,9 @@ typedef struct fetch_scan{
 
 /* Counts a page, and notes one that may not be run or cannot be told. Pages come in ascending order. */
 extern void fetch_scan_add(fetch_scan*to,uint64_t base,fetch_result result);
+/* Reserves what was found, in at most so many ranges; an error if some of it would still be given away. */
+#define FETCH_WITHHOLD_RANGES 16U
+extern int fetch_scan_withhold(const fetch_scan*from,int(*reserve)(uint64_t base,uint64_t size),fetch_scan_owned owned,void*context);
 /* The record of <fetch-handoff.h>. */
 extern void fetch_scan_encode(const fetch_scan*from,uint8_t*record);
 

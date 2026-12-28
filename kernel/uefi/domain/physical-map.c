@@ -425,8 +425,11 @@ static void scan_range(map_builder*builder,const memory_map*range,efi_map_captur
 			descriptor.physical_start.uintn=physical;
 			descriptor.attribute=EFI_RAM_CACHE_CAPABILITIES;
 			if(!image_range&&range->type==MEM_HEAP&&page->use==MM_PHYSICAL_FREE&&!page->overlaid){
-				while(i+run<count&&pages[i+run].use==MM_PHYSICAL_FREE&&!pages[i+run].overlaid)run++;
-				descriptor.type=EFI_MAP_HOST_FREE;
+				/* a free page is reserved when it is not fit for the next system */
+				bool reserved=false;
+				size_t span=kexec_physical_reserved_extent(physical,(uint64_t)(count-i)*PAGE_SIZE,&reserved)/PAGE_SIZE;
+				while(run<span&&pages[i+run].use==MM_PHYSICAL_FREE&&!pages[i+run].overlaid)run++;
+				descriptor.type=host_page(range,page->use,reserved);
 			}else if(image_range){
 				uint32_t prot=page->prot;
 				efi_memory_type type=page->type;

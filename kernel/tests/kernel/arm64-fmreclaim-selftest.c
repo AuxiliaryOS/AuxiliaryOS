@@ -14,6 +14,7 @@
 #include<libfdt.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/fdt.h>
+#include<kernel/core/kexec.h>
 #include<kernel/core/log.h>
 #include<kernel/soc/cpu.h>
 #include<kernel/soc/iommu.h>
@@ -349,6 +350,60 @@ static void real_fetches(void){
 out:
 	if(own)free_page(own);
 	vfree(window);
+}
+
+static kexec_reserved_range withheld[FETCH_WITHHOLD_RANGES+1U];
+static unsigned withheld_count;
+
+static int fake_reserve(uint64_t base,uint64_t size){
+	if(withheld_count==ARRAY_SIZE(withheld))return ENOSPC;
+	withheld[withheld_count++]=(kexec_reserved_range){.base=base,.size=size};
+	return size>PAGE_SIZE*UINT64_C(1000000)?ENOSPC:0;
+}
+
+static int full_reserve(uint64_t base,uint64_t size){
+	(void)base;
+	(void)size;
+	return ENOSPC;
+}
+
+/* The loader has the one page that context names. */
+static bool fake_owned(uint64_t base,uint64_t size,void*context){
+	uint64_t page=*(const uint64_t*)context;
+	return base<=page&&page<base+size;
+}
+
+static void withholds(void){
+	static fetch_scan found;
+	const uint64_t base=UINT64_C(0x880000000);
+	const unsigned last=FETCH_WITHHOLD_RANGES-1U;
+	uint64_t loader=0;
+	memzero(&found,sizeof(found));
+	withheld_count=0;
+	check(!fetch_scan_withhold(&found,fake_reserve,fake_owned,&loader)&&!withheld_count,"nothing is withheld when all may be run");
+	for(unsigned i=0;i<3;i++)fetch_scan_add(&found,base+i*PAGE_SIZE,i<2?FETCH_REFUSED:FETCH_UNKNOWN);
+	check(!fetch_scan_withhold(&found,fake_reserve,fake_owned,&loader)&&withheld_count==2&&withheld[0].base==base&&
+		withheld[0].size==2*PAGE_SIZE&&withheld[1].base==base+2*PAGE_SIZE&&withheld[1].size==PAGE_SIZE,
+		"what may not be run is withheld, and so is what cannot be told");
+	withheld_count=0;
+	for(unsigned i=1;i<3;i++){
+		loader=base+i*PAGE_SIZE;
+		check(fetch_scan_withhold(&found,fake_reserve,fake_owned,&loader)==EBUSY&&!withheld_count,
+			i==1?"a page of the loader that may not be run cannot be withheld":"nor can one that cannot be told");
+	}
+	loader=0;
+	check(fetch_scan_withhold(&found,full_reserve,fake_owned,&loader)==ENOSPC,"no room to reserve a page is an error");
+	memzero(&found,sizeof(found));
+	for(unsigned i=0;i<100;i++)fetch_scan_add(&found,base+2*i*PAGE_SIZE,FETCH_REFUSED);
+	check(!fetch_scan_withhold(&found,fake_reserve,fake_owned,&loader)&&withheld_count==FETCH_WITHHOLD_RANGES&&
+		withheld[last].base==base+2*last*PAGE_SIZE&&withheld[last].base+withheld[last].size==base+199*PAGE_SIZE,
+		"the last of few ranges goes over all the others");
+	found.dropped=1;
+	withheld_count=0;
+	check(fetch_scan_withhold(&found,fake_reserve,fake_owned,&loader)==E2BIG,"more than can be named is an error");
+	memzero(&found,sizeof(found));
+	found.error=ENOTSUP;
+	check(!fetch_scan_withhold(&found,fake_reserve,fake_owned,&loader),"a scan that cannot be done knows of no such page");
 }
 
 static void scans(void){
@@ -746,6 +801,7 @@ static int fmreclaim_selftest(void){
 	fetch_results();
 	real_fetches();
 	scans();
+	withholds();
 	stops();
 	takes();
 	/* before the handover's own check, which asks for every IOMMU there is */

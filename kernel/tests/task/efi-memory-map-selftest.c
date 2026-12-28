@@ -17,6 +17,7 @@
 #include<mmu.h>
 #include"../../uefi/domain/physical-map-private.h"
 #include"../../uefi/domain/domain-private.h"
+#include"../../kexec/kexec-private.h"
 
 #define MAP_CAPACITY 4096U
 #define EFI_MAP_TEST_BLOCK (UINT64_C(2)*0x100000)
@@ -130,8 +131,32 @@ static void host_activity(efi_domain*domain,efi_memory_descriptor*map){
 		check(efi_domain_allocate_pages(domain,allocate_any_pages,efi_loader_data,1,&address)==EFI_SUCCESS,
 			"allocate from free host RAM");
 		check(!efi_domain_map_key_current(domain,key),"a Runtime allocation invalidates the MapKey");
+		if(address)check(efi_inventory_owns(domain,address,PAGE_SIZE)&&efi_inventory_owns(domain,address-PAGE_SIZE,2*PAGE_SIZE),
+			"what a loader allocated is found to be its own");
 		if(address)(void)efi_domain_free_pages(domain,address,1);
 	}
+	if(host)free_page(host);
+}
+
+/* Memory not fit for the next system is reserved, in use here or not, and the loader has to read the map again. */
+static void withheld_page(efi_domain*domain,efi_memory_descriptor*map){
+	size_t count=0;
+	uintn_t key=0;
+	page*host=alloc_page();
+	uint64_t physical=host?page_to_phys(host):0;
+	check(host!=NULL,"allocate a page to withhold");
+	if(!host||!read_map(domain,map,&count,&key))goto done;
+	if(kexec_physical_reserved(physical))goto done;
+	check(!efi_inventory_owns(domain,physical,PAGE_SIZE),"a page of the host is not the loader's");
+	check(!kexec_reserve_physical(physical,PAGE_SIZE)&&!efi_domain_map_key_current(domain,key),"a page withheld from the next system invalidates the MapKey");
+	for(unsigned used=2;used--;){
+		if(!used)free_page(host),host=NULL;
+		if(!read_map(domain,map,&count,&key))break;
+		const efi_memory_descriptor*entry=covering(map,count,physical);
+		check(entry&&entry->type==efi_reserved_memory_type,used?"a used page that is withheld is reserved":"and so is a free one");
+	}
+	check(!kexec_test_unreserve_physical(physical,PAGE_SIZE),"give the page back");
+done:
 	if(host)free_page(host);
 }
 
@@ -293,6 +318,7 @@ static int efi_memory_map_selftest(void){
 	check(efi_domain_get_memory_map(domain,map,NULL,&key)==EFI_INVALID_PARAMETER,"reject a missing map size output");
 	check(efi_domain_get_memory_map(NULL,map,&count,&key)==EFI_INVALID_PARAMETER,"reject a missing EFI Runtime");
 	host_activity(domain,map);
+	withheld_page(domain,map);
 	scattered_ram();
 	handover_map(domain,map);
 done:

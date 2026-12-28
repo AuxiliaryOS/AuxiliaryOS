@@ -41,6 +41,28 @@ void efi_inventory_remove(efi_domain*domain){
 	efi_inventory_unlock();
 }
 
+static bool memory_meets(const mm_pinned_region*memory,uint64_t base,uint64_t size){
+	uint64_t first=mm_pinned_phys(memory);
+	return first<base+size&&base<first+mm_pinned_size(memory);
+}
+
+bool efi_inventory_owns(efi_domain*domain,uint64_t base,uint64_t size){
+	uintn_t flags=spinlock_lock_irqsave(&inventory_lock);
+	bool found=memory_meets(domain->memory,base,size);
+	for(list*n=list_first(domain->regions);n&&!found;n=list_next(n)){
+		container_val(region,n,efi_memory_region,node);
+		found=memory_meets(region->memory,base,size);
+	}
+	for(list*n=list_first(domain->arenas);n&&!found;n=list_next(n)){
+		container_val(arena,n,efi_memory_arena,node);
+		efi_arena_view view;
+		efi_arena_extra(domain,arena,&view);
+		found=memory_meets(view.memory,base,size);
+	}
+	spinlock_unlock_irqrestore(&inventory_lock,flags);
+	return found;
+}
+
 static void overlay(
 	efi_domain*viewer,efi_domain*domain,const memory_map*range,efi_map_capture_cursor cursor,
 	uintn_t start,size_t size,efi_memory_type type,uint32_t prot,const efi_arena_view*view

@@ -387,6 +387,8 @@ extern void efi_inventory_unlock(void);
 /* Changes with every page ownership change of any Runtime, never with host
  * allocations. */
 extern uint64_t efi_inventory_generation(void);
+/* Whether any of this physical memory is the Runtime's, free there or not. */
+extern bool efi_inventory_owns(efi_domain*domain,uint64_t base,uint64_t size);
 extern uint32_t efi_allocation_prot(efi_memory_type type);
 extern efi_status efi_allocate_locked(
 	efi_domain*domain,efi_allocate_type allocation,efi_memory_type type,size_t pages,

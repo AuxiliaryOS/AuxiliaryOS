@@ -23,4 +23,12 @@
 extern bool arm64_fetch_scan_at_handoff(void);
 /* Allocates nothing. On the last CPU to do anything, or with all others idle. */
 extern void arm64_fetch_scan_handoff(uint8_t*record);
+/* Whether the loader has any of this memory. */
+typedef bool(*fetch_scan_owned)(uint64_t base,uint64_t size,void*context);
+/*
+ * With fetch_scan=4 reserves what may not be run, which makes the memory map
+ * stale; once all that was lent is back. An error if some of it would still be
+ * given to the next system.
+ */
+extern int arm64_fetch_scan_withhold(fetch_scan_owned owned,void*context);
 #endif
