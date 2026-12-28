@@ -1005,8 +1005,9 @@ static void test_entries(void){
 	check(default_is(""),"without a wish there is no default entry");
 	if(server.list.count==1){
 		bootmenu_entry*entry=&server.list.entries[0];
-		char id[BOOTMENU_ID_MAX];
-		strlcpy(id,entry->id,sizeof(id));
+		/* All of it is compared, also what is behind the end of a string. */
+		static bootmenu_entry found;
+		found=*entry;
 		strlcpy(entry->id,"windows:dm-1p3",sizeof(entry->id));
 		check(!bootmgrd_set_wish(&server,&(bootmenu_wish){.kind=BOOTMENU_WISH_FILE,.text="/auxos/disks/a.vhdx"})&&default_is(""),
 			"nor while the disk that is wished for is not there");
@@ -1018,8 +1019,7 @@ static void test_entries(void){
 		check(bootmgrd_set_wish(&server,&(bootmenu_wish){0})<0&&default_is("windows:dm-1p3"),
 			"a default entry that cannot be told is reported");
 		server.default_entry=handle;
-		entry->image[0]=0;
-		strlcpy(entry->id,id,sizeof(entry->id));
+		*entry=found;
 		uint64_t before=server.generation;
 		check(!bootmgrd_scan(&server)&&server.generation==before&&default_is(""),
 			"and told by the next scan, though it finds the same entries");
