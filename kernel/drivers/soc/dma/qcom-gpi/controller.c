@@ -395,7 +395,8 @@ int gpi_request_parse(
 		if(flags&~GPI_REQUEST_FLAGS_VALID)return EINVAL;
 		request->tres=args[3];
 		if(!request->tres||(request->tres&(request->tres-1U)))return EINVAL;
-		if(request->tres>GPI_TRANSFER_ELEMENTS)return E2BIG;
+		/* How much the vendor's client queues at once. Ours wait for each transfer, and the ring is as long as it is. */
+		request->tres=MIN(request->tres,GPI_TRANSFER_ELEMENTS);
 		if(gpi->event_factor>=32U||request->tres>(GPI_EVENT_ELEMENTS>>gpi->event_factor))
 			return E2BIG;
 		request->priority=!!(flags&GPI_REQUEST_FLAGS_PRIORITY);

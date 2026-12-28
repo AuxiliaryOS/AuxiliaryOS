@@ -480,8 +480,8 @@ static int qcom_gpi_selftest(void){
 		check(gpi_request_parse(&xlate,zero_tres,5,&request)==EINVAL&&
 			gpi_request_parse(&xlate,odd_tres,5,&request)==EINVAL,
 			"require a nonzero power-of-two TRE count");
-		check(gpi_request_parse(&xlate,large_tres,5,&request)==E2BIG,
-			"reject a TRE count above the fixed ring instead of truncating it");
+		check(!gpi_request_parse(&xlate,large_tres,5,&request)&&request.tres==64,
+			"give a client that would queue more the ring there is");
 		gpi_device tight=xlate;
 		tight.event_factor=3;
 		check(gpi_request_parse(&tight,sun,5,&request)==E2BIG,
