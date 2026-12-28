@@ -7912,6 +7912,21 @@ if group_selected f2fs-recovery;then
 			tail -30 "$LOGDIR/f2fs-namespace-mkfs.log"
 			FAILURES=$((FAILURES+1))
 		fi
+		if ! python3 -c 'import cryptography' >/dev/null 2>&1;then
+			say "  skip f2fs-relocate: missing python cryptography"
+		else
+			TESTS=$((TESTS+1))
+			if env -u QEMU_CPU QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" \
+				python3 "$TOPDIR/utils/tests/f2fs-relocate.py" \
+				"$BUILD_DIR" "$LOGDIR/f2fs-relocate" \
+				>"$LOGDIR/f2fs-relocate.log" 2>&1;then
+				say "  ok   f2fs-recovery: moved blocks keep what they hold"
+			else
+				echo "FAIL f2fs-relocate"
+				tail -30 "$LOGDIR/f2fs-relocate.log"
+				FAILURES=$((FAILURES+1))
+			fi
+		fi
 		if ! command -v dump.f2fs >/dev/null 2>&1;then
 			say "  skip f2fs-checkpoint: missing dump.f2fs"
 		elif [ -f "$BUILD_DIR/.kifs-options" ]&&! grep -qx 'TEST_FIXTURES=1' "$BUILD_DIR/.kifs-options";then

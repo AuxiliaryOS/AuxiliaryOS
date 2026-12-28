@@ -326,10 +326,13 @@ static int renamed_handle(file*root,const uint8_t*key,size_t key_len,const uint8
 	if(!r){
 		r=f2fs_fscrypt_key_remove(root->fs->userdata,id);
 		if(!r)key_removed=true;
-		if(!r)r=file_readdir(vault,&pos,nokey_name,sizeof(nokey_name));
+		do{
+			if(!r)r=file_readdir(vault,&pos,nokey_name,sizeof(nokey_name));
+		}while(!r&&(!strcmp(nokey_name,".")||!strcmp(nokey_name,"..")));
 		if(!r)r=file_open(vault,&nokey,nokey_name,FILE_READ);
-		if(!r&&file_rename(nokey,dir,"nokey-moved")!=ENOKEY){
-			log_error("F2FS allowed moving a nokey dentry into a plaintext directory");
+		int error=r?0:file_rename(nokey,dir,"nokey-moved");
+		if(!r&&error!=ENOKEY){
+			log_error("F2FS moved the nokey dentry \"%s\" into a plaintext directory: errno=%d",nokey_name,error);
 			r=EIO;
 		}
 		if(!r&&file_link(enc,vault,nokey_name)!=ENOKEY){
