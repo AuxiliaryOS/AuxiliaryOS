@@ -138,21 +138,6 @@ int f2fs_tx_data_block(f2fs_tx*tx,uint32_t ino,uint32_t logical,uint32_t*block){
 	return 0;
 }
 
-int f2fs_tx_read_data(f2fs_tx*tx,uint32_t ino,uint32_t logical,
-	const bio_crypt_ctx*crypto,void*page){
-	if(!tx||!page)return EINVAL;
-	data_slot slot;
-	int r=data_path(tx,ino,logical,false,&slot);
-	if(r||(r=crypto_check(&slot,crypto)))return r;
-	uint32_t addr=slot.addr?optical_le32(slot.addr):0;
-	if(!addr||addr==F2FS_NEW_ADDR){memzero(page,F2FS_BLOCK_SIZE);return 0;}
-	if(addr==F2FS_COMPRESS_ADDR)return EOPNOTSUPP;
-	f2fs_write_page*p=f2fs_tx_page(tx,F2FS_TX_DATA,addr,false);
-	if(p&&!p->removed){memcpy(page,p->raw,F2FS_BLOCK_SIZE);return 0;}
-	if((r=f2fs_tx_stable_block(tx,addr)))return r;
-	return f2fs_tx_crypt_io(tx,BIO_READ,addr,page,crypto);
-}
-
 /*
  * A data page of this transaction is found by its address alone, and a damaged pointer of another file may name a block
  * that was free until this transaction gave it out. Is the page the one that was written for this pointer?
@@ -166,6 +151,25 @@ static void page_owner(f2fs_write_page*page,uint32_t ino,uint32_t logical,uint32
 
 static bool page_of(const f2fs_write_page*page,uint32_t ino,uint32_t logical,const data_slot*slot){
 	return page->ino==ino&&page->logical==logical&&page->nid==slot->nid&&page->slot==slot->slot;
+}
+
+int f2fs_tx_read_data(f2fs_tx*tx,uint32_t ino,uint32_t logical,
+	const bio_crypt_ctx*crypto,void*page){
+	if(!tx||!page)return EINVAL;
+	data_slot slot;
+	int r=data_path(tx,ino,logical,false,&slot);
+	if(r||(r=crypto_check(&slot,crypto)))return r;
+	uint32_t addr=slot.addr?optical_le32(slot.addr):0;
+	if(!addr||addr==F2FS_NEW_ADDR){memzero(page,F2FS_BLOCK_SIZE);return 0;}
+	if(addr==F2FS_COMPRESS_ADDR)return EOPNOTSUPP;
+	f2fs_write_page*p=f2fs_tx_page(tx,F2FS_TX_DATA,addr,false);
+	if(p&&!p->removed){
+		if(!page_of(p,ino,logical,&slot))return EUCLEAN;
+		memcpy(page,p->raw,F2FS_BLOCK_SIZE);
+		return 0;
+	}
+	if((r=f2fs_tx_stable_block(tx,addr)))return r;
+	return f2fs_tx_crypt_io(tx,BIO_READ,addr,page,crypto);
 }
 
 static int change_data(f2fs_tx*tx,uint32_t ino,uint32_t logical,
