@@ -612,8 +612,9 @@ void pmic_altmode_sc8180x_notify(qcom_pmic_glink_altmode*altmode,const void*data
 		event.mux_ctrl = MUX_CTRL_STATE_USB3_DP;
 	event.hpd_state=(notification&SC8180X_HPD_STATE_MASK)!=0;
 	event.hpd_irq=(notification&SC8180X_HPD_IRQ_MASK)!=0;
+	/* the firmware tells of every port it could have, and the board has only some */
 	if(event.port>=ARRAY_SIZE(altmode->ports)||!altmode->ports[event.port].active){
-		dev_warn(altmode->dev,"altmode notification for undefined port %u",event.port);
+		dev_debug(altmode->dev,"altmode notification for undefined port %u",event.port);
 		return;
 	}
 	if(!pmic_altmode_stamp_event(altmode,&event))return;
@@ -632,7 +633,7 @@ void pmic_altmode_sc8280xp_notify(qcom_pmic_glink_altmode*altmode,uint16_t svid,
 	}
 	event.port=message->port;
 	if(event.port>=ARRAY_SIZE(altmode->ports)||!altmode->ports[event.port].active){
-		dev_warn(altmode->dev,"altmode notification for undefined port %u",event.port);
+		dev_debug(altmode->dev,"altmode notification for undefined port %u",event.port);
 		return;
 	}
 	event.orientation=pmic_altmode_orientation(message->orientation);
