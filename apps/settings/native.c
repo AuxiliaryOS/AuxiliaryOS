@@ -612,6 +612,13 @@ static void put_clock(const struct settings_state *state, ipcbus_value *map)
 	else
 		(void)strftime(text, sizeof(text), "%H:%M:%S", &local);
 	put_s(map, "time", text);
+	/* Without the seconds, for the row of the first page. */
+	if (state->prefs.clock_12h)
+		snprintf(text, sizeof(text), local.tm_hour < 12 ? _("%d:%02d AM") :
+			_("%d:%02d PM"), local.tm_hour % 12 ?: 12, local.tm_min);
+	else
+		(void)strftime(text, sizeof(text), "%H:%M", &local);
+	put_s(map, "minute", text);
 	if (strftime(text, sizeof(text), "%Y-%m-%d", &local))
 		put_s(map, "date", text);
 }

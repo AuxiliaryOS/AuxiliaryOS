@@ -49,7 +49,7 @@
     row('nav_performance', 'Performance');
     row('nav_security', 'Security');
     row('nav_language', 'Language', prefs.language_label);
-    row('nav_datetime', 'Date & time', (prefs.time || '--:--').slice(0, 5) + ', ' + prefs.zone_label);
+    row('nav_datetime', 'Date & time', (prefs.minute || '--:--') + ', ' + prefs.zone_label);
     row('nav_navigation', 'Navigation', label(navigations, prefs.nav));
     row('nav_logging', 'Logging');
     row('nav_boot', 'Boot entries');
