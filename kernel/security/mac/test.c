@@ -395,6 +395,14 @@ static bool storaged_domain_test(void)
 	valid&=expect(!mac_check(storaged,MAC_SID_FILE,"filesystem","mount")&&
 		!mac_check(storaged,MAC_SID_FILE,"filesystem","unmount"),
 		"storaged can mount and unmount managed volumes");
+	struct mac_cred *cred=mac_task_cred(task_current());
+	if(!expect(cred,"the test has a credential"))return false;
+	uint32_t saved=cred->sid;
+	cred->sid=storaged;
+	int own=security_ipcbus_name_create("/kernel/block","MacTest",IPCBUS_KIND_METHOD,false);
+	int kernel=security_ipcbus_name_create("/kernel/block","MacTest",IPCBUS_KIND_METHOD,true);
+	cred->sid=saved;
+	valid&=expect(own==EACCES&&!kernel,"storaged names no block object, the kernel does while storaged runs");
 	return valid;
 }
 

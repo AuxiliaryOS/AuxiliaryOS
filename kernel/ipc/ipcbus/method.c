@@ -158,7 +158,7 @@ static int method_create(ipcbus_conn*conn,file*bus,const char*path,const char*na
 		if(!ipcbus_conn_cred_bound(conn,&cred,&cred))return EACCES;
 	}
 	if((r=ipcbus_name_charge(conn&&!conn->kernel,path,&charged)))return r;
-	if((r=ipcbus_entry_get(IPCBUS_KIND_METHOD,path,name,true,&e))){
+	if((r=ipcbus_entry_create(IPCBUS_KIND_METHOD,path,name,!conn||conn->kernel,&e))){
 		ipcbus_name_uncharge(&charged);
 		return r;
 	}

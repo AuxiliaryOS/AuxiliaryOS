@@ -453,7 +453,7 @@ static int channel_create(file*bus,const char*path,const char*name,uint32_t mode
 	ch->perm.publication=ipcbus_kpublication_get(pub);
 	ch->perm.read_caps=read_caps;
 	if(read_caps)ch->perm.read_guard=__atomic_add_fetch(&read_guard_sequence,1,__ATOMIC_RELAXED);
-	if((r=ipcbus_name_charge(bus!=NULL,path,&ch->charged))||(r=ipcbus_entry_get(IPCBUS_KIND_CHANNEL,path,name,true,&e))){
+	if((r=ipcbus_name_charge(bus!=NULL,path,&ch->charged))||(r=ipcbus_entry_create(IPCBUS_KIND_CHANNEL,path,name,!bus,&e))){
 		ipcbus_name_uncharge(&ch->charged);
 		ipcbus_sender_put(&ch->owner);
 		ipcbus_perm_fini(&ch->perm);

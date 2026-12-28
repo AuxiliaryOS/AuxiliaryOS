@@ -425,7 +425,7 @@ static void hang_locked(ipcbus_entry*x,ipcbus_entry*dir){
 	__atomic_add_fetch(&dir->refs,1,__ATOMIC_RELAXED);
 }
 
-int ipcbus_entry_get(uint8_t kind,const char*path,const char*name,bool create,ipcbus_entry**out){
+static int entry_get(uint8_t kind,const char*path,const char*name,bool create,bool kernel,ipcbus_entry**out){
 	char key[IPCBUS_PATH_MAX+IPCBUS_NAME_MAX];
 	// a node made beforehand for each leading part that had none when looked
 	ipcbus_entry*pool[PATH_DEPTH_MAX+1]={0},*e,*fresh=NULL,*up;
@@ -482,7 +482,7 @@ int ipcbus_entry_get(uint8_t kind,const char*path,const char*name,bool create,ip
 		}
 		if(!fresh||short_of){
 			spinlock_unlock(&ipcbus_ns_lock);
-			if(!fresh&&(r=security_ipcbus_name_create(path,name,kind)))break;
+			if(!fresh&&(r=security_ipcbus_name_create(path,name,kind,kernel)))break;
 			if(!fresh)fresh=entry_new(kind,key,keylen,plen,&r);
 			// the nodes of the leading parts that had none, as they will hang
 			for(size_t i=0;i<ncut&&!r;i++)if(needed[i]&&!pool[i]){
@@ -526,6 +526,14 @@ int ipcbus_entry_get(uint8_t kind,const char*path,const char*name,bool create,ip
 	if(r)return r;
 	*out=e;
 	return 0;
+}
+
+int ipcbus_entry_get(uint8_t kind,const char*path,const char*name,bool create,ipcbus_entry**out){
+	return entry_get(kind,path,name,create,false,out);
+}
+
+int ipcbus_entry_create(uint8_t kind,const char*path,const char*name,bool kernel,ipcbus_entry**out){
+	return entry_get(kind,path,name,true,kernel,out);
 }
 
 // another reference to an entry already held

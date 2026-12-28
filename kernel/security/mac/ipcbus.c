@@ -56,7 +56,7 @@ void mac_ipcbus_entry_parent(struct ipcbus_entry *entry,struct ipcbus_entry *par
 	if(sid)*sid=name_sid(entry->key,entry->name?:"",parent?entry_sid(parent):MAC_SID_BUS);
 }
 
-int mac_ipcbus_name_create(const char *path,const char *name,unsigned kind)
+int mac_ipcbus_name_create(const char *path,const char *name,unsigned kind,bool kernel)
 {
 	char prefix[IPCBUS_PATH_MAX];
 	strlcpy(prefix,path,sizeof(prefix));
@@ -70,7 +70,7 @@ int mac_ipcbus_name_create(const char *path,const char *name,unsigned kind)
 		parent_sid=entry_sid(parent);ipcbus_entry_put(parent);
 	}
 	uint32_t sid=name_sid(path,name,parent_sid);
-	return mac_check(mac_task_sid(task_current()),sid,"ipcbus_name","create");
+	return mac_check(kernel?MAC_SID_KERNEL:mac_task_sid(task_current()),sid,"ipcbus_name","create");
 }
 
 int mac_ipcbus_name_policy(const char *path,uint32_t uid,int64_t gid)

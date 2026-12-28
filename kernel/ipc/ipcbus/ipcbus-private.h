@@ -971,6 +971,11 @@ extern int ipcbus_copy_path(mm_struct*mm,uintn_t upath,char*path);
 // IPCBUS_REG_* of a subscription as its IPCBUS_SUB_* mode and object kind
 extern int ipcbus_sub_flags(uint32_t flags,uint8_t*mode,uint8_t*kind);
 extern int ipcbus_entry_get(uint8_t kind,const char*path,const char*name,bool create,ipcbus_entry**out);
+/*
+ * The entry, made if there is none. One of the kernel's own objects is the
+ * kernel's to name in any task: a namespace is prepared by whoever asks first.
+ */
+extern int ipcbus_entry_create(uint8_t kind,const char*path,const char*name,bool kernel,ipcbus_entry**out);
 extern ipcbus_entry*ipcbus_entry_ref(ipcbus_entry*e);
 extern void ipcbus_entry_put(ipcbus_entry*e);
 /*

@@ -278,7 +278,7 @@ static int property_create_inner(ipcbus_conn*conn,file*bus,const char*path,const
 	prop->perm.publication=ipcbus_kpublication_get(pub);
 	// given back when it goes, left behind or not, as ipcbus_property_put does
 	if((r=ipcbus_name_charge(conn&&!conn->kernel,path,&prop->charged))||(r=ipcbus_charge_grow(&prop->charged,ipcbus_value_weight(value)))||
-		(r=ipcbus_entry_get(IPCBUS_KIND_PROPERTY,path,name,true,&prop->entry))){
+		(r=ipcbus_entry_create(IPCBUS_KIND_PROPERTY,path,name,!conn||conn->kernel,&prop->entry))){
 		ipcbus_pvalue_put(value);
 		ipcbus_property_put(prop);
 		return r;
