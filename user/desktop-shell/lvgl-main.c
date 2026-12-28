@@ -269,8 +269,8 @@ typedef struct shell_notification_action_target{
  * one once and hands back a descriptor, which is mapped read-only here. Every
  * process that shows the same icon therefore reads the same pages.
  */
-/* Far more than there are icons and sizes: a notification may name anything. */
-#define SHELL_ICON_CACHE_ENTRIES 512U
+/* Of names without an icon, which a notification may have any number of; the icons there are have no limit. */
+#define SHELL_ICON_MISSING_MAX 64U
 #define SHELL_TASK_ICON_SIZE shell_prefs_px(18U)
 
 typedef struct shell_icon_slot{
@@ -718,7 +718,7 @@ typedef struct shell_state{
 	uint64_t touchpad_wm_watch_retry_ms;
 	/* Each on its own: LVGL keeps pointers to the descriptors. */
 	shell_icon_slot*icons;
-	size_t icon_count;
+	size_t icon_missing;
 	/* The last work area the manager did not take, and when to offer it again. */
 	uint32_t failed_workarea_top,failed_workarea_bottom;
 	desktop_shell_backoff workarea_backoff;
@@ -3037,17 +3037,13 @@ static const lv_image_dsc_t*shell_pool_icon(
 	gui_image_view shared;
 	void*pixels;
 	int fd=-1;
-	if(!state||!name||!name[0])return NULL;
+	if(!state||!name||!name[0]||strlen(name)>=sizeof(slot->name))return NULL;
 	if(!size)size=24U;
 	for(slot=state->icons;slot;slot=slot->next){
 		if(slot->size!=size||strcmp(slot->name,name))continue;
 		return slot->valid?&slot->descriptor:NULL;
 	}
-	if(state->icon_count>=SHELL_ICON_CACHE_ENTRIES)return NULL;
 	if(!(slot=calloc(1,sizeof(*slot))))return NULL;
-	slot->next=state->icons;
-	state->icons=slot;
-	state->icon_count++;
 	strlcpy(slot->name,name,sizeof(slot->name));
 	slot->size=size;
 	/* imaged's shared segment first; the manager's pool only when imaged is not running. */
@@ -3061,10 +3057,10 @@ static const lv_image_dsc_t*shell_pool_icon(
 			.bytes=shared.bytes,
 		};
 	}else{
-		if(gui_wm_client_icon(state->wm_path,name,size,&info,&fd)<0)return NULL;
+		if(gui_wm_client_icon(state->wm_path,name,size,&info,&fd)<0)goto missing;
 		pixels=mmap(NULL,(size_t)info.bytes,PROT_READ,MAP_SHARED,fd,0);
 		(void)close(fd);
-		if(pixels==MAP_FAILED)return NULL;
+		if(pixels==MAP_FAILED)goto missing;
 	}
 	slot->pixels=pixels;
 	slot->bytes=(size_t)info.bytes;
@@ -3082,7 +3078,19 @@ static const lv_image_dsc_t*shell_pool_icon(
 		.data=pixels,
 	};
 	slot->valid=true;
+	slot->next=state->icons;
+	state->icons=slot;
 	return &slot->descriptor;
+missing:
+	/* Kept too, or every redraw would ask for it again. */
+	if(state->icon_missing>=SHELL_ICON_MISSING_MAX){
+		free(slot);
+		return NULL;
+	}
+	state->icon_missing++;
+	slot->next=state->icons;
+	state->icons=slot;
+	return NULL;
 }
 
 static void shell_refresh_gesture_chrome(shell_state*state);
