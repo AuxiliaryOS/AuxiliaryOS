@@ -152,7 +152,8 @@ int qcom_scm_assign_mem(
 	int r=qcom_scm_assign_mem_state_with_transport(
 		NULL,address,size,source,destination,destination_count,NULL
 	);
-	for(unsigned i=0;destination&&i<destination_count;i++)
+	/* as many as it takes, in case the count was refused */
+	for(unsigned i=0;destination&&destination_count<=64U&&i<destination_count;i++)
 		log_debug("assign 0x%"FMT_H64"+0x%"FMT_HN" from owners 0x%"FMT_H64" to VM %u with permissions 0x%x: %s",
 			address,(uintn_t)size,owners,destination[i].vmid,destination[i].perm,strerror(r));
 	return r;
