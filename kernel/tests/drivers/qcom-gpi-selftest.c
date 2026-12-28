@@ -152,6 +152,7 @@ typedef struct gpi_leftover_model{
 	uint8_t log[16];
 	unsigned count;
 	int refuse;
+	bool raise; /* the engine finds fault with a STOP */
 }gpi_leftover_model;
 
 #define GPI_TEST_EVENT 0x80U
@@ -179,9 +180,22 @@ static void gpi_test_leftover_write(const gpi_device*gpi,unsigned offset,uint32_
 		gpi_write(gpi,GPI_EV_IRQ_SOURCE(id),gpi_read(gpi,GPI_EV_IRQ_SOURCE(id))&~value);
 		return;
 	}
+	if(offset==GPI_GLOBAL_IRQ_CLEAR(id)){
+		gpi_write(gpi,GPI_GLOBAL_IRQ_STATUS(id),gpi_read(gpi,GPI_GLOBAL_IRQ_STATUS(id))&~value);
+		return;
+	}
+	if(offset==GPI_GENERAL_IRQ_CLEAR(id)){
+		gpi_write(gpi,GPI_GENERAL_IRQ_STATUS(id),gpi_read(gpi,GPI_GENERAL_IRQ_STATUS(id))&~value);
+		return;
+	}
 	if(offset==GPI_CH_COMMAND(id)){
 		unsigned chid=value&0xffU;
 		if(model->count<ARRAYLEN(model->log))model->log[model->count++]=(uint8_t)(opcode|chid<<4);
+		if(model->raise&&opcode==GPI_CH_CMD_STOP){
+			gpi_write(gpi,GPI_GLOBAL_IRQ_STATUS(id),1);
+			gpi_write(gpi,GPI_GENERAL_IRQ_STATUS(id),2);
+			gpi_write(gpi,GPI_ERROR_LOG(id),0x04002020U);
+		}
 		if((int)opcode==model->refuse)return;
 		gpi_test_set_state(gpi,GPI_CH_CONTEXT(id,chid)+GPI_CONTEXT_CONFIG,gpi_test_next_state(opcode));
 		gpi_write(gpi,GPI_CH_IRQ_SOURCE(id),gpi_read(gpi,GPI_CH_IRQ_SOURCE(id))|BIT(chid));
@@ -227,6 +241,7 @@ static void gpi_leftover_test(unsigned*passed,unsigned*failed){
 	gpi_device*gpi=fixture?&fixture->gpi:NULL;
 	gpi_instance*instance=fixture?&fixture->instance:NULL;
 	gpi_leftover_model model={.instance=instance};
+	int r;
 	#define tx(_chid,_opcode) (uint8_t)((_opcode)|(_chid)<<4)
 	#define check(test,message) do{ \
 		if(test)(*passed)++; \
@@ -270,6 +285,28 @@ static void gpi_leftover_test(unsigned*passed,unsigned*failed){
 		gpi_channel_hw_state(instance,GPI_TX_CHANNEL)==GPI_STATE_NOT_ALLOCATED&&
 		gpi_channel_hw_state(instance,GPI_RX_CHANNEL)==GPI_STATE_NOT_ALLOCATED,
 		"a partial clean-up reports the event ring it could not free");
+	/* The handoff: a started channel, whose STOP leaves an error with the line already off. */
+	memzero(gpi->base,gpi->size);
+	model.count=0,model.refuse=-1,model.raise=true;
+	gpi_test_set_state(gpi,GPI_CH_CONTEXT(1,GPI_TX_CHANNEL)+GPI_CONTEXT_CONFIG,GPI_STATE_STARTED);
+	gpi_test_set_state(gpi,GPI_EV_CONTEXT(1)+GPI_CONTEXT_CONFIG,GPI_STATE_ALLOCATED);
+	gpi_write(gpi,GPI_GLOBAL_IRQ_ENABLE(1),0xf);
+	instance->channel_state[GPI_TX_CHANNEL]=GPI_STATE_STARTED;
+	instance->channel_state[GPI_RX_CHANNEL]=GPI_STATE_NOT_ALLOCATED;
+	instance->event_state=GPI_STATE_ALLOCATED;
+	instance->enabled=instance->interrupts_configured=true;
+	gpi->instances=instance,gpi->max_instances=1;
+	dev->data=gpi;
+	gpi->test_data=&model,gpi->test_write=gpi_test_leftover_write;
+	r=gpi_test_handoff_stop(dev);
+	check(!r&&model.count==4&&gpi_leftover_freed(instance)&&!gpi_read(gpi,GPI_GLOBAL_IRQ_ENABLE(1)),
+		"the handoff frees the channel and the event ring and turns the interrupts off");
+	check(!gpi_read(gpi,GPI_GLOBAL_IRQ_STATUS(1))&&!gpi_read(gpi,GPI_GENERAL_IRQ_STATUS(1))&&
+		!gpi_read(gpi,GPI_ERROR_LOG(1)),"the handoff leaves no error for the next OS");
+	gpi->test_write=NULL;
+	gpi_write(gpi,GPI_ERROR_LOG(1),0x1234);
+	r=gpi_test_handoff_stop(dev);
+	check(!r&&gpi_read(gpi,GPI_ERROR_LOG(1))==0x1234,"the handoff does not touch a GPII without interrupts");
 	#undef check
 	#undef tx
 	free(gpi->base);

@@ -610,6 +610,24 @@ int qcom_gpi_probe_snapshot(dma_chan*chan,const char*phase){
 }
 
 /*
+ * Turn the interrupts off for good and leave no error behind: a latched one
+ * is the first interrupt of the next OS, about a transfer it does not have.
+ */
+static void gpi_drop_errors(gpi_instance*instance){
+	gpi_device*gpi=instance->gpi;
+	unsigned id=instance->id;
+	uint32_t status=gpi_read(gpi,GPI_GLOBAL_IRQ_STATUS(id)),log=gpi_read(gpi,GPI_ERROR_LOG(id));
+	if(status||log)dev_warn(gpi->dev,"GPI%u: an error is left at the handoff: status %#x log %#x",id,status,log);
+	gpi_disable_interrupts(instance);
+	gpi_write(gpi,GPI_GLOBAL_IRQ_CLEAR(id),0xfU);
+	gpi_write(gpi,GPI_GENERAL_IRQ_CLEAR(id),0xfU);
+	gpi_write(gpi,GPI_ERROR_LOG(id),0);
+	status=gpi_read(gpi,GPI_GLOBAL_IRQ_STATUS(id))|gpi_read(gpi,GPI_GENERAL_IRQ_STATUS(id));
+	log=gpi_read(gpi,GPI_ERROR_LOG(id));
+	if(status||log)dev_warn(gpi->dev,"GPI%u: the error stays: status %#x log %#x",id,status,log);
+}
+
+/*
  * Return every channel and event ring to not-allocated, as Linux frees them,
  * so the engine holds no ring of ours and the next OS finds it unclaimed.
  * Interrupts may no longer arrive here, so with the line off each command
@@ -642,7 +660,7 @@ static int gpi_handoff_stop(device*dev){
 			if(r&&!error)error=r;
 		}
 		/* A GPII no client set up was never touched: its clocks may be off. */
-		if(instance->interrupts_configured)gpi_disable_interrupts(instance);
+		if(instance->interrupts_configured)gpi_drop_errors(instance);
 	}
 	return error;
 }
@@ -867,6 +885,10 @@ int gpi_test_probe(device*dev,const char*compatible){
 
 int gpi_test_remove(device*dev){
 	return gpi_remove(dev);
+}
+
+int gpi_test_handoff_stop(device*dev){
+	return gpi_handoff_stop(dev);
 }
 #endif
 
