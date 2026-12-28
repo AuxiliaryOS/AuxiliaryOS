@@ -61,6 +61,7 @@ struct cpufreq_domain{
 	cpufreq_cooling*cooling;
 	bool policy_live;
 	bool policy_pending;
+	bool policy_changed; /* since the frequency was read last */
 	bool policy_idle_needed;
 	bool policy_idle_requested;
 	uint64_t policy_sampled;

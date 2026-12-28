@@ -1016,7 +1016,19 @@ static int event_get(cpufreq_domain*d,unsigned*index){
 
 static int event_set(cpufreq_domain*d,unsigned index){
 	(void)d;
+	__atomic_store_n(&event_caller,task_current(),__ATOMIC_RELEASE);
 	__atomic_store_n(&event_index,index,__ATOMIC_RELEASE);
+	wait_queue_wake_all(&event_floor_wait);
+	return 0;
+}
+
+/* As firmware does which has not got there yet: the first look after a change finds the old one. */
+static int event_read_rate(cpufreq_domain*d,uint64_t*freq){
+	static unsigned seen;
+	unsigned index=__atomic_load_n(&event_index,__ATOMIC_ACQUIRE);
+	(void)d;
+	*freq=seen?MID:LOW;
+	seen=index;
 	return 0;
 }
 
@@ -1072,9 +1084,12 @@ static void fast_idle_test(void){
 	(void)sched_task_set_affinity(self,&saved);
 }
 
-static void fast_idle_event_test(void){
-	static const cpufreq_domain_ops ops={
+/* fast: the frequency can be changed in any context. If not, as with SCMI, a task has to ask the firmware. */
+static void idle_event_test(bool fast){
+	static const cpufreq_domain_ops fast_ops={
 		.get_driver_index=event_get,.set_driver_index=event_set,.fast_switch=event_fast_switch,
+	},slow_ops={
+		.get_driver_index=event_get,.set_driver_index=event_set,.read_rate=event_read_rate,
 	};
 	static const cpufreq_opp table[]={
 		{.frequency_hz=LOW,.driver_index=0},
@@ -1086,16 +1101,17 @@ static void fast_idle_event_test(void){
 	unsigned saved_index=offline->index;
 	cpufreq_domain*domain;
 	cpufreq_domain_config config={
-		.name="fast-idle-event-test",.dev=&test.dev,.cpus=&offline_member,.cpu_count=1,
-		.opps=table,.opp_count=ARRAY_SIZE(table),.ops=&ops,
+		.name=fast?"fast-idle-event-test":"slow-idle-event-test",.dev=&test.dev,.cpus=&offline_member,.cpu_count=1,
+		.opps=table,.opp_count=ARRAY_SIZE(table),.ops=fast?&fast_ops:&slow_ops,
 	};
+	log_debug("idle events of a %s domain",fast?"fast-switch":"firmware");
 	event_index=0;
 	__atomic_store_n(&event_caller,NULL,__ATOMIC_RELEASE);
 	offline->index=UINTN_MAX;
 	domain=cpufreq_domain_register(&config);
-	if(check(domain!=NULL,"register fast-switch domain for an idle event")){
-		check(!cpufreq_domain_set_opp(domain,1),
-			"raise the fast-switch domain before its idle event");
+	if(check(domain!=NULL,"register a domain for an idle event")){
+		check(!cpufreq_domain_set_opp(domain,1),"raise the domain before its idle event");
+		__atomic_store_n(&event_caller,NULL,__ATOMIC_RELEASE);
 		unsigned saved_rate=domain->policy.rate_limit_ms;
 		domain->policy.rate_limit_ms=UINT32_MAX;
 		cpufreq_sched_idle(offline);
@@ -1111,7 +1127,15 @@ static void fast_idle_event_test(void){
 			&event_floor_wait,!__atomic_load_n(&event_index,__ATOMIC_ACQUIRE),
 			selftest_wait_budget());
 		check(!wait&&__atomic_load_n(&event_caller,__ATOMIC_ACQUIRE)!=self,
-			"deferred work lowers the fast-switch domain after an idle event");
+			"deferred work lowers the domain after an idle event");
+		if(!fast){
+			/* The work that lowered it saw the old frequency; the one it left behind sees the new one. */
+			(void)flush_delayed_work(&domain->policy_work);
+			(void)flush_delayed_work(&domain->policy_work);
+			cpufreq_policy now;
+			check(!cpufreq_policy_get(domain,&now)&&now.cur==LOW,"the frequency it says is the one it has got to");
+			check(!delayed_work_pending(&domain->policy_work),"and nothing goes on looking");
+		}
 		check(!cpufreq_domain_unregister(domain),"unregister the idle event domain");
 	}
 	offline->index=saved_index;
@@ -1137,8 +1161,9 @@ static int dvfs_selftest(void){
 		ipcbus_kproperty_get(df_path,"Governor",buf,sizeof(buf),&len,NULL)==ENOENT,"unregister removes IPCBUS properties");
 	task_msleep(40);
 	fast_idle_test();
-	fast_idle_event_test();
-	init_failure_tests(id+1);
+	idle_event_test(true);
+	idle_event_test(false);
+	init_failure_tests(id+2);
 	boost_tests();
 	firmware_limit_tests();
 	if(test.sensor.registered)(void)thermal_device_unregister(&test.sensor);

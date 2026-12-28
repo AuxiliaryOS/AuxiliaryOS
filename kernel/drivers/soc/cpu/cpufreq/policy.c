@@ -22,8 +22,14 @@ void cpufreq_policy_publish(cpufreq_domain*d){
 	uint64_t actual;
 	if(!d->policy_live)return;
 	sugov_update_idle_state(d);
-	if(d->ops->read_rate&&!d->ops->read_rate(d,&actual)&&actual&&actual<=INT64_MAX)
+	bool changed=d->policy_changed;
+	d->policy_changed=false;
+	if(d->ops->read_rate&&!d->ops->read_rate(d,&actual)&&actual&&actual<=INT64_MAX){
+		/* Firmware may still be on the way to a new frequency: look once more. */
+		if(changed&&actual!=d->opps[d->current_opp].frequency_hz)
+			(void)schedule_delayed_work(&d->policy_work,20);
 		d->policy.cur=actual;
+	}
 	dvfs_status s=status(d);
 	(void)dvfs_interface_update(&d->bus,&s);
 }
@@ -138,8 +144,7 @@ static size_t sugov_floor(cpufreq_policy*p){
 }
 
 static void sugov_update_idle_state(cpufreq_domain*d){
-	bool needed=d->policy.governor->update&&d->ops->fast_switch&&!d->icc_count&&
-		d->current_opp>sugov_floor(&d->policy);
+	bool needed=d->policy.governor->update&&d->current_opp>sugov_floor(&d->policy);
 	__atomic_store_n(&d->policy_idle_needed,needed,__ATOMIC_RELEASE);
 }
 
@@ -163,11 +168,16 @@ static bool sugov_fast_switch(cpufreq_domain*d,size_t requested,size_t effective
 
 static void sugov_apply_idle(cpufreq_domain*d){
 	cpufreq_policy*p=&d->policy;
+	uint64_t now=timer_read_milliseconds();
 	size_t requested=target_opp(p,p->min),floor=cpufreq_effective_opp(d,requested);
-	if(floor!=SIZE_MAX&&d->current_opp>floor&&
-		sugov_fast_switch(d,requested,floor,timer_read_milliseconds())){
-		for(size_t i=0;i<d->cpu_count;i++)d->samples[i]=(sugov_cpu){0};
+	if(floor==SIZE_MAX||d->current_opp<=floor)return;
+	if(d->ops->fast_switch&&!d->icc_count){
+		if(!sugov_fast_switch(d,requested,floor,now))return;
+	}else{
+		if(cpufreq_set_opp_locked(d,requested))return;
+		p->last_update=now;
 	}
+	for(size_t i=0;i<d->cpu_count;i++)d->samples[i]=(sugov_cpu){0};
 }
 
 static void policy_work(work_struct*w){
@@ -175,14 +185,14 @@ static void policy_work(work_struct*w){
 	cpufreq_policy*p=&d->policy;
 	mutex_lock_uninterruptible(&d->lock);
 	bool idle=__atomic_exchange_n(&d->policy_idle_requested,false,__ATOMIC_ACQ_REL);
-	if(d->policy_live&&p->governor->update){
-		if(!d->ops->fast_switch||d->icc_count)
-			(void)p->governor->update(p,timer_read_milliseconds());
+	if(p->governor->update&&d->policy_live){
 		/* This worker can itself be running on a CPU that was idle. */
-		else if(idle&&sugov_domain_idle(d,cpu_get_current()))
+		if(idle&&sugov_domain_idle(d,cpu_get_current()))
 			sugov_apply_idle(d);
-		cpufreq_policy_publish(d);
+		else if(!d->ops->fast_switch||d->icc_count)
+			(void)p->governor->update(p,timer_read_milliseconds());
 	}
+	cpufreq_policy_publish(d);
 	d->policy_pending=false;
 	mutex_unlock(&d->lock);
 }

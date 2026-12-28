@@ -170,6 +170,7 @@ int cpufreq_set_opp_locked(cpufreq_domain*domain,size_t requested){
 	domain->current_opp=target;
 	domain->policy.cur=opp->frequency_hz;
 	domain->requested_opp=requested;
+	domain->policy_changed=true;
 	return 0;
 }
 
