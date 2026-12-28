@@ -32,6 +32,8 @@ int log_trace_errno(int err,const char*file,int line,const char*func){
 
 void might_sleep(void){}
 
+void blk_registry_claim_released(void){}
+
 bool dyndbg_site_enabled(dyndbg_site*site){
 	(void)site;
 	return false;
