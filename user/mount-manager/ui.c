@@ -239,7 +239,7 @@ static void mount_manager_apply(lv_event_t*event){
 	/* lv_dropdown_get_text() is only the fixed label, which is not set here. */
 	if(ui->type)lv_dropdown_get_selected_str(ui->type,type,sizeof(type));
 	if(mount_manager_validate(source,target,type)<0){
-		mount_manager_set_dialog_error(ui,_("Enter a device and an absolute target"));
+		mount_manager_set_dialog_error(ui,errno==EINVAL?_("Enter a device and an absolute target"):strerror(errno));
 		return;
 	}
 	if(mount_manager_mount(source,target,type,options)<0){
