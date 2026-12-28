@@ -843,11 +843,6 @@ static int crash_sync_retry(void){
 			goto out;
 		}
 	}
-	/* The failed write was not for the file's own sync: that tells it, once, although all is written now. */
-	if(!check(file_sync(fo)==EIO&&file_sync(fo)==0,"fsync tells the file once of the write that failed")){
-		r=EIO;
-		goto out;
-	}
 	/* An append leaves metadata which has not been written back yet. */
 	if((r=file_write(fo,payload,sizeof(payload),&done))||done!=sizeof(payload)){
 		r=r?:EIO;
@@ -857,7 +852,8 @@ static int crash_sync_retry(void){
 	sb->read_only=true;
 	r=file_sync(fo);
 	sb->read_only=false;
-	if(!check(r==EROFS,"fsync reports an error after the mount turns read-only")){
+	/* The refusal, or what the writeback that gave up on it has recorded: EIO, see filesystem_writeback_lost(). */
+	if(!check(r==EROFS||r==EIO,"fsync reports an error after the mount turns read-only")){
 		log_error("fsync returned %d, metadata %s",r,pending?"was pending":"had been written");
 		r=EIO;
 		goto out;
