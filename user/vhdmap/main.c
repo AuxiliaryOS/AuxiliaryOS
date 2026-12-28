@@ -32,7 +32,8 @@
 #define VDISK_OBJECT "/kernel/storage/virtual-disk"
 #define UNDO_TRIES 30U
 #define SOURCE_DIR "/run/vhdmap"
-#define SOURCE_NEW "/run/vhdmap.new" /* under SCAN_LOCK, or of a single run */
+#define SOURCE_NEW "/run/vhdmap.new." /* and six letters, others for each: a single file is mapped without SCAN_LOCK */
+#define RECORD_MAX 768U
 #define SCAN_LOCK "/run/vhdmap.lock"
 #define ANDROID_DATA "/android-data"
 #define USERDATA_VIEW "/dev/userdata-view"
@@ -301,7 +302,7 @@ static uint32_t storage_sector(const char*path){
  * without its record, so it is there as a whole or the disk has to go: the caller sees to that.
  */
 static int record_source(const char*disk,const char*path,int64_t instance){
-	char dev[128]="vhdx",out_path[256],line[768];
+	char dev[128]="vhdx",out_path[256],new_path[]=SOURCE_NEW "XXXXXX",line[RECORD_MAX];
 	int n,r=0;
 	(void)resolve_mount_source(path,dev,sizeof(dev));
 	(void)mkdir(SOURCE_DIR,0755);
@@ -310,8 +311,9 @@ static int record_source(const char*disk,const char*path,int64_t instance){
 	n=instance?snprintf(line,sizeof(line),"%s %s\ninstance %lld\n",dev,path,(long long)instance):
 		snprintf(line,sizeof(line),"%s %s\n",dev,path);
 	if(n<0||(size_t)n>=sizeof(line))return ENAMETOOLONG;
-	int fd=open(SOURCE_NEW,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0644);
+	int fd=mkostemp(new_path,O_CLOEXEC);
 	if(fd<0)return errno;
+	if(fchmod(fd,0644)<0)r=errno;
 	for(size_t at=0;!r&&at<(size_t)n;){
 		ssize_t wrote=write(fd,line+at,(size_t)n-at);
 		if(wrote>0)at+=(size_t)wrote;
@@ -319,8 +321,8 @@ static int record_source(const char*disk,const char*path,int64_t instance){
 		else if(errno!=EINTR)r=errno;
 	}
 	if(close(fd)<0&&!r)r=errno;
-	if(!r&&rename(SOURCE_NEW,out_path)<0)r=errno;
-	if(r)(void)unlink(SOURCE_NEW);
+	if(!r&&rename(new_path,out_path)<0)r=errno;
+	if(r)(void)unlink(new_path);
 	return r;
 }
 
@@ -342,7 +344,7 @@ static bool same_vdisk(const char*disk,const char*record){
 
 /* Whether the record of disk names path, and that disk is still there. */
 static bool disk_maps(const char*disk,const char*path){
-	char at[320],line[640];
+	char at[320],line[RECORD_MAX];
 	struct stat st;
 	snprintf(at,sizeof(at),"%s/%s",SOURCE_DIR,disk);
 	int fd=open(at,O_RDONLY|O_CLOEXEC);
@@ -734,20 +736,38 @@ static bool touch(const char*path){
 	return fd>=0&&!close(fd);
 }
 
+/* Whether a record that did not get to its place is left. */
+static bool record_left(void){
+	static const char start[]="vhdmap.new.";
+	uint8_t*buf=malloc(4096U);
+	int fd=open("/run",O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+	bool left=!buf||fd<0;
+	ssize_t len;
+	while(!left&&(len=getdents64(fd,buf,4096U))>0)for(ssize_t off=0;off<len;){
+		const scan_dirent64*de=(const scan_dirent64*)(buf+off);
+		if(!de->reclen)break;
+		off+=de->reclen;
+		if(!strncmp(de->name,start,sizeof(start)-1U))left=true;
+	}
+	if(fd>=0)close(fd);
+	free(buf);
+	return left;
+}
+
 /* A record is whole or not there. */
 static int record_selftest(void){
 	static const char disk[]="vhdmap-selftest",at[]=SOURCE_DIR "/vhdmap-selftest";
 	char longer[1024],line[256]={0};
 	memset(longer,'x',sizeof(longer)-1U);
 	longer[0]='/';longer[sizeof(longer)-1U]=0;
-	bool good=record_source(disk,longer,7)==ENAMETOOLONG&&access(at,F_OK)<0&&access(SOURCE_NEW,F_OK)<0;
-	good=good&&!record_source(disk,"/a disk.vhdx",7)&&access(SOURCE_NEW,F_OK)<0;
+	bool good=record_source(disk,longer,7)==ENAMETOOLONG&&access(at,F_OK)<0&&!record_left();
+	good=good&&!record_source(disk,"/a disk.vhdx",7)&&!record_left();
 	int fd=open(at,O_RDONLY|O_CLOEXEC);
 	good=good&&fd>=0&&read(fd,line,sizeof(line)-1U)>0&&strstr(line," /a disk.vhdx\ninstance 7\n");
 	if(fd>=0)close(fd);
 	(void)unlink(at);
 	/* Where a folder is in its place, it cannot be put there. */
-	good=good&&!mkdir(at,0700)&&record_source(disk,"/a disk.vhdx",7)&&access(SOURCE_NEW,F_OK)<0;
+	good=good&&!mkdir(at,0700)&&record_source(disk,"/a disk.vhdx",7)&&!record_left();
 	(void)rmdir(at);
 	printf("%s: the record of a disk is whole or not there\n",good?"ok":"FAIL");
 	return good?0:1;
