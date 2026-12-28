@@ -593,6 +593,13 @@ static int map_one_vhdx(const char*path,const char*label_arg,const map_options*o
 		fprintf(stderr,"vhdmap: %s: its record could not be written: %s\n",path,strerror(r));
 		return 1;
 	}
+	if(!(opt&&opt->unseen)){
+		int bus=ipcbus_create();
+		if(bus>=0){
+			menu_look_again(bus,dm_name);
+			(void)ipcbus_destroy(bus);
+		}else fprintf(stderr,"vhdmap: %s may be missing in the boot menu: %s\n",dm_name,strerror(errno));
+	}
 	printf("created /dev/%s (%s)\n",dm_name,label);
 	return 0;
 }
