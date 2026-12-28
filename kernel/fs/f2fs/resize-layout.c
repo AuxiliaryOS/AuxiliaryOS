@@ -16,9 +16,13 @@ typedef struct f2fs_resize_sim_log{
 	f2fs_sit_entry entry;
 }f2fs_resize_sim_log;
 
+/* What a section has been used for: data or nodes, never both, see section_takes(). */
+enum{SECTION_FREE,SECTION_DATA,SECTION_NODE};
+
 typedef struct f2fs_resize_sim{
-	uint32_t limit;
+	uint32_t limit,per;
 	uint8_t*available;
+	uint8_t*kinds;	/* by section, behind available */
 	f2fs_resize_sim_log logs[F2FS_LOG_COUNT];
 }f2fs_resize_sim;
 
@@ -28,19 +32,29 @@ static bool f2fs_resize_sim_current(const f2fs_resize_sim*sim,uint32_t segno){
 	return false;
 }
 
-/* rotate() selects an empty segment below the new main-area limit. The
- * selected segment becomes a current log; an old empty log below the limit
- * becomes available again when it is rotated away. */
+static uint8_t f2fs_resize_sim_kind(unsigned type){
+	return type>=F2FS_HOT_NODE?SECTION_NODE:SECTION_DATA;
+}
+
+/* rotate() selects an empty segment below the new main-area limit, in a
+ * section of its kind or at the start of a free one. The selected segment
+ * becomes a current log; an old empty log below the limit becomes available
+ * again when it is rotated away. A section that is emptied keeps its kind
+ * here, which can only make the volume look fuller than it is. */
 static int f2fs_resize_sim_rotate(f2fs_resize_sim*sim,unsigned type){
 	f2fs_resize_sim_log*log=&sim->logs[type];
 	uint32_t selected=sim->limit;
-	for(uint32_t seg=0;seg<sim->limit;seg++)
-		if(sim->available[seg]&&!f2fs_resize_sim_current(sim,seg)){
-			selected=seg;
-			break;
-		}
+	uint8_t kind=f2fs_resize_sim_kind(type);
+	for(uint32_t seg=0;seg<sim->limit;seg++){
+		uint8_t used=sim->kinds[seg/sim->per];
+		if(!sim->available[seg]||f2fs_resize_sim_current(sim,seg))continue;
+		if(sim->per>1U&&used!=kind&&(used!=SECTION_FREE||seg%sim->per))continue;
+		selected=seg;
+		break;
+	}
 	if(selected==sim->limit)return ENOSPC;
 	sim->available[selected]=0;
+	sim->kinds[selected/sim->per]=kind;
 	uint32_t old=log->segno;
 	if(old<sim->limit&&!(log->entry.vblocks&F2FS_SIT_VBLOCKS_MASK))
 		sim->available[old]=1;
@@ -75,46 +89,54 @@ static int f2fs_resize_sim_allocate(f2fs_resize_sim*sim,unsigned type){
 	return 0;
 }
 
+static size_t f2fs_resize_sim_bytes(const f2fs_resize_sim*sim){
+	return (size_t)sim->limit+sim->limit/sim->per;
+}
+
+static void f2fs_resize_sim_free(f2fs_resize_sim*sim){
+	if(sim->available)f2fs_free(sim->available,f2fs_resize_sim_bytes(sim));
+	sim->available=sim->kinds=NULL;
+}
+
 static int f2fs_resize_sim_init(f2fs_resize_sim*sim,optical_super*super,
 	const f2fs_volume*volume,uint32_t limit){
 	if(!sim||!super||!volume)return EINVAL;
-	*sim=(f2fs_resize_sim){.limit=limit};
-	if(!limit)return EINVAL;
-	if(!(sim->available=calloc(limit,sizeof(*sim->available))))
+	*sim=(f2fs_resize_sim){.limit=limit,.per=volume->segs_per_sec};
+	if(!limit||!sim->per||limit%sim->per)return EINVAL;
+	if(!(sim->available=calloc(f2fs_resize_sim_bytes(sim),1U)))
 		return ENOMEM;
+	sim->kinds=sim->available+limit;
 	for(unsigned i=0;i<F2FS_LOG_COUNT;i++){
 		f2fs_resize_sim_log*log=&sim->logs[i];
 		log->segno=f2fs_resize_log_segment(volume,i);
 		log->next=f2fs_resize_log_next(volume,i);
 		if(log->segno>=volume->segment_count_main||
 			log->next>F2FS_BLOCKS_PER_SEG){
-			f2fs_free(sim->available,limit);
-			sim->available=NULL;
+			f2fs_resize_sim_free(sim);
 			return EUCLEAN;
 		}
 		for(unsigned j=0;j<i;j++)if(log->segno==sim->logs[j].segno){
-			f2fs_free(sim->available,limit);
-			sim->available=NULL;
+			f2fs_resize_sim_free(sim);
 			return EUCLEAN;
 		}
 		int error=f2fs_sit_lookup(super,log->segno,&log->entry);
 		if(error){
-			f2fs_free(sim->available,limit);
-			sim->available=NULL;
+			f2fs_resize_sim_free(sim);
 			return error;
 		}
+		if(log->segno<limit)sim->kinds[log->segno/sim->per]=f2fs_resize_sim_kind(i);
 	}
 	for(uint32_t seg=0;seg<limit;seg++){
 		if(f2fs_resize_sim_current(sim,seg))continue;
 		f2fs_sit_entry entry;
 		int error=f2fs_sit_lookup(super,seg,&entry);
 		if(error){
-			f2fs_free(sim->available,limit);
-			sim->available=NULL;
+			f2fs_resize_sim_free(sim);
 			return error;
 		}
 		if(!(entry.vblocks&F2FS_SIT_VBLOCKS_MASK))
 			sim->available[seg]=1;
+		else sim->kinds[seg/sim->per]=f2fs_resize_sim_kind(entry.vblocks>>10);
 	}
 	return 0;
 }
@@ -233,6 +255,7 @@ static int f2fs_resize_sim_tail(optical_super*super,
 					node_hot++;
 				}else if(destination==F2FS_COLD_NODE){
 					if(node_cold==UINT64_MAX)return EOVERFLOW;
+					node_cold++;
 				}else return EUCLEAN;
 				continue;
 			}
@@ -264,9 +287,9 @@ static int f2fs_resize_sim_tail(optical_super*super,
 }
 
 /* What the smaller volume has free for Linux, see f2fs_reserve(): the segments of the sections that are free as a whole. */
-static uint32_t f2fs_resize_sim_room(const f2fs_resize_sim*sim,uint32_t per){
-	uint32_t room=0;
-	for(uint32_t first=0;per&&first+per<=sim->limit;first+=per){
+static uint32_t f2fs_resize_sim_room(const f2fs_resize_sim*sim){
+	uint32_t room=0,per=sim->per;
+	for(uint32_t first=0;first+per<=sim->limit;first+=per){
 		uint32_t i=0;
 		while(i<per&&sim->available[first+i]&&!f2fs_resize_sim_current(sim,first+i))i++;
 		if(i==per)room+=per;
@@ -379,7 +402,7 @@ int f2fs_resize_preflight(optical_super*super,uint32_t sections,
 	if((error=f2fs_resize_sim_init(&sim,super,volume,plan.main_segments)))
 		return error;
 	error=f2fs_resize_sim_tail(super,volume,&plan,&sim);
-	if(!error&&f2fs_resize_sim_room(&sim,volume->segs_per_sec)<f2fs_reserve(volume,volume->cp))error=ENOSPC;
-	f2fs_free(sim.available,plan.main_segments);
+	if(!error&&f2fs_resize_sim_room(&sim)<f2fs_reserve(volume,volume->cp))error=ENOSPC;
+	f2fs_resize_sim_free(&sim);
 	return error;
 }
