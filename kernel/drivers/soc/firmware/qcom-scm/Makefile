@@ -11,5 +11,6 @@ target-kernel-drivers-soc-firmware-qcom-scm += $(O)/kernel/drivers/soc/firmware/
 target-kernel-drivers-soc-firmware-qcom-scm += $(O)/kernel/drivers/soc/firmware/qcom-scm/wrapped-key.c.o
 target-kernel-drivers-soc-firmware-qcom-scm += $(O)/kernel/drivers/soc/firmware/qcom-scm/shared-memory.c.o
 target-kernel-drivers-soc-firmware-qcom-scm += $(O)/kernel/drivers/soc/firmware/qcom-scm/tzmem.c.o
+target-kernel-drivers-soc-firmware-qcom-scm += $(O)/kernel/drivers/soc/firmware/qcom-scm/tree-handoff.c.o
 target-kernel-drivers-soc-firmware-qcom-scm += $(O)/kernel/drivers/soc/firmware/qcom-scm/registration.c.o
 target-kernel-drivers-soc-firmware-qcom-scm += $(O)/kernel/drivers/soc/firmware/qcom-scm/early.c.o

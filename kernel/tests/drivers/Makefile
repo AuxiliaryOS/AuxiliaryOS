@@ -267,6 +267,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ufs-qcom-mcq-selftest.c
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ufs-qcom-irq-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ufs-qcom-supply-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ufs-qcom-acpi-selftest.c.o
+target-kernel-tests-drivers += $(if $(CONFIG_QCOM_SCM),$(O)/kernel/tests/drivers/qcom-tree-handoff-selftest.c.o)
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ufs-qcom-recovery-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/mmc-cqhci-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-qmp-ufs-selftest.c.o

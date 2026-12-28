@@ -2,6 +2,7 @@
 /* Secure channel manager (SCM0) and the TrustZone-backed service devices. */
 
 #include<kernel/firmware/acpi-dt.h>
+#include<kernel/firmware/qcom-tree-handoff.h>
 
 #define SCM_DEVICE_NAME "SCM0"
 #define SCM_HID "QCOMF105"
@@ -59,6 +60,23 @@ static void scm_add_plain(aml_bytes*scope,const void*fdt,const char*name,const c
 	acpi_dt_info("%s is %s",name,dsdt_soc_hid(fdt,hid).text);
 }
 
+/* Its only resource, if any, says that there is no RPMB to wait for. */
+static void scm_add_tree(aml_bytes*scope,const void*fdt){
+	aml_bytes device,resources;
+	uint64_t handoff;
+	aml_bytes_init(&device);
+	scm_identify(&device,fdt,TREE_HID);
+	if(!qcom_tree_handoff_describe(&handoff)){
+		aml_bytes_init(&resources);
+		aml_gen_rd_memory32_fixed(&resources,true,(uint32_t)handoff,QCOM_TREE_HANDOFF_SIZE);
+		aml_gen_current_resources(&device,&resources);
+		aml_bytes_free(&resources);
+	}
+	aml_gen_device(scope,TREE_DEVICE_NAME,&device);
+	aml_bytes_free(&device);
+	acpi_dt_info("%s is %s",TREE_DEVICE_NAME,dsdt_soc_hid(fdt,TREE_HID).text);
+}
+
 static void scm_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t index){
 	aml_bytes device;
 	if(index)return;
@@ -72,7 +90,7 @@ static void scm_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t inde
 		"%s is %s (%s)",SCM_DEVICE_NAME,dsdt_soc_hid(context->fdt,SCM_HID).text,fdt_get_name(context->fdt,node,NULL)
 	);
 	aml_bytes_free(&device);
-	scm_add_plain(scope,context->fdt,TREE_DEVICE_NAME,TREE_HID);
+	scm_add_tree(scope,context->fdt);
 	scm_add_plain(scope,context->fdt,TLOG_DEVICE_NAME,TLOG_HID);
 	scm_add_socp(scope,context->fdt);
 	scm_add_soc_service(scope,context->fdt);
