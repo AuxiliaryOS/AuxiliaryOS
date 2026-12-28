@@ -5,6 +5,7 @@
 import importlib.util
 import json
 from pathlib import Path
+import re
 import sys
 import threading
 import unittest
@@ -26,6 +27,26 @@ class SerialReply(unittest.TestCase):
         )
         reply = desktop.Desktop.COMMAND_FILTER.sub("", serial)
         self.assertEqual(json.loads(reply)["value"], {"generation": 1})
+
+
+class HalfRecord(unittest.TestCase):
+    """The end of a kernel record that comes after the next command was begun is no output of that."""
+
+    def test_the_rest_of_a_record_is_removed(self):
+        class Serial:
+            def settimeout(self, _):
+                pass
+
+            def sendall(self, wire):
+                guest.history += "9\r\n" + wire.decode() + "94\r\n__CONFD_1__:0\r\n"
+
+        guest = desktop.Desktop.__new__(desktop.Desktop)
+        guest.sequence = 0
+        guest.serial = Serial()
+        guest.check_running = lambda: None
+        guest.wait_diagnostics = lambda: {}
+        guest.history = "linux / # [   25.268675] WARN: desktop-session[131]: wm on output 0 ended with status 0x"
+        self.assertEqual(re.findall(r"^(\d+)\r?$", guest.command("wc -l < log"), re.MULTILINE), ["94"])
 
 
 class ShellCrash(unittest.TestCase):

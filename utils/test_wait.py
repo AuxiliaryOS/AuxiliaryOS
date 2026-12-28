@@ -249,7 +249,8 @@ class GuestWaitMixin:
         self.check_running()
         self.sequence += 1
         marker = f"__{self.COMMAND_PREFIX}_{self.sequence}__"
-        start = len(self.history)
+        # From the line's start: the filter cannot tell the rest of a record that is half received from output.
+        start = self.history.rfind("\n") + 1
         separator = " " if command.endswith("&") else "; "
         wire = f"{command}{separator}echo {marker}:$?\n".encode()
         wait = Wait(f"command completion {marker}: {command.split()[0]}", timeout)
