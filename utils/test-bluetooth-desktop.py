@@ -518,25 +518,25 @@ def main():
         tab_to(lambda line: 'button focused "Confirm pairing' in line, budget)
         confirm_pairing(device, "passkey.ppm")
         disconnect_peer(device)
-        guest.command("esysctl stop bluetoothd")
-        guest.command("bluetoothd-secret-selftest save")
-        assert "PASS: Bluetooth real secret save" in guest.history
         def running_pid(unit):
             status = guest.command(f"esysctl status {unit}")
             found = re.search(r"status: running\b[\s\S]*?main-pid: (\d+)", status)
             return int(found[1]) if found else None
 
-        # The restart goes on after esysctl returns, and bootmgrd, which
-        # requires confd, goes down and comes back with it.
-        before = {unit: running_pid(unit) for unit in ("confd", "bootmgrd")}
-        assert all(before.values()), before
-        guest.command("esysctl restart confd")
-        for _ in Wait("confd and bootmgrd to run anew").poll(guest.wait_diagnostics):
-            if all(running_pid(unit) not in (None, before[unit]) for unit in before):
-                break
-        guest.command("busctl --timeout 300000 wait /system/secrets Open")
-        output = guest.command("bluetoothd-secret-selftest restore")
-        assert "PASS: Bluetooth real secret restore" in output, output
+        def restart_confd():
+            # The restart goes on after esysctl returns, and bootmgrd, which
+            # requires confd, goes down and comes back with it.
+            before = {unit: running_pid(unit) for unit in ("confd", "bootmgrd")}
+            assert all(before.values()), before
+            guest.command("esysctl restart confd")
+            for _ in Wait("confd and bootmgrd to run anew").poll(guest.wait_diagnostics):
+                if all(running_pid(unit) not in (None, before[unit]) for unit in before):
+                    break
+            guest.command("busctl --timeout 300000 wait /system/secrets Open")
+
+        # Without /data the bonds are in the store that esysmgr keeps in memory, and opens again for a new confd.
+        guest.command("esysctl stop bluetoothd")
+        restart_confd()
         guest.command("esysctl restart bluetoothd")
         expected_bonds = {"01:02:03:04:05:06", "01:02:03:04:05:07",
                           "01:02:03:04:05:08"}
@@ -546,6 +546,14 @@ def main():
             d["Address"] for d in restored["Devices"] if d["Paired"]}
         assert "secret backend is not open" not in guest.history, \
             "a pending secret backend is a startup dependency, not a warning"
+
+        # A store of its own, in place of the system's: nothing of that is asked for after this.
+        guest.command("esysctl stop bluetoothd")
+        guest.command("bluetoothd-secret-selftest save")
+        assert "PASS: Bluetooth real secret save" in guest.history
+        restart_confd()
+        output = guest.command("bluetoothd-secret-selftest restore")
+        assert "PASS: Bluetooth real secret restore" in output, output
         print("PASS: Bluetooth pairing, secret restore, and rfkill", flush=True)
     except Exception:
         if guest.serial:
