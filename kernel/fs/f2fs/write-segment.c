@@ -355,6 +355,26 @@ static int rotate(f2fs_tx*tx,unsigned type){
 #define REMOVAL_NODES 64U
 #define REMOVAL_DATA 8U
 
+/*
+ * What the logs can still take where they are. Each log has to have enough, as
+ * a removal may need any of them. The smallest volumes that mkfs.f2fs makes
+ * have no more than the reserve free from the start, and are written like this.
+ */
+static int logs_have_room(f2fs_tx*tx,bool*data,bool*node){
+	*data=*node=true;
+	for(unsigned i=0;i<F2FS_LOG_COUNT;i++){
+		f2fs_log*log=&tx->logs[i];
+		f2fs_sit_entry entry;
+		unsigned count=0;
+		int r=f2fs_tx_get_sit(tx,log->segno,&entry);
+		if(r)return r;
+		for(unsigned off=log->next;off<F2FS_BLOCKS_PER_SEG;off++)count+=!f2fs_test_bit(off,entry.valid);
+		if(i>=F2FS_HOT_NODE&&count<REMOVAL_NODES)*node=false;
+		if(i<F2FS_HOT_NODE&&count<REMOVAL_DATA)*data=false;
+	}
+	return 0;
+}
+
 /* The blocks that can be written without taking from what is free: in the gaps, as they will be after the commit. */
 static int gaps(f2fs_tx*tx,uint32_t*data,uint32_t*node){
 	f2fs_volume*v=tx->v;
@@ -379,14 +399,17 @@ static int gaps(f2fs_tx*tx,uint32_t*data,uint32_t*node){
 
 int f2fs_tx_check_room(f2fs_tx*tx){
 	uint32_t room=0,data,node;
+	bool data_logs,node_logs;
 	int r;
 	if(resizing(tx)||(!tx->freeing&&optical_le64(tx->cp+16U)<=tx->v->valid_block_count))return 0;
 	if((r=f2fs_tx_free_room(tx,&room)))return r;
 	if(tx->freeing)return room>=MIN(tx->room_before,f2fs_reserve(tx->v,tx->cp))?0:ENOSPC;
-	/* Above the reserve a removal may take a free segment; at it and below, it needs gaps. */
+	/* Above the reserve a removal may take a free segment; at it and below, it needs room in the logs or gaps. */
 	if(room>f2fs_reserve(tx->v,tx->cp))return 0;
+	if((r=logs_have_room(tx,&data_logs,&node_logs)))return r;
+	if(data_logs&&node_logs)return 0;
 	if((r=gaps(tx,&data,&node)))return r;
-	return data>=REMOVAL_DATA&&node>=REMOVAL_NODES?0:ENOSPC;
+	return (data_logs||data>=REMOVAL_DATA)&&(node_logs||node>=REMOVAL_NODES)?0:ENOSPC;
 }
 
 int f2fs_tx_rotate_logs(f2fs_tx*tx){
