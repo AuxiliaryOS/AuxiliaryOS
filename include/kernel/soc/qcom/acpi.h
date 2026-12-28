@@ -95,6 +95,13 @@ typedef struct dsdt_camera_plan{
 	unsigned receivers;
 	dsdt_camera_pipeline pipeline;
 }dsdt_camera_plan;
+/* The PoFx components: the core, the sensor clocks, the receivers, the CCI, the fabric and the TFE if there
+ * are any, and then one for the supplies of each sensor that the platform powers. */
+header_func unsigned dsdt_camera_supply_component(const dsdt_camera_plan*plan,unsigned sensor){
+	unsigned component=2U+plan->sensors+plan->receivers+(plan->pipeline.cpas_size?2U:0U);
+	for(unsigned i=0;i<sensor;i++)component+=plan->supplied[i]!=0;
+	return component;
+}
 extern bool dsdt_sm8750_camera_pipeline(const void*fdt,int cam,int cpas,int csid,int ife,
                                        dsdt_camera_pipeline*result);
 extern bool dsdt_camera_power_plan(acpi_dt_context*context,dsdt_camera_plan*plan);

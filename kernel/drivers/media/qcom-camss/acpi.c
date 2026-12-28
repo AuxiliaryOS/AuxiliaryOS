@@ -959,7 +959,7 @@ static void camera_clock_status(aml_bytes*device,const void*fdt,const dsdt_camer
 	aml_bytes_init(&predicate);
 	aml_gen_equal(&predicate,&arg,&zero);
 	aml_bytes_init(&version);
-	aml_gen_integer(&version,0x43535408U);
+	aml_gen_integer(&version,0x43535409U);
 	aml_bytes_init(&statement);
 	aml_gen_return(&statement,&version);
 	aml_gen_if_else(&body,&predicate,&statement,NULL);
@@ -1034,26 +1034,26 @@ static void camera_add_serial(acpi_dt_context*context,const camss_resources*r,am
 	}
 }
 
-/* Name the sensor clocks whose components power the sensor as well, and which
- * of its supplies, so that the driver does not look for a regulator. The last
- * number is the serial connection of the sensor, or zero behind a CCI. */
-static void camera_supply_method(aml_bytes*device,const dsdt_camera_plan*plan,const uint8_t*connections){
+/* Name the clocks of the sensors that the platform powers, and which of its
+ * supplies, so that the driver does not look for a regulator. Then come the
+ * serial connection of the sensor, or zero behind a CCI, and the component
+ * whose P-state 1 has the supplies on. */
+static void camera_supply_method(aml_bytes*device,const dsdt_camera_plan*plan,const uint8_t*connections,unsigned count){
 	aml_bytes fields,package,body;
-	unsigned count=0;
-	for(unsigned i=0;i<plan->sensors;i++)count+=plan->supplied[i]&&connections[i]!=CAMERA_UNREACHABLE;
 	if(!count)return;
 	aml_bytes_init(&fields);
-	aml_gen_integer(&fields,1);
+	aml_gen_integer(&fields,2);
 	aml_gen_integer(&fields,count);
 	for(unsigned i=0;i<plan->sensors;i++){
-		if(!plan->supplied[i]||connections[i]==CAMERA_UNREACHABLE)continue;
+		if(!plan->supplied[i])continue;
 		aml_gen_integer(&fields,plan->mclk[i].index);
 		aml_gen_integer(&fields,plan->supplied[i]);
 		aml_gen_integer(&fields,plan->mclk[i].rate);
 		aml_gen_integer(&fields,connections[i]);
+		aml_gen_integer(&fields,dsdt_camera_supply_component(plan,i));
 	}
 	aml_bytes_init(&package);
-	aml_gen_package(&package,2+4*count,&fields);
+	aml_gen_package(&package,2+5*count,&fields);
 	aml_bytes_init(&body);
 	aml_gen_return(&body,&package);
 	aml_gen_method(device,"CSUP",0,false,&body);
@@ -1069,14 +1069,25 @@ static void camera_supply_method(aml_bytes*device,const dsdt_camera_plan*plan,co
 static bool camera_clock_method(aml_bytes*device,acpi_dt_context*context,const uint8_t*connections){
 	const dsdt_camera_plan*plan=context->camera_plan;
 	aml_bytes fields,package,body;
+	unsigned supplied=0;
 	if(!plan)return false;
+	for(unsigned i=0;i<plan->sensors;i++){
+		if(!plan->supplied[i])continue;
+		/* The PEP has its component already, and the two have to agree. */
+		if(connections[i]==CAMERA_UNREACHABLE){
+			acpi_dt_warn("a powered sensor has no connection, omitting the camera clocks");
+			return false;
+		}
+		supplied++;
+	}
 	camera_clock_status(device,context->fdt,plan);
 	aml_bytes_init(&fields);
-	aml_gen_integer(&fields,8);
+	aml_gen_integer(&fields,9);
 	aml_gen_integer(&fields,plan->buses);
 	aml_gen_integer(&fields,plan->sensors);
 	aml_gen_integer(&fields,plan->receivers);
 	aml_gen_integer(&fields,plan->pipeline.cpas_size?2:0);
+	aml_gen_integer(&fields,supplied);
 	for(unsigned i=0;i<plan->buses+plan->sensors;i++){
 		const dsdt_camera_clock*clk=i<plan->buses?&plan->cci[i]:&plan->mclk[i-plan->buses];
 		aml_gen_string(&fields,clk->name);
@@ -1089,14 +1100,14 @@ static bool camera_clock_method(aml_bytes*device,acpi_dt_context*context,const u
 		aml_gen_integer(&fields,plan->phy[i].timer.rate);
 	}
 	aml_bytes_init(&package);
-	aml_gen_package(&package,5+2*(plan->buses+plan->sensors)+4*plan->receivers,&fields);
+	aml_gen_package(&package,6+2*(plan->buses+plan->sensors)+4*plan->receivers,&fields);
 	aml_bytes_init(&body);
 	aml_gen_return(&body,&package);
 	aml_gen_method(device,"CPLN",0,false,&body);
 	aml_bytes_free(&body);
 	aml_bytes_free(&package);
 	aml_bytes_free(&fields);
-	camera_supply_method(device,plan,connections);
+	camera_supply_method(device,plan,connections,supplied);
 	return true;
 }
 #endif

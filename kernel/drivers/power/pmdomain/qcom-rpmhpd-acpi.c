@@ -956,26 +956,55 @@ static size_t pep_camera_supply(aml_bytes*state,const dsdt_camera_supply*s,bool 
 	return 1;
 }
 
-/* The core first, and settled, as the sensors ask that need an order. */
+/* I/O first, then the core and the analogue part, each settled before the next, and back in reverse. */
 static size_t pep_camera_supplies(aml_bytes*state,const dsdt_camera_plan*plan,unsigned i,bool active){
-	static const uint8_t order[]={CAMERA_VDIG,CAMERA_VANA,CAMERA_VIO,CAMERA_VAF};
+	static const uint8_t order[]={CAMERA_VIO,CAMERA_VDIG,CAMERA_VANA,CAMERA_VAF};
 	size_t count=0;
-	if(!plan->supplied[i])return 0;
 	for(size_t n=0;n<ARRAY_SIZE(order);n++){
 		unsigned role=order[active?n:ARRAY_SIZE(order)-1-n];
-		if(!(plan->supplied[i]&(1U<<role)))continue;
-		if(!active&&role==CAMERA_VDIG){
-			pep_add_delay(state,2);
-			count++;
-		}
-		count+=pep_camera_supply(state,&plan->supplies[i][role],active);
-		if(active&&role==CAMERA_VDIG){
-			pep_add_delay(state,2);
-			count++;
-		}
+		if(!(plan->supplied[i]&(1U<<role))||!pep_camera_supply(state,&plan->supplies[i][role],active))continue;
+		count++;
+		/* The lens is no supply that another waits for as it goes. */
+		if(!active&&role==CAMERA_VAF)continue;
+		pep_add_delay(state,1);
+		count++;
 	}
-	if(active)pep_add_delay(state,1);
-	return count+(active?1:0);
+	return count;
+}
+
+/*
+ * A sensor's supplies. The PEP runs F-states by itself, as a device starts again
+ * and after hibernation, and would power a camera that nobody opened. P-states
+ * wait for the driver to ask. No clock, domain or bus vote may be in them: such
+ * a one keeps the crystal on, and the PEP stops the system for it.
+ */
+static void pep_camera_supply_states(aml_bytes*component,const dsdt_camera_plan*plan,unsigned i){
+	aml_bytes state,set;
+	for(unsigned n=0;n<2;n++){
+		aml_bytes_init(&state);
+		aml_gen_string(&state,"FSTATE");
+		aml_gen_integer(&state,n);
+		aml_gen_package(component,2,&state);
+		aml_bytes_free(&state);
+	}
+	aml_bytes_init(&set);
+	aml_gen_string(&set,"PSTATE_SET");
+	aml_gen_integer(&set,0);
+	for(unsigned on=0;on<2;on++){
+		aml_bytes_init(&state);
+		aml_gen_string(&state,"PSTATE");
+		aml_gen_integer(&state,on);
+		size_t count=pep_camera_supplies(&state,plan,i,on!=0);
+		aml_gen_package(&set,2+count,&state);
+		aml_bytes_free(&state);
+	}
+	aml_bytes_init(&state);
+	aml_gen_string(&state,"ABANDON_PSTATE");
+	aml_gen_integer(&state,0);
+	aml_gen_package(&set,2,&state);
+	aml_bytes_free(&state);
+	aml_gen_package(component,5,&set);
+	aml_bytes_free(&set);
 }
 
 static size_t pep_camera_sensor(aml_bytes*state,const dsdt_camera_plan*plan,unsigned i,bool active){
@@ -983,15 +1012,13 @@ static size_t pep_camera_sensor(aml_bytes*state,const dsdt_camera_plan*plan,unsi
 	size_t count;
 	if(active){
 		count=pep_camera_hold(state,plan,true);
-		count+=pep_camera_supplies(state,plan,i,true);
 		pep_camera_pad(state,&pad->active);
 		pep_camera_rate(state,&plan->mclk[i]);
 		return count+2;
 	}
 	pep_add_named_setting(state,"CLOCK",plan->mclk[i].name,PEP_CLOCK_DISABLE);
 	if(pad->sleep.function)pep_camera_pad(state,&pad->sleep);
-	count=pep_camera_supplies(state,plan,i,false);
-	count+=pep_camera_hold(state,plan,false);
+	count=pep_camera_hold(state,plan,false);
 	return count+(pad->sleep.function?2:1);
 }
 
@@ -1047,6 +1074,17 @@ static bool pep_add_camera_device(aml_bytes*device,acpi_dt_context*context){
 		aml_bytes_free(&state);
 		aml_gen_package(&fields,5,&component);
 		aml_bytes_free(&component);
+	}
+	/* Last, so that the numbers before do not depend on who powers a sensor. */
+	for(unsigned i=0;i<plan->sensors;i++){
+		if(!plan->supplied[i])continue;
+		aml_bytes_init(&component);
+		aml_gen_string(&component,"COMPONENT");
+		aml_gen_integer(&component,dsdt_camera_supply_component(plan,i));
+		pep_camera_supply_states(&component,plan,i);
+		aml_gen_package(&fields,5,&component);
+		aml_bytes_free(&component);
+		count_components++;
 	}
 	aml_bytes_init(&entry);
 	aml_gen_package(&entry,2+count_components,&fields);
