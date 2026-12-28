@@ -251,7 +251,7 @@ static bool aucd_group_pin(const void*fdt,int group,uint16_t*pin){
 static bool aucd_add_state_reset(aml_bytes*resources,acpi_dt_context*context,int codec){
 	const void*fdt=context->fdt;
 	const char*controller;
-	char property[16];
+	char property[32];
 	int node,index,state,group;
 	uint16_t pin;
 	bool found;
