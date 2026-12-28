@@ -133,8 +133,9 @@ int qcom_ufs_crypto_init(qcom_ufs*q){
 		return r;
 	}
 	key_types=qcom_ice_get_supported_key_type(q->ice);
+	/* Wrapped keys were not asked for; the ICE driver warns when they were and it has none. */
 	if(!key_types){
-		dev_warn(q->dev,"inline encryption key programming is unavailable");
+		dev_debug(q->dev,"inline encryption key programming is unavailable");
 		return 0;
 	}
 	if(unlikely(!qcom_ufs_range_valid(q,UFS_REG_CRYPTO_CAPABILITIES,sizeof(uint32_t)))){
