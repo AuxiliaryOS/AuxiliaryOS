@@ -62,5 +62,5 @@ ${CC:-cc} -O1 -ffunction-sections -fdata-sections -Wall -Wextra -Wno-unused-para
 	"$TOPDIR/kernel/firmware/acpi/aml/bytes.c" "$TOPDIR/kernel/firmware/acpi/supply-ready.c" \
 	"$TOPDIR/kernel/firmware/machine/validate.c" \
 	"$FDT/fdt.c" "$FDT/fdt_check.c" "$FDT/fdt_ro.c" "$FDT/fdt_strerror.c" \
-	"$FDT/fdt_addresses.c" "$FDT/fdt_rw.c" "$FDT/fdt_wip.c" -Wl,--gc-sections
+	"$FDT/fdt_addresses.c" "$FDT/fdt_rw.c" "$FDT/fdt_wip.c" ${ACPI_DT_EXTRA_SOURCE:+"$ACPI_DT_EXTRA_SOURCE"} -Wl,--gc-sections
 "$WORK/acpi-dt-dump" "$1" "$2"

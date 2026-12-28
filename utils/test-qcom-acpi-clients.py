@@ -3,6 +3,7 @@
 """Generate and evaluate Qualcomm DSDT client devices from downstream trees; requires dtc and ACPICA tools."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import os
 from pathlib import Path
@@ -128,7 +129,7 @@ def generate(source, directory, dtb, owner=None, camera_pep=False, environment=N
     if camera_pep:
         env["ACPI_DT_CAMSS_PEP"] = "1"
     if owner:
-        env["CC"] = env.get("CC", "cc") + " " + str(owner)
+        env["ACPI_DT_EXTRA_SOURCE"] = str(owner)
     with log.open("w") as stream:
         subprocess.run(["bash", source / "utils/acpi-dt-dump.sh", dtb, directory],
                        cwd=source, env=env,
@@ -197,9 +198,18 @@ class Cases:
             edit(dtb)
         self.cases.append((directory, dtb, arguments, keywords))
 
+    def run_one(self, case):
+        directory, dtb, arguments, keywords = case
+        try:
+            return check(self.source, directory, dtb, *arguments, **keywords)
+        except subprocess.CalledProcessError as error:
+            print(f"FAIL {directory.name}: {error}")
+            return 1
+
     def run(self):
-        return sum(check(self.source, directory, dtb, *arguments, **keywords)
-                   for directory, dtb, arguments, keywords in self.cases), len(self.cases)
+        """Each case compiles the generator, on one CPU, and shares nothing with the others."""
+        with ThreadPoolExecutor(min(16, os.cpu_count() or 1)) as pool:
+            return sum(pool.map(self.run_one, self.cases)), len(self.cases)
 
 
 def touchscreen(source, output):
