@@ -780,7 +780,8 @@ int smmu_find_handoff_context(
 			(!domain||!domain->owns_context||
 				domain->context_bank!=stream->context_bank))||
 			!smmu_context_only_consumer(hw,stream->context_bank,specs,count)){
-			dev_warn(hw->dev,
+			/* As after a kexec: the device gets a bank of its own instead. */
+			dev_dbg(hw->dev,
 				"firmware context bank %u is shared; refusing handoff reuse",
 				stream->context_bank);
 			return -ENOENT;
