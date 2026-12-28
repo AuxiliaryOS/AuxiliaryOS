@@ -89,13 +89,13 @@
 		};
 		front_active: front-active {
 			pins = "gpio93";
-			function = "cam_mclk";
+			function = "cam_asc_mclk4";
 			drive-strength = <2>;
 			bias-disable;
 		};
 		front_sleep: front-sleep {
 			pins = "gpio93";
-			function = "cam_mclk";
+			function = "cam_asc_mclk4";
 			drive-strength = <2>;
 			bias-pull-down;
 		};
