@@ -53,7 +53,7 @@ static int qcom_pas_kept_selftest(void){
 	strlcpy(dev.id,"cdsp-kept-test",sizeof(dev.id));
 	kept_region(&pas,&dev);
 	check(!qcom_pas_unassign_memory(&pas)&&fake.calls==1U&&fake.src==shared&&fake.dst_count==1U&&
-		fake.dst.vmid==QCOM_SCM_VMID_HLOS&&fake.dst.perm==QCOM_SCM_PERM_RW&&
+		fake.dst.vmid==QCOM_SCM_VMID_HLOS&&fake.dst.perm==QCOM_SCM_PERM_RWX&&
 		!pas.region_assign_kept[0]&&!pas.assigned_count,
 		"a stopped remote returns the kept region from {HLOS, CDSP} to HLOS");
 	kept_region(&pas,&dev);

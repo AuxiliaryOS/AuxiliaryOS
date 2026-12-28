@@ -94,7 +94,7 @@ static int msa_permissions(ath10k_snoc*s,bool restore){
 		{.vmid=QCOM_SCM_VMID_WLAN,.perm=QCOM_SCM_PERM_RW},
 		{.vmid=QCOM_SCM_VMID_WLAN_CE,.perm=QCOM_SCM_PERM_RW},
 	};
-	qcom_scm_vmperm hlos={.vmid=QCOM_SCM_VMID_HLOS,.perm=QCOM_SCM_PERM_RW};
+	qcom_scm_vmperm hlos={.vmid=QCOM_SCM_VMID_HLOS,.perm=QCOM_SCM_PERM_RWX};
 	int r;
 	if(s->fixed_perm)return 0;
 	for(unsigned i=0;i<s->msa.count;i++){

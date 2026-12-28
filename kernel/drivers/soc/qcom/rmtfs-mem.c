@@ -256,10 +256,14 @@ static bool rmtfs_shared(const qcom_rmtfs_mem*mem){
 	return mem->assignment_active&&mem->ownership!=UINT64_C(1)<<QCOM_SCM_VMID_HLOS;
 }
 
+/*
+ * Back as it was, code included. The buffer is ordinary memory again after this, here or in the next system, and
+ * the hypervisor does not report a fetch that it forbids: it skips the instruction, and with it the whole page.
+ */
 static int rmtfs_reclaim(qcom_rmtfs_mem*mem){
 	static const qcom_scm_vmperm hlos={
 		.vmid=QCOM_SCM_VMID_HLOS,
-		.perm=QCOM_SCM_PERM_RW,
+		.perm=QCOM_SCM_PERM_RWX,
 	};
 	return rmtfs_shared(mem)?mem->assign(mem->physical,mem->size,&mem->ownership,&hlos,1):0;
 }

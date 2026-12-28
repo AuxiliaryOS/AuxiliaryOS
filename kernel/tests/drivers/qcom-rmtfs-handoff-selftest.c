@@ -13,13 +13,14 @@
 static unsigned assigns;
 static int assign_error;
 static uint64_t assign_from,assign_to;
+static uint32_t assign_perm;
 
 static int fake_assign(uint64_t address,size_t size,uint64_t*source,const qcom_scm_vmperm*destination,unsigned count){
 	uint64_t next=0;
 	if(address!=UINT64_C(0x90000000)||size!=4096)return EINVAL;
 	for(unsigned i=0;i<count;i++)next|=UINT64_C(1)<<destination[i].vmid;
 	assigns++;
-	assign_from=*source,assign_to=next;
+	assign_from=*source,assign_to=next,assign_perm=destination[0].perm;
 	if(assign_error)return assign_error;
 	*source=next;
 	return 0;
@@ -75,6 +76,7 @@ static int rmtfs_handoff_selftest(void){
 	assign_error=0;
 	check(!ops->drain(p,prepared)&&assigns==2&&assign_from==WITH_MODEM&&assign_to==HLOS_ONLY,
 		"drain takes the buffer back from the modem");
+	check(assign_perm==QCOM_SCM_PERM_RWX,"with the right to run code, as any other memory has it");
 	check(!mem.ready,"the address is no longer given out");
 	check(!ops->drain(p,prepared)&&assigns==2,"a second drain has nothing to take back");
 	check(!ops->stop(p,prepared),"a reclaimed buffer passes the last check");

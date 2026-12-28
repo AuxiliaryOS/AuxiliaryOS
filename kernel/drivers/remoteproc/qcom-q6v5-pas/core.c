@@ -133,7 +133,7 @@ static int qcom_pas_return_kept(qcom_pas*pas,unsigned index,const qcom_scm_vmper
 int qcom_pas_unassign_memory(qcom_pas*pas){
 	qcom_scm_vmperm hlos={
 		.vmid=QCOM_SCM_VMID_HLOS,
-		.perm=QCOM_SCM_PERM_RW,
+		.perm=QCOM_SCM_PERM_RWX,
 	};
 	int first=0,r;
 	if(!pas)return 0;
@@ -625,7 +625,7 @@ static int qcom_pas_previous_shutdown_main(qcom_pas*pas,const qcom_pas_previous_
  * qcom_pas_assign_memory()).
  */
 static int qcom_pas_reclaim_previous(qcom_pas*pas){
-	const qcom_scm_vmperm hlos={.vmid=QCOM_SCM_VMID_HLOS,.perm=QCOM_SCM_PERM_RW};
+	const qcom_scm_vmperm hlos={.vmid=QCOM_SCM_VMID_HLOS,.perm=QCOM_SCM_PERM_RWX};
 	unsigned reclaimed=0;
 	int r;
 	if(!pas->desc->region_assign_idx||pas->desc->region_assign_shared||pas->assigned_count)return 0;
