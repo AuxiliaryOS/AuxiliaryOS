@@ -63,6 +63,7 @@ driver-acpi-sources := \
 	kernel/drivers/serial/msm-geni-acpi.c \
 	kernel/drivers/storage/ufs/ufs-qcom/acpi.c \
 	kernel/drivers/usb/dwc3/acpi.c \
+	kernel/drivers/usb/typec/switch/fsa4480-acpi.c \
 	kernel/drivers/soc/timer/arm-arch-timer-acpi.c \
 	kernel/drivers/soc/firmware/psci/acpi.c
 
@@ -172,6 +173,7 @@ driver-acpi-$(CONFIG_THERMAL_QCOM) += kernel/drivers/thermal/qcom-tsens-v2/acpi.
 driver-acpi-$(CONFIG_SERIAL_QCOM) += kernel/drivers/serial/msm-geni-acpi.c
 driver-acpi-$(CONFIG_UFS) += kernel/drivers/storage/ufs/ufs-qcom/acpi.c
 driver-acpi-$(CONFIG_USB_DWC3) += kernel/drivers/usb/dwc3/acpi.c
+driver-acpi-$(CONFIG_QCOM_SOC) += kernel/drivers/usb/typec/switch/fsa4480-acpi.c
 ifneq ($(filter arm arm64,$(ARCH)),)
 driver-acpi-y += kernel/drivers/soc/timer/arm-arch-timer-acpi.c
 driver-acpi-y += kernel/drivers/soc/firmware/psci/acpi.c
