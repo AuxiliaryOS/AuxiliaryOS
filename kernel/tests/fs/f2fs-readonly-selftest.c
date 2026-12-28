@@ -710,7 +710,7 @@ static int f2fs_gate_stopped(unsigned reason,int expected){
 	s[2762U+reason]=0xffU;
 	le32(s+3068,f2fs_crc32(F2FS_MAGIC,s,F2FS_SUPER_CRC_OFFSET));
 	memcpy(g->super[1],g->super[0],F2FS_BLOCK_SIZE);
-	int r=f2fs_gate_mount(g,"f2fs-gate-stopped","rw",&folder,&fs);
+	int r=f2fs_gate_mount(g,reason?"f2fs-gate-fault":"f2fs-gate-shutdown","rw",&folder,&fs);
 	bool ok=f2fs_gate_check(r==expected&&(r?!fs&&!g->writes:fs->write_admitted&&!(fs->mount_flags&MS_RDONLY)),
 		reason?"F2FS refuses to write to a volume that a fault has stopped":
 		"F2FS writes to a volume that was shut down");
