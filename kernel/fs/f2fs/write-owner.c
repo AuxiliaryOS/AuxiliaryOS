@@ -63,7 +63,15 @@ int f2fs_tx_owner(f2fs_tx*tx,uint32_t block,f2fs_block_owner*owner){
 	found.nid=optical_le32(summary);
 	f2fs_nat_entry nat;
 	if((r=f2fs_tx_get_nat(tx,found.nid,&nat)))return r;
-	if(!nat.ino||!nat.block)return EUCLEAN;
+	if(!nat.ino||!nat.block){
+		/*
+		 * A node that this transaction made has no entry until it is placed. The blocks under it are looked at like
+		 * the others, with what the node says of itself: a recovery frees them when the file is replaced by another.
+		 */
+		f2fs_write_page*made=f2fs_tx_page(tx,F2FS_TX_NODE,found.nid,false);
+		if(!made||!made->new_node||made->removed||found.log>=F2FS_HOT_NODE)return EUCLEAN;
+		nat.ino=made->ino;
+	}
 	found.ino=nat.ino;
 	uint8_t*node;
 	if((r=f2fs_tx_node(tx,found.nid,&node)))return r;

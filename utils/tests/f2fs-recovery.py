@@ -1702,6 +1702,52 @@ def test_foreign_page(build, initramfs, work, label, reserve):
     print(f"PASS {label}: a block of the same recovery is not taken from its file", flush=True)
 
 
+def patch_grown_and_replaced(image):
+    """The file grows by a block under a node of its own and is synced; then another one of its name is, in its place."""
+    img = F2fsImage(image)
+    _, ino, inode_block = img.nat_lookup(4)
+    if ino != 4 or not inode_block:
+        raise RuntimeError("seed plain file is not inode 4")
+    template = img.read(inode_block * BLOCK, BLOCK)
+    inode = bytearray(template)
+    _, _, direct = inode_layout(inode)
+    nodes = warm_node_blocks(img, 3)
+    grown, fresh = warm_data_blocks(img, 2)
+    img.write(grown * BLOCK, b"\x31" * BLOCK)
+    img.write(fresh * BLOCK, b"\x32" * BLOCK)
+    version = img.node_cp_version()
+    nid = first_free_nid(img)
+    new = first_free_nid(img, nid + 1)
+    dnode = bytearray(BLOCK)
+    put32(dnode, 0, grown)
+    set_node_footer(dnode, nid, ino, 1, NODE_COLD | NODE_FSYNC, version, nodes[1])
+    put64(inode, 16, (direct + 1) * BLOCK)
+    put64(inode, 24, 5)
+    inode[348:360] = bytes(12)
+    set_node_footer(inode, ino, ino, 0, NODE_COLD | NODE_FSYNC, version, nodes[2])
+    refresh_inode_checksum(img, inode)
+    img.write(nodes[0] * BLOCK, dnode)
+    img.write(nodes[1] * BLOCK, inode)
+    img.write(nodes[2] * BLOCK, new_inode_page(img, template, new, fresh, b"plain", version, 0))
+    return nid, new
+
+
+def test_grown_and_replaced(build, initramfs, work):
+    """What the recovery itself wrote for a file is freed again when the file is replaced."""
+    image = work / "grown-replaced.img"
+    create_base_image(image, {"plain": bytes(8192)})
+    _, new = patch_grown_and_replaced(image)
+    run_guest(build, initramfs, image, "recover", guest_log_name(work, "grown-replaced"))
+    fsck_output = fsck_clean(image, work / "grown-replaced.fsck.log")
+    img = F2fsImage(image)
+    if root_entries(img).get("plain") != new:
+        raise RuntimeError("the file that was synced last is not the one of that name")
+    if img.nat_lookup(4)[2]:
+        raise RuntimeError("the replaced file was not removed")
+    print(f"PASS grown-replaced: inode {new} took the name, fsck clean "
+          f"({fsck_output.count('[Ok..]')} Ok checks)", flush=True)
+
+
 def test_bad_root(build, initramfs, work):
     """No checksum tells that the root is damaged, and there is an orphan to free."""
     image = work / "bad-root.img"
@@ -2523,7 +2569,7 @@ def main():
                                            "truncate-keep-size-reserve",
                                            "bad-inode-chksum",
                                            "encrypted-dentry", "foreign-page",
-                                           "foreign-page-reserve", "bad-root"),
+                                           "foreign-page-reserve", "bad-root", "grown-replaced"),
                         action="append")
     args = parser.parse_args()
     build = args.build.resolve()
@@ -2548,7 +2594,8 @@ def main():
                           "nonempty-dir-fallback", "bad-dentry-slash", "bad-dentry-nul",
                           "fallback-no-space",
                           "truncate-keep-size-reserve", "bad-inode-chksum",
-                          "encrypted-dentry", "foreign-page", "foreign-page-reserve", "bad-root"]
+                          "encrypted-dentry", "foreign-page", "foreign-page-reserve", "bad-root",
+                          "grown-replaced"]
     for case in cases:
         if case == "fsync":
             test_fsync(build, initramfs, args.work, case, False)
@@ -2668,6 +2715,8 @@ def main():
             test_foreign_page(build, initramfs, args.work, case, True)
         elif case == "bad-root":
             test_bad_root(build, initramfs, args.work)
+        elif case == "grown-replaced":
+            test_grown_and_replaced(build, initramfs, args.work)
     print(f"F2FS-RECOVERY: {len(cases)} passed, 0 failed")
 
 
