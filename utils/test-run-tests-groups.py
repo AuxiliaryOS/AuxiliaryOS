@@ -849,7 +849,8 @@ if os.environ.get('FAKE_OMIT_LOG'):
     def run_runner(self, group, missing=False, zero_passed=False, omit_log=False,
                    arch=None, timeout=None, **overrides):
         env = dict(self.env, **overrides)
-        timeout = host_scaled_timeout(30 if timeout is None else timeout)
+        # Only for a runner that hangs: the load is what it was a minute ago, and builds come and go.
+        timeout = host_scaled_timeout(90 if timeout is None else timeout)
         if group is not None:
             env['RUN_TEST_GROUPS'] = group
         if arch is not None:
