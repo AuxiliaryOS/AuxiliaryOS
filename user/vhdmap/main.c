@@ -914,7 +914,8 @@ static void on_menu_wanted(int bus,int sub,const ipcbus_message*message,void*use
 	(void)sub,(void)userdata;
 	if(message->type!=IPCBUS_MSG_ACTIVATE)return;
 	int lock=open(SCAN_LOCK,O_RDWR|O_CREAT|O_CLOEXEC,0600);
-	if(lock>=0&&!flock(lock,LOCK_EX))(void)ipcbus_create_method(bus,MENU_TEST,"Rescan",on_menu_told,NULL);
+	if(lock>=0&&!flock(lock,LOCK_EX)&&!ipcbus_set_mode(bus,0700))
+		(void)ipcbus_create_method(bus,MENU_TEST,"Rescan",on_menu_told,NULL);
 	if(lock>=0)close(lock);
 }
 
@@ -956,8 +957,8 @@ static int menu_selftest(void){
 		(void)waitpid(child,NULL,0);
 	}
 	menu_told=0;
-	bool told=(bus=ipcbus_create())>=0&&ipcbus_create_method(bus,MENU_TEST,"Rescan",on_menu_told,NULL)>=0&&
-		!scan_mounts(root,0,&opt);
+	bool told=(bus=ipcbus_create())>=0&&!ipcbus_set_mode(bus,0700)&&
+		ipcbus_create_method(bus,MENU_TEST,"Rescan",on_menu_told,NULL)>=0&&!scan_mounts(root,0,&opt);
 	for(unsigned i=0;told&&menu_told<2&&i<50;i++)(void)ipcbus_poll(bus,100);
 	told=told&&menu_told==2;
 	printf("%s: a boot menu that is there is told of each disk\n",told?"ok":"FAIL");

@@ -8069,7 +8069,8 @@ static bool shell_mobile_test_ends_layout_choice(void){
 	if(!child){
 		unsigned ended=0;
 		int bus=ipcbus_create();
-		if(bus<0||ipcbus_create_method(bus,path,"ChooseLayout",shell_mobile_test_choice,&ended)<0||
+		if(bus<0||ipcbus_set_mode(bus,0700)<0||
+			ipcbus_create_method(bus,path,"ChooseLayout",shell_mobile_test_choice,&ended)<0||
 			write(ready[1],&byte,1)!=1)_exit(1);
 		for(unsigned turn=0;turn<200U&&ended<2U;turn++)
 			if(ipcbus_poll(bus,20)<0&&errno!=EINTR)break;
