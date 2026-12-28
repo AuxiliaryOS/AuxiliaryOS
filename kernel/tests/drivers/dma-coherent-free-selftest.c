@@ -3599,7 +3599,9 @@ static int coherent_overlap_case(struct coherent_test *test)
 	require(test, cpu && scattered, "allocate coherent buffers of both kinds");
 	require(test, streaming_refused(&direct, cpu + 64, 64, EBUSY),
 		"another device may not stream a coherent buffer");
-	require(test, streaming_refused(dev, cpu + PAGE_SIZE, 2 * PAGE_SIZE, EINVAL),
+	/* EBUSY when the page behind it is of another coherent buffer, as that of the scattered one may be */
+	require(test, streaming_refused(dev, cpu + PAGE_SIZE, 2 * PAGE_SIZE, EINVAL) ||
+		streaming_refused(dev, cpu + PAGE_SIZE, 2 * PAGE_SIZE, EBUSY),
 		"a streaming buffer may not run past a coherent one");
 	linear = (uint8_t *)mm_phys_to_virt(mm_virt_to_phys((uintptr_t)scattered));
 	require(test, linear != scattered && streaming_refused(&direct, linear, 64, EBUSY) &&
