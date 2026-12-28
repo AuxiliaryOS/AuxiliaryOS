@@ -494,8 +494,12 @@ int qcom_adc_probe(device*dev){
 	 * Linux's driver core selects the "default" pin state before probe.
 	 * A thermistor wired to a PMIC GPIO is described there with a
 	 * high-impedance bias; without it the GPIO's pull skews the divider.
+	 * A GPIO that belongs to another processor is EBUSY: that one has set
+	 * it up, and as in Linux the device is probed all the same.
 	 */
-	if((r=pinctrl_apply_default(dev))!=0)return r;
+	r=pinctrl_apply_default(dev);
+	if(r==EBUSY)dev_debug(dev,"the default pin state has a GPIO of another processor");
+	else if(r)return r;
 	for(unsigned i=0;i<base_count;i++){
 		if(
 			of_read_u32_index(&dev->of,"reg",(int)i,&base)!=0||
