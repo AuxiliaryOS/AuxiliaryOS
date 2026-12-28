@@ -527,7 +527,7 @@ int main(void)
 	char *create[] = { "create", "guest", image, "--memory", "2M",
 			   "--hold-ms", "100" };
 	char *console[] = { "console", "1" };
-	int image_fd, stop_fd, server, input[2], output[2], saved_stdin, saved_stdout;
+	int image_fd, stop_fd, server, input[2], output[2];
 	int child_status;
 	pid_t creator;
 
@@ -708,25 +708,35 @@ int main(void)
 	check(pipe(input) == 0 && pipe(output) == 0 && write(input[1], "", 0) == 0,
 		  "prepare console input");
 	close(input[1]);
-	saved_stdin = dup(STDIN_FILENO);
-	saved_stdout = dup(STDOUT_FILENO);
-	dup2(input[0], STDIN_FILENO);
-	dup2(output[1], STDOUT_FILENO);
-	check(vmctl_dispatch(&context, 2, console) == 0, "attach console");
-	dup2(saved_stdin, STDIN_FILENO);
-	dup2(saved_stdout, STDOUT_FILENO);
-	close(saved_stdin);
-	close(saved_stdout);
-	close(input[0]);
-	close(output[1]);
 	{
 		static char payload[16384];
 		size_t length = 0;
 		ssize_t got;
+		/* More than a pipe has to hold: it is read while the relay writes. */
+		pid_t relay = fork();
+
+		if (!relay) {
+			int child_result;
+
+			dup2(input[0], STDIN_FILENO);
+			dup2(output[1], STDOUT_FILENO);
+			close(input[0]);
+			close(output[0]);
+			close(output[1]);
+			context.bus = ipcbus_create();
+			child_result = vmctl_dispatch(&context, 2, console);
+			ipcbus_destroy(context.bus);
+			_exit(child_result);
+		}
+		close(input[0]);
+		close(output[1]);
 		while (length < sizeof(payload) &&
 		       (got = read(output[0], payload + length,
 			       sizeof(payload) - length)) > 0)
 			length += (size_t)got;
+		check(relay > 0 && waitpid(relay, &child_status, 0) == relay &&
+		      WIFEXITED(child_status) && WEXITSTATUS(child_status) == 0,
+		      "attach console");
 		check(length == sizeof(payload) && payload[0] == 0 &&
 		      payload[1] == 31 && payload[sizeof(payload) - 1] ==
 			(char)((sizeof(payload) - 1U) * 31U),
