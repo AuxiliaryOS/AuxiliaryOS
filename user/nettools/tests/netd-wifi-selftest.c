@@ -36,6 +36,9 @@ static unsigned rfkill_mode;
 static char scanned_at[NETD_PATH_MAX];
 static bool radio_scanning;
 static int64_t radio_cookie;
+static unsigned country_calls;
+static int country_error;
+static char country_set[8];
 static unsigned watches;
 static ipcbus_event_cb watch_cb;
 static void*watch_data;
@@ -167,6 +170,14 @@ static int fake_call_method_writer(int bus,const char*path,const char*name,ipcbu
 	ipcbus_result*result){
 	if(strncmp(path,WIRELESS,sizeof(WIRELESS)-1))
 		return ipcbus_call_method_writer(bus,path,name,w,result);
+	if(!strcmp(name,"SetCountry")){
+		const char*country=ipcbus_view_string(ipcbus_view_get(ipcbus_view_root(w->buf,w->len,NULL),"alpha2"),NULL);
+		memset(result,0,sizeof(*result));
+		country_calls++;
+		strlcpy(country_set,!strcmp(path,WIRELESS "/wlan0")&&country?country:"?",sizeof(country_set));
+		result->status=-country_error;
+		return 0;
+	}
 	strlcpy(scanned_at,path,sizeof(scanned_at));
 	memset(result,0,sizeof(*result));
 	errno=ENODATA;
@@ -228,6 +239,23 @@ int main(void){
 	radio_state(false,7);
 	check(published(n.bus,&n.wifi[0],false,7),"a scan that ends is published without a link event");
 	check(watches==1,"a radio's State is watched once however often it is polled");
+
+	check(netd_wifi_set_country(&n,"cn")==EINVAL&&netd_wifi_set_country(&n,"CHN")==EINVAL&&
+		netd_wifi_set_country(&n,"C")==EINVAL&&!netd_wifi_set_country(&n,"")&&!country_calls,
+		"what is no country never reaches the radio");
+	country_error=EBUSY;
+	check(!netd_wifi_set_country(&n,"CN")&&country_calls==1&&!strcmp(country_set,"CN"),"the radio is told its country");
+	country_error=0;
+	radio_state(true,8);
+	check(country_calls==1,"a radio that scans is left alone");
+	radio_state(false,8);
+	check(country_calls==2,"one that was busy is told again when it is not");
+	radio_state(false,9);
+	check(!netd_wifi_poll(&n)&&country_calls==2,"but only until it took it");
+	country_error=EOPNOTSUPP;
+	check(!netd_wifi_set_country(&n,"00")&&country_calls==3&&!strcmp(country_set,"00"),"a radio may refuse");
+	radio_state(false,10);
+	check(!netd_wifi_poll(&n)&&country_calls==3,"and is not asked again");
 
 	cJSON*profile=cJSON_Parse("{\"wifi\":{\"ssid_hex\":\"74657374\"}}");
 	scanned_at[0]=0;

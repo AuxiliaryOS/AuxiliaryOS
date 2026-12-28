@@ -693,6 +693,31 @@ int netd_config_load(netd*n){
 	return r;
 }
 
+static void country_load(netd*n){
+	ipcbus_value*value=NULL;
+	const char*country;
+	if(conf_get(n->bus,CONF_NAMESPACE_SYSTEM,NETD_COUNTRY_PATH,&value)<0&&errno!=ENOENT)return;
+	country=value?ipcbus_value_as_string(value,NULL):NULL;
+	(void)netd_wifi_set_country(n,country?country:"");
+	ipcbus_value_free(value);
+}
+
+static void country_event(int bus,int sub,const ipcbus_message*msg,void*data){
+	netd*n=data;
+	(void)bus;
+	if(msg->type==IPCBUS_MSG_HANGUP){
+		n->country_watch=-1;
+		ipcbus_close(sub);
+	}else if(conf_changed(msg,NETD_COUNTRY_PATH))country_load(n);
+}
+
+/* confd may come back after it went: this is called again until it is heard. */
+void netd_country_watch(netd*n){
+	if(n->country_watch>=0)return;
+	n->country_watch=conf_watch(n->bus,CONF_NAMESPACE_SYSTEM,country_event,n);
+	if(n->country_watch>=0)country_load(n);
+}
+
 static void profiles_rebuild(netd*n){
 	cJSON*profiles=cJSON_GetObjectItemCaseSensitive(n->config,"profiles");
 	netd_profile*old=NULL;

@@ -132,7 +132,7 @@ int netd_main(int argc,char**argv){
 	if(!n)return 1;
 	n->bus=n->signal_fd=n->timer_fd=n->startup_fd=-1;
 	n->kernel_sub=n->dhcp_sub=n->dhcp_state=-1;
-	n->modemd_watch=-1;
+	n->modemd_watch=n->country_watch=-1;
 	n->root_events=-1;
 	netd_validate_init(n);
 	for(size_t i=0;i<ARRAY_SIZE(n->owners);i++)n->owners[i].pidfd=-1;
@@ -168,6 +168,7 @@ int netd_main(int argc,char**argv){
 	if((result=netd_subscribe_kernel(n,NETD_KERNEL_BUS)))goto done;
 	STAGE("kernel snapshot");
 	if((result=netd_snapshot(n)))goto done;
+	netd_country_watch(n);
 	if((result=netd_wifi_poll(n)))goto done;
 	STAGE("kernel owner");
 	if((result=owner_acquire(n)))goto done;
@@ -206,6 +207,7 @@ int netd_main(int argc,char**argv){
 			if(ipcbus_poll(n->bus,0)<0&&errno!=EINTR){result=errno;goto done;}
 			(void)netd_service_poll(n);
 			(void)netd_subscribe_dhcp(n);
+			netd_country_watch(n);
 			dhcp_state_publish(n);
 		}
 		netd_owner_reap(n);

@@ -16,6 +16,7 @@ typedef struct netd_kernel{
 	unsigned incarnation;
 }netd_kernel;
 
+#define NETD_COUNTRY_PATH "/network/country"
 #define NETD_MAX_OWNERS 32U
 #define NETD_MAX_CONNECTION_REFS 8U
 #define NETD_MAX_WIFI 32U
@@ -126,6 +127,9 @@ typedef struct netd_wifi{
 	bool scanning;
 	bool blocked_soft;
 	bool blocked_hard;
+	/* The country it was told last, and whether its answer is still to come. */
+	char country[3];
+	bool country_asked;
 	uint64_t state_hash;
 	bool state_hash_valid;
 	int info_prop,state_prop,events,state_watch;
@@ -301,6 +305,10 @@ struct netd{
 	netd_dns_socket dns_sockets[NETD_DNS_SOCKET_MAX];
 	netd_wifi wifi[NETD_MAX_WIFI];
 	size_t nwifi;
+	/* Two capital letters or "00"; empty leaves the radios as they are. */
+	char country[3];
+	bool country_refused;
+	int country_watch;
 	netd_ephemeral_secret secrets[NETD_MAX_EPHEMERAL_SECRETS];
 	netd_validator validator;
 	unsigned validate_next;
@@ -392,6 +400,7 @@ extern int netd_operation_finish(netd*n,netd_connection*connection,
 extern void netd_profiles_reload(netd*n);
 
 extern int netd_config_load(netd*n);
+extern void netd_country_watch(netd*n);
 extern int netd_config_default(cJSON**out);
 extern int netd_config_validate(netd*n,cJSON*value,char*error,size_t size);
 extern int netd_config_commit(netd*n,cJSON*value,bool persist,char*error,
@@ -459,6 +468,7 @@ extern int netd_test_service_ping(netd*n,const ipcbus_message*msg);
 #endif
 extern int netd_wifi_init(netd*n);
 extern int netd_wifi_poll(netd*n);
+extern int netd_wifi_set_country(netd*n,const char*country);
 extern netd_wifi*netd_wifi_find(netd*n,const char*id);
 extern netd_wifi*netd_wifi_by_link(netd*n,const char*link);
 extern int netd_wifi_connect(netd*n,netd_wifi*wifi,const char*profile);

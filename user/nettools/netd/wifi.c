@@ -5,6 +5,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<unistd.h>
+#include<aux-log.h>
 #include<ipcbus-value.h>
 #include"../nettools.h"
 #include"netd.h"
@@ -311,6 +312,43 @@ done:
 	return 0;
 }
 
+/* The radio keeps to the channels and the power it has. */
+static void wifi_country_refused(const netd_wifi*w,int error){
+	aux_log(AUX_LOG_INFO,"netd","%s: country not taken: %s",w->ifname,strerror(error));
+}
+
+/* Tells the radio once; one that is busy is asked again when its State changes. */
+static void wifi_country(netd*n,netd_wifi*w){
+	ipcbus_writer args;
+	ipcbus_result answer={0};
+	int r=0;
+	if(!n->country[0]||!strcmp(w->country,n->country)||w->scanning||w->authorized)return;
+	ipcbus_writer_init(&args,NULL,0);
+	ipcbus_write_map_begin(&args);
+	ipcbus_write_key(&args,"alpha2");ipcbus_write_string(&args,n->country);
+	ipcbus_write_map_end(&args);
+	if(ipcbus_call_method_writer(n->bus,w->path,"SetCountry",&args,&answer)<0)r=errno;
+	else if(answer.status<0)r=-answer.status;
+	ipcbus_writer_fini(&args);
+	ipcbus_result_release(n->bus,&answer);
+	if(r==EBUSY||r==EAGAIN)return;
+	strlcpy(w->country,n->country,sizeof(w->country));
+	w->country_asked=!r;
+	if(r)wifi_country_refused(w,r);
+}
+
+int netd_wifi_set_country(netd*n,const char*country){
+	bool valid=!strcmp(country,"00")||(country[0]>='A'&&country[0]<='Z'&&
+		country[1]>='A'&&country[1]<='Z'&&!country[2]);
+	bool refused=!valid&&country[0];
+	if(refused&&!n->country_refused)
+		aux_log(AUX_LOG_WARN,"netd","%s: %s",NETD_COUNTRY_PATH,strerror(EINVAL));
+	n->country_refused=refused;
+	strlcpy(n->country,valid?country:"",sizeof(n->country));
+	for(size_t i=0;i<n->nwifi;i++)if(n->wifi[i].present)wifi_country(n,&n->wifi[i]);
+	return refused?EINVAL:0;
+}
+
 static int wifi_state_read(netd*n,netd_wifi*w,bool*publish){
 	ipcbus_result result={0};
 	ipcbus_view value;
@@ -356,6 +394,12 @@ static int wifi_state_read(netd*n,netd_wifi*w,bool*publish){
 			*publish=true;
 		}else if(!error&&w->last_error[0]){
 			w->last_error[0]=0;*publish=true;
+		}
+		/* The firmware answers after the call that asked it. */
+		error=(int)view_int(value,"regulatory_status",0);
+		if(w->country_asked&&error!=EINPROGRESS){
+			w->country_asked=false;
+			if(error)wifi_country_refused(w,error);
 		}
 	}
 	bssid=ipcbus_view_blob(ipcbus_view_get(value,"bssid"),&length);
@@ -445,8 +489,9 @@ static void wifi_state_event(int bus,int sub,const ipcbus_message*msg,void*data)
 		return;
 	}
 	if(msg->type!=IPCBUS_MSG_UP&&msg->type!=IPCBUS_MSG_CHANGED)return;
-	if(!wifi_state_read(w->netd,w,&publish)&&publish)
-		wifi_publish_state(w->netd,w,"state-changed");
+	if(wifi_state_read(w->netd,w,&publish))return;
+	wifi_country(w->netd,w);
+	if(publish)wifi_publish_state(w->netd,w,"state-changed");
 }
 
 static int wifi_probe(netd*n,const char*phy){
@@ -518,6 +563,8 @@ static int wifi_probe(netd*n,const char*phy){
 		return -r;
 	}
 	if(r)publish=true;
+	/* Before there is an object that anybody could ask for a scan. */
+	wifi_country(n,w);
 	if(w->info_prop<0){
 		if((r=wifi_create_objects(n,w)))return r;
 		publish=true;
