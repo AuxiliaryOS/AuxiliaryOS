@@ -1370,6 +1370,92 @@ static void test_handoff(void){
 	check(passed,"nine normal EFI handoffs do not exhaust the reset budget");
 }
 
+/* What the next OS is told about the disk image that it starts from. */
+static void test_boot_image(void){
+	static const uint8_t partition[16]={0x33,0x22,0x11,0x00,0x55,0x44,0x77,0x66,0x88,0x99,0xaa,0xbb,0xcc,0xdd,0xee,0xff};
+	static const char path[]="/auxos/disks/win 11.vhdx",uuid[]="00112233-4455-6677-8899-AABBccddeeff";
+	static const char*const bad[]={"","auxos/a.vhdx","/","//a.vhdx","/auxos//a.vhdx","/auxos/./a.vhdx","/auxos/../a.vhdx","/auxos/"};
+	static const struct{
+		const char*name;
+		const char*label;
+		const char*partuuid;
+	}disks[]={
+		{"sda",NULL,NULL},{"sda9","super","ffffffff-4455-6677-8899-aabbccddeeff"},{"sda10","userdata",uuid},
+		{"dm-3p1","userdata",uuid},{"vdisk0p1","userdata",uuid},{"loop0p1","userdata",uuid},{"sdb1","userdata",NULL},
+		{"sdc1","userdata",uuid},
+	};
+	uint8_t data[64],guid[16];
+	bool refused=true;
+	size_t size=bootmgrd_image_encode(partition,path,data,sizeof(data)),length=sizeof(path)-1U;
+	check(size==36U+length&&!memcmp(data,"ABIM\1\0\44\0",8)&&data[8]==size&&!data[9]&&!data[10]&&!data[11]&&
+		!memcmp(data+12,"\0\0\0\0",4)&&!memcmp(data+16,partition,16)&&data[32]==length&&!data[33]&&!data[34]&&!data[35]&&
+		!memcmp(data+36,path,length),"the image a loader starts from is described as winvdisks reads it");
+	check(!bootmgrd_image_encode(partition,path,data,size-1U),"a path that does not fit is not cut");
+	for(size_t i=0;i<sizeof(bad)/sizeof(*bad);i++)if(bootmgrd_image_encode(partition,bad[i],data,sizeof(data)))refused=false;
+	check(refused,"a path that is not absolute and plain is refused");
+	ipcbus_writer writer;
+	const void*bytes=NULL;
+	size_t used=0;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_array_begin(&writer);
+	for(size_t i=0;i<sizeof(disks)/sizeof(*disks);i++){
+		ipcbus_write_map_begin(&writer);
+		ipcbus_write_key(&writer,"name");ipcbus_write_string(&writer,disks[i].name);
+		ipcbus_write_key(&writer,"label");
+		if(disks[i].label)ipcbus_write_string(&writer,disks[i].label);
+		else ipcbus_write_null(&writer);
+		ipcbus_write_key(&writer,"partuuid");
+		if(disks[i].partuuid)ipcbus_write_string(&writer,disks[i].partuuid);
+		else ipcbus_write_null(&writer);
+		ipcbus_write_map_end(&writer);
+	}
+	ipcbus_write_array_end(&writer);
+	bool ready=!ipcbus_writer_finish(&writer,&bytes,&used);
+	check(ready,"make a list of disks");
+	if(ready){
+		ipcbus_view entries=ipcbus_view_root(bytes,used,NULL);
+		memset(guid,0,sizeof(guid));
+		check(bootmgrd_image_partition(entries,"sda10",true,guid)==1&&!memcmp(guid,partition,16),
+			"a mounted partition is found by its name, with its GUID as the GPT has it");
+		check(!bootmgrd_image_partition(entries,"sda",true,guid)&&!bootmgrd_image_partition(entries,"dm-3p1",true,guid),
+			"not one without a GUID or in a disk made from a file");
+		check(bootmgrd_image_partition(entries,"userdata",false,guid)==2,
+			"two physical partitions of one name are both counted");
+	}
+	ipcbus_writer_fini(&writer);
+	aux_efi_domain_request domain={.execution=AUX_EFI_EXECUTION_AUTO};
+	int bus=ipcbus_create();
+	ipcbus_result result={0};
+	static const uint8_t vendor[16]={0x26,0x55,0xad,0x09,0xf4,0xf0,0x99,0x4d,0xb2,0x3d,0x9e,0xcc,0xcd,0xbb,0x23,0x03};
+	ready=bus>=0&&!aux_efi_create(bus,&domain);
+	check(ready,"create a runtime for a loader");
+	if(ready){
+		size=bootmgrd_image_encode(partition,path,data,sizeof(data));
+		check(!bootmgrd_image_set(bus,domain.info.id,domain.info.generation,data,size),"leave the image in the runtime of the loader");
+		check(bootmgrd_image_set(bus,domain.info.id,domain.info.generation+1U,data,size)<0,"not in another one of the same number");
+		for(unsigned i=0;i<2U;i++){
+			int64_t attributes=0;
+			size_t got=0;
+			ipcbus_writer_init(&writer,NULL,0);
+			ipcbus_write_map_begin(&writer);
+			ipcbus_write_key(&writer,"Id");ipcbus_write_int(&writer,i?1:(int64_t)domain.info.id);
+			ipcbus_write_key(&writer,"Name");ipcbus_write_string(&writer,"AuxBootImage");
+			ipcbus_write_key(&writer,"Guid");ipcbus_write_blob(&writer,vendor,sizeof(vendor));
+			ipcbus_write_map_end(&writer);
+			int r=ipcbus_call_method_writer(bus,"/kernel/efi/variables","Get",&writer,&result);
+			const void*value=r<0||result.status<0?NULL:ipcbus_view_blob(ipcbus_view_get(result.value,"Data"),&got);
+			if(i)check(!value,"the default runtime does not have it");
+			else check(value&&got==size&&!memcmp(value,data,size)&&
+				ipcbus_view_int(ipcbus_view_get(result.value,"Attributes"),&attributes)&&attributes==6,
+				"the next OS can read it, and it is not kept in flash");
+			ipcbus_result_release(bus,&result);
+			ipcbus_writer_fini(&writer);
+		}
+		(void)aux_efi_destroy(bus,&(aux_efi_domain_request){.id=domain.info.id,.generation=domain.info.generation});
+	}
+	if(bus>=0)(void)ipcbus_destroy(bus);
+}
+
 static void test_malformed_runtime(void){
 	ipcbus_writer raw,filtered;
 	ipcbus_writer_init(&raw,NULL,0);
@@ -2662,6 +2748,7 @@ int main(void){
 	test_reset();
 	test_shutdown();
 	test_handoff();
+	test_boot_image();
 	bootmgrd_close(&server);
 	fake_conf_end();
 	(void)ipcbus_destroy(client);

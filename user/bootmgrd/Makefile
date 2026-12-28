@@ -1,6 +1,7 @@
 target-user-bootmgrd-core += $(O)/user/bootmgrd/server.c.o
 target-user-bootmgrd-core += $(O)/user/bootmgrd/efi.c.o
 target-user-bootmgrd-core += $(O)/user/bootmgrd/boot.c.o
+target-user-bootmgrd-core += $(O)/user/bootmgrd/image.c.o
 target-user-bootmgrd-core += $(O)/user/bootmgrd/dma.c.o
 target-user-bootmgrd-core += $(O)/user/bootmgrd/bootdebug.c.o
 target-user-bootmgrd-core += $(O)/user/libbcdedit.so

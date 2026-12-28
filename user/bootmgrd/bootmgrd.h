@@ -53,6 +53,13 @@ extern const bootmgrd_ops bootmgrd_default_ops;
 extern int bootmgrd_boot_efi(const bootmenu_entry*entry,int32_t*exit_code,uint64_t*status);
 /* Exercise runner return handling without changing production reset semantics. */
 extern int bootmgrd_boot_efi_test(const bootmenu_entry*entry,int32_t*exit_code,uint64_t*status);
+/* Leave the image that an entry starts from to the next OS, in the runtime that the entry runs in. */
+extern void bootmgrd_tell_image(int bus,const char*image,uint64_t id,uint64_t generation);
+/* What it is told: the bytes used of out, or 0 for a path that is not absolute and plain or does not fit. */
+extern size_t bootmgrd_image_encode(const uint8_t guid[16],const char*path,uint8_t*out,size_t size);
+/* How many partitions of physical disks source is, as the name of a device or a label, and the GUID of the last. */
+extern size_t bootmgrd_image_partition(ipcbus_view entries,const char*source,bool device,uint8_t guid[16]);
+extern int bootmgrd_image_set(int bus,uint64_t id,uint64_t generation,const void*data,size_t size);
 extern int bootmgrd_dma_survey_store(const char*root,bootmgrd_dma_survey*survey);
 extern int bootmgrd_dma_survey_partition(
 	const char*name,const bootmgrd_dma_disk_ops*ops,bootmgrd_dma_survey*survey

@@ -129,6 +129,7 @@ static int bootmgrd_boot_efi_run(const bootmenu_entry*entry,int32_t*exit_code,ui
 		request->generation=owned?domain.info.generation:0;
 		request->reset_requested=0;
 		request->reset_data_size=0;
+		if(owned)bootmgrd_tell_image(fd,entry->image,domain.info.id,domain.info.generation);
 		r=aux_efi_run(fd,request);
 		saved=errno;
 		if(owned&&!(r==0&&request->reset_requested))bootmgrd_efi_destroy(fd,&domain);
