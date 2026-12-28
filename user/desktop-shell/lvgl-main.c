@@ -269,10 +269,12 @@ typedef struct shell_notification_action_target{
  * one once and hands back a descriptor, which is mapped read-only here. Every
  * process that shows the same icon therefore reads the same pages.
  */
-#define SHELL_ICON_CACHE_ENTRIES 32U
+/* Far more than there are icons and sizes: a notification may name anything. */
+#define SHELL_ICON_CACHE_ENTRIES 512U
 #define SHELL_TASK_ICON_SIZE shell_prefs_px(18U)
 
 typedef struct shell_icon_slot{
+	struct shell_icon_slot*next;
 	char name[WM_ICON_NAME_MAX];
 	uint32_t size;
 	void*pixels;
@@ -714,7 +716,8 @@ typedef struct shell_state{
 	int touchpad_wm_watch;
 	bool touchpad_wm_watching;
 	uint64_t touchpad_wm_watch_retry_ms;
-	shell_icon_slot icons[SHELL_ICON_CACHE_ENTRIES];
+	/* Each on its own: LVGL keeps pointers to the descriptors. */
+	shell_icon_slot*icons;
 	size_t icon_count;
 	/* The last work area the manager did not take, and when to offer it again. */
 	uint32_t failed_workarea_top,failed_workarea_bottom;
@@ -3036,14 +3039,15 @@ static const lv_image_dsc_t*shell_pool_icon(
 	int fd=-1;
 	if(!state||!name||!name[0])return NULL;
 	if(!size)size=24U;
-	for(size_t index=0;index<state->icon_count;index++){
-		slot=&state->icons[index];
+	for(slot=state->icons;slot;slot=slot->next){
 		if(slot->size!=size||strcmp(slot->name,name))continue;
 		return slot->valid?&slot->descriptor:NULL;
 	}
 	if(state->icon_count>=SHELL_ICON_CACHE_ENTRIES)return NULL;
-	slot=&state->icons[state->icon_count++];
-	memset(slot,0,sizeof(*slot));
+	if(!(slot=calloc(1,sizeof(*slot))))return NULL;
+	slot->next=state->icons;
+	state->icons=slot;
+	state->icon_count++;
 	strlcpy(slot->name,name,sizeof(slot->name));
 	slot->size=size;
 	/* imaged's shared segment first; the manager's pool only when imaged is not running. */
