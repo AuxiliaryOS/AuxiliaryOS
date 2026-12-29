@@ -834,6 +834,8 @@ struct DiskBinding {
     ConfigurationService::DiskReservation reservation;
     std::shared_ptr<const void> lease;
     Fd write_lock;
+    bool writable = false;
+    Ends write_ends() const { return writable ? Ends::by_itself : Ends::on_request; }
 };
 
 DiskBinding bind_registered_disk(
@@ -855,6 +857,7 @@ DiskBinding bind_registered_disk(
     DiskBinding binding;
     binding.path = std::move(guarded.physical_path);
     binding.reservation = std::move(guarded.reservation);
+    binding.writable = writable;
     if (writable && guarded.file_lease) {
         auto file_lease = std::static_pointer_cast<const config::DiskFileLeases::Lease>(guarded.file_lease);
         // Windows on partitions of its own is no file: wintool opens those for itself alone.
@@ -1692,7 +1695,8 @@ TaskCompletion WindowsOperationService::execute(
             args.push_back("--partition");
             args.push_back(std::to_string(request["partition"].asInt()));
         }
-        const auto outcome = run_wintool(resolved_tool(), args, false, control, *stopping_, binding.write_lock.get());
+        const auto outcome = run_wintool(
+            resolved_tool(), args, false, control, *stopping_, binding.write_lock.get(), 4u << 20, binding.write_ends());
         if (outcome.cancelled) return TaskCompletion::cancelled();
         if (outcome.exit_code != 0) {
             Json::Value err_payload;
@@ -1835,7 +1839,8 @@ TaskCompletion WindowsOperationService::execute(
         bool set_rtc_universal,
         bool skip_bcd,
         BuiltinInstallSummary* summary,
-        int lock_fd = -1 // of a disk that is there already: what writes to that is never stopped halfway
+        int lock_fd = -1, // of a disk that is there already: what writes to that is never stopped halfway
+        Ends ends = Ends::on_request
     ) -> std::optional<TaskCompletion> {
         const auto pack = load_builtin_driver_pack(context_.data_dir);
         if (!pack.available) {
@@ -1872,7 +1877,7 @@ TaskCompletion WindowsOperationService::execute(
         if (!install_cert) args.push_back("--no-certificates");
         if (!register_root_devices) args.push_back("--no-root-devices");
         control.progress({"check_drivers", "items", 0, std::nullopt});
-        const auto added = run_wintool(tool, args, true, control, *stopping_, lock_fd);
+        const auto added = run_wintool(tool, args, true, control, *stopping_, lock_fd, 4u << 20, ends);
         if (added.cancelled) return TaskCompletion::cancelled();
         if (added.exit_code != 0)
             return wintool_failure(added, "Failed to install the built-in Windows drivers", action, request["diskId"].asString());
@@ -1890,7 +1895,7 @@ TaskCompletion WindowsOperationService::execute(
                 {"image", "set-registry", disk_path,
                  "HKLM\\SYSTEM\\CurrentControlSet\\Control\\TimeZoneInformation",
                  "RealTimeIsUniversal", "REG_DWORD", "1"},
-                false, control, *stopping_, lock_fd);
+                false, control, *stopping_, lock_fd, 4u << 20, ends);
             if (out.cancelled) return TaskCompletion::cancelled();
             if (out.exit_code != 0) {
                 return wintool_failure(out, "Failed to configure RealTimeIsUniversal", action, request["diskId"].asString());
@@ -1910,7 +1915,7 @@ TaskCompletion WindowsOperationService::execute(
                 {"image", "set-registry", disk_path,
                  "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Power",
                  "PlatformAoAcOverride", "REG_DWORD", "0"},
-                false, control, *stopping_, lock_fd);
+                false, control, *stopping_, lock_fd, 4u << 20, ends);
             if (out.cancelled) return TaskCompletion::cancelled();
             if (out.exit_code != 0) {
                 return wintool_failure(out, "Failed to configure PlatformAoAcOverride", action, request["diskId"].asString());
@@ -1920,7 +1925,7 @@ TaskCompletion WindowsOperationService::execute(
         if (enable_test_signing && pack.test_signing && !skip_bcd) {
             const auto out = run_wintool(
                 tool, {"bcd", "set", disk_path, "{default}", "testsigning", "on"},
-                false, control, *stopping_, lock_fd);
+                false, control, *stopping_, lock_fd, 4u << 20, ends);
             if (out.cancelled) return TaskCompletion::cancelled();
             if (out.exit_code != 0) {
                 return wintool_failure(out, "Failed to enable BCD testsigning", action, request["diskId"].asString());
@@ -2028,7 +2033,9 @@ TaskCompletion WindowsOperationService::execute(
                     true,
                     true,
                     request.get("dataOnly", false).asBool(),
-                    &builtin_summary);
+                    &builtin_summary,
+                    -1,
+                    ends);
                 err.has_value()) {
                 return err;
             }
@@ -2703,7 +2710,7 @@ TaskCompletion WindowsOperationService::execute(
             }
 
             const int bcd_lock = bcd_binding ? bcd_binding->write_lock.get() : -1;
-            const auto copy_out = run_wintool(tool, {"bcd", "copy", target_path, source_obj, desc}, false, control, *stopping_, bcd_lock);
+            const auto copy_out = run_wintool(tool, {"bcd", "copy", target_path, source_obj, desc}, false, control, *stopping_, bcd_lock, 4u << 20, Ends::by_itself);
             if (copy_out.cancelled) return TaskCompletion::cancelled();
             if (copy_out.exit_code != 0) {
                 return wintool_failure(copy_out, "Failed to create BCD entry", action, request["diskId"].asString());
@@ -2719,12 +2726,12 @@ TaskCompletion WindowsOperationService::execute(
             control.progress({"bcd_add_entry", "items", 1, 3});
 
             auto rollback_and_fail = [&](const ProcessOutcome& failed, const std::string& fallback_msg) -> TaskCompletion {
-                (void)run_wintool(tool, {"bcd", "delete", target_path, created_guid}, false, control, *stopping_, bcd_lock);
+                (void)run_wintool(tool, {"bcd", "delete", target_path, created_guid}, false, control, *stopping_, bcd_lock, 4u << 20, Ends::by_itself);
                 return wintool_failure(failed, fallback_msg, action, request["diskId"].asString());
             };
 
             auto set_elem = [&](const std::string& target_obj, const std::string& elem, const std::string& val) -> std::optional<TaskCompletion> {
-                const auto out = run_wintool(tool, {"bcd", "set", target_path, target_obj, elem, val}, false, control, *stopping_, bcd_lock);
+                const auto out = run_wintool(tool, {"bcd", "set", target_path, target_obj, elem, val}, false, control, *stopping_, bcd_lock, 4u << 20, Ends::by_itself);
                 if (out.cancelled) return TaskCompletion::cancelled();
                 if (out.exit_code != 0) {
                     return rollback_and_fail(out, "Failed to set BCD element " + elem);
@@ -2779,7 +2786,7 @@ TaskCompletion WindowsOperationService::execute(
                 if (auto err = set_elem(created_guid, "device", ramdisk_val)) return *err;
                 if (auto err = set_elem(created_guid, "osdevice", ramdisk_val)) return *err;
                 if (!ramdisk_opts_guid.empty() && request["sdiPath"].isString()) {
-                    (void)run_wintool(tool, {"bcd", "set", target_path, ramdisk_opts_guid, "ramdisksdipath", request["sdiPath"].asString()}, false, control, *stopping_, bcd_lock);
+                    (void)run_wintool(tool, {"bcd", "set", target_path, ramdisk_opts_guid, "ramdisksdipath", request["sdiPath"].asString()}, false, control, *stopping_, bcd_lock, 4u << 20, Ends::by_itself);
                 }
                 const bool winpe = request.get("winpe", true).asBool();
                 if (auto err = set_elem(created_guid, "winpe", winpe ? "on" : "off")) return *err;
@@ -2789,7 +2796,7 @@ TaskCompletion WindowsOperationService::execute(
             control.progress({"bcd_add_entry", "items", 2, 3});
 
             if (request.get("addToDisplayOrder", true).asBool()) {
-                const auto disp_out = run_wintool(tool, {"bcd", "displayorder", target_path, created_guid, "--addlast"}, false, control, *stopping_, bcd_lock);
+                const auto disp_out = run_wintool(tool, {"bcd", "displayorder", target_path, created_guid, "--addlast"}, false, control, *stopping_, bcd_lock, 4u << 20, Ends::by_itself);
                 if (disp_out.cancelled) return TaskCompletion::cancelled();
                 if (disp_out.exit_code != 0) {
                     return rollback_and_fail(disp_out, "Failed to add BCD entry to display order");
@@ -2847,7 +2854,9 @@ TaskCompletion WindowsOperationService::execute(
             bcd_args = {"bcd", "delete", target_path, request["object"].asString()};
         }
         control.progress({action, "items", 0, std::nullopt});
-        const auto outcome = run_wintool(tool, bcd_args, false, control, *stopping_, bcd_binding ? bcd_binding->write_lock.get() : -1);
+        const Ends bcd_ends = (action == "bcd-export") ? Ends::on_request : Ends::by_itself;
+        const auto outcome = run_wintool(
+            tool, bcd_args, false, control, *stopping_, bcd_binding ? bcd_binding->write_lock.get() : -1, 4u << 20, bcd_ends);
         if (outcome.cancelled) return TaskCompletion::cancelled();
         if (outcome.exit_code != 0) {
             return wintool_failure(outcome, "wintool " + action + " failed", action, request["diskId"].asString());
@@ -2994,6 +3003,7 @@ TaskCompletion WindowsOperationService::execute(
         }
         binding.path = validated.physical_path;
         binding.lease = validated.lease;
+        binding.writable = writable;
         if (request["partition"] == "files") {
             auto done = mounted_file_operation(request, validated.physical_path, control, *stopping_);
             if (writable && done.state == TaskState::succeeded) context_.saf_exports->mark_df_dirty(disk_id);
@@ -3119,7 +3129,7 @@ TaskCompletion WindowsOperationService::execute(
         }
         const auto out = run_wintool(tool, {"disk", "resize", binding.path, "--bytes",
                 std::to_string(uint64_t(request["sizeMib"].asUInt()) << 20), "--progress"},
-            true, control, *stopping_, binding.write_lock.get());
+            true, control, *stopping_, binding.write_lock.get(), 4u << 20, binding.write_ends());
         if (out.cancelled) return TaskCompletion::cancelled();
         if (out.exit_code != 0) return wintool_failure(out, "The disk did not get another size", action, request["diskId"].asString());
         result["message"] = action == "disk-grow" ? "Enlarged" : "Made smaller";
@@ -3252,7 +3262,8 @@ TaskCompletion WindowsOperationService::execute(
                 }
                 std::vector<std::string> set_args{"image", "set-boot-disk", binding.path,
                     "--partition", place.partition, "--path", place.path, "--format", "vhdx"};
-                const auto out = run_wintool(tool, set_args, false, control, *stopping_, binding.write_lock.get());
+                const auto out = run_wintool(
+                    tool, set_args, false, control, *stopping_, binding.write_lock.get(), 4u << 20, binding.write_ends());
                 if (out.cancelled) return TaskCompletion::cancelled();
                 if (out.exit_code != 0) {
                     return wintool_failure(out, "Failed to set up winvdisks", action, disk_id);
@@ -3285,10 +3296,10 @@ TaskCompletion WindowsOperationService::execute(
             Json::Value ids(Json::arrayValue);
             for (const auto& d : pack.drivers) if (d.set == "winvdisks") ids.append(d.id);
             if (ids.empty()) return TaskCompletion::failure(ErrorCode::unavailable, "This app has no winvdisks drivers inside");
-            if (auto err = apply_builtin_drivers(binding.path, ids, true, true, true, false, false, nullptr, binding.write_lock.get())) return *err;
+            if (auto err = apply_builtin_drivers(binding.path, ids, true, true, true, false, false, nullptr, binding.write_lock.get(), binding.write_ends())) return *err;
             control.progress({"winvdisks_setup", "items", 0, 1});
             const auto out = run_wintool(tool, {"image", "set-boot-disk", binding.path, "--partition", place.partition,
-                "--path", place.path, "--format", "vhdx"}, false, control, *stopping_, binding.write_lock.get());
+                "--path", place.path, "--format", "vhdx"}, false, control, *stopping_, binding.write_lock.get(), 4u << 20, binding.write_ends());
             if (out.cancelled) return TaskCompletion::cancelled();
             if (out.exit_code != 0)
                 return wintool_failure(out, "Failed to set up winvdisks", action, request["diskId"].asString());
@@ -3362,7 +3373,7 @@ TaskCompletion WindowsOperationService::execute(
             control.progress({"add_package", "items", static_cast<uint64_t>(i + 1), static_cast<uint64_t>(pkg_files.size() + 1)});
             const auto add_out = run_wintool(
                 tool, {"image", "add-package", binding.path, pkg_files[i]},
-                true, control, *stopping_, binding.write_lock.get());
+                true, control, *stopping_, binding.write_lock.get(), 4u << 20, binding.write_ends());
             if (add_out.cancelled) return TaskCompletion::cancelled();
             if (add_out.exit_code != 0) {
                 return wintool_failure(add_out, "Failed to install update package", action, disk_id);
@@ -3598,7 +3609,7 @@ TaskCompletion WindowsOperationService::execute(
 
         std::vector<std::string> drv_args{"image", "drivers", binding.path};
         if (request.get("includeInboxDrivers", false).asBool()) drv_args.push_back("--all");
-        const auto drv_out = run_wintool(tool, drv_args, false, control, *stopping_, binding.write_lock.get());
+        const auto drv_out = run_wintool(tool, drv_args, false, control, *stopping_);
         if (drv_out.cancelled) return TaskCompletion::cancelled();
         Json::Value drv_json(Json::objectValue);
         if (drv_out.exit_code == 0) (void)parse_json_object(drv_out.stdout_text, drv_json);
@@ -3672,7 +3683,8 @@ TaskCompletion WindowsOperationService::execute(
         std::vector<std::string> drv_args = stage_only
             ? std::vector<std::string>{"image", "stage-driver", binding.path, dl_dir}
             : std::vector<std::string>{"image", "add-driver", binding.path, dl_dir, "--recurse"};
-        const auto drv_out = run_wintool(tool, drv_args, false, control, *stopping_, binding.write_lock.get());
+        const auto drv_out = run_wintool(
+            tool, drv_args, false, control, *stopping_, binding.write_lock.get(), 4u << 20, binding.write_ends());
         if (drv_out.cancelled) return TaskCompletion::cancelled();
         if (drv_out.exit_code != 0) {
             return wintool_failure(drv_out, "Failed to install downloaded catalog driver", action, request["diskId"].asString());
@@ -3757,7 +3769,7 @@ TaskCompletion WindowsOperationService::execute(
         const bool set_rtc = request.get("setRtcUniversal", true).asBool();
         if (auto err = apply_builtin_drivers(
                 binding.path, request["driverIds"],
-                install_cert, enable_ts, reg_root, set_rtc, false, &summary, binding.write_lock.get());
+                install_cert, enable_ts, reg_root, set_rtc, false, &summary, binding.write_lock.get(), binding.write_ends());
             err.has_value()) {
             return *err;
         }
@@ -4125,7 +4137,8 @@ TaskCompletion WindowsOperationService::execute(
     }
 
     control.progress({action, "items", 0, std::nullopt});
-    const auto outcome = run_wintool(tool, args, false, control, *stopping_, binding.write_lock.get());
+    const auto outcome = run_wintool(
+        tool, args, false, control, *stopping_, binding.write_lock.get(), 4u << 20, binding.write_ends());
     if (outcome.cancelled) return TaskCompletion::cancelled();
     if (outcome.exit_code != 0) {
         return wintool_failure(outcome, "wintool " + action + " failed", action, disk_id);

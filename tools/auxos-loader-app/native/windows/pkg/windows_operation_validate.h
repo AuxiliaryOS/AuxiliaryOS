@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "services/context.h"
+#include <algorithm>
 #include <charconv>
 #include <cstdint>
 #include <json/json.h>
