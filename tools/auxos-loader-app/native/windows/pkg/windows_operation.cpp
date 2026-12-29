@@ -6,9 +6,7 @@
 #include "host/mounted_files.h"
 #include "host/partitions.h"
 #include "pkg/disk_write_guard.h"
-#include "pkg/vhdx.hpp"
 #include "pkg/winvdisks.h"
-#include "windows_disk_fs.h"
 #include "windows_driver_archive.h"
 #include "common/fd.h"
 #include "common/identity.h"
@@ -144,7 +142,7 @@ std::string progress_unit_for(const std::string& phase) {
         phase == "verify_ntfs_projection") {
         return "files";
     }
-    if (phase == "convert_disk") return "percent";
+    if (phase == "convert_disk" || phase == "check_file_system" || phase == "move_files" || phase == "write_file_system") return "percent";
     return "items";
 }
 
@@ -1103,359 +1101,36 @@ Json::Value build_driver_detail(const Json::Value& raw) {
     return out;
 }
 
-Json::Value build_partition_table_json(const DiskPartitionTable& pt) {
+// "disk inspect" of wintool as the page of a disk takes it. The BCD has its GUIDs in braces.
+Json::Value build_partition_table_json(const Json::Value& disk) {
+    const auto braced = [](const Json::Value& value) {
+        auto guid = as_string(value).substr(0, 64);
+        if (guid.empty() || guid.front() == '{' || guid.starts_with("0x")) return guid;
+        std::transform(guid.begin(), guid.end(), guid.begin(), [](unsigned char c) { return char(std::toupper(c)); });
+        return "{" + guid + "}";
+    };
     Json::Value out(Json::objectValue);
-    out["scheme"] = pt.scheme;
-    if (!pt.disk_guid.empty()) {
-        out["diskGuid"] = pt.disk_guid.substr(0, 64);
-    }
-    out["sectorSize"] = pt.sector_size;
-    out["diskSize"] = std::to_string(pt.disk_size);
+    out["scheme"] = disk["table"];
+    if (const auto guid = braced(disk["disk_guid"]); !guid.empty()) out["diskGuid"] = guid;
+    out["sectorSize"] = disk["sector_size"];
+    out["diskSize"] = disk["virtual_size"].asString();
     Json::Value parts(Json::arrayValue);
-    for (const auto& p : pt.partitions) {
+    for (const auto& p : disk["partitions"]) {
         if (parts.size() >= 64) break;
         Json::Value row(Json::objectValue);
-        row["index"] = p.index;
-        row["name"] = p.name.substr(0, 128);
-        row["typeGuid"] = p.type_guid.substr(0, 64);
-        row["typeName"] = p.type_name.substr(0, 64);
-        row["uniqueGuid"] = p.unique_guid.substr(0, 64);
-        row["filesystem"] = p.filesystem.substr(0, 32);
-        row["startBytes"] = std::to_string(p.start_bytes);
-        row["sizeBytes"] = std::to_string(p.size_bytes);
-        row["bootable"] = p.bootable;
+        row["index"] = p["index"];
+        row["name"] = as_string(p["name"]).substr(0, 128);
+        row["typeGuid"] = braced(p["type_guid"]);
+        row["role"] = p["role"];
+        row["uniqueGuid"] = braced(p["guid"]);
+        row["filesystem"] = p["fs"];
+        row["startBytes"] = p["start"].asString();
+        row["sizeBytes"] = p["size"].asString();
+        const auto& flags = p["flags"];
+        row["bootable"] = p["role"] == "esp" || std::any_of(flags.begin(), flags.end(), [](const Json::Value& flag) { return flag == "boot"; });
         parts.append(std::move(row));
     }
     out["partitions"] = std::move(parts);
-    return out;
-}
-
-std::string to_lower_ascii(std::string s) {
-    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return s;
-}
-
-std::vector<uint64_t> parse_build_parts(const std::string& b) {
-    std::vector<uint64_t> out;
-    size_t pos = 0;
-    while (pos <= b.size()) {
-        size_t dot = b.find('.', pos);
-        const auto seg = b.substr(pos, dot == std::string::npos ? dot : dot - pos);
-        uint64_t v = 0;
-        for (char c : seg) {
-            if (c >= '0' && c <= '9') v = v * 10 + static_cast<uint64_t>(c - '0');
-            else break;
-        }
-        out.push_back(v);
-        if (dot == std::string::npos) break;
-        pos = dot + 1;
-    }
-    return out;
-}
-
-bool build_newer(const std::string& a, const std::string& b) {
-    const auto x = parse_build_parts(a);
-    const auto y = parse_build_parts(b);
-    const size_t n = std::min(x.size(), y.size());
-    for (size_t i = 0; i < n; ++i) {
-        if (x[i] != y[i]) return x[i] > y[i];
-    }
-    return x.size() > y.size();
-}
-
-std::string build_major_part(const std::string& b) {
-    const auto dot = b.find('.');
-    return dot == std::string::npos ? b : b.substr(0, dot);
-}
-
-std::string find_version_code_in_title(const std::string& title) {
-    const auto low = to_lower_ascii(title);
-    const auto pos = low.find("version ");
-    if (pos == std::string::npos) return {};
-    size_t i = pos + 8;
-    while (i < title.size() && title[i] == ' ') ++i;
-    if (i + 4 <= title.size() &&
-        std::isdigit(static_cast<unsigned char>(title[i])) &&
-        std::isdigit(static_cast<unsigned char>(title[i + 1])) &&
-        (title[i + 2] == 'H' || title[i + 2] == 'h') &&
-        (title[i + 3] == '1' || title[i + 3] == '2')) {
-        std::string code = title.substr(i, 4);
-        code[2] = 'H';
-        return code;
-    }
-    return {};
-}
-
-std::string find_server_year_in_title(const std::string& title) {
-    const auto low = to_lower_ascii(title);
-    const auto pos = low.find("windows server ");
-    if (pos == std::string::npos) return {};
-    size_t i = pos + 15;
-    while (i < title.size() && title[i] == ' ') ++i;
-    if (i + 4 <= title.size() && title[i] == '2' && title[i + 1] == '0' &&
-        std::isdigit(static_cast<unsigned char>(title[i + 2])) &&
-        std::isdigit(static_cast<unsigned char>(title[i + 3]))) {
-        return title.substr(i, 4);
-    }
-    return {};
-}
-
-int arch_rank(const std::string& a) {
-    if (a == "arm64") return 0;
-    if (a == "amd64") return 1;
-    if (a == "x86") return 2;
-    if (a == "arm") return 3;
-    return 9;
-}
-
-int family_rank(const std::string& id) {
-    if (id == "windows11") return 0;
-    if (id == "windows-server") return 1;
-    if (id == "windows10") return 2;
-    return 9;
-}
-
-int channel_rank(const std::string& id) {
-    if (id == "retail") return 0;
-    if (id == "release-preview") return 1;
-    if (id == "beta") return 2;
-    if (id == "dev") return 3;
-    if (id == "canary") return 4;
-    return 9;
-}
-
-Json::Value sort_arches_json(const std::set<std::string>& s) {
-    std::vector<std::string> v(s.begin(), s.end());
-    std::sort(v.begin(), v.end(), [](const std::string& a, const std::string& b) {
-        if (arch_rank(a) != arch_rank(b)) return arch_rank(a) < arch_rank(b);
-        return a < b;
-    });
-    Json::Value arr(Json::arrayValue);
-    for (const auto& a : v) arr.append(a);
-    return arr;
-}
-
-Json::Value normalize_uup_options(const Json::Value& raw) {
-    Json::Value out(Json::objectValue);
-    out["families"] = raw["families"].isArray() ? raw["families"] : Json::Value(Json::arrayValue);
-    out["channels"] = raw["channels"].isArray() ? raw["channels"] : Json::Value(Json::arrayValue);
-    out["architectures"] = raw["architectures"].isArray() ? raw["architectures"] : Json::Value(Json::arrayValue);
-    return out;
-}
-
-Json::Value build_uup_options_from_updates(const std::vector<Json::Value>& items) {
-    struct VerAcc {
-        std::string id;
-        std::string name;
-        std::string query;
-        uint32_t count = 0;
-        std::set<std::string> arches;
-        std::string latest_build;
-        std::map<std::string, std::string> latest_builds;
-        bool all_match = true;
-    };
-    struct FamAcc {
-        std::string id;
-        std::string name;
-        std::map<std::string, VerAcc> versions;
-    };
-    struct ChanAcc {
-        std::string id;
-        std::string name;
-        std::string ring;
-        uint32_t count = 0;
-        std::set<std::string> arches;
-        std::string latest_build;
-        std::map<std::string, std::string> latest_builds;
-    };
-
-    std::map<std::string, FamAcc> families;
-    std::map<std::string, ChanAcc> channels;
-    std::set<std::string> all_arches;
-    std::set<std::string> seen_ids;
-
-    for (const auto& item : items) {
-        const auto uid = as_string(item["id"]);
-        const auto rev = item["revision"].isUInt() ? std::to_string(item["revision"].asUInt()) : std::string("1");
-        const auto arch = as_string(item["architecture"]);
-        const auto build = as_string(item["build"]);
-        const auto title = as_string(item["title"]);
-        const auto dedup_key = uid + ":" + rev + ":" + arch;
-        if (!uid.empty() && !seen_ids.insert(dedup_key).second) continue;
-
-        if (!arch.empty()) all_arches.insert(arch);
-        const auto low = to_lower_ascii(title);
-        const auto major = build_major_part(build);
-
-        std::string fid = "windows";
-        std::string fname = "Windows";
-        if (low.find("windows server") != std::string::npos) {
-            fid = "windows-server";
-            fname = "Windows Server";
-        } else if (low.find("windows 11") != std::string::npos) {
-            fid = "windows11";
-            fname = "Windows 11";
-        } else if (low.find("windows 10") != std::string::npos) {
-            fid = "windows10";
-            fname = "Windows 10";
-        } else {
-            const auto bp = parse_build_parts(build);
-            if (!bp.empty() && bp[0] >= 22000) {
-                fid = "windows11";
-                fname = "Windows 11";
-            } else if (!bp.empty() && bp[0] >= 10240) {
-                fid = "windows10";
-                fname = "Windows 10";
-            }
-        }
-
-        std::string vid;
-        std::string vname;
-        std::string vquery;
-        if (fid == "windows-server") {
-            const auto yr = find_server_year_in_title(title);
-            if (!yr.empty()) {
-                vid = yr;
-                vname = major.empty() ? yr : (yr + " (" + major + ")");
-                vquery = "Windows Server " + yr;
-            }
-        }
-        if (vid.empty()) {
-            const auto code = find_version_code_in_title(title);
-            if (!code.empty()) {
-                vid = to_lower_ascii(code);
-                vname = major.empty() ? code : (code + " (" + major + ")");
-                vquery = code;
-            } else if (!major.empty()) {
-                vid = "build-" + major;
-                vname = "Build " + major;
-                vquery = major;
-            } else {
-                vid = "other";
-                vname = "Other";
-            }
-        }
-
-        auto& fa = families[fid];
-        if (fa.id.empty()) {
-            fa.id = fid;
-            fa.name = fname;
-        }
-        auto& va = fa.versions[vid];
-        if (va.id.empty()) {
-            va.id = vid;
-            va.name = vname;
-            va.query = vquery;
-        }
-        ++va.count;
-        if (!arch.empty()) va.arches.insert(arch);
-        if (va.latest_build.empty() || build_newer(build, va.latest_build)) va.latest_build = build;
-        if (!arch.empty()) {
-            auto& ab = va.latest_builds[arch];
-            if (ab.empty() || build_newer(build, ab)) ab = build;
-        }
-        const auto hay = to_lower_ascii(title + " " + build + " " + uid);
-        if (!va.query.empty() && hay.find(to_lower_ascii(va.query)) == std::string::npos) {
-            va.all_match = false;
-        }
-
-        std::string cid = "retail";
-        std::string cname = "Public Release";
-        std::string cring = "RETAIL";
-        if (low.find("canary") != std::string::npos) {
-            cid = "canary";
-            cname = "Canary Channel";
-            cring = "CANARY";
-        } else if (low.find("release preview") != std::string::npos) {
-            cid = "release-preview";
-            cname = "Release Preview";
-            cring = "RP";
-        } else if (low.find("beta") != std::string::npos) {
-            cid = "beta";
-            cname = "Beta Channel";
-            cring = "WIS";
-        } else if (low.find("insider preview") != std::string::npos) {
-            cid = "dev";
-            cname = "Dev Channel";
-            cring = "WIF";
-        }
-        auto& ca = channels[cid];
-        if (ca.id.empty()) {
-            ca.id = cid;
-            ca.name = cname;
-            ca.ring = cring;
-        }
-        ++ca.count;
-        if (!arch.empty()) ca.arches.insert(arch);
-        if (ca.latest_build.empty() || build_newer(build, ca.latest_build)) ca.latest_build = build;
-        if (!arch.empty()) {
-            auto& ab = ca.latest_builds[arch];
-            if (ab.empty() || build_newer(build, ab)) ab = build;
-        }
-    }
-
-    std::vector<FamAcc*> fam_list;
-    for (auto& [k, v] : families) fam_list.push_back(&v);
-    std::sort(fam_list.begin(), fam_list.end(), [](const FamAcc* a, const FamAcc* b) {
-        if (family_rank(a->id) != family_rank(b->id)) return family_rank(a->id) < family_rank(b->id);
-        return a->name < b->name;
-    });
-
-    Json::Value fam_json(Json::arrayValue);
-    for (const auto* fa : fam_list) {
-        std::vector<const VerAcc*> ver_list;
-        for (const auto& [vk, vv] : fa->versions) ver_list.push_back(&vv);
-        std::sort(ver_list.begin(), ver_list.end(), [](const VerAcc* a, const VerAcc* b) {
-            if (a->latest_build != b->latest_build) return build_newer(a->latest_build, b->latest_build);
-            return a->id > b->id;
-        });
-        Json::Value vers_json(Json::arrayValue);
-        for (const auto* va : ver_list) {
-            Json::Value vj(Json::objectValue);
-            vj["id"] = va->id;
-            vj["name"] = va->name;
-            vj["query"] = (va->all_match && !va->query.empty()) ? va->query : build_major_part(va->latest_build);
-            vj["count"] = va->count;
-            vj["architectures"] = sort_arches_json(va->arches);
-            vj["latestBuild"] = va->latest_build;
-            Json::Value lb(Json::objectValue);
-            for (const auto& [ak, ab] : va->latest_builds) lb[ak] = ab;
-            vj["latestBuilds"] = std::move(lb);
-            vers_json.append(std::move(vj));
-        }
-        Json::Value fj(Json::objectValue);
-        fj["id"] = fa->id;
-        fj["name"] = fa->name;
-        fj["versions"] = std::move(vers_json);
-        fam_json.append(std::move(fj));
-    }
-
-    std::vector<const ChanAcc*> chan_list;
-    for (const auto& [k, v] : channels) chan_list.push_back(&v);
-    std::sort(chan_list.begin(), chan_list.end(), [](const ChanAcc* a, const ChanAcc* b) {
-        if (channel_rank(a->id) != channel_rank(b->id)) return channel_rank(a->id) < channel_rank(b->id);
-        return a->name < b->name;
-    });
-    Json::Value chan_json(Json::arrayValue);
-    for (const auto* ca : chan_list) {
-        Json::Value cj(Json::objectValue);
-        cj["id"] = ca->id;
-        cj["name"] = ca->name;
-        cj["ring"] = ca->ring;
-        cj["query"] = ca->latest_build;
-        cj["count"] = ca->count;
-        cj["architectures"] = sort_arches_json(ca->arches);
-        cj["latestBuild"] = ca->latest_build;
-        Json::Value lb(Json::objectValue);
-        for (const auto& [ak, ab] : ca->latest_builds) lb[ak] = ab;
-        cj["latestBuilds"] = std::move(lb);
-        chan_json.append(std::move(cj));
-    }
-
-    Json::Value out(Json::objectValue);
-    out["families"] = std::move(fam_json);
-    out["channels"] = std::move(chan_json);
-    out["architectures"] = sort_arches_json(all_arches);
     return out;
 }
 
@@ -1463,37 +1138,13 @@ Json::Value build_disk_inspection(
     const Json::Value& info_raw,
     const Json::Value& drivers_raw,
     const Json::Value& bcd_raw,
-    const std::optional<DiskPartitionTable>& partition_table) {
+    const Json::Value& partition_table) {
     Json::Value out(Json::objectValue);
     out["version"] = as_string(info_raw["version"]).substr(0, 64);
     out["editionId"] = as_string(info_raw["EditionID"]).substr(0, 64);
     out["displayVersion"] = as_string(info_raw["DisplayVersion"]).substr(0, 64);
-    std::string product_name = as_string(info_raw["ProductName"]).substr(0, 128);
-    const std::string inst_type = as_string(info_raw["InstallationType"]);
-    if (inst_type != "Server" && product_name.rfind("Windows 10", 0) == 0) {
-        int build_num = 0;
-        const std::string cb = as_string(info_raw["CurrentBuild"]);
-        if (!cb.empty()) {
-            try { build_num = std::stoi(cb); } catch (...) {}
-        }
-        if (build_num == 0) {
-            const std::string ver_str = out["version"].asString();
-            const auto p1 = ver_str.find('.');
-            const auto p2 = p1 == std::string::npos ? std::string::npos : ver_str.find('.', p1 + 1);
-            if (p2 != std::string::npos) {
-                try { build_num = std::stoi(ver_str.substr(p2 + 1)); } catch (...) {}
-            }
-        }
-        if (build_num >= 22000) {
-            product_name.replace(0, 10, "Windows 11");
-        }
-    }
-    // Microsoft's Professional images carry the name of the edition they are composed from until
-    // Windows corrects it on its first start.
-    const std::string composed = " Enterprise";
-    if (out["editionId"] == "Professional" && product_name.ends_with(composed))
-        product_name.replace(product_name.size() - composed.size(), composed.size(), " Pro");
-    out["productName"] = product_name;
+    // What this Windows calls itself. The ProductName of its registry says Windows 10 in every Windows 11.
+    out["productName"] = as_string(info_raw["product_name"]).substr(0, 128);
     out["architecture"] = as_string(info_raw["architecture"]).substr(0, 32);
 
     Json::Value drivers(Json::arrayValue);
@@ -1514,8 +1165,8 @@ Json::Value build_disk_inspection(
     }
     out["drivers"] = std::move(drivers);
     out["bcdObjects"] = build_bcd_objects(bcd_raw);
-    if (partition_table.has_value()) {
-        out["partitionTable"] = build_partition_table_json(*partition_table);
+    if (partition_table.isObject()) {
+        out["partitionTable"] = build_partition_table_json(partition_table);
     }
     return out;
 }
@@ -1526,6 +1177,8 @@ struct BuiltinDriverEntry {
     std::string inf;
     std::string name;
     std::string root_device;
+    std::string set; // they have one version, and one of them alone is of no use
+    Json::Value replaces{Json::arrayValue}; // INFs of earlier packs that wintool takes away with it
     std::string cert_path;
     bool essential = true;
 };
@@ -1642,6 +1295,8 @@ BuiltinDriverPack load_builtin_driver_pack(const std::string& data_dir) {
                     ? item["name"].asString()
                     : id;
                 entry.root_device = item["rootDevice"].isString() ? item["rootDevice"].asString() : "";
+                entry.set = item["set"].isString() ? item["set"].asString() : "";
+                entry.replaces = item["replaces"].isArray() ? item["replaces"] : Json::Value(Json::arrayValue);
                 if (item["cert"].isString()) {
                     entry.cert_path = append_cert_rel(item["cert"].asString());
                 }
@@ -1745,6 +1400,8 @@ Json::Value build_builtin_drivers_json(const BuiltinDriverPack& pack) {
         item["inf"] = d.inf;
         item["name"] = d.name;
         item["rootDevice"] = d.root_device;
+        item["set"] = d.set;
+        item["replaces"] = d.replaces;
         item["essential"] = d.essential;
         item["version"] = d.inf.empty() ? std::string() : inf_version(path_join(d.path, d.inf));
         item["size"] = Json::UInt64(folder_bytes(d.path));
@@ -1878,7 +1535,7 @@ TaskCompletion WindowsOperationService::execute(
         || action == "disk-init-table" || action == "disk-part-delete"
         || action == "disk-part-create" || action == "disk-part-format"
         || action == "disk-part-resize" || action == "disk-part-edit"
-        || action == "disk-part-apply"
+        || action == "disk-part-apply" || action == "disk-repair-table"
         || action == "disk-expand-partition" || action == "disk-zero-free") {
         if (!available()) {
             return TaskCompletion::failure(ErrorCode::unavailable, "wintool binary is not installed");
@@ -1914,6 +1571,9 @@ TaskCompletion WindowsOperationService::execute(
             args.push_back(binding.path);
         } else if (action == "disk-resize-plan") {
             args.push_back("resize-plan");
+            args.push_back(binding.path);
+        } else if (action == "disk-repair-table") {
+            args.push_back("repair-table");
             args.push_back(binding.path);
         } else if (action == "disk-init-table") {
             args.push_back("init-table");
@@ -2058,47 +1718,6 @@ TaskCompletion WindowsOperationService::execute(
         return TaskCompletion::success(std::move(result));
     }
 
-    if (action == "uup-options") {
-        control.progress({"query_uup_options", "items", 0, std::nullopt});
-        const auto direct = run_wintool(tool, {"uup", "options"}, false, control, *stopping_);
-        if (direct.cancelled) return TaskCompletion::cancelled();
-        if (direct.exit_code == 0) {
-            Json::Value raw;
-            if (parse_json_object(direct.stdout_text, raw) && raw["families"].isArray() && raw["channels"].isArray()) {
-                Json::Value result(Json::objectValue);
-                result["action"] = action;
-                result["uupOptions"] = normalize_uup_options(raw);
-                return TaskCompletion::success(std::move(result));
-            }
-        }
-        std::vector<Json::Value> collected;
-        std::string last_error;
-        bool any_ok = false;
-        for (const char* arch : {"arm64", "amd64"}) {
-            const auto out = run_wintool(tool, {"uup", "updates", "--architecture", arch, "--limit", "50"}, false, control, *stopping_);
-            if (out.cancelled) return TaskCompletion::cancelled();
-            if (out.exit_code != 0) {
-                last_error = trim_error(out, "Failed to query UUP updates");
-                continue;
-            }
-            Json::Value raw;
-            if (parse_json_object(out.stdout_text, raw)) {
-                any_ok = true;
-                const auto cat = build_uup_catalog(raw);
-                if (cat["items"].isArray()) {
-                    for (const auto& item : cat["items"]) collected.push_back(item);
-                }
-            }
-        }
-        if (!any_ok) {
-            return TaskCompletion::failure(ErrorCode::unavailable, last_error.empty() ? "Failed to query UUP options" : last_error);
-        }
-        Json::Value result(Json::objectValue);
-        result["action"] = action;
-        result["uupOptions"] = build_uup_options_from_updates(collected);
-        return TaskCompletion::success(std::move(result));
-    }
-
     if (action == "uup-updates") {
         control.progress({"query_uup", "items", 0, std::nullopt});
         std::vector<std::string> args{"uup", "updates", "--architecture", request["architecture"].asString()};
@@ -2153,27 +1772,29 @@ TaskCompletion WindowsOperationService::execute(
         return "/data/local/tmp/droidvm-win-cache";
     };
 
-    // What becomes of the devices that Windows has already: with its next start they take the new driver, but one that
-    // is needed to start is only changed in Windows itself.
+    // What becomes of the devices that Windows has already: those that it starts from have the new driver at once, the
+    // others take it with the next start.
     struct ExistingDevices {
-        std::set<std::string> next_start, in_windows;
+        std::set<std::string> next_start, bound;
         bool unknown = false; // an answer could not be read
         void read(const std::string& answer) {
             Json::Value parsed;
-            if (!parse_json_object(answer, parsed) || !parsed["drivers"].isArray()) {
+            (void)parse_json_object(answer, parsed);
+            read(parsed);
+        }
+        void read(const Json::Value& parsed) {
+            if (!parsed.isObject() || !parsed["drivers"].isArray()) {
                 unknown = true;
                 return;
             }
             for (const auto& driver : parsed["drivers"]) {
                 for (const auto& device : driver["reinstall_marked"]) if (device.isString()) next_start.insert(device.asString());
-                if (driver["update_in_windows"].isArray() && !driver["update_in_windows"].empty())
-                    in_windows.insert(driver["original_file_name"].asString());
+                for (const auto& device : driver["bound"]) if (device.isString()) bound.insert(device.asString());
             }
         }
         void write(Json::Value& payload) const {
             payload["nextStart"] = static_cast<Json::UInt64>(next_start.size());
-            auto& names = payload["inWindows"] = Json::Value(Json::arrayValue);
-            for (const auto& name : in_windows) names.append(name);
+            payload["bound"] = static_cast<Json::UInt64>(bound.size());
             payload["devicesUnknown"] = unknown;
         }
     };
@@ -2195,7 +1816,8 @@ TaskCompletion WindowsOperationService::execute(
         bool register_root_devices,
         bool set_rtc_universal,
         bool skip_bcd,
-        BuiltinInstallSummary* summary
+        BuiltinInstallSummary* summary,
+        int lock_fd = -1 // of a disk that is there already: what writes to that is never stopped halfway
     ) -> std::optional<TaskCompletion> {
         const auto pack = load_builtin_driver_pack(context_.data_dir);
         if (!pack.available) {
@@ -2226,94 +1848,22 @@ TaskCompletion WindowsOperationService::execute(
             return TaskCompletion::failure(ErrorCode::invalid_argument, "No built-in drivers selected");
         }
 
-        if (install_cert && !pack.cert_paths.empty()) {
-            std::vector<std::string> certs_to_install;
-            if (select_all) {
-                certs_to_install = pack.cert_paths;
-            } else {
-                for (const auto& d : selected) {
-                    // A driver that does not say which one may need any of them.
-                    for (const auto& c : d.cert_path.empty() ? pack.cert_paths : std::vector<std::string>{d.cert_path})
-                        if (std::find(certs_to_install.begin(), certs_to_install.end(), c) == certs_to_install.end())
-                            certs_to_install.push_back(c);
-                }
-            }
-            for (size_t i = 0; i < certs_to_install.size(); ++i) {
-                control.progress({"add_certificate", "items", static_cast<uint64_t>(i), static_cast<uint64_t>(certs_to_install.size())});
-                std::vector<std::string> args{"image", "add-certificate", disk_path, certs_to_install[i]};
-                const auto stores = pack.cert_stores.find(certs_to_install[i]);
-                if (stores == pack.cert_stores.end()) args.insert(args.end(), {"ROOT", "TrustedPublisher"});
-                else args.insert(args.end(), stores->second.begin(), stores->second.end());
-                const auto out = run_wintool(tool, args, false, control, *stopping_);
-                if (out.cancelled) return TaskCompletion::cancelled();
-                if (out.exit_code != 0) {
-                    return wintool_failure(out, "Failed to import built-in driver certificate", action, request["diskId"].asString());
-                }
-            }
-            if (!certs_to_install.empty()) {
-                control.progress({"add_certificate", "items", static_cast<uint64_t>(certs_to_install.size()), static_cast<uint64_t>(certs_to_install.size())});
-                if (summary) summary->cert_installed = true;
-            }
-        }
-
-        // The same package is there after an earlier setup: nothing to add. Another version of it is added.
-        const auto in_store = [](const ProcessOutcome& out) {
-            return contains_ci(out.stderr_text + "\n" + out.stdout_text, "package already in the driver store");
-        };
-        bool one_by_one = !select_all || pack.drivers_dir.empty();
-        if (!one_by_one) {
-            control.progress({"add_builtin_drivers", "items", 0, std::nullopt}); // all at once: wintool does not say how far it is
-            const auto out = run_wintool(
-                tool, {"image", "add-driver", disk_path, pack.drivers_dir, "--recurse"},
-                false, control, *stopping_);
-            if (out.cancelled) return TaskCompletion::cancelled();
-            if (out.exit_code != 0 && !in_store(out)) {
-                return wintool_failure(out, "Failed to inject built-in Windows drivers", action, request["diskId"].asString());
-            }
-            one_by_one = out.exit_code != 0; // some of them are there
-            if (summary && !one_by_one) summary->devices.read(out.stdout_text);
-            if (!one_by_one) control.progress({"add_builtin_drivers", "items", static_cast<uint64_t>(selected.size()), static_cast<uint64_t>(selected.size())});
-        }
-        if (one_by_one) {
-            for (size_t i = 0; i < selected.size(); ++i) {
-                control.progress({"add_builtin_drivers", "items", static_cast<uint64_t>(i), static_cast<uint64_t>(selected.size())});
-                const auto out = run_wintool(
-                    tool, {"image", "add-driver", disk_path, selected[i].path, "--recurse"},
-                    false, control, *stopping_);
-                if (out.cancelled) return TaskCompletion::cancelled();
-                if (out.exit_code != 0 && !in_store(out)) {
-                    return wintool_failure(out, "Failed to inject built-in driver " + selected[i].id, action, request["diskId"].asString());
-                }
-                if (summary && out.exit_code == 0) summary->devices.read(out.stdout_text);
-                else if (summary) ++summary->already_there;
-            }
-            control.progress({"add_builtin_drivers", "items", static_cast<uint64_t>(selected.size()), static_cast<uint64_t>(selected.size())});
-        }
-        if (summary) summary->installed_drivers = selected.size() - summary->already_there;
-
-        if (register_root_devices) {
-            std::vector<std::string> hwids;
-            std::set<std::string> seen_hwid;
-            for (const auto& d : selected) {
-                if (!d.root_device.empty() && seen_hwid.insert(d.root_device).second) {
-                    hwids.push_back(d.root_device);
-                }
-            }
-            for (size_t i = 0; i < hwids.size(); ++i) {
-                control.progress({"add_root_device", "items", static_cast<uint64_t>(i), static_cast<uint64_t>(hwids.size())});
-                const auto out = run_wintool(
-                    tool, {"image", "add-root-device", disk_path, hwids[i]},
-                    false, control, *stopping_);
-                if (out.cancelled) return TaskCompletion::cancelled();
-                if (out.exit_code != 0) {
-                    const std::string combined = out.stderr_text + "\n" + out.stdout_text;
-                    if (!contains_ci(combined, "already has root\\")) {
-                        return wintool_failure(out, "Failed to register root device " + hwids[i], action, request["diskId"].asString());
-                    }
-                } else if (summary) {
-                    summary->root_devices_registered++;
-                }
-            }
+        // The certificates, the drivers and the devices that nothing finds by itself: all of it, or nothing is written.
+        std::vector<std::string> args{"image", "add-driver-pack", disk_path, pack.root_dir, "--progress"};
+        if (!select_all) for (const auto& d : selected) args.insert(args.end(), {"--only", d.id});
+        if (!install_cert) args.push_back("--no-certificates");
+        if (!register_root_devices) args.push_back("--no-root-devices");
+        control.progress({"check_drivers", "items", 0, std::nullopt});
+        const auto added = run_wintool(tool, args, true, control, *stopping_, lock_fd);
+        if (added.cancelled) return TaskCompletion::cancelled();
+        if (added.exit_code != 0)
+            return wintool_failure(added, "Failed to install the built-in Windows drivers", action, request["diskId"].asString());
+        if (summary) {
+            const auto& answer = added.last_result;
+            summary->devices.read(answer);
+            summary->cert_installed = !answer["certificates"].empty();
+            for (const auto& one : answer["drivers"]) ++(one["status"].asString() == "added" ? summary->installed_drivers : summary->already_there);
+            for (const auto& one : answer["root_devices"]) if (one["action"].asString() == "added") ++summary->root_devices_registered;
         }
 
         if (set_rtc_universal && pack.real_time_is_universal) {
@@ -2322,7 +1872,7 @@ TaskCompletion WindowsOperationService::execute(
                 {"image", "set-registry", disk_path,
                  "HKLM\\SYSTEM\\CurrentControlSet\\Control\\TimeZoneInformation",
                  "RealTimeIsUniversal", "REG_DWORD", "1"},
-                false, control, *stopping_);
+                false, control, *stopping_, lock_fd);
             if (out.cancelled) return TaskCompletion::cancelled();
             if (out.exit_code != 0) {
                 return wintool_failure(out, "Failed to configure RealTimeIsUniversal", action, request["diskId"].asString());
@@ -2342,7 +1892,7 @@ TaskCompletion WindowsOperationService::execute(
                 {"image", "set-registry", disk_path,
                  "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Power",
                  "PlatformAoAcOverride", "REG_DWORD", "0"},
-                false, control, *stopping_);
+                false, control, *stopping_, lock_fd);
             if (out.cancelled) return TaskCompletion::cancelled();
             if (out.exit_code != 0) {
                 return wintool_failure(out, "Failed to configure PlatformAoAcOverride", action, request["diskId"].asString());
@@ -2352,7 +1902,7 @@ TaskCompletion WindowsOperationService::execute(
         if (enable_test_signing && pack.test_signing && !skip_bcd) {
             const auto out = run_wintool(
                 tool, {"bcd", "set", disk_path, "{default}", "testsigning", "on"},
-                false, control, *stopping_);
+                false, control, *stopping_, lock_fd);
             if (out.cancelled) return TaskCompletion::cancelled();
             if (out.exit_code != 0) {
                 return wintool_failure(out, "Failed to enable BCD testsigning", action, request["diskId"].asString());
@@ -2510,12 +2060,33 @@ TaskCompletion WindowsOperationService::execute(
                         ErrorCode::internal,
                         "Invalid certificate extraction output from wintool driver extract-certs");
                 }
+                std::vector<std::pair<std::string, std::vector<std::string>>> trusted;
+                const auto content = [](const std::string& path) {
+                    std::ifstream in(path, std::ios::binary);
+                    return std::string{std::istreambuf_iterator<char>(in), {}};
+                };
+                const auto own = load_builtin_driver_pack(context_.data_dir);
+                bool as_own = false;
                 for (const auto& c : parsed_certs["certificates"]) {
                     const std::string cer_path = as_string(c["path"]);
                     if (cer_path.empty()) continue;
-                    const auto cert_out = run_wintool(
-                        tool, {"image", "add-certificate", disk_path, cer_path, "ROOT", "TrustedPublisher"},
-                        false, control, *stopping_, -1, 4u << 20, ends);
+                    const auto bytes = content(cer_path);
+                    if (std::any_of(own.cert_paths.begin(), own.cert_paths.end(), [&](const std::string& path) { return content(path) == bytes; }))
+                        as_own = true;
+                    else
+                        trusted.push_back({cer_path, {"ROOT", "TrustedPublisher"}});
+                }
+                // Signed as the drivers of the app are: then with all of their certificates. A catalog does not have the root, and
+                // without that one Windows takes such a driver for unsigned and may give the device another.
+                if (as_own)
+                    for (const auto& path : own.cert_paths) {
+                        const auto stores = own.cert_stores.find(path);
+                        trusted.push_back({path, stores == own.cert_stores.end() ? std::vector<std::string>{"ROOT", "TrustedPublisher"} : stores->second});
+                    }
+                for (const auto& [cer_path, stores] : trusted) {
+                    std::vector<std::string> trust{"image", "add-certificate", disk_path, cer_path};
+                    trust.insert(trust.end(), stores.begin(), stores.end());
+                    const auto cert_out = run_wintool(tool, trust, false, control, *stopping_, -1, 4u << 20, ends);
                     if (cert_out.cancelled) return TaskCompletion::cancelled();
                     if (cert_out.exit_code != 0) {
                         return TaskCompletion::failure(
@@ -3503,114 +3074,42 @@ TaskCompletion WindowsOperationService::execute(
         return TaskCompletion::success(std::move(result));
     }
     if (action == "disk-size-limits" || action == "disk-shrink" || action == "disk-grow") {
+        control.progress({"check_file_system", "items", 0, std::nullopt});
         if (Json::Value layers; !is_vhdx(binding.path) || layers_of(binding.path, layers) || layers.size() > 1)
             return TaskCompletion::failure(ErrorCode::conflict, "Only a VHDX without snapshots gets another size");
-        const auto plan = run_wintool(tool, {"disk", "resize-plan", binding.path}, false, control, *stopping_);
-        if (plan.cancelled) return TaskCompletion::cancelled();
-        Json::Value sizes;
-        if (plan.exit_code != 0 || !parse_json_object(plan.stdout_text, sizes) || !sizes["virtualSize"].isUInt64())
-            return wintool_failure(plan, "Cannot tell what is on the disk", action, request["diskId"].asString());
-        const uint64_t now = sizes["virtualSize"].asUInt64(), least = sizes["minDiskBytes"].asUInt64();
-        // Marked for a check, as after every change of the size, or with changes in a journal that nothing here
-        // replays: Windows has to start and shut down first.
-        const bool in_use = sizes["isDirty"].asBool() || sizes["isHibernated"].asBool();
-        const bool ntfs = sizes["targetFs"].asString() == "ntfs";
-        const auto partition = std::to_string(sizes["targetPartition"].asInt());
         Json::Value result(Json::objectValue);
         result["action"] = action;
         result["diskId"] = disk_id;
         if (action == "disk-size-limits") {
-            bool takes = false;
-            try {
-                const Fd file(open(binding.path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
-                takes = file.get() >= 0 && wt_vhdx::resizable(file.get());
-            } catch (const std::exception&) {
-                // then it is one that nothing here changes
-            }
+            const auto out = run_wintool(tool, {"disk", "inspect", binding.path, "--resize"}, false, control, *stopping_);
+            if (out.cancelled) return TaskCompletion::cancelled();
+            Json::Value disk;
+            if (out.exit_code != 0 || !parse_json_object(out.stdout_text, disk))
+                return wintool_failure(out, "Cannot tell what is on the disk", action, request["diskId"].asString());
+            const auto& sizes = disk["resize"];
+            const bool larger = sizes["can_expand"].asBool(), smaller = sizes["can_shrink"].asBool();
             auto& payload = result["payload"];
-            payload["inUse"] = in_use;
-            payload["canGrow"] = !in_use && takes;
-            payload["canShrink"] = sizes["canSafeShrink"].asBool() && least > 0 && takes;
-            payload["minMib"] = Json::UInt64((least + (1u << 20) - 1) >> 20);
+            // Windows has to start and shut down first: its file system is still open, or marked for a check.
+            const auto& parts = disk["partitions"];
+            payload["inUse"] = !larger && !smaller && std::any_of(parts.begin(), parts.end(), [](const Json::Value& part) {
+                return part["hibernated"].asBool() || part["journal_open"].asBool() || part["needs_check"].asBool();
+            });
+            payload["canGrow"] = larger;
+            payload["canShrink"] = smaller;
+            payload["minMib"] = Json::UInt64((sizes["min_size"].asUInt64() + (1u << 20) - 1) >> 20);
             return TaskCompletion::success(std::move(result));
         }
-        const uint64_t bytes = uint64_t(request["sizeMib"].asUInt()) << 20;
-        const bool larger = action == "disk-grow";
-        if (in_use)
-            return TaskCompletion::failure(ErrorCode::conflict, "Windows has to check its disk first: start it and shut it down");
-        if (!larger && (!ntfs || !sizes["canSafeShrink"].asBool()))
-            return TaskCompletion::failure(ErrorCode::conflict, "The Windows partition is not the last one on the disk");
-        if (larger ? bytes <= now : bytes >= now)
-            return TaskCompletion::failure(ErrorCode::invalid_argument, "The disk has that size, or is beyond it");
-        if (!larger && (!least || bytes < least))
-            return TaskCompletion::failure(ErrorCode::invalid_argument, "The disk has more on it than that");
-        try {
-            Fd file(open(binding.path.c_str(), O_RDWR | O_CLOEXEC | O_NOFOLLOW));
-            if (file.get() < 0) return TaskCompletion::failure(ErrorCode::io_error, std::strerror(errno));
-            struct stat held{}, opened{};
-            if (fstat(binding.write_lock.get(), &held) || fstat(file.get(), &opened) || !same_file(held, opened))
-                return TaskCompletion::failure(ErrorCode::conflict, "Disk file changed after lease admission");
-            // Asked before anything in it is made smaller for that.
-            if (!wt_vhdx::resizable(file.get())) return TaskCompletion::failure(ErrorCode::conflict, "This VHDX cannot get another size");
-            // Until the partition table knows of it, more room is nothing but a tail to cut off again.
-            const auto back = [&] {
-                if (larger && wt_vhdx::virtual_size(file.get()) > now) (void)wt_vhdx::shrink(file.get(), now);
-            };
-            struct Cancelled {};
-            if (larger) try {
-                (void)wt_vhdx::grow(file.get(), bytes, [&](uint64_t done, uint64_t total) {
-                    if (control.cancellation_requested() || stopping_->load()) throw Cancelled{};
-                    control.progress({"disk_grow", "bytes", done, total});
-                });
-            } catch (const Cancelled&) {
-                back(); // the last time that it says how far it is, it has the new size already
-                return TaskCompletion::cancelled();
-            }
-            // Files are moved, or the partition table written, from here on: stopping halfway would lose something.
-            if (!control.enter_commit()) {
-                back();
-                return TaskCompletion::cancelled();
-            }
-            const std::atomic<bool> to_the_end{false}; // also when the service stops
-            if (!larger) control.progress({"disk_shrink", "items", 0, 2});
-            if (larger && sizes["partitions"].empty()) { // nor is there a table that has to know
-                result["message"] = "Enlarged";
-                return TaskCompletion::success(std::move(result));
-            }
-            // With another file system at the end the new room stays free: the table is only written again, for its new end.
-            const auto out = run_wintool(tool, larger && !ntfs
-                    ? std::vector<std::string>{"disk", "part-edit", binding.path, "--partition", partition}
-                    : larger
-                    ? std::vector<std::string>{"disk", "expand-partition", binding.path, "--partition", partition}
-                    : std::vector<std::string>{"disk", "shrink-partition", binding.path, "--partition", partition,
-                                               "--target-disk-bytes", std::to_string(bytes), "--relocate-trailing-recovery"},
-                false, control, to_the_end, binding.write_lock.get());
-            if (out.exit_code != 0) {
-                // Only while the table is the old one, which is where the old disk ended.
-                const auto left = run_wintool(tool, {"disk", "resize-plan", binding.path}, false, control, to_the_end);
-                Json::Value after;
-                if (left.exit_code == 0 && parse_json_object(left.stdout_text, after) &&
-                    after["partitions"] == sizes["partitions"]) back();
-                return wintool_failure(out, "Failed to change the Windows partition", action, request["diskId"].asString());
-            }
-            if (!larger) {
-                control.progress({"disk_shrink", "items", 1, 2});
-                (void)wt_vhdx::shrink(file.get(), bytes);
-            }
-        } catch (const std::system_error& e) {
-            return TaskCompletion::failure(e.code().value() == ENOSPC ? ErrorCode::resource_exhausted : ErrorCode::io_error, e.what());
-        } catch (const ServiceError&) {
-            throw;
-        } catch (const std::exception& e) {
-            return TaskCompletion::failure(ErrorCode::invalid_argument, e.what());
-        }
-        result["message"] = larger ? "Enlarged" : "Made smaller";
+        const auto out = run_wintool(tool, {"disk", "resize", binding.path, "--bytes",
+                std::to_string(uint64_t(request["sizeMib"].asUInt()) << 20), "--progress"},
+            true, control, *stopping_, binding.write_lock.get());
+        if (out.cancelled) return TaskCompletion::cancelled();
+        if (out.exit_code != 0) return wintool_failure(out, "The disk did not get another size", action, request["diskId"].asString());
+        result["message"] = action == "disk-grow" ? "Enlarged" : "Made smaller";
         return TaskCompletion::success(std::move(result));
     }
-    if (action == "winvdisks-status" || action == "winvdisks-setup") {
+    if (action == "winvdisks-status" || action == "winvdisks-setup" || action == "winvdisks-own") {
         // winvdisks.sys finds its image by this key, see boot.c there.
-        const std::string service = "HKLM\\SYSTEM\\CurrentControlSet\\Services\\winvdisks";
-        const std::string boot_key = service + "\\Parameters\\Boot";
+        const std::string boot_key = "HKLM\\SYSTEM\\CurrentControlSet\\Services\\winvdisks\\Parameters\\Boot";
         const auto place = winvdisks_place(binding.path);
         Json::Value result(Json::objectValue);
         result["action"] = action;
@@ -3618,74 +3117,41 @@ TaskCompletion WindowsOperationService::execute(
         auto& payload = result["payload"] = Json::Value(Json::objectValue);
         payload["partition"] = place.partition;
         payload["path"] = place.path;
+        if (action == "winvdisks-own") {
+            // A copy of a disk names the file that it was copied from, and Windows would go on with that one.
+            const auto named = run_wintool(tool, {"image", "reg-list", binding.path, boot_key}, false, control, *stopping_);
+            if (named.cancelled) return TaskCompletion::cancelled();
+            Json::Value key;
+            std::string path, partition;
+            if (named.exit_code == 0 && parse_json_object(named.stdout_text, key))
+                for (const auto& value : key["values"]) {
+                    if (value["name"] == "Path") path = as_string(value["data"]);
+                    if (value["name"] == "Partition") partition = as_string(value["data"]);
+                }
+            const bool changed = !path.empty() && (path != place.path || strcasecmp(partition.c_str(), place.partition.c_str()));
+            if (changed) {
+                const auto out = run_wintool(tool, {"image", "set-boot-disk", binding.path, "--partition", place.partition,
+                    "--path", place.path, "--format", "vhdx"}, false, control, *stopping_, binding.write_lock.get());
+                if (out.cancelled) return TaskCompletion::cancelled();
+                if (out.exit_code != 0)
+                    return wintool_failure(out, "Failed to set up winvdisks", action, request["diskId"].asString());
+            }
+            payload["changed"] = changed;
+            payload["named"] = path;
+            return TaskCompletion::success(std::move(result));
+        }
         if (action == "winvdisks-setup") {
             const auto pack = load_builtin_driver_pack(context_.data_dir);
-            const auto driver = std::find_if(pack.drivers.begin(), pack.drivers.end(),
-                [](const auto& d) { return d.id == "winvdisks"; });
-            const auto ufs = std::find_if(pack.drivers.begin(), pack.drivers.end(),
-                [](const auto& d) { return d.id == "wvdufs"; });
-            if (driver == pack.drivers.end() || ufs == pack.drivers.end())
-                return TaskCompletion::failure(ErrorCode::unavailable, "This app has no winvdisks drivers inside");
             Json::Value ids(Json::arrayValue);
-            ids.append("winvdisks");
-            ids.append("wvdufs");
-            if (auto err = apply_builtin_drivers(binding.path, ids, true, true, true, false, false, nullptr)) return *err;
-            // PnP binds a root device only after the system disk is there, and this driver makes that disk. So
-            // it is a boot driver, and its device is set up as if it had been installed already.
-            const std::string device = "HKLM\\SYSTEM\\CurrentControlSet\\Enum\\ROOT\\WINVDISKS\\0000";
-            const std::vector<std::vector<std::string>> steps = {
-                {"fs", "put", binding.path, "windows", path_join(driver->path, "winvdisks.sys"),
-                 "/Windows/System32/drivers/winvdisks.sys", "--overwrite"},
-                {"image", "set-registry", binding.path, service, "Type", "REG_DWORD", "1"},
-                {"image", "set-registry", binding.path, service, "Start", "REG_DWORD", "0"},
-                {"image", "set-registry", binding.path, service, "ErrorControl", "REG_DWORD", "1"},
-                {"image", "set-registry", binding.path, service, "Group", "REG_SZ", "Extended Base"},
-                {"image", "set-registry", binding.path, service, "ImagePath", "REG_EXPAND_SZ",
-                 "System32\\drivers\\winvdisks.sys"},
-                // Without Path the driver takes all of the partition for the disk, and without a GUID in Partition it does
-                // nothing. So that one is empty until the others are there, in case that this ends halfway.
-                {"image", "set-registry", binding.path, boot_key, "Partition", "REG_SZ", ""},
-                {"image", "set-registry", binding.path, boot_key, "Path", "REG_SZ", place.path},
-                {"image", "set-registry", binding.path, boot_key, "Format", "REG_SZ", "vhdx"},
-                {"image", "set-registry", binding.path, boot_key, "Writable", "REG_DWORD", "1"},
-                {"image", "set-registry", binding.path, device, "DeviceDesc", "REG_SZ", "AuxiliaryOS Virtual Disk Bus"},
-                {"image", "set-registry", binding.path, device, "ClassGUID", "REG_SZ",
-                 "{4d36e97d-e325-11ce-bfc1-08002be10318}"},
-                {"image", "set-registry", binding.path, device, "Service", "REG_SZ", "winvdisks"},
-                {"image", "set-registry", binding.path, device, "ConfigFlags", "REG_DWORD", "0"},
-                // Windows' own driver would wait forever for a controller that wvdufs.sys has taken over.
-                {"image", "set-registry", binding.path, "HKLM\\SYSTEM\\CurrentControlSet\\Services\\storufs",
-                 "Start", "REG_DWORD", "4"},
-            };
-            size_t done = 0; // of both lists; the second one has up to three steps
-            const auto run_all = [&](const std::vector<std::vector<std::string>>& list) -> std::optional<TaskCompletion> {
-                for (const auto& step : list) {
-                    control.progress({"winvdisks_setup", "items", done++, steps.size() + 3});
-                    const auto out = run_wintool(tool, step, false, control, *stopping_, binding.write_lock.get());
-                    if (out.cancelled) return TaskCompletion::cancelled();
-                    if (out.exit_code != 0)
-                        return wintool_failure(out, "Failed to set up winvdisks", action, request["diskId"].asString());
-                }
-                return std::nullopt;
-            };
-            if (auto ended = run_all(steps)) return *ended;
-            const auto written = run_wintool(tool, {"image", "reg-list", binding.path, boot_key}, false, control, *stopping_);
-            if (written.cancelled) return TaskCompletion::cancelled();
-            Json::Value known;
-            if (written.exit_code != 0 || !parse_json_object(written.stdout_text, known))
-                return wintool_failure(written, "Failed to read what winvdisks starts from", action, request["diskId"].asString());
-            // FileSystem would hold the driver to another one than there is. With Disk, which wvdctl writes in Windows, it looks at
-            // none of the others: that one goes when they are complete.
-            std::vector<std::vector<std::string>> last;
-            const auto remove = [&](const char* old) {
-                for (const auto& value : known["values"])
-                    if (const auto name = value["name"].asString(); !strcasecmp(name.c_str(), old))
-                        last.push_back({"image", "reg-delete-value", binding.path, boot_key, name});
-            };
-            remove("FileSystem");
-            last.push_back({"image", "set-registry", binding.path, boot_key, "Partition", "REG_SZ", place.partition});
-            remove("Disk");
-            if (auto ended = run_all(last)) return *ended;
+            for (const auto& d : pack.drivers) if (d.set == "winvdisks") ids.append(d.id);
+            if (ids.empty()) return TaskCompletion::failure(ErrorCode::unavailable, "This app has no winvdisks drivers inside");
+            if (auto err = apply_builtin_drivers(binding.path, ids, true, true, true, false, false, nullptr, binding.write_lock.get())) return *err;
+            control.progress({"winvdisks_setup", "items", 0, 1});
+            const auto out = run_wintool(tool, {"image", "set-boot-disk", binding.path, "--partition", place.partition,
+                "--path", place.path, "--format", "vhdx"}, false, control, *stopping_, binding.write_lock.get());
+            if (out.cancelled) return TaskCompletion::cancelled();
+            if (out.exit_code != 0)
+                return wintool_failure(out, "Failed to set up winvdisks", action, request["diskId"].asString());
             result["message"] = "Set up as a boot disk";
         }
         control.progress({"winvdisks_status", "items", 0, std::nullopt});
@@ -3782,43 +3248,39 @@ TaskCompletion WindowsOperationService::execute(
         const std::string partition = request.get("partition", "windows").asString();
         const std::string dir_path = request.get("path", "\\").asString();
         const std::string query = request["query"].isString() ? request["query"].asString() : std::string();
-        if (partition.rfind("part:", 0) == 0 || !readable_here(binding.path)) {
-            if (!available()) return TaskCompletion::failure(ErrorCode::unavailable, "wintool binary is not installed");
-            std::string unix_dir = dir_path;
-            for (char& c : unix_dir) if (c == '\\') c = '/';
-            if (unix_dir.empty() || unix_dir[0] != '/') unix_dir = "/" + unix_dir;
-            std::vector<std::string> ls_args{"fs", "ls", binding.path, partition, unix_dir};
-            if (saf_no_symlinks) ls_args.push_back("--no-symlinks");
-            const auto ls_out = run_wintool(tool, ls_args, false, control, *stopping_, -1, max_listing_output);
-            if (ls_out.cancelled) return TaskCompletion::cancelled();
-            if (ls_out.exit_code != 0) return wintool_failure(ls_out, "wintool fs ls failed", action, disk_id);
-            Json::Value parsed;
-            if (!parse_json_object(ls_out.stdout_text, parsed) || !parsed["entries"].isArray()) {
-                return TaskCompletion::failure(ErrorCode::internal, "Invalid JSON from wintool fs ls");
-            }
-            std::string lq = query;
-            for (char& c : lq) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-            DiskFilesPage page(request);
-            for (const auto& item : parsed["entries"]) {
-                const std::string name = item["name"].asString();
-                if (!lq.empty()) {
-                    std::string ln = name;
-                    for (char& c : ln) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-                    if (ln.find(lq) == std::string::npos) continue;
-                }
-                page.add(name, item["path"].asString(), item["is_dir"].asBool(), item["size"].asUInt64(),
-                    item["mtime"].isInt64() ? item["mtime"].asInt64() : 0);
-            }
-            return page.finish(action, disk_id, partition, parsed.get("path", unix_dir).asString());
+        if (!available()) return TaskCompletion::failure(ErrorCode::unavailable, "wintool binary is not installed");
+        std::string unix_dir = dir_path;
+        for (char& c : unix_dir) if (c == '\\') c = '/';
+        if (unix_dir.empty() || unix_dir[0] != '/') unix_dir = "/" + unix_dir;
+        std::vector<std::string> ls_args{"fs", "ls", binding.path, partition, unix_dir};
+        if (saf_no_symlinks) ls_args.push_back("--no-symlinks");
+        const auto ls_out = run_wintool(tool, ls_args, false, control, *stopping_, -1, max_listing_output);
+        if (ls_out.cancelled) return TaskCompletion::cancelled();
+        if (ls_out.exit_code != 0) return wintool_failure(ls_out, "wintool fs ls failed", action, disk_id);
+        Json::Value parsed;
+        if (!parse_json_object(ls_out.stdout_text, parsed) || !parsed["entries"].isArray()) {
+            return TaskCompletion::failure(ErrorCode::internal, "Invalid JSON from wintool fs ls");
         }
-        try {
-            const auto listing = list_windows_disk_directory(binding.path, partition, dir_path, query);
-            DiskFilesPage page(request);
-            for (const auto& entry : listing.entries) page.add(entry.name, entry.path, entry.is_dir, entry.size, entry.modified);
-            return page.finish(action, disk_id, listing.partition, listing.path);
-        } catch (const std::exception& e) {
-            return TaskCompletion::failure(ErrorCode::invalid_argument, e.what());
+        // The partitions of Windows have its paths; those named by their number may be of another system.
+        const bool of_windows = partition.rfind("part:", 0) != 0;
+        const auto shown = [&](std::string path) {
+            if (of_windows) std::replace(path.begin(), path.end(), '/', '\\');
+            return path;
+        };
+        std::string lq = query;
+        for (char& c : lq) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        DiskFilesPage page(request);
+        for (const auto& item : parsed["entries"]) {
+            const std::string name = item["name"].asString();
+            if (!lq.empty()) {
+                std::string ln = name;
+                for (char& c : ln) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                if (ln.find(lq) == std::string::npos) continue;
+            }
+            page.add(name, shown(item["path"].asString()), item["is_dir"].asBool(), item["size"].asUInt64(),
+                item["mtime"].isInt64() ? item["mtime"].asInt64() : 0);
         }
+        return page.finish(action, disk_id, partition, shown(parsed.get("path", unix_dir).asString()));
     }
 
     if (action == "disk-fs-read") {
@@ -3826,52 +3288,38 @@ TaskCompletion WindowsOperationService::execute(
         const std::string partition = request.get("partition", "windows").asString();
         const std::string file_path = request["path"].asString();
         const size_t max_bytes = request["maxBytes"].isUInt() ? request["maxBytes"].asUInt() : 65536u;
-        try {
-            DiskFsFilePreview preview;
-            if (partition.rfind("part:", 0) == 0 || !readable_here(binding.path)) {
-                std::string source = file_path;
-                std::replace(source.begin(), source.end(), '\\', '/');
-                if (source.empty() || source.front() != '/') source.insert(source.begin(), '/');
-                const auto slash = source.rfind('/');
-                const auto listed = run_wintool(tool, {"fs", "ls", binding.path, partition, slash ? source.substr(0, slash) : "/"},
-                    false, control, *stopping_, -1, max_listing_output);
-                if (listed.cancelled) return TaskCompletion::cancelled();
-                if (listed.exit_code != 0) return wintool_failure(listed, "wintool fs ls failed", action, disk_id);
-                Json::Value around;
-                (void)parse_json_object(listed.stdout_text, around);
-                for (const auto& one : around["entries"])
-                    if (!strcasecmp(one["name"].asString().c_str(), source.c_str() + slash + 1)) preview.size = one["size"].asUInt64();
-                TempDirGuard folder;
-                folder.path = make_temp_dir(resolve_cache_root(), "preview");
-                const auto copy = path_join(folder.path, "start");
-                const auto got = run_wintool(tool, {"fs", "pread", binding.path, partition, source, "0", std::to_string(max_bytes), copy},
-                    false, control, *stopping_);
-                if (got.cancelled) return TaskCompletion::cancelled();
-                if (got.exit_code != 0) return wintool_failure(got, "wintool fs pread failed", action, disk_id);
-                std::ifstream in(copy, std::ios::binary);
-                const std::vector<uint8_t> raw{std::istreambuf_iterator<char>(in), {}};
-                preview.partition = partition;
-                preview.path = source;
-                preview.size = std::max<uint64_t>(preview.size, raw.size());
-                describe_preview(preview, raw);
-            } else {
-                preview = read_windows_disk_file_preview(binding.path, partition, file_path, max_bytes);
-            }
-            Json::Value payload(Json::objectValue);
-            payload["partition"] = preview.partition;
-            payload["path"] = preview.path;
-            payload["size"] = std::to_string(preview.size);
-            payload["truncated"] = preview.truncated;
-            payload["isBinary"] = preview.is_binary;
-            payload["content"] = preview.content;
-            Json::Value result(Json::objectValue);
-            result["action"] = action;
-            result["diskId"] = disk_id;
-            result["payload"] = std::move(payload);
-            return TaskCompletion::success(std::move(result));
-        } catch (const std::exception& e) {
-            return TaskCompletion::failure(ErrorCode::invalid_argument, e.what());
-        }
+        std::string source = file_path;
+        std::replace(source.begin(), source.end(), '\\', '/');
+        if (source.empty() || source.front() != '/') source.insert(source.begin(), '/');
+        const auto slash = source.rfind('/');
+        const auto listed = run_wintool(tool, {"fs", "ls", binding.path, partition, slash ? source.substr(0, slash) : "/"},
+            false, control, *stopping_, -1, max_listing_output);
+        if (listed.cancelled) return TaskCompletion::cancelled();
+        if (listed.exit_code != 0) return wintool_failure(listed, "wintool fs ls failed", action, disk_id);
+        Json::Value around;
+        (void)parse_json_object(listed.stdout_text, around);
+        uint64_t size = 0;
+        for (const auto& one : around["entries"])
+            if (!strcasecmp(one["name"].asString().c_str(), source.c_str() + slash + 1)) size = one["size"].asUInt64();
+        // As JSON a text can be several times as long.
+        const auto got = run_wintool(tool, {"fs", "preview", binding.path, partition, source, "--bytes", std::to_string(max_bytes)},
+            false, control, *stopping_, -1, max_listing_output);
+        if (got.cancelled) return TaskCompletion::cancelled();
+        if (got.exit_code != 0) return wintool_failure(got, "wintool fs preview failed", action, disk_id);
+        Json::Value shown;
+        if (!parse_json_object(got.stdout_text, shown)) return TaskCompletion::failure(ErrorCode::internal, "Invalid JSON from wintool fs preview");
+        Json::Value payload(Json::objectValue);
+        payload["partition"] = partition;
+        payload["path"] = file_path;
+        payload["size"] = std::to_string(std::max<uint64_t>(size, shown["bytes"].asUInt64()));
+        payload["truncated"] = shown["truncated"].asBool();
+        payload["isBinary"] = !shown.isMember("text");
+        payload["content"] = shown["text"].asString();
+        Json::Value result(Json::objectValue);
+        result["action"] = action;
+        result["diskId"] = disk_id;
+        result["payload"] = std::move(payload);
+        return TaskCompletion::success(std::move(result));
     }
 
     if (action == "disk-fs-extract") {
@@ -3880,119 +3328,85 @@ TaskCompletion WindowsOperationService::execute(
         const std::string file_path = request["path"].asString();
         const std::string out_path = request["outputPath"].asString();
         const std::string io_out_path = opt_path(out_path);
-        if (partition.rfind("part:", 0) == 0 || binding.path.starts_with("/dev/") || !readable_here(binding.path)) {
-            constexpr uint64_t kExtractFreeReserve = 256u << 20;
-            const auto query_free = [&](const std::string& probe_path) -> std::optional<uint64_t> {
-                if (context_.host_free_bytes) return context_.host_free_bytes(probe_path);
-                struct statvfs space{};
-                if (::statvfs(probe_path.c_str(), &space) == 0) {
-                    return static_cast<uint64_t>(space.f_bavail) * static_cast<uint64_t>(space.f_frsize);
-                }
-                return std::nullopt;
-            };
-            const auto slash = io_out_path.rfind('/');
-            const std::string parent_dir = (slash != std::string::npos && slash > 0)
-                ? io_out_path.substr(0, slash) : std::string("/");
-            const auto pre_avail = query_free(parent_dir);
-            if (pre_avail && *pre_avail < kExtractFreeReserve) {
-                return TaskCompletion::failure(ErrorCode::resource_exhausted,
-                    "Not enough free space on the phone for this file");
+        constexpr uint64_t kExtractFreeReserve = 256u << 20;
+        const auto query_free = [&](const std::string& probe_path) -> std::optional<uint64_t> {
+            if (context_.host_free_bytes) return context_.host_free_bytes(probe_path);
+            struct statvfs space{};
+            if (::statvfs(probe_path.c_str(), &space) == 0) {
+                return static_cast<uint64_t>(space.f_bavail) * static_cast<uint64_t>(space.f_frsize);
             }
-            if (pre_avail) {
-                std::string norm = file_path;
-                std::replace(norm.begin(), norm.end(), '\\', '/');
-                while (norm.size() > 1 && norm.back() == '/') norm.pop_back();
-                const auto src_slash = norm.rfind('/');
-                const std::string src_parent = (src_slash == std::string::npos || src_slash == 0)
-                    ? std::string("/") : norm.substr(0, src_slash);
-                const std::string src_name = (src_slash == std::string::npos)
-                    ? norm : norm.substr(src_slash + 1);
-                if (!src_name.empty()) {
-                    std::vector<std::string> ls_args{"fs", "ls", binding.path, partition, src_parent};
-                    if (saf_no_symlinks) ls_args.push_back("--no-symlinks");
-                    const auto ls_out = run_wintool(tool, ls_args, false, control, *stopping_, -1, max_listing_output);
-                    if (ls_out.cancelled) return TaskCompletion::cancelled();
-                    Json::Value ls_payload(Json::objectValue);
-                    if (ls_out.exit_code == 0 && parse_json_object(ls_out.stdout_text, ls_payload)
-                        && ls_payload["entries"].isArray()) {
-                        auto ascii_ieq = [](const std::string& a, const std::string& b) {
-                            if (a.size() != b.size()) return false;
-                            for (size_t i = 0; i < a.size(); ++i) {
-                                if (std::tolower(static_cast<unsigned char>(a[i])) !=
-                                    std::tolower(static_cast<unsigned char>(b[i]))) return false;
-                            }
-                            return true;
-                        };
-                        const Json::Value* matched = nullptr;
-                        for (const auto& entry : ls_payload["entries"]) {
-                            if (!entry.isObject() || !entry["name"].isString()) continue;
-                            const std::string ename = entry["name"].asString();
-                            if (ename == src_name) { matched = &entry; break; }
-                            if (!matched && ascii_ieq(ename, src_name)) matched = &entry;
-                        }
-                        if (matched && !(*matched)["is_dir"].asBool() && (*matched)["size"].isUInt64()) {
-                            const uint64_t file_size = (*matched)["size"].asUInt64();
-                            if (*pre_avail - kExtractFreeReserve < file_size) {
-                                return TaskCompletion::failure(ErrorCode::resource_exhausted,
-                                    "Not enough free space on the phone for this file");
-                            }
+            return std::nullopt;
+        };
+        const auto slash = io_out_path.rfind('/');
+        const std::string parent_dir = (slash != std::string::npos && slash > 0)
+            ? io_out_path.substr(0, slash) : std::string("/");
+        std::error_code folder_error;
+        std::filesystem::create_directories(parent_dir, folder_error); // the tool says it when that did not work
+        const auto pre_avail = query_free(parent_dir);
+        if (pre_avail && *pre_avail < kExtractFreeReserve) {
+            return TaskCompletion::failure(ErrorCode::resource_exhausted,
+                "Not enough free space on the phone for this file");
+        }
+        if (pre_avail) {
+            std::string norm = file_path;
+            std::replace(norm.begin(), norm.end(), '\\', '/');
+            while (norm.size() > 1 && norm.back() == '/') norm.pop_back();
+            const auto src_slash = norm.rfind('/');
+            const std::string src_parent = (src_slash == std::string::npos || src_slash == 0)
+                ? std::string("/") : norm.substr(0, src_slash);
+            const std::string src_name = (src_slash == std::string::npos)
+                ? norm : norm.substr(src_slash + 1);
+            if (!src_name.empty()) {
+                std::vector<std::string> ls_args{"fs", "ls", binding.path, partition, src_parent};
+                if (saf_no_symlinks) ls_args.push_back("--no-symlinks");
+                const auto ls_out = run_wintool(tool, ls_args, false, control, *stopping_, -1, max_listing_output);
+                if (ls_out.cancelled) return TaskCompletion::cancelled();
+                Json::Value ls_payload(Json::objectValue);
+                if (ls_out.exit_code == 0 && parse_json_object(ls_out.stdout_text, ls_payload)
+                    && ls_payload["entries"].isArray()) {
+                    const Json::Value* matched = nullptr;
+                    for (const auto& entry : ls_payload["entries"]) {
+                        if (!entry.isObject() || !entry["name"].isString()) continue;
+                        const std::string ename = entry["name"].asString();
+                        if (ename == src_name) { matched = &entry; break; }
+                        if (!matched && !strcasecmp(ename.c_str(), src_name.c_str())) matched = &entry;
+                    }
+                    if (matched && !(*matched)["is_dir"].asBool() && (*matched)["size"].isUInt64()) {
+                        const uint64_t file_size = (*matched)["size"].asUInt64();
+                        if (*pre_avail - kExtractFreeReserve < file_size) {
+                            return TaskCompletion::failure(ErrorCode::resource_exhausted,
+                                "Not enough free space on the phone for this file");
                         }
                     }
                 }
             }
-            std::vector<std::string> get_args{"fs", "get", binding.path, partition, file_path, io_out_path};
-            if (saf_no_symlinks) get_args.push_back("--no-symlinks");
-            const auto get_out = run_wintool(tool, get_args, false, control, *stopping_);
-            // The tool empties the output file first, so what a failure leaves is only a part.
-            if (get_out.cancelled || get_out.exit_code != 0) ::unlink(io_out_path.c_str());
-            if (get_out.cancelled) return TaskCompletion::cancelled();
-            if (get_out.exit_code != 0) return wintool_failure(get_out, "wintool fs get failed", action, disk_id);
-            if (const auto avail = query_free(io_out_path); avail && *avail < kExtractFreeReserve) {
-                ::unlink(io_out_path.c_str());
-                return TaskCompletion::failure(ErrorCode::resource_exhausted,
-                    "Not enough free space on the phone for this file");
-            }
-            struct stat pst{};
-            if (slash != std::string::npos && slash > 0 && ::stat(parent_dir.c_str(), &pst) == 0) {
-                (void)::chown(io_out_path.c_str(), pst.st_uid, pst.st_gid);
-            }
-            (void)::chmod(io_out_path.c_str(), 0644);
-            Json::Value payload(Json::objectValue);
-            (void)parse_json_object(get_out.stdout_text, payload);
-            Json::Value result(Json::objectValue);
-            result["action"] = action;
-            result["diskId"] = disk_id;
-            result["outputPath"] = out_path;
-            result["payload"] = std::move(payload);
-            result["message"] = "Extracted file to " + out_path;
-            return TaskCompletion::success(std::move(result));
         }
-        try {
-            const uint64_t written = extract_windows_disk_file(binding.path, partition, file_path, io_out_path);
-            // Match parent directory ownership so the App UID can read extracted files (#19).
-            struct stat pst{};
-            const auto slash = io_out_path.rfind('/');
-            if (slash != std::string::npos && slash > 0 && ::stat(io_out_path.substr(0, slash).c_str(), &pst) == 0) {
-                (void)::chown(io_out_path.c_str(), pst.st_uid, pst.st_gid);
-            }
-            (void)::chmod(io_out_path.c_str(), 0644);
-            Json::Value payload(Json::objectValue);
-            payload["partition"] = partition;
-            payload["path"] = file_path;
-            payload["outputPath"] = out_path;
-            payload["bytes"] = std::to_string(written);
-            Json::Value result(Json::objectValue);
-            result["action"] = action;
-            result["diskId"] = disk_id;
-            result["outputPath"] = out_path;
-            result["payload"] = std::move(payload);
-            result["message"] = "Extracted file to " + out_path;
-            return TaskCompletion::success(std::move(result));
-        } catch (const ServiceError& e) {
-            return TaskCompletion::failure(e.code(), e.what());
-        } catch (const std::exception& e) {
-            return TaskCompletion::failure(ErrorCode::invalid_argument, e.what());
+        std::vector<std::string> get_args{"fs", "get", binding.path, partition, file_path, io_out_path};
+        if (saf_no_symlinks) get_args.push_back("--no-symlinks");
+        const auto get_out = run_wintool(tool, get_args, false, control, *stopping_);
+        // The tool empties the output file first, so what a failure leaves is only a part.
+        if (get_out.cancelled || get_out.exit_code != 0) ::unlink(io_out_path.c_str());
+        if (get_out.cancelled) return TaskCompletion::cancelled();
+        if (get_out.exit_code != 0) return wintool_failure(get_out, "wintool fs get failed", action, disk_id);
+        if (const auto avail = query_free(io_out_path); avail && *avail < kExtractFreeReserve) {
+            ::unlink(io_out_path.c_str());
+            return TaskCompletion::failure(ErrorCode::resource_exhausted,
+                "Not enough free space on the phone for this file");
         }
+        struct stat pst{};
+        if (slash != std::string::npos && slash > 0 && ::stat(parent_dir.c_str(), &pst) == 0) {
+            (void)::chown(io_out_path.c_str(), pst.st_uid, pst.st_gid);
+        }
+        (void)::chmod(io_out_path.c_str(), 0644);
+        Json::Value payload(Json::objectValue);
+        (void)parse_json_object(get_out.stdout_text, payload);
+        Json::Value result(Json::objectValue);
+        result["action"] = action;
+        result["diskId"] = disk_id;
+        result["outputPath"] = out_path;
+        result["payload"] = std::move(payload);
+        result["message"] = "Extracted file to " + out_path;
+        return TaskCompletion::success(std::move(result));
     }
 
     if (action == "disk-fs-pread") {
@@ -4054,11 +3468,10 @@ TaskCompletion WindowsOperationService::execute(
         if (bcd_out.cancelled) return TaskCompletion::cancelled();
         Json::Value bcd_json(Json::objectValue);
         if (bcd_out.exit_code == 0) (void)parse_json_object(bcd_out.stdout_text, bcd_json);
-        std::optional<DiskPartitionTable> part_table;
-        try {
-            part_table = list_disk_partitions(binding.path);
-        } catch (...) {
-        }
+        const auto look = run_wintool(tool, {"disk", "inspect", binding.path}, false, control, *stopping_);
+        if (look.cancelled) return TaskCompletion::cancelled();
+        Json::Value part_table;
+        if (look.exit_code == 0) (void)parse_json_object(look.stdout_text, part_table);
         control.progress({"inspect_disk", "items", 3, 3});
 
         Json::Value result(Json::objectValue);
@@ -4204,7 +3617,7 @@ TaskCompletion WindowsOperationService::execute(
         const bool set_rtc = request.get("setRtcUniversal", true).asBool();
         if (auto err = apply_builtin_drivers(
                 binding.path, request["driverIds"],
-                install_cert, enable_ts, reg_root, set_rtc, false, &summary);
+                install_cert, enable_ts, reg_root, set_rtc, false, &summary, binding.write_lock.get());
             err.has_value()) {
             return *err;
         }
@@ -4450,7 +3863,8 @@ TaskCompletion WindowsOperationService::execute(
                 request["path"].asString(), std::to_string(request["size"].asUInt64())};
         if (saf_no_symlinks) args.push_back("--no-symlinks");
     } else if (action == "disk-fs-clear-dirty") {
-        args = {"fs", "clear-dirty", binding.path, request["partition"].asString()};
+        // only after the user read what is lost with the journal and chose it
+        args = {"fs", "clear-dirty", binding.path, request["partition"].asString(), "--discard-journal"};
     } else {
         return TaskCompletion::failure(ErrorCode::invalid_argument, "Unsupported Windows operation");
     }

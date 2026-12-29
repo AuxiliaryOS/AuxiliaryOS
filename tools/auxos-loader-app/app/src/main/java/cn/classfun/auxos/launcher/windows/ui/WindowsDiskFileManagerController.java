@@ -10,6 +10,7 @@ import static cn.classfun.auxos.launcher.windows.lib.utils.StringUtils.fmt;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.os.Handler;
 import android.os.Looper;
@@ -218,6 +219,7 @@ public final class WindowsDiskFileManagerController {
                 status -> {
                     WindowsOperationClient.DiskFiles listing = status.diskFiles();
                     loadedRemoteQuery = query.trim();
+                    String before = currentPath;
                     entries.clear();
                     if (listing != null) {
                         currentPath = listing.path.isEmpty() ? "\\" : listing.path;
@@ -231,6 +233,9 @@ public final class WindowsDiskFileManagerController {
                     }
                     loaded = true;
                     render();
+                    // Another folder begins at its top, with the path and the search in sight.
+                    if (!currentPath.equals(before)) togglePart.post(() -> togglePart.requestRectangleOnScreen(
+                        new Rect(0, 0, togglePart.getWidth(), togglePart.getHeight()), true));
                 }
             );
         } catch (Exception e) {

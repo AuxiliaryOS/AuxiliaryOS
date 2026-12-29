@@ -1410,7 +1410,7 @@ public final class WindowsDiskServiceActivity extends SwipeableTabActivity {
      */
     private static final java.util.Set<String> READ_ONLY_ACTIONS = new java.util.HashSet<>(
         java.util.Arrays.asList(
-            "inspect-source", "uup-options", "uup-updates", "uup-variants",
+            "inspect-source", "uup-updates", "uup-variants",
             "inspect-disk", "inspect-bcd", "inspect-driver-signatures", "driver-info",
             "list-disk-files", "disk-fs-read", "disk-fs-extract",
             "list-capabilities", "list-builtin-drivers",
@@ -1750,9 +1750,11 @@ public final class WindowsDiskServiceActivity extends SwipeableTabActivity {
                     String part = retryOperation.optString("partition", "windows");
                     if (part.isEmpty()) part = "windows";
                     JSONObject clearOp = WindowsOperationClient.diskFsClearDirtyOp(diskId, part);
-                    runOperationNow(clearOp, diskId, null,
-                        clearStatus -> runOperationNow(retryOperation, diskId, rollbackSnapshot, onSuccess, onFailure),
-                        cancelAction);
+                    java.util.function.Consumer<WindowsOperationClient.Status> again =
+                        clearStatus -> runOperationNow(retryOperation, diskId, rollbackSnapshot, onSuccess, onFailure);
+                    // The first that writes, if so far the disk was only looked at: it starts like any other change.
+                    if (isMutatingDiskOperation(retryOperation)) runOperationNow(clearOp, diskId, null, again, cancelAction);
+                    else runOperation(clearOp, again, cancelAction);
                 } catch (Exception e) {
                     String err = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
                     if (onFailure != null) onFailure.run();
@@ -2543,16 +2545,23 @@ public final class WindowsDiskServiceActivity extends SwipeableTabActivity {
         return there;
     }
 
-    /** Those of the pack that are there in an older version. */
+    /**
+     * Those of the pack that are there in an older version, and those that came to the pack after this Windows was made.
+     * The ones for virtual disks are there only when it starts from one. A Windows without any of the pack gets no offer.
+     */
     @NonNull
     private List<WindowsOperationClient.BuiltinDriverEntry> newerDrivers() {
-        List<WindowsOperationClient.BuiltinDriverEntry> newer = new ArrayList<>();
+        List<WindowsOperationClient.BuiltinDriverEntry> newer = new ArrayList<>(), missing = new ArrayList<>();
         if (builtinDriversInfo == null || !builtinDriversInfo.available) return newer;
         Map<String, String> there = installedDrivers();
+        boolean onDisk = builtinDriversInfo.drivers.stream().anyMatch(one -> one.forDisks && there.containsKey(one.inf.toLowerCase(Locale.ROOT)));
         for (WindowsOperationClient.BuiltinDriverEntry one : builtinDriversInfo.drivers) {
             String now = there.get(one.inf.toLowerCase(Locale.ROOT));
-            if (now != null && WindowsDriverClasses.compareVersions(now, one.version) < 0) newer.add(one);
+            if (now == null) {
+                if (!one.forDisks || onDisk) missing.add(one);
+            } else if (WindowsDriverClasses.compareVersions(now, one.version) < 0) newer.add(one);
         }
+        if (missing.size() * 2 < builtinDriversInfo.drivers.size()) newer.addAll(missing);
         return newer;
     }
 
@@ -2562,16 +2571,24 @@ public final class WindowsDiskServiceActivity extends SwipeableTabActivity {
         WindowsOperationClient.BuiltinDriversInfo pack = builtinDriversInfo;
         Map<String, String> there = installedDrivers();
         List<DriverListDialog.Row> rows = new ArrayList<>();
-        for (WindowsOperationClient.BuiltinDriverEntry one : newerDrivers())
-            rows.add(new DriverListDialog.Row(one.id, one.inf,
-                getString(R.string.windows_driver_version_change, there.get(one.inf.toLowerCase(Locale.ROOT)), one.version), one.size));
+        Set<String> roots = new LinkedHashSet<>();
+        for (WindowsOperationClient.BuiltinDriverEntry one : newerDrivers()) {
+            String now = there.get(one.inf.toLowerCase(Locale.ROOT));
+            if (now == null && !one.rootDevice.isEmpty()) roots.add(one.id);
+            String what = now == null ? getString(R.string.windows_driver_not_there, one.version)
+                : getString(R.string.windows_driver_version_change, now, one.version);
+            for (String old : one.replaces)
+                if (there.containsKey(old.toLowerCase(Locale.ROOT))) what = getString(R.string.windows_driver_replaces, what, old);
+            rows.add(new DriverListDialog.Row(one.id, one.inf, what, one.size));
+        }
         if (rows.isEmpty()) return;
         new DriverListDialog(this, rows, true).show(getString(R.string.windows_driver_update), getString(R.string.windows_driver_update_which),
             getString(R.string.windows_driver_update), chosen -> {
                 if (chosen.isEmpty()) return;
                 try {
-                    // Only what is new, with what it is signed by: its devices are there already, and how Windows starts stays as it is.
-                    runOperation(WindowsOperationClient.installBuiltinDriversOp(disk, chosen, pack.hasCert, false, false, false), status -> {
+                    // Only what is new, with what it is signed by, and the device of one that has none yet: how Windows starts stays as it is.
+                    boolean root = chosen.stream().anyMatch(roots::contains);
+                    runOperation(WindowsOperationClient.installBuiltinDriversOp(disk, chosen, pack.hasCert, false, root, false), status -> {
                         JSONObject p = status.payload();
                         driversAdded(getString(R.string.windows_driver_updated, p == null ? chosen.size() : p.optInt("installedCount", chosen.size())), p);
                         onInspectDisk();
@@ -3226,8 +3243,7 @@ public final class WindowsDiskServiceActivity extends SwipeableTabActivity {
             toast(getString(R.string.windows_service_not_inspected));
             return;
         }
-        String osName = WindowsLocaleHelper.inferWindowsMarketingOs(
-            currentInspection.productName, currentInspection.version);
+        String osName = WindowsLocaleHelper.windowsFamily(currentInspection.productName);
         String dispVer = currentInspection.displayVersion.trim();
         String arch = currentInspection.architecture.trim().toLowerCase(Locale.ROOT);
         if (arch.isEmpty()) arch = "arm64";
@@ -3625,21 +3641,18 @@ public final class WindowsDiskServiceActivity extends SwipeableTabActivity {
     /** Of drivers that were added: and what becomes of the devices that this Windows has already. */
     private void driversAdded(@NonNull String done, @Nullable JSONObject payload) {
         int next = payload == null ? 0 : payload.optInt("nextStart");
-        var names = payload == null ? null : payload.optJSONArray("inWindows");
+        int bound = payload == null ? 0 : payload.optInt("bound");
         int there = payload == null ? 0 : payload.optInt("alreadyThere");
         boolean unknown = payload != null && payload.optBoolean("devicesUnknown");
-        if (next == 0 && there == 0 && !unknown && (names == null || names.length() == 0)) {
+        if (next == 0 && bound == 0 && there == 0 && !unknown) {
             toast(done);
             return;
         }
         var text = new StringBuilder(done);
         if (there > 0) text.append("\n\n").append(getString(R.string.windows_driver_already_there, there));
         if (unknown) text.append("\n\n").append(getString(R.string.windows_driver_devices_unknown));
+        if (bound > 0) text.append("\n\n").append(getString(R.string.windows_driver_bound, bound));
         if (next > 0) text.append("\n\n").append(getString(R.string.windows_driver_next_start, next));
-        if (names != null && names.length() > 0) {
-            text.append("\n\n").append(getString(R.string.windows_driver_in_windows));
-            for (int i = 0; i < names.length(); i++) text.append('\n').append(names.optString(i));
-        }
         new MaterialAlertDialogBuilder(this).setMessage(text).setPositiveButton(android.R.string.ok, null).show();
     }
 }

@@ -405,10 +405,16 @@ public final class WindowsLocaleHelper {
                 return context.getString(R.string.windows_op_phase_preflight_image);
             case "allocate":
                 return context.getString(R.string.windows_op_phase_allocate);
-            case "disk_grow":
+            case "grow_disk":
                 return context.getString(R.string.windows_op_phase_grow);
-            case "disk_shrink":
+            case "shrink_disk":
                 return context.getString(R.string.windows_op_phase_shrink);
+            case "check_file_system":
+                return context.getString(R.string.windows_op_phase_check_file_system);
+            case "move_files":
+                return context.getString(R.string.windows_op_phase_move_files);
+            case "write_file_system":
+                return context.getString(R.string.windows_op_phase_write_file_system);
             case "merge":
                 return context.getString(R.string.windows_op_phase_merge);
             case "winvdisks_setup":
@@ -457,7 +463,10 @@ public final class WindowsLocaleHelper {
                 return context.getString(R.string.windows_op_phase_add_certificate);
             case "install_builtin_drivers":
             case "add_builtin_drivers":
+            case "add_drivers":
                 return context.getString(R.string.windows_op_phase_add_builtin_drivers);
+            case "check_drivers":
+                return context.getString(R.string.windows_op_phase_check_drivers);
             case "add_root_device":
                 return context.getString(R.string.windows_op_phase_add_root_device);
             case "add_driver":
@@ -681,21 +690,16 @@ public final class WindowsLocaleHelper {
         return parts.length >= 5 ? parts[4].trim() : "";
     }
 
-    /**
-     * Infers the marketing OS name (e.g. "Windows 11" for build >= 22000 even when registry
-     * ProductName still reports "Windows 10 Pro").
-     */
+    /** What the catalog of updates calls a Windows: "Windows 11" of "Windows 11 Pro", "Windows Server 2025" of its editions. */
     @NonNull
-    public static String inferWindowsMarketingOs(@Nullable String productName, @Nullable String version) {
-        String prod = productName == null ? "" : productName.trim();
-        if (prod.toLowerCase(Locale.ROOT).contains("server")) {
-            return prod.contains("2025") ? "Windows Server 2025"
-                : (prod.contains("2022") ? "Windows Server 2022" : "Windows Server");
+    public static String windowsFamily(@NonNull String productName) {
+        StringBuilder family = new StringBuilder();
+        for (String word : productName.trim().split("\\s+")) {
+            if (family.length() > 0) family.append(' ');
+            family.append(word);
+            if (word.chars().anyMatch(Character::isDigit)) return family.toString();
         }
-        int build = parseWindowsBuildNumber(version);
-        if (build >= 22000) return "Windows 11";
-        if (build >= 10240) return "Windows 10";
-        return prod.isEmpty() ? "Windows 11" : prod;
+        return "Windows";
     }
 
     public static int parseWindowsBuildNumber(@Nullable String version) {

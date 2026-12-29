@@ -494,6 +494,8 @@
     <string name="windows_driver_updated">已更新 %1$d 個驅動</string>
     <string name="windows_driver_version_change">%1$s → %2$s</string>
     <string name="windows_driver_there">%1$s · 已安裝</string>
+    <string name="windows_driver_not_there">%1$s · 未安裝</string>
+    <string name="windows_driver_replaces">%1$s · 取代 %2$s</string>
     <string name="windows_drv_class_audio_apo">音訊處理物件（APO）</string>
     <string name="windows_drv_class_audio_endpoint">音訊輸入及輸出</string>
     <string name="windows_drv_class_battery">電池</string>
@@ -877,9 +879,9 @@
     <string name="windows_tools_invalid_path">請輸入以 / 開頭的絕對路徑</string>
     <string name="windows_tools_no_disks">找不到已登記磁碟</string>
     <string name="windows_tools_ntfs_clear_and_retry">清理狀態並重試</string>
-    <string name="windows_tools_ntfs_hibernated_message">此磁碟上的 Windows 處於休眠或快速啟動狀態（hiberfil.sys 處於啟用狀態），為避免損壞休眠工作階段已拒絕寫入。\n\n建議做法：啟動 Windows，關閉快速啟動後完全關機。\n\n也可以立即清理休眠狀態（刪除 hiberfil.sys 並重設 $LogFile）以便繼續寫入，但這會捨棄未還原的休眠工作階段，且下次開機時 Windows 會自動檢查磁碟。</string>
+    <string name="windows_tools_ntfs_hibernated_message">此磁碟上的 Windows 處於休眠或快速啟動狀態（hiberfil.sys 處於啟用狀態），為避免損壞休眠工作階段已拒絕寫入。\n\n建議做法：啟動 Windows，關閉快速啟動後完全關機。\n\n也可以立即清理休眠狀態（刪除 hiberfil.sys 並重設 $LogFile）以便繼續寫入，但這會捨棄未還原的休眠工作階段，並可能損壞檔案系統。</string>
     <string name="windows_tools_ntfs_hibernated_title">Windows 磁碟處於休眠狀態</string>
-    <string name="windows_tools_ntfs_journal_message">此磁碟的 NTFS 日誌（$LogFile）未乾淨關閉（通常由異常斷電、強制重啟或快速啟動引起），已拒絕寫入。\n\n建議做法：啟動 Windows 並正常關機。\n\n也可以立即重設 NTFS 日誌（$LogFile）以便繼續寫入，但這可能捨棄日誌中尚未寫入磁碟的檔案系統中繼資料，且下次開機時 Windows 會自動檢查磁碟。</string>
+    <string name="windows_tools_ntfs_journal_message">此磁碟的 NTFS 日誌（$LogFile）未乾淨關閉（通常由異常斷電、強制重啟或快速啟動引起），已拒絕寫入。\n\n建議做法：啟動 Windows 並正常關機。\n\n也可以立即重設 NTFS 日誌（$LogFile）以便繼續寫入，但這會捨棄日誌中尚未寫入磁碟的檔案系統中繼資料，可能損壞檔案系統，使 Windows 無法啟動。</string>
     <string name="windows_tools_ntfs_journal_title">NTFS 磁碟未乾淨關閉</string>
     <string name="windows_tools_path_unresolved">無法解析所選路徑，請手動輸入</string>
     <string name="windows_tools_pick_file">選擇檔案</string>

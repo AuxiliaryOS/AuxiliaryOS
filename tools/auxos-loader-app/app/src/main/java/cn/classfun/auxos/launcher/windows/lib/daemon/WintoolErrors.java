@@ -29,7 +29,8 @@ final class WintoolErrors {
             case "file_unreadable" -> say(context, R.string.wintool_file_unreadable, details, "path", "reason");
             case "disk_format_unsupported" -> say(context, R.string.wintool_disk_format, details, "format");
             case "disk_damaged" -> details.optString("reason").equals("missing") && details.optString("part").startsWith("gpt")
-                ? context.getString(R.string.wintool_disk_no_table) : say(context, R.string.wintool_disk_damaged, details, "part", "reason");
+                ? context.getString(R.string.wintool_disk_no_table) : details.optString("part").equals("gpt_primary")
+                ? context.getString(R.string.wintool_disk_table_damaged) : say(context, R.string.wintool_disk_damaged, details, "part", "reason");
             case "disk_layout_unsupported" -> say(context, R.string.wintool_disk_layout, details, "expected", "found");
             case "partition_not_found" -> say(context, R.string.wintool_partition_not_found, details, "partition", "count");
             case "resize_out_of_range" -> context.getString(R.string.wintool_resize_range, size(context, details, "requested"),
@@ -53,6 +54,8 @@ final class WintoolErrors {
             case "driver_not_found" -> say(context, R.string.wintool_driver_not_found, details, "name");
             case "driver_arch_mismatch" -> say(context, R.string.wintool_driver_arch, details, "name", "expected", "found");
             case "driver_invalid" -> say(context, R.string.wintool_driver_invalid, details, "name", "reason");
+            case "driver_pack_invalid" -> say(context, R.string.wintool_driver_pack_invalid, details, "path", "reason");
+            case "driver_boot_device" -> say(context, R.string.wintool_driver_boot_device, details, "device", "reason");
             // of partition_edit.cpp
             case "partition_in_use" -> say(context, R.string.wintool_disk_in_use, details, "partition");
             case "partition_protected" -> context.getString(R.string.wintool_partition_protected);

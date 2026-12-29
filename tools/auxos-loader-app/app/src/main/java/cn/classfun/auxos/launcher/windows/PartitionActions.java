@@ -6,7 +6,6 @@ import static cn.classfun.auxos.launcher.LauncherApp.str;
 import static cn.classfun.auxos.launcher.windows.lib.utils.ThreadUtils.runOnPool;
 
 import android.content.DialogInterface;
-import android.content.res.ColorStateList;
 import android.net.Uri;
 import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
@@ -17,7 +16,6 @@ import android.widget.Toast;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
-import com.google.android.material.checkbox.MaterialCheckBox;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.google.android.material.progressindicator.LinearProgressIndicator;
 
@@ -49,7 +47,6 @@ final class PartitionActions {
     private static final long MIB = 1 << 20;
     private static final long LEAST = 16; // MiB, as partition_edit.cpp has it
     private static final List<String> SYSTEMS = List.of("ntfs", "exfat", "fat32", "ext4", "f2fs");
-    private static final int WARNING = 0xFF8C1D18;
 
     private final PageActivity activity;
     private final Ui ui;
@@ -161,48 +158,8 @@ final class PartitionActions {
         dialog.show();
     }
 
-    /** Nothing goes on before both of the boxes are ticked. */
     private void warn(@NonNull Partition part, long size) {
-        var box = ui.column(14);
-        ui.pad(box, 24, 24, 24, 4);
-        var head = ui.row(12);
-        head.addView(ui.icon(R.drawable.ic_line_warning, 0xFFFFFFFF, 32));
-        head.addView(ui.title(str(R.string.userdata_warning_title), 20), Ui.wide());
-        box.addView(head, Ui.fill());
-        box.addView(ui.text(str(R.string.userdata_warning), 0xFFFFFFFF, 15));
-        box.addView(Ui.mono(ui.text(str(R.string.part_userdata_from_to, size(part.size()), size(size)), 0xFFFFFFFF, 14)));
-        var known = box(str(R.string.userdata_known));
-        var saved = box(str(R.string.userdata_saved));
-        box.addView(known, Ui.fill());
-        box.addView(saved, Ui.fill());
-        var dialog = new MaterialAlertDialogBuilder(activity)
-            .setBackground(ui.shape(WARNING, 0xFFFF5449, 24))
-            .setView(box)
-            .setPositiveButton(R.string.part_continue, (d, which) -> attempt(() -> resize(part, size)))
-            .setNegativeButton(android.R.string.cancel, null)
-            .show();
-        var go = dialog.getButton(DialogInterface.BUTTON_POSITIVE);
-        dialog.getButton(DialogInterface.BUTTON_NEGATIVE).setTextColor(0xFFFFFFFF);
-        Runnable check = () -> {
-            boolean both = known.isChecked() && saved.isChecked();
-            go.setEnabled(both);
-            go.setTextColor(both ? 0xFFFFFFFF : 0x66FFFFFF);
-        };
-        check.run();
-        known.setOnCheckedChangeListener((view, on) -> check.run());
-        saved.setOnCheckedChangeListener((view, on) -> check.run());
-    }
-
-    @NonNull
-    private MaterialCheckBox box(@NonNull String text) {
-        var box = new MaterialCheckBox(activity);
-        box.setText(text);
-        box.setTextColor(0xFFFFFFFF);
-        box.setTextSize(15);
-        box.setMinHeight(ui.dp(48));
-        box.setButtonTintList(ColorStateList.valueOf(0xFFFFFFFF));
-        box.setButtonIconTintList(ColorStateList.valueOf(WARNING));
-        return box;
+        UserdataWarning.resize(activity, ui, part.size(), size, () -> attempt(() -> resize(part, size)));
     }
 
     // ---- the parts of it

@@ -10,6 +10,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.os.Bundle;
 import android.view.View;
+import android.widget.Toast;
 
 import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
@@ -116,6 +117,41 @@ public final class DiskPartitionsActivity extends PageActivity implements Partit
         });
     }
 
+    /** A GPT is there twice: the copy that is whole replaces the other. The steps that wait are for the same partitions. */
+    private void repairTable() {
+        new MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.parts_repair)
+            .setMessage(R.string.parts_repair_text)
+            .setPositiveButton(R.string.parts_repair, (dialog, which) -> {
+                busy(true);
+                runOnPool(() -> {
+                    String said;
+                    boolean done = false;
+                    try {
+                        var result = WindowsOperationClient.runBlocking(new JSONObject().put("action", "disk-repair-table").put("diskId", id), null);
+                        said = str(result.optBoolean("changed") ? R.string.parts_repaired : R.string.parts_repair_nothing);
+                        done = true;
+                    } catch (Exception e) {
+                        said = PartitionDialogs.errorText(this, e);
+                    }
+                    var text = said;
+                    var good = done;
+                    runOnUiThread(() -> {
+                        if (gone()) return;
+                        busy(false);
+                        if (!good) {
+                            fail(text);
+                            return;
+                        }
+                        Toast.makeText(this, text, Toast.LENGTH_LONG).show();
+                        load();
+                    });
+                });
+            })
+            .setNegativeButton(android.R.string.cancel, null)
+            .show();
+    }
+
     @Override
     public void queueChanged() {
         show();
@@ -158,7 +194,11 @@ public final class DiskPartitionsActivity extends PageActivity implements Partit
     private void show() {
         clear(str(R.string.disk_partitions));
         if (busy) add(progress(null, -1));
-        if (info == null) return;
+        var repair = ui.outlined(str(R.string.parts_repair), Ui.TEXT, !busy, this::repairTable);
+        if (info == null) { // a table that cannot be read may be just what is to be repaired
+            add(repair);
+            return;
+        }
         var plan = PartitionDialogs.plannedLayout(info, queue); // what the queued steps lead to
         var segments = PartitionDialogs.buildSegments(plan);
         long total = Math.max(1, info.optLong("virtualSize"));
@@ -207,6 +247,7 @@ public final class DiskPartitionsActivity extends PageActivity implements Partit
             }), Ui.wide());
         }
         add(tables);
+        if (info.optString("tableType").equalsIgnoreCase("gpt")) add(repair);
     }
 
     private static int color(@NonNull Segment segment) {

@@ -8,6 +8,7 @@ import android.os.Bundle;
 import android.provider.OpenableColumns;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.TextView;
 
 import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
@@ -27,6 +28,7 @@ import cn.classfun.auxos.launcher.ui.EdgeToEdgePage;
 import cn.classfun.auxos.launcher.ui.HomeScreen;
 import cn.classfun.auxos.launcher.ui.KernelPicker;
 import cn.classfun.auxos.launcher.ui.LogScreen;
+import cn.classfun.auxos.launcher.ui.Markdown;
 import cn.classfun.auxos.launcher.ui.Screen;
 import cn.classfun.auxos.launcher.ui.Screen.Width;
 import cn.classfun.auxos.launcher.ui.SettingsScreen;
@@ -205,7 +207,8 @@ public final class MainActivity extends AppCompatActivity implements Screen.Host
         var dialog = new MaterialAlertDialogBuilder(this).setTitle(R.string.update_there).setMessage(text).setNegativeButton(R.string.update_later, null);
         if (!update.download().isEmpty()) dialog.setPositiveButton(R.string.update_download, (d, which) -> open(update.download()));
         if (!update.page().isEmpty()) dialog.setNeutralButton(R.string.update_page, (d, which) -> open(update.page()));
-        dialog.show();
+        TextView message = dialog.show().findViewById(android.R.id.message);
+        if (message != null) Markdown.show(message, text, this::open);
     }
 
     private void open(@NonNull String link) {

@@ -38,7 +38,15 @@ Windows disks also get the drivers of the device when the build is told where th
 or `AUXOS_WINDOWS_DRIVERS` in the environment; several folders have the separator of `PATH` between them.
 Each has a folder for every driver, with one INF in it, the certificates in `certificates/`, and
 `SHA256SUMS`, which is checked when it is there. `windows-drivers-skip.txt` names the drivers that stay
-out, and why. It takes `xz` 5.4 or later, and about three minutes when the drivers have changed.
+out, and why. It takes `xz` 5.4 or later, and minutes when the drivers have changed.
+
+The drivers that a virtual disk starts with, `winvdisks` and those with it, can come from a pack of their own,
+`auxos.windowsDiskDrivers` or `AUXOS_WINDOWS_DISK_DRIVERS`. They are left out of the other packs then.
+
+The tasks `packWindowsDrivers` and `packWindowsDiskDrivers` make only the compressed files, in
+`app/build/generated/`. Put the folders `windows-drivers-extra` and `windows-drivers-disk` of them in one folder and
+name that with `auxos.packedDrivers` or `AUXOS_PACKED_DRIVERS`, without the packs themselves: they go into the APK as
+they are. Of a driver that is in both, the app takes the one of `windows-drivers-disk`.
 
 These are files of others, and they are not in git. Nobody has said that they may be passed on, so keep
 an APK that was built with them to yourself. Without the property the APK has none of them.

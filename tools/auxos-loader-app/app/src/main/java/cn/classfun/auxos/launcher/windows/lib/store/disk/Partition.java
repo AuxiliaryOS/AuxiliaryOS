@@ -100,9 +100,14 @@ public record Partition(
 
     @NonNull
     public String typeName() {
+        return reserved() && type.isEmpty() ? "MSR" : fileSystemName(type);
+    }
+
+    @NonNull
+    public static String fileSystemName(@NonNull String type) {
         return switch (type) {
-            case "" -> reserved() ? "MSR" : str(R.string.c_unknown);
-            case "ntfs", "xfs", "f2fs" -> type.toUpperCase(Locale.ROOT);
+            case "", "unknown" -> str(R.string.c_unknown);
+            case "ntfs", "xfs", "f2fs", "fat", "fat32" -> type.toUpperCase(Locale.ROOT);
             case "vfat" -> "FAT";
             case "exfat" -> "exFAT";
             case "bitlocker" -> "BitLocker";

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "pkg/winvdisks.h"
 #include "common/fd.h"
-#include "pkg/vhdx.hpp"
+#include "host/vhdx_summary.h"
 #include "services/context.h"
 #include <algorithm>
 #include <cerrno>
@@ -100,19 +100,17 @@ WinvdisksFit winvdisks_fit(const std::vector<std::string>& images) {
         Fd file(open(image.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
         struct stat st{};
         if (file.get() < 0 || fstat(file.get(), &st)) return fail("unreadable", std::strerror(errno));
-        if (!wt_vhdx::is_vhdx(file.get())) return fail("not_vhdx", "AuxOS only finds VHDX files");
+        char kind[8]{};
+        if (pread(file.get(), kind, sizeof kind, 0) != ssize_t(sizeof kind) || memcmp(kind, "vhdxfile", sizeof kind))
+            return fail("not_vhdx", "AuxOS only finds VHDX files");
         unsigned flags = 0;
         if (!ioctl(file.get(), FS_IOC_GETFLAGS, &flags) && flags & FS_ENCRYPT_FL)
             return fail("encrypted", "Android encrypts this folder separately");
         if (images.size() > 1) continue; // the kernel reads those by itself
-        try {
-            const auto sector = wt_vhdx::sector_size(file.get()), below = storage_sector();
-            if (sector != below) return fail("sector", std::to_string(sector) + " on " + std::to_string(below));
-        } catch (const wt_vhdx::NotClosed&) {
-            continue; // and one with a log
-        } catch (const std::exception& e) {
-            return fail("vhdx_layout", e.what());
-        }
+        const auto disk = vhdx_summary(file.get());
+        if (!disk) return fail("vhdx_layout", "Its tables cannot be read");
+        if (const auto below = storage_sector(); disk->sector != below)
+            return fail("sector", std::to_string(disk->sector) + " on " + std::to_string(below));
         for (uint64_t at = 0, size = uint64_t(st.st_size); at < size;) {
             std::fill(buffer.begin(), buffer.end(), uint8_t(0));
             map->fm_start = at;

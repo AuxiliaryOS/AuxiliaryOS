@@ -14,6 +14,10 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import cn.classfun.auxos.launcher.LauncherApp;
+import cn.classfun.auxos.launcher.R;
+import cn.classfun.auxos.launcher.windows.lib.store.disk.Partition;
+
 /**
  * Daemon IPC client for offline Windows installation, UUP catalog query, and offline Windows
  * disk servicing backed by {@code wintool}.
@@ -152,12 +156,6 @@ public final class WindowsOperationClient {
             if (result == null) return null;
             JSONObject raw = result.optJSONObject("sourceInfo");
             return raw == null ? null : new SourceInfo(raw);
-        }
-
-        public UupOptions uupOptions() {
-            if (result == null) return null;
-            JSONObject raw = result.optJSONObject("uupOptions");
-            return raw == null ? null : new UupOptions(raw);
         }
 
         public String createdGuid() {
@@ -859,9 +857,17 @@ public final class WindowsOperationClient {
             index = obj.optInt("index", 0);
             name = optStr(obj, "name");
             typeGuid = optStr(obj, "typeGuid");
-            typeName = optStr(obj, "typeName");
+            String role = optStr(obj, "role");
+            typeName = LauncherApp.str(switch (role) {
+                case "esp" -> R.string.type_esp;
+                case "msr" -> R.string.type_msr;
+                case "recovery" -> R.string.type_recovery;
+                case "windows", "data" -> R.string.type_basic;
+                case "linux" -> R.string.type_linux;
+                default -> R.string.c_unknown;
+            });
             uniqueGuid = optStr(obj, "uniqueGuid");
-            filesystem = optStr(obj, "filesystem");
+            filesystem = role.equals("msr") ? "" : Partition.fileSystemName(optStr(obj, "filesystem"));
             startBytes = parseLongStr(optStr(obj, "startBytes"));
             sizeBytes = parseLongStr(optStr(obj, "sizeBytes"));
             bootable = obj.optBoolean("bootable", false);
@@ -1041,6 +1047,11 @@ public final class WindowsOperationClient {
         return new JSONObject().put("action", "winvdisks-setup").put("diskId", diskId);
     }
 
+    /** Has the Windows on a disk start from that very disk, also when the file was copied from another one. */
+    public static JSONObject winvdisksOwnOp(String diskId) throws JSONException {
+        return new JSONObject().put("action", "winvdisks-own").put("diskId", diskId);
+    }
+
     /** Makes the disk larger, and the Windows partition with it. */
     /** `larger`: than it is now. */
     public static JSONObject resizeDiskOp(String diskId, boolean larger, int sizeMib) throws JSONException {
@@ -1051,10 +1062,6 @@ public final class WindowsOperationClient {
         return new JSONObject()
             .put("action", "inspect-source")
             .put("sourcePath", sourcePath);
-    }
-
-    public static JSONObject uupOptionsOp() throws JSONException {
-        return new JSONObject().put("action", "uup-options");
     }
 
     public static JSONObject uupUpdatesOp(String architecture, String query, int limit) throws JSONException {
@@ -1442,10 +1449,17 @@ public final class WindowsOperationClient {
         public final String name;
         public final String rootDevice;
         public final boolean essential;
+        /** Only a Windows on a virtual disk has it. */
+        public final boolean forDisks;
+        /** The INFs of earlier packs that go when this one comes. */
+        public final List<String> replaces = new ArrayList<>();
         public final String version;
         public final long size;
 
         public BuiltinDriverEntry(JSONObject obj) {
+            forDisks = optStr(obj, "set").equals("winvdisks");
+            JSONArray old = obj.optJSONArray("replaces");
+            for (int i = 0; old != null && i < old.length(); i++) replaces.add(old.optString(i));
             id = optStr(obj, "id");
             inf = optStr(obj, "inf");
             String n = optStr(obj, "name");

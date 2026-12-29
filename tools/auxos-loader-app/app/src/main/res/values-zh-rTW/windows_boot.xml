@@ -30,7 +30,8 @@
     <string name="windows_driver_next_start">下次啟動時，Windows 會為 %1$d 個裝置重新選擇驅動，通常會換成較新的</string>
     <string name="windows_driver_already_there">所選驅動中有 %1$d 個原本就在裡面</string>
     <string name="windows_driver_devices_unknown">沒能確定哪些裝置會換用新驅動</string>
-    <string name="windows_driver_in_windows">Windows 啟動時就要用到這些驅動。已經在用舊版的裝置，請進入 Windows 後再安裝一次：</string>
+    <string name="windows_driver_bound">Windows 啟動時要用的 %1$d 個裝置，已直接換成新驅動</string>
+    <string name="wintool_driver_boot_device">無法更換 %1$s 的驅動，未做任何改動：%2$s</string>
     <string name="wintool_userdata_restart">userdata 已縮小，但核心仍在使用舊的分割區大小。請先重新啟動 Android，再繼續操作。</string>
     <string name="wintool_tool_failed">%1$s 執行失敗</string>
     <string name="wintool_argument">內部錯誤：參數 %1$s = %2$s</string>
@@ -38,6 +39,7 @@
     <string name="wintool_disk_format">不支援 %1$s 格式的磁碟</string>
     <string name="wintool_disk_no_table">磁碟沒有 GPT 分割表</string>
     <string name="wintool_disk_damaged">磁碟已損壞：%1$s（%2$s）</string>
+    <string name="wintool_disk_table_damaged">磁碟的分割表已損壞。可以在該磁碟的「分割區管理」頁使用「修復分割表」，從另一份還原。</string>
     <string name="wintool_disk_layout">分割區配置不符：需要 %1$s，實際是 %2$s</string>
     <string name="wintool_partition_not_found">沒有分割區 %1$s，共 %2$s 個分割區</string>
     <string name="wintool_resize_range">容量 %1$s 超出範圍：%2$s 到 %3$s</string>
@@ -60,6 +62,7 @@
     <string name="wintool_driver_not_found">沒有驅動程式 %1$s</string>
     <string name="wintool_driver_arch">驅動程式 %1$s 適用於 %3$s，需要 %2$s</string>
     <string name="wintool_driver_invalid">驅動程式 %1$s 無法使用：%2$s</string>
+    <string name="wintool_driver_pack_invalid">驅動程式包無法使用：%1$s（%2$s）</string>
     <string name="remoteapp_windows_home_hint">Windows 家用版不支援</string>
     <string name="remoteapp_session_mutex_hint">與桌面主控台共用一個工作階段</string>
     <string name="windows_tweaks_intro">目前設定</string>
@@ -166,6 +169,10 @@
     <string name="windows_field_partition">分割區</string>
     <string name="windows_op_phase_resolve">正在取得下載位址…</string>
     <string name="windows_op_phase_add_builtin_drivers">正在裝入內建驅動程式…</string>
+    <string name="windows_op_phase_check_drivers">正在檢查內建驅動程式…</string>
+    <string name="windows_op_phase_check_file_system">正在檢查檔案系統…</string>
+    <string name="windows_op_phase_move_files">正在移動檔案…</string>
+    <string name="windows_op_phase_write_file_system">正在寫入檔案系統…</string>
     <string name="windows_rescue_bcd_testsigning_unknown_hint">由於舊 BCD 無法讀取，未能自動繼承測試簽章狀態。若此 Windows 使用了測試簽章驅動程式，請在啟動前執行「重新啟用 BCD 測試簽章」。</string>
     <string name="windows_sig_force_confirm_message">未開啟所需簽章選項或未信任驅動程式憑證，可能導致驅動程式無法載入，或啟動時藍畫面。</string>
     <string name="windows_tweak_device_encryption_desc">避免 BitLocker 自行加密磁碟，本應用程式才能繼續開啟它。已加密的磁碟不會因此解密。</string>

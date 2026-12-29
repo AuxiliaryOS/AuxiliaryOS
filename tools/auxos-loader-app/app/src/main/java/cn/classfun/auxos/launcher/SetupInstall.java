@@ -40,7 +40,7 @@ final class SetupInstall {
     private static final Set<String> SPACE = Set.of("allocate", "partition", "format");
     private static final Set<String> FILES = Set.of("erase", "apply_windows", "service_windows", "install_package_content", "install_rollup_payloads",
         "provision_apps", "configure_boot", "verify_serviced_image", "verify_ntfs_projection");
-    private static final Set<String> DRIVERS = Set.of("set_unattend", "add_builtin_drivers", "add_driver", "add_root_device", "add_certificate", "set_tweaks", "winvdisks_setup");
+    private static final Set<String> DRIVERS = Set.of("set_unattend", "check_drivers", "add_drivers", "add_driver", "add_root_device", "add_certificate", "set_tweaks", "winvdisks_setup");
 
     static final class Cancelled extends Exception {
     }

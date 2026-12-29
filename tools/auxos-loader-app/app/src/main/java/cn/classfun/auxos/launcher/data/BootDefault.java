@@ -45,21 +45,24 @@ public final class BootDefault {
     /** What the user wrote there goes first. */
     @NonNull
     public static String addTo(@NonNull String cmdline, @Nullable String chosen) {
-        var text = chosen == null ? cmdline : with(cmdline, String.format(Locale.ROOT, "bootmenu.default=%s", chosen));
-        if (startsFile(text)) for (var one : FOR_FILES) text = with(text, one);
-        return text;
+        return chosen == null ? cmdline : with(cmdline, String.format(Locale.ROOT, "bootmenu.default=%s", chosen));
     }
 
-    /** Whether AuxOS is to start a disk image, which needs addKeys() too. */
+    /** Whether AuxOS is to start a disk image, which it cannot without addKeys(). */
     public static boolean startsFile(@NonNull String cmdline) {
         for (var token : Cmdline.tokens(cmdline)) if (token.startsWith("bootmenu.default=file:")) return true;
         return false;
     }
 
-    /** AuxOS opens Android's data only for these two partitions, by their ids in the partition table in small letters. */
+    /**
+     * For the menu to list the disk images. AuxOS opens Android's data only for these two partitions, by their ids in the
+     * partition table in small letters.
+     */
     @NonNull
     public static String addKeys(@NonNull String cmdline, @NonNull String userdata, @NonNull String metadata) {
-        var text = with(cmdline, String.format(Locale.ROOT, "qcom_ufs.userdata_partuuid=%s", userdata.toLowerCase(Locale.ROOT)));
+        var text = cmdline;
+        for (var one : FOR_FILES) text = with(text, one);
+        text = with(text, String.format(Locale.ROOT, "qcom_ufs.userdata_partuuid=%s", userdata.toLowerCase(Locale.ROOT)));
         return with(text, String.format(Locale.ROOT, "qcom_ufs.metadata_partuuid=%s", metadata.toLowerCase(Locale.ROOT)));
     }
 

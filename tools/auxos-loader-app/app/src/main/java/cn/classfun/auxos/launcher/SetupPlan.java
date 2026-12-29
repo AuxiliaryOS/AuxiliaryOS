@@ -10,10 +10,12 @@ import org.json.JSONArray;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 
 import cn.classfun.auxos.launcher.windows.lib.daemon.WindowsOperationClient.SourceImage;
+import cn.classfun.auxos.launcher.windows.lib.daemon.WindowsOperationClient.UupOptions;
 import cn.classfun.auxos.launcher.windows.lib.store.disk.Partition;
 import cn.classfun.auxos.launcher.windows.lib.store.disk.PhysicalDisk;
 
@@ -41,7 +43,7 @@ public final class SetupPlan {
     public static final List<String> LANGUAGES = List.of("zh-cn", "zh-tw", "en-us", "en-gb", "ja-jp", "ko-kr", "de-de", "fr-fr", "es-es", "ru-ru");
 
     /** A Windows that the catalog of wintool has. */
-    public record Version(@NonNull String name, @NonNull String build, boolean preview) {
+    public record Version(@NonNull String name, @NonNull String build) {
     }
 
     /** `most`: for Windows; less than LEAST when there is too little. */
@@ -102,6 +104,9 @@ public final class SetupPlan {
     public int image;
 
     public boolean known, saved, start = true;
+    /** What started by default before this installation; for the user who does not want the new one there. */
+    @Nullable
+    public String startedBefore;
 
     public boolean running;
     @Nullable
@@ -181,7 +186,12 @@ public final class SetupPlan {
         return local ? fileName : versions == null || version >= versions.size() ? "Windows 11" : versions.get(version).name();
     }
 
-    public void readVersions(@NonNull JSONArray rows) {
+    /** `options`: what the catalog calls its versions, in its order; null when it did not say. */
+    public void readVersions(@NonNull JSONArray rows, @Nullable UupOptions options) {
+        var names = new LinkedHashMap<String, String>(); // by the number before the point
+        if (options != null) for (var family : options.families) for (var one : family.versions)
+            names.putIfAbsent(one.latestBuild.split("\\.")[0], String.format(Locale.ROOT, "%s %s", family.name, withoutBrackets(one.name)));
+        var order = new ArrayList<>(names.keySet());
         var found = new ArrayList<Version>();
         for (int i = 0; i < rows.length(); i++) {
             var row = rows.optJSONObject(i);
@@ -190,31 +200,22 @@ public final class SetupPlan {
             var title = row.optString("title");
             var build = row.optString("build");
             if (build.isEmpty() || found.stream().anyMatch(one -> one.build().equals(build))) continue;
-            boolean preview = title.contains("Insider Preview Feature Update");
-            found.add(new Version(nameOf(build, preview, title), build, preview));
+            var name = names.getOrDefault(build.split("\\.")[0], withoutBrackets(title));
+            found.add(new Version(name.isEmpty() ? build : name, build));
         }
-        found.sort(Comparator.comparing((Version one) -> one.name().startsWith("Windows 10")).thenComparing(Version::preview)
-            .thenComparing(one -> -number(one.build())));
+        // Without the names they stay as the catalog has them.
+        if (!order.isEmpty()) found.sort(Comparator.comparing((Version one) -> {
+            int at = order.indexOf(one.build().split("\\.")[0]);
+            return at < 0 ? order.size() : at;
+        }).thenComparing(one -> -number(one.build())));
         versions = found;
         version = 0;
     }
 
-    /** Microsoft names a release only in some of the titles, but always has a number for it. */
+    /** "25H2 (26200)": the build is shown after the name anyway. */
     @NonNull
-    private static String nameOf(@NonNull String build, boolean preview, @NonNull String title) {
-        var release = switch (build.split("\\.")[0]) {
-            case "19044" -> "Windows 10 21H2";
-            case "19045" -> "Windows 10 22H2";
-            case "22000" -> "Windows 11 21H2";
-            case "22621" -> "Windows 11 22H2";
-            case "22631" -> "Windows 11 23H2";
-            case "26100" -> "Windows 11 24H2";
-            case "26200" -> "Windows 11 25H2";
-            case "26300" -> "Windows 11 26H2";
-            case "28000" -> "Windows 11 26H1";
-            default -> null;
-        };
-        return release != null ? release : preview ? LauncherApp.str(R.string.setup_preview) : title;
+    private static String withoutBrackets(@NonNull String name) {
+        return name.replaceAll("\\s*\\([^)]*\\)", "").trim();
     }
 
     /** "26200.10251" as something to compare. */

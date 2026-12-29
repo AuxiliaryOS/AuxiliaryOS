@@ -56,12 +56,8 @@ import com.google.android.material.progressindicator.LinearProgressIndicator;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.io.BufferedReader;
 import java.io.File;
-import java.io.InputStreamReader;
-import java.net.HttpURLConnection;
-import java.net.URL;
-import java.nio.charset.StandardCharsets;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashSet;
@@ -71,6 +67,7 @@ import java.util.Set;
 
 import cn.classfun.auxos.launcher.LauncherApp;
 import cn.classfun.auxos.launcher.R;
+import cn.classfun.auxos.launcher.data.UpdateCheck;
 import cn.classfun.auxos.launcher.windows.common.ErrorDialogHelper;
 import cn.classfun.auxos.launcher.windows.lib.daemon.DaemonConnection;
 import cn.classfun.auxos.launcher.windows.lib.daemon.WindowsOperationClient;
@@ -143,8 +140,6 @@ public class WindowsImageCreateActivity extends AppCompatActivity {
     };
     private static final String[] DBG_TYPES = {"net", "serial", "usb", "1394"};
     private static final String[] DBG_BAUD_RATES = {"115200", "57600", "38400", "19200", "9600"};
-    private static final int UUP_OPTIONS_MAX = 1 << 20;
-    private static final String UUP_OPTIONS_URL = "https://api.classfun.cn/uup/v1/options";
 
     private final WindowsOperationClient client =
         new WindowsOperationClient(DaemonConnection.getInstance()::request);
@@ -320,7 +315,6 @@ public class WindowsImageCreateActivity extends AppCompatActivity {
     private WindowsOperationClient.BuiltinDriversInfo builtinDriversInfo;
     private final Set<String> selectedBuiltinDriverIds = new LinkedHashSet<>();
     private boolean builtinDriversUserToggled = false;
-    private static final Set<String> BOOT_DRIVERS = Set.of("winvdisks", "wvdufs");
     private boolean suppressingBuiltinSwitch = false;
     private String createDebugType = "net";
     private int createDebugBaud = 115200;
@@ -2003,17 +1997,11 @@ public class WindowsImageCreateActivity extends AppCompatActivity {
         uupOptionsRetryPending = false;
         renderUupOptionsDropdowns();
         runOnPool(() -> {
-            WindowsOperationClient.UupOptions loaded = fetchDirectUupOptions();
-            if (loaded == null && toolAvailable) {
-                try {
-                    WindowsOperationClient.Task task = client.start(WindowsOperationClient.uupOptionsOp());
-                    WindowsOperationClient.Status status = client.await(task, s -> {});
-                    if (status.succeeded()) {
-                        loaded = status.uupOptions();
-                    }
-                } catch (Exception e) {
-                    Log.w(TAG, "Daemon uup-options fallback failed", e);
-                }
+            WindowsOperationClient.UupOptions loaded = null;
+            try {
+                loaded = UpdateCheck.windowsVersions();
+            } catch (IOException e) {
+                Log.w(TAG, "no versions from the catalog", e);
             }
             WindowsOperationClient.UupOptions finalLoaded = loaded;
             runOnUiThread(() -> {
@@ -2031,41 +2019,6 @@ public class WindowsImageCreateActivity extends AppCompatActivity {
                 }
             });
         });
-    }
-
-    @Nullable
-    private WindowsOperationClient.UupOptions fetchDirectUupOptions() {
-        HttpURLConnection conn = null;
-        try {
-            conn = (HttpURLConnection) new URL(UUP_OPTIONS_URL).openConnection();
-            conn.setRequestMethod("GET");
-            conn.setConnectTimeout(3500);
-            conn.setReadTimeout(3500);
-            conn.setRequestProperty("Accept", "application/json");
-            if (conn.getResponseCode() != HttpURLConnection.HTTP_OK) {
-                return null;
-            }
-            StringBuilder sb = new StringBuilder();
-            try (BufferedReader reader = new BufferedReader(
-                new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
-                char[] part = new char[8192];
-                for (int n; (n = reader.read(part)) > 0; ) {
-                    if (sb.length() + n > UUP_OPTIONS_MAX) return null; // it is a few KiB
-                    sb.append(part, 0, n);
-                }
-            }
-            JSONObject obj = new JSONObject(sb.toString());
-            WindowsOperationClient.UupOptions opts = new WindowsOperationClient.UupOptions(obj);
-            if (opts.families.isEmpty() && opts.channels.isEmpty()) {
-                return null;
-            }
-            return opts;
-        } catch (Exception e) {
-            Log.d(TAG, "Direct UUP options fetch unavailable, falling back to daemon", e);
-            return null;
-        } finally {
-            if (conn != null) conn.disconnect();
-        }
     }
 
     private void renderUupOptionsDropdowns() {
@@ -2794,7 +2747,7 @@ public class WindowsImageCreateActivity extends AppCompatActivity {
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
                 // The last step of the build brings those it starts with.
-                if (bootDiskMode && finalInfo != null) finalInfo.drivers.removeIf(entry -> BOOT_DRIVERS.contains(entry.id));
+                if (bootDiskMode && finalInfo != null) finalInfo.drivers.removeIf(entry -> entry.forDisks);
                 builtinDriversInfo = finalInfo;
                 if (finalInfo != null && finalInfo.available && selectedBuiltinDriverIds.isEmpty()) {
                     for (WindowsOperationClient.BuiltinDriverEntry entry : finalInfo.drivers) {

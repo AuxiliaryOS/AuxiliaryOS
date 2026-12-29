@@ -9,6 +9,7 @@ namespace droidvm {
 // before it works with one.
 struct VhdxSummary {
     uint64_t size = 0;         // of the disk
+    uint32_t sector = 0;       // that the disk says it has, 512 or 4096
     bool differencing = false; // it stands on a snapshot
     std::string parent;        // the name of that file, which is next to this one; empty when it is not told
 };

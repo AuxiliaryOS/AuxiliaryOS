@@ -134,9 +134,11 @@
     <string name="boot_unload_failed">The old kernel module could not be unloaded: %1$s</string>
     <string name="boot_module_failed">The kernel module could not be loaded (%1$s)</string>
     <string name="boot_module_absent">%1$s was not loaded</string>
-    <string name="boot_many_metadata">The default entry is a virtual disk, but the disk of userdata has %1$d metadata partitions, and it is not known which one holds the key</string>
-    <string name="boot_no_ids">The default entry is a virtual disk, but the partition table does not tell the ids of userdata and metadata</string>
-    <string name="boot_no_metadata">The default entry is a virtual disk. AuxOS needs the key in the metadata partition to open the user data in Android, but that partition is not on the disk of userdata</string>
+    <string name="boot_many_metadata">AuxOS cannot open virtual disks: the disk of userdata has %1$d metadata partitions, and it is not known which one holds the key</string>
+    <string name="boot_no_ids">AuxOS cannot open virtual disks: the partition table does not tell the ids of userdata and metadata</string>
+    <string name="boot_own_disk">%1$s was copied from another disk and would have started Windows from %2$s. It starts its own now</string>
+    <string name="boot_no_own_disk">%1$s: cannot check which disk its Windows starts from. %2$s</string>
+    <string name="boot_no_metadata">AuxOS cannot open virtual disks: it needs the key in the metadata partition to open the user data in Android, but that partition is not on the disk of userdata</string>
 
     <!-- virtual disks -->
     <string name="disks_title">Virtual disks</string>
@@ -206,6 +208,10 @@
     <string name="parts_clear">Clear</string>
     <string name="parts_apply">Apply</string>
     <string name="parts_new_table">New %1$s table</string>
+    <string name="parts_repair">Repair partition table</string>
+    <string name="parts_repair_text">A GPT disk keeps its partition table twice. If one copy is damaged, or is not at the end of the disk, it is written again from the copy that is whole. Nothing inside the partitions changes.</string>
+    <string name="parts_repaired">The partition table was repaired</string>
+    <string name="parts_repair_nothing">Both copies of the partition table are whole, nothing was changed</string>
     <string name="parts_used">%1$s used</string>
     <string name="parts_used_title">Used</string>
     <string name="parts_used_part">%1$s (%2$d%%)</string>
@@ -332,6 +338,7 @@
     <string name="setup_install">Install</string>
     <string name="setup_files_lost">All files in %1$s will be lost</string>
     <string name="setup_data_risk">All user data in Android may be destroyed</string>
+    <string name="setup_warning">Installing and using Windows may destroy all user data in Android and keep Android from starting.</string>
     <string name="setup_no_return">Cannot be brought back</string>
     <string name="setup_phase_partition">Partition</string>
     <string name="setup_phase_check">Check the image</string>
@@ -353,7 +360,6 @@
     <string name="setup_not_startable">This AuxOS cannot start from this disk: %1$s</string>
     <string name="setup_first_start">Windows restarts once by itself the first time, and the device is back in Android then. Start AuxOS once more, and Windows completes its setup and shows the desktop.</string>
     <string name="setup_home">Back to the home page</string>
-    <string name="setup_preview">Windows 11 Preview</string>
     <string name="setup_no_windows_partition">The Windows partition that was installed is not found</string>
     <string name="setup_no_new_partition">The new partition %1$s is not found</string>
     <string name="setup_no_userdata">userdata is not found</string>

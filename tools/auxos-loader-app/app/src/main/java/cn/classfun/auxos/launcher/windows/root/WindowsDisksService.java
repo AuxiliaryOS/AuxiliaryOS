@@ -41,6 +41,7 @@ import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
@@ -64,8 +65,11 @@ public final class WindowsDisksService extends RootService {
     private static final String WORK = "/data/auxos/app";
     /** The folder of the drivers in the APK, as wintool's manifest.json describes them. */
     private static final String DRIVERS = "windows-drivers";
-    /** More of them, when the APK was built with auxos.windowsDrivers: a manifest.json and all files in one. */
-    private static final String MORE = "windows-drivers-extra";
+    /**
+     * More of them, when the APK was built with auxos.windowsDrivers and auxos.windowsDiskDrivers, by the folder they
+     * are unpacked to: a manifest.json and all files in one. The later ones win.
+     */
+    private static final List<String> MORE = List.of("extra", "disk");
     private static final long IDLE_CHECK_MS = 30_000;
     /** What works with the drivers in the APK. */
     private static final Set<String> WITH_DRIVERS = Set.of("list-builtin-drivers", "install-builtin-drivers", "inspect-driver-signatures",
@@ -210,16 +214,23 @@ public final class WindowsDisksService extends RootService {
         if (Files.isRegularFile(done, LinkOption.NOFOLLOW_LINKS) && Arrays.equals(Files.readAllBytes(done), id)) return;
         remove(to);
         unpack(DRIVERS, to);
-        var more = getAssets().list(MORE);
-        if (more != null && more.length > 0) try {
-            var folder = Files.createDirectory(to.resolve("extra"));
-            try (var tar = new DataInputStream(new XZInputStream(getAssets().open("windows-drivers-extra/files.tar.xz")))) {
+        for (var name : MORE) unpackMore(name, to);
+        if (Files.isDirectory(to)) Files.write(done, id);
+    }
+
+    private void unpackMore(@NonNull String pack, @NonNull Path to) throws IOException {
+        var from = String.format(Locale.ROOT, "%s-%s", DRIVERS, pack);
+        var more = getAssets().list(from);
+        if (more == null || more.length == 0) return;
+        try {
+            var folder = Files.createDirectory(to.resolve(pack));
+            try (var tar = new DataInputStream(new XZInputStream(getAssets().open(String.format(Locale.ROOT, "%s/files.tar.xz", from))))) {
                 untar(tar, folder);
             }
             var manifest = Files.exists(to.resolve("manifest.json"))
                 ? new JSONObject(new String(Files.readAllBytes(to.resolve("manifest.json")), UTF_8)) : new JSONObject();
             JSONObject added;
-            try (var in = getAssets().open("windows-drivers-extra/manifest.json")) {
+            try (var in = getAssets().open(String.format(Locale.ROOT, "%s/manifest.json", from))) {
                 added = new JSONObject(new String(in.readAllBytes(), UTF_8));
             }
             for (var key : new String[]{"drivers", "certs"}) {
@@ -228,7 +239,7 @@ public final class WindowsDisksService extends RootService {
                 var list = added.getJSONArray(key);
                 for (var i = 0; i < list.length(); i++) {
                     var item = list.getJSONObject(i);
-                    item.put("path", String.format(Locale.ROOT, "extra/%s", item.getString("path")));
+                    item.put("path", String.format(Locale.ROOT, "%s/%s", pack, item.getString("path")));
                     // The same driver is there once, from the pack. What the app knows of it besides stays.
                     JSONObject same = null;
                     for (var k = 0; k < all.length() && item.has("id"); k++)
@@ -245,7 +256,6 @@ public final class WindowsDisksService extends RootService {
         } catch (JSONException e) {
             throw new IOException("the drivers in this app", e);
         }
-        if (Files.isDirectory(to)) Files.write(done, id);
     }
 
     /** What app/build.gradle.kts packs: files alone, with their whole name in the header. */

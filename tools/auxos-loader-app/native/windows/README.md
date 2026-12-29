@@ -10,7 +10,7 @@
 | App 的 `windows/` 包和 `res/*/windows.xml` | DroidVM `0a447950` | 去掉虚拟机；新增 winvdisks、快照、调整容量、设备驱动 |
 
 `pkg/` 里的改动：`windows_operation.cpp` 不再用 qemu-img，VHDX 由 wintool 直接写；去掉 DroidVM 的快照，另写下面的；新增 `disk-size-limits`、`disk-grow`、
-`disk-shrink`、`winvdisks-setup`、`winvdisks-status`；证书可以只进指定的存储区。`windows_disk_fs.cpp` 能读这种 VHDX。`vhdx.cpp` 与 wintool 的 `src/vhdx.cpp` 是同一份。
+`disk-shrink`、`winvdisks-setup`、`winvdisks-status`；证书可以只进指定的存储区。磁盘里的分区、文件系统和文件都由 wintool 读（`disk inspect`、`fs`），调整容量由 `disk resize` 一步做完，这里不再自己解析或改写磁盘。磁盘列表要的几个数由 `host/vhdx_summary.cpp` 直接从文件头读，免得每个磁盘启动一次 wintool。
 
 ## 启动盘
 

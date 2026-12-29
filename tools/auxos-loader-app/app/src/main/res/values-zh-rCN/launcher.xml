@@ -134,9 +134,11 @@
     <string name="boot_unload_failed">无法卸载旧的内核模块：%1$s</string>
     <string name="boot_module_failed">内核模块载入失败（%1$s）</string>
     <string name="boot_module_absent">%1$s 没有载入</string>
-    <string name="boot_many_metadata">默认启动项是虚拟磁盘，但 userdata 所在的磁盘上有 %1$d 个 metadata 分区，无法确定密钥在哪一个里</string>
-    <string name="boot_no_ids">默认启动项是虚拟磁盘，但读不到 userdata 和 metadata 分区在分区表里的标识</string>
-    <string name="boot_no_metadata">默认启动项是虚拟磁盘。AuxOS 要用 metadata 分区里的密钥打开安卓系统内的用户数据，但在 userdata 所在的磁盘上找不到这个分区</string>
+    <string name="boot_many_metadata">AuxOS 无法打开虚拟磁盘：userdata 所在的磁盘上有 %1$d 个 metadata 分区，无法确定密钥在哪一个里</string>
+    <string name="boot_no_ids">AuxOS 无法打开虚拟磁盘：读不到 userdata 和 metadata 分区在分区表里的标识</string>
+    <string name="boot_own_disk">%1$s 是从别的磁盘复制来的，原本会启动 %2$s 里的 Windows，已改为启动它自己的</string>
+    <string name="boot_no_own_disk">%1$s：无法核对其中的 Windows 从哪个磁盘启动。%2$s</string>
+    <string name="boot_no_metadata">AuxOS 无法打开虚拟磁盘：要用 metadata 分区里的密钥打开安卓系统内的用户数据，但在 userdata 所在的磁盘上找不到这个分区</string>
 
     <!-- virtual disks -->
     <string name="disks_title">虚拟磁盘管理</string>
@@ -206,6 +208,10 @@
     <string name="parts_clear">清空</string>
     <string name="parts_apply">应用</string>
     <string name="parts_new_table">初始化 %1$s</string>
+    <string name="parts_repair">修复分区表</string>
+    <string name="parts_repair_text">GPT 磁盘会保存两份分区表。如果其中一份损坏，或不在磁盘末尾，会用完好的那一份重新写入。分区里的内容不会改动。</string>
+    <string name="parts_repaired">分区表已修复</string>
+    <string name="parts_repair_nothing">两份分区表都完好，未作任何改动</string>
     <string name="parts_used">已用 %1$s</string>
     <string name="parts_used_title">已用</string>
     <string name="parts_used_part">%1$s（%2$d%%）</string>
@@ -332,6 +338,7 @@
     <string name="setup_install">安装</string>
     <string name="setup_files_lost">%1$s 里的所有文件都会丢失</string>
     <string name="setup_data_risk">可能摧毁安卓系统内的所有用户数据</string>
+    <string name="setup_warning">安装和使用 Windows 可能摧毁安卓系统内的所有用户数据，并使安卓无法启动。</string>
     <string name="setup_no_return">无法恢复</string>
     <string name="setup_phase_partition">分区</string>
     <string name="setup_phase_check">检查映像</string>
@@ -353,7 +360,6 @@
     <string name="setup_not_startable">当前的 AuxOS 不能从这个磁盘启动：%1$s</string>
     <string name="setup_first_start">首次启动时 Windows 会自动重启一次，平板随后回到安卓。再启动一次 AuxOS，Windows 就会完成设置并进入桌面。</string>
     <string name="setup_home">回到主页</string>
-    <string name="setup_preview">Windows 11 预览版</string>
     <string name="setup_no_windows_partition">找不到装好的 Windows 分区</string>
     <string name="setup_no_new_partition">找不到新建的分区 %1$s</string>
     <string name="setup_no_userdata">找不到 userdata</string>

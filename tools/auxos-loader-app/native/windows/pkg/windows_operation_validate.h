@@ -129,7 +129,7 @@ inline Json::Value validate_windows_operation(const Json::Value& op) {
     if (action == "inspect-source") {
         allow_only({"action", "sourcePath"});
         normalized["sourcePath"] = abs_path(look(op, "sourcePath"));
-    } else if (action == "uup-options" || action == "list-builtin-drivers" || action == "tweak-presets") {
+    } else if (action == "list-builtin-drivers" || action == "tweak-presets") {
         allow_only({"action"});
     } else if (action == "inspect-driver-signatures") {
         allow_only({"action", "installBuiltinDrivers", "builtinDriverIds", "driverPaths"});
@@ -159,7 +159,7 @@ inline Json::Value validate_windows_operation(const Json::Value& op) {
             if (!look(op, "safGeneration").isUInt64()) invalid();
             normalized["safGeneration"] = look(op, "safGeneration").asUInt64();
         }
-    } else if (action == "disk-resize-plan" || action == "disk-zero-free") {
+    } else if (action == "disk-resize-plan" || action == "disk-zero-free" || action == "disk-repair-table") {
         allow_only({"action", "diskId"});
         normalized["diskId"] = text(look(op, "diskId"), 128);
     } else if (action == "disk-init-table") {
@@ -1055,7 +1055,7 @@ inline Json::Value validate_windows_operation(const Json::Value& op) {
     } else if (action == "winvdisks-status") {
         allow_only({"action", "diskId"});
         normalized["diskId"] = id(look(op, "diskId"));
-    } else if (action == "winvdisks-setup") {
+    } else if (action == "winvdisks-setup" || action == "winvdisks-own") {
         allow_only({"action", "diskId"});
         normalized["diskId"] = id(look(op, "diskId"));
     } else if (action == "verify-disk") {

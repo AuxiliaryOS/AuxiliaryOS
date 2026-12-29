@@ -50,6 +50,8 @@ import cn.classfun.auxos.launcher.SetupPlan.Kind;
 import cn.classfun.auxos.launcher.SetupPlan.Place;
 import cn.classfun.auxos.launcher.SetupPlan.Step;
 import cn.classfun.auxos.launcher.UiState;
+import cn.classfun.auxos.launcher.data.UpdateCheck;
+import cn.classfun.auxos.launcher.windows.UserdataWarning;
 import cn.classfun.auxos.launcher.windows.lib.daemon.DaemonConnection;
 import cn.classfun.auxos.launcher.windows.lib.daemon.DaemonMessages;
 import cn.classfun.auxos.launcher.windows.lib.daemon.WindowsOperationClient;
@@ -484,17 +486,20 @@ public final class SetupScreen implements Screen {
         plan.versionsFailed = null;
         runOnPool(() -> {
             JSONArray rows = null;
+            WindowsOperationClient.UupOptions options = null;
             String error = null;
             try {
                 var answer = WindowsOperationClient.runBlocking(WindowsOperationClient.uupUpdatesOp("arm64", "", 50), null).optJSONObject("uupCatalog");
                 rows = answer == null ? null : answer.optJSONArray("items");
+                options = UpdateCheck.windowsVersions();
             } catch (Exception e) {
-                error = String.valueOf(e.getMessage());
+                error = String.valueOf(e.getMessage()); // without their names the versions can still be chosen
             }
             var found = rows;
+            var names = options;
             var why = error;
             page.post(() -> {
-                if (found != null) plan.readVersions(found);
+                if (found != null) plan.readVersions(found, names);
                 plan.versionsFailed = found == null ? String.valueOf(why) : plan.versions.isEmpty() ? str(R.string.setup_no_versions) : null;
                 if (state.setup == plan && plan.step == Step.SYSTEM) draw();
             });
@@ -644,7 +649,7 @@ public final class SetupScreen implements Screen {
             : dots(plan.user, plan.password.isEmpty() ? str(R.string.setup_no_password) : "", plan.signIn ? str(R.string.setup_sign_in) : ""));
         content.addView(card, Ui.fill());
         if (at != null && at.kind() != Kind.ROOM) content.addView(danger(at), Ui.fill());
-        Runnable ready = () -> buttons(str(R.string.setup_previous), str(at != null && at.kind() == Kind.REPLACE ? R.string.setup_erase_install : R.string.setup_install), plan.agreed() && !plan.running, vm::install);
+        Runnable ready = () -> buttons(str(R.string.setup_previous), str(at != null && at.kind() == Kind.REPLACE ? R.string.setup_erase_install : R.string.setup_install), plan.agreed() && !plan.running, () -> UserdataWarning.install(context, ui, vm::install));
         ready.run();
         if (at == null || at.kind() != Kind.CARVE) return;
         var boxes = ui.column(0);
@@ -874,10 +879,7 @@ public final class SetupScreen implements Screen {
         content.addView(head, Ui.fill());
         if (plan.entry != null) {
             var card = ui.card();
-            card.addView(ui.toggle(str(R.string.default_set), plan.start, () -> {
-                plan.start = !plan.start;
-                draw();
-            }));
+            card.addView(ui.toggle(str(R.string.default_set), plan.start, vm::toggleStart));
             content.addView(card, Ui.fill());
         }
         content.addView(logCard(plan.log), Ui.fill());

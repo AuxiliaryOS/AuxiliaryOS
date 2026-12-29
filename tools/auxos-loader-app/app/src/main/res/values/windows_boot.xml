@@ -30,7 +30,8 @@
     <string name="windows_driver_next_start">Windows chooses the driver of %1$d device(s) again when it starts next, usually the newer one</string>
     <string name="windows_driver_already_there">%1$d of the chosen drivers were there already</string>
     <string name="windows_driver_devices_unknown">Which devices take the new drivers could not be found out</string>
-    <string name="windows_driver_in_windows">Windows needs these drivers to start. To change them on a device that uses an older one, install them again in Windows:</string>
+    <string name="windows_driver_bound">%1$d device(s) that Windows starts from have the new driver now</string>
+    <string name="wintool_driver_boot_device">The driver of %1$s cannot be replaced, and nothing was changed: %2$s</string>
     <string name="wintool_userdata_restart">userdata is smaller now, but the kernel still uses the old partition size. Restart Android before you go on.</string>
     <string name="wintool_tool_failed">%1$s failed</string>
     <string name="wintool_argument">Internal error: argument %1$s = %2$s</string>
@@ -38,6 +39,7 @@
     <string name="wintool_disk_format">Disk format %1$s is not supported</string>
     <string name="wintool_disk_no_table">The disk has no GPT partition table</string>
     <string name="wintool_disk_damaged">The disk is damaged: %1$s (%2$s)</string>
+    <string name="wintool_disk_table_damaged">The partition table of the disk is damaged. “Repair partition table” on its Partitions page restores it from the other copy.</string>
     <string name="wintool_disk_layout">The partitions do not fit: %1$s expected, %2$s found</string>
     <string name="wintool_partition_not_found">No partition %1$s, there are %2$s</string>
     <string name="wintool_resize_range">%1$s is out of range: %2$s to %3$s</string>
@@ -60,6 +62,7 @@
     <string name="wintool_driver_not_found">No driver %1$s</string>
     <string name="wintool_driver_arch">Driver %1$s is for %3$s, %2$s is needed</string>
     <string name="wintool_driver_invalid">Driver %1$s cannot be used: %2$s</string>
+    <string name="wintool_driver_pack_invalid">Driver pack cannot be used: %1$s (%2$s)</string>
     <string name="remoteapp_windows_home_hint">Not in Windows Home</string>
     <string name="remoteapp_session_mutex_hint">Shares one session with the console</string>
     <string name="windows_tweaks_intro">Current settings</string>
@@ -166,6 +169,10 @@
     <string name="windows_field_partition">Partition</string>
     <string name="windows_op_phase_resolve">Getting the download addresses…</string>
     <string name="windows_op_phase_add_builtin_drivers">Installing the built-in drivers…</string>
+    <string name="windows_op_phase_check_drivers">Checking the built-in drivers…</string>
+    <string name="windows_op_phase_check_file_system">Checking the file system…</string>
+    <string name="windows_op_phase_move_files">Moving files…</string>
+    <string name="windows_op_phase_write_file_system">Writing the file system…</string>
     <string name="windows_rescue_bcd_testsigning_unknown_hint">The previous BCD could not be read, so the state of test signing is unknown. If this Windows uses test-signed drivers, run “Re-enable BCD Test Signing” before starting it.</string>
     <string name="windows_sig_force_confirm_message">Without the signature options or the trusted certificates, drivers may not load, and Windows may stop with a blue screen when it starts.</string>
     <string name="windows_tweak_device_encryption_desc">Keeps BitLocker from encrypting the disk by itself, so this app can still open it. A disk that is already encrypted stays encrypted.</string>

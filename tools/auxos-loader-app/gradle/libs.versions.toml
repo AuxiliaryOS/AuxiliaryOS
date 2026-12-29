@@ -11,6 +11,7 @@ junit = "4.13.2"
 appcompat = "1.7.1"
 material = "1.14.0"
 jsonJvm = "20240303"
+markwon = "4.6.2"
 
 [libraries]
 activity = { group = "androidx.activity", name = "activity", version.ref = "activity" }
@@ -23,6 +24,9 @@ xz = { group = "org.tukaani", name = "xz", version.ref = "xz" }
 zstd = { group = "com.github.luben", name = "zstd-jni", version.ref = "zstd" }
 appcompat = { group = "androidx.appcompat", name = "appcompat", version.ref = "appcompat" }
 material = { group = "com.google.android.material", name = "material", version.ref = "material" }
+markwon-core = { group = "io.noties.markwon", name = "core", version.ref = "markwon" }
+markwon-tables = { group = "io.noties.markwon", name = "ext-tables", version.ref = "markwon" }
+markwon-strikethrough = { group = "io.noties.markwon", name = "ext-strikethrough", version.ref = "markwon" }
 json-jvm = { group = "org.json", name = "json", version.ref = "jsonJvm" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 

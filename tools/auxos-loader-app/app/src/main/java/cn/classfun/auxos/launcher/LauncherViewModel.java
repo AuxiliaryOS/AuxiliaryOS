@@ -32,9 +32,13 @@ import cn.classfun.auxos.launcher.data.Prefs;
 import cn.classfun.auxos.launcher.data.StoredImage;
 import cn.classfun.auxos.launcher.data.UpdateCheck;
 import cn.classfun.auxos.launcher.kexec.BootRunner;
+import cn.classfun.auxos.launcher.windows.lib.daemon.DaemonMessages;
+import cn.classfun.auxos.launcher.windows.lib.daemon.WindowsOperationClient;
 import cn.classfun.auxos.launcher.windows.lib.provider.DiskDocumentsProvider;
+import cn.classfun.auxos.launcher.windows.lib.store.disk.DiskConfig;
 import cn.classfun.auxos.launcher.windows.lib.store.disk.DiskStore;
 import cn.classfun.auxos.launcher.windows.lib.store.disk.UsbExport;
+import cn.classfun.auxos.launcher.windows.root.WindowsDisksService;
 import cn.classfun.auxos.launcher.root.Root;
 
 /** The launcher's state and what changes it. For the main thread. */
@@ -225,10 +229,27 @@ public final class LauncherViewModel extends AndroidViewModel {
         plan.step = SetupPlan.Step.WORK;
         changed();
         install = new SetupInstall(getApplication(), plan, step -> main.post(() -> {
+            var before = plan.step;
             step.run();
+            if (before != plan.step && plan.step == SetupPlan.Step.DONE && plan.entry != null) {
+                // At once: the app may be gone before the user leaves the last page.
+                plan.startedBefore = prefs.bootDefault();
+                applyStart(plan);
+            }
             if (now.setup == plan) changed();
         }));
         install.start();
+    }
+
+    /** The user changed on the last page whether the new system starts by default. */
+    public void toggleStart() {
+        now.setup.start = !now.setup.start;
+        applyStart(now.setup);
+        changed();
+    }
+
+    private void applyStart(@NonNull SetupPlan plan) {
+        prefs.setBootDefault(plan.start ? plan.entry : plan.startedBefore);
     }
 
     public void cancelInstall() {
@@ -236,8 +257,6 @@ public final class LauncherViewModel extends AndroidViewModel {
     }
 
     public void leaveSetup() {
-        var plan = now.setup;
-        if (plan.step == SetupPlan.Step.DONE && plan.start && plan.entry != null) prefs.setBootDefault(plan.entry);
         prefs.setWelcomed();
         go(UiState.Page.HOME);
     }
@@ -363,7 +382,18 @@ public final class LauncherViewModel extends AndroidViewModel {
             try {
                 if (UsbExport.status() != null) UsbExport.stop(); // the computer's writes have to be on the storage
                 if (!DiskDocumentsProvider.loadExports(getApplication()).isEmpty()) DiskDocumentsProvider.removeAllExports(getApplication()); // and those of other apps
-                var plan = plan(kernel, initramfs, adbKeys, fromFile ? withKeys(cmdline) : cmdline, keepDisplay);
+                var disks = virtualDisks();
+                var line = cmdline;
+                if (fromFile || !disks.isEmpty()) {
+                    try {
+                        line = withKeys(cmdline);
+                    } catch (IOException e) {
+                        if (fromFile) throw e;
+                        listener(current).log(String.valueOf(e.getMessage())); // the menu has the rest all the same
+                    }
+                    ownDisks(disks, listener(current));
+                }
+                var plan = plan(kernel, initramfs, adbKeys, line, keepDisplay);
                 new BootRunner(getApplication(), plan, listener(current), () -> current.cancelled).run();
             } catch (BootRunner.Cancelled e) {
                 // the screen is gone already
@@ -378,6 +408,32 @@ public final class LauncherViewModel extends AndroidViewModel {
                 changed();
             });
         }, "boot").start();
+    }
+
+    /** Those that the menu of AuxOS lists when it can open Android's data. */
+    @NonNull
+    private List<DiskConfig> virtualDisks() throws IOException, JSONException {
+        var disks = new DiskStore();
+        disks.load(getApplication());
+        var found = new ArrayList<DiskConfig>();
+        for (int i = 0; i < disks.size(); i++) {
+            var path = disks.get(i).getFullPath();
+            if (path.startsWith(WindowsDisksService.DISKS) && path.toLowerCase(Locale.ROOT).endsWith(".vhdx")) found.add(disks.get(i));
+        }
+        return found;
+    }
+
+    /** The Windows on a copy would start from the disk it was copied from. */
+    private void ownDisks(@NonNull List<DiskConfig> disks, @NonNull BootRunner.Listener listener) throws JSONException, InterruptedException {
+        for (var disk : disks) {
+            try {
+                var answer = WindowsOperationClient.runBlocking(WindowsOperationClient.winvdisksOwnOp(disk.getId().toString()), null).optJSONObject("payload");
+                if (answer != null && answer.optBoolean("changed"))
+                    listener.log(LauncherApp.str(R.string.boot_own_disk, disk.getName(), answer.optString("named")));
+            } catch (IOException e) {
+                listener.log(LauncherApp.str(R.string.boot_no_own_disk, disk.getName(), DaemonMessages.explain(getApplication(), e.getMessage())));
+            }
+        }
     }
 
     @NonNull

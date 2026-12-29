@@ -93,6 +93,18 @@ abstract class PackWindowsDriversTask : DefaultTask() {
     @get:PathSensitive(PathSensitivity.NONE)
     abstract val skipList: RegularFileProperty
 
+    /** Drivers that are in a folder of their own of the assets. */
+    @get:Input
+    abstract val elsewhere: SetProperty<String>
+
+    /** The folder of the assets that they come into. */
+    @get:Input
+    abstract val assetFolder: Property<String>
+
+    /** Whether they work only with each other's version; wintool refuses to mix them then. */
+    @get:Input
+    abstract val oneVersion: Property<Boolean>
+
     @get:OutputDirectory
     abstract val outputDirectory: DirectoryProperty
 
@@ -138,14 +150,20 @@ abstract class PackWindowsDriversTask : DefaultTask() {
     @TaskAction
     fun pack() {
         val skip = skipList.get().asFile.readLines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
-            .associate { it.substringBefore(' ') to it.substringAfter(' ', "").trim() }
+            .associate { it.substringBefore(' ') to it.substringAfter(' ', "").trim() } +
+            elsewhere.get().associateWith { "it is packed by itself" }
         val drivers = mutableListOf<Map<String, Any>>()
         val certificates = mutableListOf<Map<String, Any>>()
         val files = sortedMapOf<String, ByteArray>()
         for (pack in packDirectories.get()) {
-            if (!pack.isDirectory) throw GradleException("auxos.windowsDrivers: there is no folder $pack")
+            if (!pack.isDirectory) throw GradleException("windows drivers: there is no folder $pack")
             val sums = sums(pack)
             sums?.keys?.firstOrNull { !File(pack, it).isFile }?.let { throw GradleException("$pack has no $it") }
+            // The INFs of earlier packs that a driver takes the place of: "folder<tab>old.inf" on each line.
+            val replaces = File(pack, "windows-drivers-replaces.txt").takeIf { it.isFile }?.let { String(checked(pack, it, sums)) }.orEmpty()
+                .lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }.map { it.split('\t') }
+                .onEach { if (it.size != 2 || !File(pack, it[0]).isDirectory) throw GradleException("$pack: $it is no driver and what it replaces") }
+                .groupBy({ it[0] }, { it[1] })
             var taken = 0
             for (folder in pack.listFiles()!!.filter { it.isDirectory && it.name != "certificates" }.sortedBy { it.name }) {
                 val id = folder.name
@@ -178,7 +196,9 @@ abstract class PackWindowsDriversTask : DefaultTask() {
                 val root = ids.firstOrNull()?.takeIf { ids.all { one -> one.startsWith("ROOT\\", true) } }
                 drivers += mapOf("id" to id, "path" to id, "inf" to inf.name, "essential" to true,
                     "name" to "$id ${version["driverver"].orEmpty().substringAfter(',').trim()}".trim()) +
-                    if (root == null) emptyMap() else mapOf("rootDevice" to root)
+                    (if (root == null) emptyMap() else mapOf("rootDevice" to root)) +
+                    (replaces[id]?.let { mapOf("replaces" to it) } ?: emptyMap()) +
+                    if (oneVersion.get()) mapOf("set" to "winvdisks") else emptyMap()
                 taken++
             }
             if (taken == 0) throw GradleException("$pack has no drivers in it")
@@ -197,7 +217,7 @@ abstract class PackWindowsDriversTask : DefaultTask() {
             if (found.isEmpty()) logger.warn("windows drivers: $pack has no certificates")
             logger.lifecycle("windows drivers: $taken from $pack")
         }
-        val output = File(outputDirectory.get().asFile, "windows-drivers-extra")
+        val output = File(outputDirectory.get().asFile, assetFolder.get())
         output.deleteRecursively()
         output.mkdirs()
         File(output, "manifest.json").writeText(
@@ -222,15 +242,29 @@ abstract class PackWindowsDriversTask : DefaultTask() {
 }
 
 /** Folders, with the separator of PATH between them. Without any, the app has the drivers of prebuilt/ alone. */
-val windowsDriverPacks: List<File> = providers.gradleProperty("auxos.windowsDrivers")
-    .orElse(providers.environmentVariable("AUXOS_WINDOWS_DRIVERS")).orNull.orEmpty()
+fun driverPacks(property: String, variable: String): List<File> = providers.gradleProperty(property)
+    .orElse(providers.environmentVariable(variable)).orNull.orEmpty()
     .split(File.pathSeparator).filter { it.isNotBlank() }.map { rootProject.file(it.trim()) }
-val packWindowsDrivers = tasks.register<PackWindowsDriversTask>("packWindowsDrivers") {
-    packFiles.from(windowsDriverPacks.map { fileTree(it) })
-    packDirectories.set(windowsDriverPacks)
+
+fun packDrivers(name: String, folder: String, packs: List<File>, without: Set<String>) = tasks.register<PackWindowsDriversTask>(name) {
+    packFiles.from(packs.map { fileTree(it) })
+    packDirectories.set(packs)
     skipList.set(rootProject.layout.projectDirectory.file("windows-drivers-skip.txt"))
-    outputDirectory.set(layout.buildDirectory.dir("generated/windows-drivers"))
+    elsewhere.set(without)
+    assetFolder.set(folder)
+    oneVersion.set(folder == "windows-drivers-disk")
+    outputDirectory.set(layout.buildDirectory.dir("generated/$folder"))
 }
+
+val windowsDriverPacks = driverPacks("auxos.windowsDrivers", "AUXOS_WINDOWS_DRIVERS")
+/** Those that a virtual disk starts with. By themselves, as others make them: a new one does not have all the rest compressed again. */
+val windowsDiskDriverPacks = driverPacks("auxos.windowsDiskDrivers", "AUXOS_WINDOWS_DISK_DRIVERS")
+val packWindowsDrivers = packDrivers("packWindowsDrivers", "windows-drivers-extra", windowsDriverPacks,
+    windowsDiskDriverPacks.flatMap { it.listFiles().orEmpty().filter { one -> one.isDirectory && one.name != "certificates" } }.map { it.name }.toSet())
+val packWindowsDiskDrivers = packDrivers("packWindowsDiskDrivers", "windows-drivers-disk", windowsDiskDriverPacks, emptySet())
+/** A folder with what these two tasks made, windows-drivers-extra/ and windows-drivers-disk/, which goes into the app as it is. */
+val packedDrivers = providers.gradleProperty("auxos.packedDrivers")
+    .orElse(providers.environmentVariable("AUXOS_PACKED_DRIVERS")).orNull?.takeIf { it.isNotBlank() }?.let { rootProject.file(it.trim()) }
 
 val prebuiltAssetDirectory = rootProject.layout.projectDirectory.dir("prebuilt/assets")
 val generateAssetManifest = tasks.register<GenerateAssetManifestTask>("generateAssetManifest") {
@@ -245,8 +279,13 @@ androidComponents {
             generateAssetManifest,
             GenerateAssetManifestTask::outputDirectory,
         )
+        if (packedDrivers != null) variant.sources.assets?.addStaticSourceDirectory(packedDrivers.path)
         if (windowsDriverPacks.isNotEmpty()) variant.sources.assets?.addGeneratedSourceDirectory(
             packWindowsDrivers,
+            PackWindowsDriversTask::outputDirectory,
+        )
+        if (windowsDiskDriverPacks.isNotEmpty()) variant.sources.assets?.addGeneratedSourceDirectory(
+            packWindowsDiskDrivers,
             PackWindowsDriversTask::outputDirectory,
         )
     }
@@ -374,6 +413,9 @@ dependencies {
     implementation(libs.libsu.service)
     implementation(libs.zstd) { artifact { type = "aar" } }
     implementation(libs.xz)
+    implementation(libs.markwon.core)
+    implementation(libs.markwon.tables)
+    implementation(libs.markwon.strikethrough)
     testImplementation(libs.junit)
     testImplementation(libs.json.jvm)
 }
