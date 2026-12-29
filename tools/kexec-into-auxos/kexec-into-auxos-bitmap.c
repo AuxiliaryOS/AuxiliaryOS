@@ -11,6 +11,8 @@
 #include <linux/mm.h>
 #include <linux/of.h>
 #include <linux/of_fdt.h>
+#include <linux/of_address.h>
+#include <linux/of_reserved_mem.h>
 #include <linux/pgtable.h>
 #include <linux/vmalloc.h>
 #include "kexec-into-auxos-internal.h"
@@ -231,6 +233,99 @@ void bitmap_find_boot_tree(void)
 	}
 }
 
+/* where the old kernel's pstore kept its log, found before the scan */
+static struct kexec_into_auxos_run crash_log;
+
+/*
+ * Whether memory that NODE has under /reserved-memory lies in LOG; also if
+ * that cannot be told. A place of no length, as some trees have for what is
+ * not in use, has none. One without an address of its own is looked up.
+ */
+static bool crash_log_overlaps(struct device_node *node, const struct resource *log)
+{
+	struct reserved_mem *rmem;
+	struct resource res;
+	u64 size;
+	int i;
+
+	for (i = 0; of_get_address(node, i, &size, NULL); i++)
+		if (size && (of_address_to_resource(node, i, &res) ||
+			     (res.start <= log->end && log->start <= res.end)))
+			return true;
+	if (i)
+		return false;
+	rmem = of_reserved_mem_lookup(node);
+	return rmem && rmem->size && rmem->base <= log->end && log->start <= rmem->base + rmem->size - 1;
+}
+
+/*
+ * Whether the driver of OWNER is the only one that LOG, all there is of
+ * REGION, is for: no other node, switched on or not, is given it or memory
+ * that overlaps it.
+ */
+static bool crash_log_alone(struct device_node *region, struct device_node *owner,
+			    const struct resource *log)
+{
+	struct device_node *np, *at, *parent = of_get_parent(region), *reserved = of_find_node_by_path("/reserved-memory");
+	bool alone = parent && parent == reserved &&
+		     of_device_is_available(owner) && of_device_is_available(region) &&
+		     !of_property_read_bool(region, "reusable") &&
+		     !of_device_is_compatible(region, "shared-dma-pool");
+
+	for (np = of_find_all_nodes(NULL); np; np = of_find_all_nodes(np)) {
+		/* a list may have empty places in it */
+		int count = np == owner ? 0 : of_count_phandle_with_args(np, "memory-region", NULL);
+
+		for (int i = 0; alone && i < count; i++) {
+			at = of_parse_phandle(np, "memory-region", i);
+			alone = !at || (at != region && !crash_log_overlaps(at, log));
+			of_node_put(at);
+		}
+	}
+	if (parent)
+		for_each_child_of_node(parent, np)
+			if (np != region && crash_log_overlaps(np, log))
+				alone = false;
+	of_node_put(parent);
+	of_node_put(reserved);
+	return alone;
+}
+
+/*
+ * The log of ramoops lies in plain RAM that a tree reserves, so it counts as
+ * another owner's below. But only the old kernel wrote there, and it has
+ * stopped: AuxOS's own ramoops may have it. The tree goes over as it is, so
+ * AuxOS does not take it for free memory. In doubt it stays another owner's.
+ */
+void bitmap_find_crash_log(void)
+{
+	struct device_node *np, *region;
+	struct reserved_mem *rmem;
+	struct resource res;
+	u64 size;
+
+	crash_log = (struct kexec_into_auxos_run){};
+	/* one is the region itself, the other a device that is given one */
+	np = of_find_compatible_node(NULL, NULL, "ramoops");
+	if (np) {
+		region = of_node_get(np);
+	} else {
+		np = of_find_compatible_node(NULL, NULL, "qcom,ramoops");
+		region = of_parse_phandle(np, "memory-region", 0);
+	}
+	rmem = region ? of_reserved_mem_lookup(region) : NULL;
+	/* the lookup goes by name and has only the first range */
+	if (rmem && of_get_address(region, 0, &size, NULL) && size && !of_get_address(region, 1, NULL, NULL) &&
+	    !of_address_to_resource(region, 0, &res) &&
+	    res.start == rmem->base && resource_size(&res) == rmem->size &&
+	    PAGE_ALIGNED(res.start | rmem->size) && crash_log_alone(region, np, &res))
+		for (unsigned int i = 0; i < full_mem_avoid_n; i++)
+			if (full_mem_avoid[i].start <= res.start && full_mem_avoid[i].end > res.end)
+				crash_log = (struct kexec_into_auxos_run){ res.start, res.end + 1 };
+	of_node_put(region);
+	of_node_put(np);
+}
+
 static void bitmap_boot_tree_usable(void)
 {
 	if (boot_tree_start < boot_tree_end)
@@ -328,6 +423,7 @@ static int full_mem_write_unusable(u64 *unusable)
 	struct kexec_into_auxos_run region;
 	u64 count = 0;
 
+	bitmap_set_usable(crash_log.start, crash_log.end);
 	/* another owner's as a whole, though the scan found free pages in it */
 	for (unsigned int i = 0; shared_region_get(i, &region); i++)
 		bitmap_mark(region.start, region.end, false);

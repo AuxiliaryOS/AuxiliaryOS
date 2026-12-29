@@ -229,6 +229,7 @@ extern void bitmap_add_range(unsigned long start_pfn, unsigned long end_pfn);
 extern void full_mem_fine_add(struct full_mem_scan *sc, unsigned long pfn);
 extern int full_mem_rewrite(void);
 extern void bitmap_find_boot_tree(void);
+extern void bitmap_find_crash_log(void);
 
 /* kexec-into-auxos-shared.c */
 extern bool shared_wanted;	/* the tree has room for the list ... */

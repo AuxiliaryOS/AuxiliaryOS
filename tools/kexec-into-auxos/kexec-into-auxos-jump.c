@@ -375,6 +375,7 @@ static int kexec_into_auxos_reboot(struct notifier_block *nb, unsigned long acti
 	if (full_mem) {
 		find_lpi_tables();
 		bitmap_find_boot_tree();
+		bitmap_find_crash_log();
 	}
 	/* the last message: from the scan on nothing may log or allocate */
 	pr_emerg("kexec-into-auxos: entering AuxOS at %#llx, tree %#llx\n", entry_addr, dtb_addr);
