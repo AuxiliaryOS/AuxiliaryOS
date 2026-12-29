@@ -100,6 +100,8 @@
     <string name="win_boot_diag_opt_allow_testsigning_warn">安全警告：会在 BCD 中降低 Windows 内核驱动签名校验强度。</string>
     <string name="win_boot_diag_opt_discard_hibernation">丢弃 Windows 休眠状态（hiberfil.sys）</string>
     <string name="win_boot_diag_opt_discard_hibernation_warn">数据丢失警告：将删除已保存的休眠状态，Windows 中未保存的会话内容会丢失。</string>
+    <string name="win_boot_diag_opt_discard_journal">丢弃未回放的 NTFS 日志（$LogFile）</string>
+    <string name="win_boot_diag_opt_discard_journal_warn">数据丢失警告：不回放直接重置 $LogFile 会丢弃未落盘的文件系统元数据，可能导致 Windows 无法启动。</string>
     <string name="win_boot_diag_preview_done">修复计划预览就绪：共 %1$d 项计划操作（未修改磁盘）。</string>
     <string name="win_boot_diag_preview_repair">预览修复计划</string>
     <string name="win_boot_diag_previewing">正在生成只读修复预演计划...</string>
@@ -871,6 +873,7 @@
     <string name="windows_tools_err_missing_gpt">该磁盘缺少 GPT 分区表（可能是空白盘或尚未初始化的磁盘）。</string>
     <string name="windows_tools_err_ntfs_hibernated">该磁盘上的 Windows 处于休眠或快速启动状态（hiberfil.sys 处于激活态），已拒绝写入。</string>
     <string name="windows_tools_err_ntfs_journal_open">该磁盘的 NTFS 日志（$LogFile）未干净关闭（可能曾异常断电、强制重启或启用快速启动），已拒绝写入。</string>
+    <string name="windows_tools_err_ntfs_probe_failed">无法安全检查该磁盘的 NTFS 日志或休眠状态，已拒绝写入。</string>
     <string name="windows_tools_failed">失败：%1$s</string>
     <string name="windows_tools_inspect_disk">检查磁盘</string>
     <string name="windows_tools_inspect_source">检查源映像</string>
@@ -879,7 +882,9 @@
     <string name="windows_tools_invalid_path">请输入以 / 开头的绝对路径</string>
     <string name="windows_tools_no_disks">未找到已登记磁盘</string>
     <string name="windows_tools_ntfs_clear_and_retry">清理状态并重试</string>
-    <string name="windows_tools_ntfs_hibernated_message">该磁盘上的 Windows 处于休眠或快速启动状态（hiberfil.sys 处于激活态），为避免损坏休眠会话已拒绝写入。\n\n推荐做法：启动 Windows，关闭快速启动后完全关机。\n\n也可以立即清理休眠状态（删除 hiberfil.sys 并重置 $LogFile）以便继续写入，但这会丢弃未恢复的休眠会话，并可能损坏文件系统。</string>
+    <string name="windows_tools_ntfs_hibernated_journal_message">该磁盘上的 Windows 处于休眠状态（hiberfil.sys 处于激活态），且 NTFS 日志（$LogFile）尚未回放，已拒绝写入。\n\n推荐做法：启动 Windows 恢复会话并回放日志，然后完全关机。\n\n也可以立即同时清理休眠状态并重置 NTFS 日志（删除 hiberfil.sys 并重置 $LogFile）以便继续写入，但这会丢弃未恢复的休眠会话以及日志中尚未落盘的文件系统元数据，可能损坏文件系统，使 Windows 无法启动。</string>
+    <string name="windows_tools_ntfs_hibernated_journal_title">Windows 磁盘处于休眠且日志未回放</string>
+    <string name="windows_tools_ntfs_hibernated_message">该磁盘上的 Windows 处于休眠或快速启动状态（hiberfil.sys 处于激活态），为避免损坏休眠会话已拒绝写入。\n\n推荐做法：启动 Windows，关闭快速启动后完全关机。\n\n也可以立即清理休眠状态（删除 hiberfil.sys）以便继续写入，但这会丢弃未恢复的休眠会话。</string>
     <string name="windows_tools_ntfs_hibernated_title">Windows 磁盘处于休眠状态</string>
     <string name="windows_tools_ntfs_journal_message">该磁盘的 NTFS 日志（$LogFile）未干净关闭（通常由异常断电、强制重启或快速启动引起），已拒绝写入。\n\n推荐做法：启动 Windows 并正常关机。\n\n也可以立即重置 NTFS 日志（$LogFile）以便继续写入，但这会丢弃日志中尚未落盘的文件系统元数据，可能损坏文件系统，使 Windows 无法启动。</string>
     <string name="windows_tools_ntfs_journal_title">NTFS 磁盘未干净关闭</string>

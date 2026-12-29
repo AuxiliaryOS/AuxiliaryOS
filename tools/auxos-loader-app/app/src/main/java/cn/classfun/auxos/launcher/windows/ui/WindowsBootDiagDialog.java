@@ -104,7 +104,7 @@ final class WindowsBootDiagDialog {
         boxCards = root.findViewById(R.id.box_boot_diag_cards);
 
         btnRun.setOnClickListener(v -> runDiagnose());
-        btnPreview.setOnClickListener(v -> runRepair(false, false, false));
+        btnPreview.setOnClickListener(v -> runRepair(false, false, false, false));
         btnApply.setOnClickListener(v -> confirmApplyRepair());
 
         dialog = new MaterialAlertDialogBuilder(ctx)
@@ -178,6 +178,9 @@ final class WindowsBootDiagDialog {
         boolean offerDiscardHiber = WindowsBootDiagModel.hasDiscardHibernationOptIn(
             latestDiagnosis, latestRepair
         );
+        boolean offerDiscardJournal = WindowsBootDiagModel.hasDiscardJournalOptIn(
+            latestDiagnosis, latestRepair
+        );
         boolean offerTestsigning = WindowsBootDiagModel.hasAllowTestsigningOptIn(
             latestDiagnosis, latestRepair
         );
@@ -187,8 +190,9 @@ final class WindowsBootDiagDialog {
             .setNegativeButton(android.R.string.cancel, null);
 
         final CheckBox cbDiscardHiber;
+        final CheckBox cbDiscardJournal;
         final CheckBox cbTestsigning;
-        if (offerDiscardHiber || offerTestsigning) {
+        if (offerDiscardHiber || offerDiscardJournal || offerTestsigning) {
             float density = ctx.getResources().getDisplayMetrics().density;
             int padH = Math.round(20 * density);
             int padV = Math.round(8 * density);
@@ -211,6 +215,20 @@ final class WindowsBootDiagDialog {
                 cbDiscardHiber = null;
             }
 
+            if (offerDiscardJournal) {
+                cbDiscardJournal = new CheckBox(ctx);
+                cbDiscardJournal.setText(R.string.win_boot_diag_opt_discard_journal);
+                cbDiscardJournal.setChecked(false);
+                container.addView(cbDiscardJournal);
+                var warn = new TextView(ctx);
+                warn.setText(R.string.win_boot_diag_opt_discard_journal_warn);
+                warn.setTextSize(12f);
+                warn.setPadding(indent, 0, 0, Math.round(8 * density));
+                container.addView(warn);
+            } else {
+                cbDiscardJournal = null;
+            }
+
             if (offerTestsigning) {
                 cbTestsigning = new CheckBox(ctx);
                 cbTestsigning.setText(R.string.win_boot_diag_opt_allow_testsigning);
@@ -227,12 +245,14 @@ final class WindowsBootDiagDialog {
             builder.setView(container);
         } else {
             cbDiscardHiber = null;
+            cbDiscardJournal = null;
             cbTestsigning = null;
         }
 
         builder.setPositiveButton(R.string.win_boot_diag_apply_repair, (d, w) -> runRepair(
             true,
             cbDiscardHiber != null && cbDiscardHiber.isChecked(),
+            cbDiscardJournal != null && cbDiscardJournal.isChecked(),
             cbTestsigning != null && cbTestsigning.isChecked()
         ));
         builder.show();
@@ -241,6 +261,7 @@ final class WindowsBootDiagDialog {
     private void runRepair(
         boolean apply,
         boolean discardHibernation,
+        boolean discardJournal,
         boolean allowTestsigning
     ) {
         if (busy || !capabilitySupported) return;
@@ -250,7 +271,7 @@ final class WindowsBootDiagDialog {
         runOnPool(() -> {
             try {
                 JSONObject req = WindowsBootDiagJson.buildRepairRequest(
-                    diskId, apply, discardHibernation, allowTestsigning
+                    diskId, apply, discardHibernation, discardJournal, allowTestsigning
                 );
                 JSONObject res = WindowsOperationClient.runBlocking(req, null);
                 RepairResult repair = WindowsBootDiagJson.parseRepairResult(res);

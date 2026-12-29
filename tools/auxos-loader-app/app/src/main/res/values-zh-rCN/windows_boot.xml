@@ -11,6 +11,7 @@
     <string name="wintool_fs_unchecked">请先重启安卓，让它检查一遍文件系统</string>
     <string name="wintool_fs_unsettled">文件系统已缩小，但还没有整理好。请不要重启，先再试一次。</string>
     <string name="wintool_ntfs_check">Windows 需要先检查这个分区：在 Windows 里运行 chkdsk /f 并重启</string>
+    <string name="wintool_ntfs_probe_failed">无法安全检查这个分区的 NTFS 状态</string>
     <string name="wintool_ntfs_open">Windows 没有完全关机</string>
     <string name="wintool_image_damaged">镜像文件已损坏</string>
     <string name="wintool_image_sparse">不支持安卓的 sparse 镜像</string>
@@ -62,6 +63,7 @@
     <string name="wintool_driver_not_found">没有驱动 %1$s</string>
     <string name="wintool_driver_arch">驱动 %1$s 适用于 %3$s，需要 %2$s</string>
     <string name="wintool_driver_invalid">驱动 %1$s 无法使用：%2$s</string>
+    <string name="wintool_driver_conflict">驱动 %1$s 与已安装的驱动包冲突：%2$s</string>
     <string name="wintool_driver_pack_invalid">驱动包无法使用：%1$s（%2$s）</string>
     <string name="remoteapp_windows_home_hint">Windows 家庭版不支持</string>
     <string name="remoteapp_session_mutex_hint">与桌面控制台共用一个会话</string>
@@ -147,7 +149,7 @@
     <string name="win_boot_diag_storage_summary">未签名/测试签名驱动=%2$s，SiPolicy=%3$s</string>
     <string name="vm_info_disk_tools_stop_first">有别的程序正在使用此磁盘</string>
     <string name="win_boot_diag_card_storage">存储驱动（0x7B）</string>
-    <string name="win_boot_diag_confirm_apply_msg">清理 NTFS 日志和休眠文件，恢复 EFI 引导程序，启用存储驱动，修复 BCD。修改后无法撤销。</string>
+    <string name="win_boot_diag_confirm_apply_msg">恢复 EFI 引导程序，启用存储驱动，修复 BCD，并执行下方已勾选的可选操作。修改后无法撤销。</string>
     <string name="win_boot_diag_intro">未检查</string>
     <string name="windows_create_builtin_drivers">装入设备驱动</string>
     <string name="windows_create_builtin_drivers_sub">包含 %1$d 个 %2$s 驱动及其证书</string>

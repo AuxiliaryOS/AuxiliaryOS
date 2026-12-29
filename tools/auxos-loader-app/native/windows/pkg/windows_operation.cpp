@@ -650,7 +650,8 @@ std::string trim_error(const ProcessOutcome& outcome, const std::string& fallbac
         return msg.substr(0, 512);
     }
     // Said once, before the plain "Operation not permitted" of the step that failed.
-    if (outcome.stderr_text.find("libntfs-3g refuses to write the Windows NTFS volume") != std::string::npos)
+    if (outcome.stderr_text.find("libntfs-3g refuses to write the Windows NTFS volume") != std::string::npos
+        && outcome.stderr_text.find("ntfs_probe_failed:") == std::string::npos)
         return "Windows did not shut down. Perform a full shutdown inside Windows first.";
     auto err = outcome.stderr_text;
     while (!err.empty() && (err.back() == '\n' || err.back() == '\r')) err.pop_back();
@@ -717,24 +718,41 @@ TaskCompletion wintool_failure(
         err_result["payload"] = std::move(*payload);
         return TaskCompletion::failure(ErrorCode::resource_exhausted, err, std::move(err_result));
     }
-    const bool is_hibernated =
+    const bool is_probe_failed =
+        outcome.worker_error_code == "ntfs_probe_failed"
+        || err.find("ntfs_probe_failed:") != std::string::npos
+        || full_stderr.find("ntfs_probe_failed:") != std::string::npos;
+    if (is_probe_failed) {
+        Json::Value err_result(Json::objectValue);
+        err_result["action"] = action;
+        if (!disk_id.empty()) err_result["diskId"] = disk_id;
+        err_result["errorCode"] = "ntfs_probe_failed";
+        err_result["payload"]["errorCode"] = "ntfs_probe_failed";
+        return TaskCompletion::failure(ErrorCode::conflict, err, std::move(err_result));
+    }
+    const bool is_journal_open =
+        outcome.worker_error_code == "ntfs_journal_open"
+        || err.find("ntfs_journal_open:") != std::string::npos
+        || full_stderr.find("ntfs_journal_open:") != std::string::npos
+        || full_stderr.find("NTFS journal ($LogFile) is unclean") != std::string::npos;
+    const bool has_hibernated =
         outcome.worker_error_code == "ntfs_hibernated"
         || err.find("ntfs_hibernated:") != std::string::npos
         || full_stderr.find("ntfs_hibernated:") != std::string::npos
-        || full_stderr.find("hiberfil.sys is active") != std::string::npos;
-    const bool is_journal_open =
-        !is_hibernated && (
-            outcome.worker_error_code == "ntfs_journal_open"
-            || err.find("ntfs_journal_open:") != std::string::npos
-            || full_stderr.find("ntfs_journal_open:") != std::string::npos
-            || full_stderr.find("NTFS journal ($LogFile) is unclean") != std::string::npos);
+        || full_stderr.find("hiberfil.sys is active") != std::string::npos
+        || err.find("is hibernated") != std::string::npos
+        || full_stderr.find("is hibernated") != std::string::npos;
+    const bool is_hibernated = !is_journal_open && has_hibernated;
     if (is_hibernated || is_journal_open) {
-        const std::string code = is_hibernated ? "ntfs_hibernated" : "ntfs_journal_open";
+        const std::string code = is_journal_open ? "ntfs_journal_open" : "ntfs_hibernated";
         Json::Value err_result(Json::objectValue);
         err_result["action"] = action;
         if (!disk_id.empty()) err_result["diskId"] = disk_id;
         err_result["errorCode"] = code;
         err_result["payload"]["errorCode"] = code;
+        if (is_journal_open && has_hibernated) {
+            err_result["payload"]["hibernated"] = true;
+        }
         return TaskCompletion::failure(ErrorCode::conflict, err, std::move(err_result));
     }
     if (err.find("missing primary GPT header") != std::string::npos
@@ -3789,6 +3807,8 @@ TaskCompletion WindowsOperationService::execute(
         args = {"image", "repair-boot", binding.path, do_apply ? "--apply" : "--dry-run"};
         if (do_apply && request.get("discardHibernation", false).asBool())
             args.push_back("--discard-hibernation");
+        if (do_apply && request.get("discardJournal", false).asBool())
+            args.push_back("--discard-journal");
         if (do_apply && request.get("allowTestsigning", false).asBool())
             args.push_back("--allow-testsigning");
     } else if (action == "reg-list") {
@@ -3863,8 +3883,121 @@ TaskCompletion WindowsOperationService::execute(
                 request["path"].asString(), std::to_string(request["size"].asUInt64())};
         if (saf_no_symlinks) args.push_back("--no-symlinks");
     } else if (action == "disk-fs-clear-dirty") {
+        const std::string part_spec = request["partition"].asString();
+        const bool discard_hiber = request.get("discardHibernation", false).asBool();
+        const bool discard_journal = request.get("discardJournal", false).asBool();
+        auto fail_probe = [&](const std::string& msg) {
+            Json::Value err_result(Json::objectValue);
+            err_result["action"] = action;
+            if (!disk_id.empty()) err_result["diskId"] = disk_id;
+            err_result["errorCode"] = "ntfs_probe_failed";
+            err_result["payload"]["errorCode"] = "ntfs_probe_failed";
+            return TaskCompletion::failure(ErrorCode::conflict, msg, std::move(err_result));
+        };
+        // Re-check NTFS state under the write lock before clearing so scope never expands beyond what was confirmed.
+        const auto look = run_wintool(tool, {"disk", "inspect", binding.path}, false, control, *stopping_);
+        if (look.cancelled) return TaskCompletion::cancelled();
+        Json::Value disk;
+        if (look.exit_code != 0 || !parse_json_object(look.stdout_text, disk)) {
+            return fail_probe("Could not verify NTFS state before clearing.");
+        }
+        const Json::Value* target = nullptr;
+        int target_idx = -1;
+        const bool is_whole_disk = disk["table"].asString() == "none" && disk["volume"].isObject();
+        const auto& parts = disk["partitions"];
+        if (part_spec == "windows") {
+            if (!parts.isArray()) return fail_probe("Could not locate Windows NTFS partition before clearing.");
+            if (disk["windows"].isObject() && disk["windows"]["partition"].isInt()) {
+                const int win_idx = disk["windows"]["partition"].asInt();
+                for (const auto& p : parts) {
+                    if (p["index"].isInt() && p["index"].asInt() == win_idx) {
+                        target = &p;
+                        target_idx = win_idx;
+                        break;
+                    }
+                }
+            } else {
+                // Only unambiguous single non-recovery NTFS partition when disk.windows.partition is absent.
+                int ntfs_count = 0;
+                for (const auto& p : parts) {
+                    if (p["fs"].asString() == "ntfs" && p["role"].asString() != "recovery") {
+                        ++ntfs_count;
+                        if (ntfs_count == 1) {
+                            target = &p;
+                            target_idx = p["index"].isInt() ? p["index"].asInt() : -1;
+                        }
+                    }
+                }
+                if (ntfs_count != 1) target = nullptr;
+            }
+        } else if (part_spec.rfind("part:", 0) == 0) {
+            const int idx = std::stoi(part_spec.substr(5));
+            if (idx == 0) {
+                if (is_whole_disk) {
+                    target = &disk["volume"];
+                    target_idx = 0;
+                }
+            } else if (parts.isArray()) {
+                for (const auto& p : parts) {
+                    if (p["index"].isInt() && p["index"].asInt() == idx) {
+                        target = &p;
+                        target_idx = idx;
+                        break;
+                    }
+                }
+            }
+        } else {
+            return fail_probe("Unsupported partition for NTFS clear-dirty.");
+        }
+        if (!target || (*target)["fs"].asString() != "ntfs") {
+            return fail_probe("Could not locate target NTFS partition before clearing.");
+        }
+        if (!target->isMember("hibernated") || !(*target)["hibernated"].isBool()
+            || !target->isMember("journal_open") || !(*target)["journal_open"].isBool()) {
+            return fail_probe("Could not verify NTFS state fields before clearing.");
+        }
+        if (disk["issues"].isArray()) {
+            for (const auto& iss : disk["issues"]) {
+                if (iss["code"].asString() == "filesystem_damaged"
+                    && (!iss.isMember("partition") || iss["partition"].asInt() == target_idx)) {
+                    return fail_probe("Could not verify NTFS state before clearing.");
+                }
+            }
+        }
+        const bool cur_hiber = (*target)["hibernated"].asBool();
+        const bool cur_journal = (*target)["journal_open"].asBool();
+        if ((cur_hiber && !discard_hiber) || (cur_journal && !discard_journal)) {
+            const std::string code = cur_journal ? "ntfs_journal_open" : "ntfs_hibernated";
+            Json::Value err_result(Json::objectValue);
+            err_result["action"] = action;
+            if (!disk_id.empty()) err_result["diskId"] = disk_id;
+            err_result["errorCode"] = code;
+            err_result["payload"]["errorCode"] = code;
+            err_result["payload"]["hibernated"] = cur_hiber;
+            err_result["payload"]["journalOpen"] = cur_journal;
+            return TaskCompletion::failure(
+                ErrorCode::conflict,
+                "NTFS state changed before clearing.",
+                std::move(err_result));
+        }
+        if (!cur_hiber && !cur_journal) {
+            Json::Value result(Json::objectValue);
+            result["action"] = action;
+            result["diskId"] = disk_id;
+            result["payload"]["partition"] = part_spec;
+            result["payload"]["previous_state"] = "clean";
+            result["payload"]["hiberfil_removed"] = false;
+            result["payload"]["journal_reset"] = false;
+            return TaskCompletion::success(std::move(result));
+        }
+        args = {"fs", "clear-dirty", binding.path, part_spec};
+        if (!discard_hiber) {
+            args.push_back("--no-discard-hibernation");
+        }
         // only after the user read what is lost with the journal and chose it
-        args = {"fs", "clear-dirty", binding.path, request["partition"].asString(), "--discard-journal"};
+        if (discard_journal) {
+            args.push_back("--discard-journal");
+        }
     } else {
         return TaskCompletion::failure(ErrorCode::invalid_argument, "Unsupported Windows operation");
     }

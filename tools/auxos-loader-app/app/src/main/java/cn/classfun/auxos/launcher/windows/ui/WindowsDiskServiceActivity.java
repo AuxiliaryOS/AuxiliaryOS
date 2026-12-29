@@ -1527,10 +1527,40 @@ public final class WindowsDiskServiceActivity extends SwipeableTabActivity {
         });
     }
 
+    private static final class ClearRetryContext {
+        @NonNull final JSONObject retryOperation;
+        @Nullable final cn.classfun.auxos.launcher.windows.disk.PreOpSnapshotHelper.SnapshotRecord rollbackSnapshot;
+        @NonNull final java.util.function.Consumer<WindowsOperationClient.Status> onSuccess;
+        @Nullable final Runnable onFailure;
+
+        ClearRetryContext(
+            @NonNull JSONObject retryOperation,
+            @Nullable cn.classfun.auxos.launcher.windows.disk.PreOpSnapshotHelper.SnapshotRecord rollbackSnapshot,
+            @NonNull java.util.function.Consumer<WindowsOperationClient.Status> onSuccess,
+            @Nullable Runnable onFailure
+        ) {
+            this.retryOperation = retryOperation;
+            this.rollbackSnapshot = rollbackSnapshot;
+            this.onSuccess = onSuccess;
+            this.onFailure = onFailure;
+        }
+    }
+
     private void runOperationNow(
         @NonNull JSONObject operation,
         @Nullable String diskId,
         @Nullable cn.classfun.auxos.launcher.windows.disk.PreOpSnapshotHelper.SnapshotRecord rollbackSnapshot,
+        @NonNull java.util.function.Consumer<WindowsOperationClient.Status> onSuccess,
+        @Nullable Runnable onFailure
+    ) {
+        runOperationNow(operation, diskId, rollbackSnapshot, null, onSuccess, onFailure);
+    }
+
+    private void runOperationNow(
+        @NonNull JSONObject operation,
+        @Nullable String diskId,
+        @Nullable cn.classfun.auxos.launcher.windows.disk.PreOpSnapshotHelper.SnapshotRecord rollbackSnapshot,
+        @Nullable ClearRetryContext retryAfterClear,
         @NonNull java.util.function.Consumer<WindowsOperationClient.Status> onSuccess,
         @Nullable Runnable onFailure
     ) {
@@ -1595,16 +1625,34 @@ public final class WindowsDiskServiceActivity extends SwipeableTabActivity {
                                 || "ntfs_journal_open".equals(payloadCode))
                             && diskId != null
                             && !diskId.isEmpty()
-                            && !"disk-fs-clear-dirty".equals(action)
+                            && (!"disk-fs-clear-dirty".equals(action) || retryAfterClear != null)
                         ) {
-                            showNtfsDirtyDialog(
-                                "ntfs_hibernated".equals(payloadCode),
-                                operation,
-                                diskId,
-                                rollbackSnapshot,
-                                onSuccess,
-                                onFailure
-                            );
+                            boolean journalOpen = "ntfs_journal_open".equals(payloadCode);
+                            boolean hibernated = "ntfs_hibernated".equals(payloadCode)
+                                || terminal.payloadHibernated();
+                            boolean stateExpanded = !"disk-fs-clear-dirty".equals(action)
+                                || (hibernated && !operation.optBoolean("discardHibernation", false))
+                                || (journalOpen && !operation.optBoolean("discardJournal", false));
+                            if (stateExpanded) {
+                                showNtfsDirtyDialog(
+                                    hibernated,
+                                    journalOpen,
+                                    retryAfterClear != null ? retryAfterClear.retryOperation : operation,
+                                    diskId,
+                                    retryAfterClear != null ? retryAfterClear.rollbackSnapshot : rollbackSnapshot,
+                                    retryAfterClear != null ? retryAfterClear.onSuccess : onSuccess,
+                                    retryAfterClear != null ? retryAfterClear.onFailure : onFailure
+                                );
+                            } else {
+                                String err = formatTerminalError(terminal);
+                                if (onFailure != null) onFailure.run();
+                                boolean shownRollback = rollbackSnapshot != null
+                                    && cn.classfun.auxos.launcher.windows.disk.PreOpSnapshotHelper.offerRollbackOnFailure(
+                                        this, diskId, rollbackSnapshot, err, this::onInspectDisk);
+                                if (!shownRollback) {
+                                    showError(err);
+                                }
+                            }
                         } else {
                             String err = formatTerminalError(terminal);
                             if (onFailure != null) onFailure.run();
@@ -1650,6 +1698,9 @@ public final class WindowsDiskServiceActivity extends SwipeableTabActivity {
         String code = terminal.payloadErrorCode();
         if ("missing_gpt_header".equals(code)) {
             return getString(R.string.windows_tools_err_missing_gpt);
+        }
+        if ("ntfs_probe_failed".equals(code)) {
+            return getString(R.string.windows_tools_err_ntfs_probe_failed);
         }
         if ("ntfs_hibernated".equals(code)) {
             return getString(R.string.windows_tools_err_ntfs_hibernated);
@@ -1720,21 +1771,28 @@ public final class WindowsDiskServiceActivity extends SwipeableTabActivity {
 
     private void showNtfsDirtyDialog(
         boolean hibernated,
+        boolean journalOpen,
         @NonNull JSONObject retryOperation,
         @NonNull String diskId,
         @Nullable cn.classfun.auxos.launcher.windows.disk.PreOpSnapshotHelper.SnapshotRecord rollbackSnapshot,
         @NonNull java.util.function.Consumer<WindowsOperationClient.Status> onSuccess,
         @Nullable Runnable onFailure
     ) {
-        int titleRes = hibernated
-            ? R.string.windows_tools_ntfs_hibernated_title
-            : R.string.windows_tools_ntfs_journal_title;
-        int msgRes = hibernated
-            ? R.string.windows_tools_ntfs_hibernated_message
-            : R.string.windows_tools_ntfs_journal_message;
-        String errText = getString(hibernated
-            ? R.string.windows_tools_err_ntfs_hibernated
-            : R.string.windows_tools_err_ntfs_journal_open);
+        int titleRes;
+        int msgRes;
+        if (hibernated && journalOpen) {
+            titleRes = R.string.windows_tools_ntfs_hibernated_journal_title;
+            msgRes = R.string.windows_tools_ntfs_hibernated_journal_message;
+        } else if (hibernated) {
+            titleRes = R.string.windows_tools_ntfs_hibernated_title;
+            msgRes = R.string.windows_tools_ntfs_hibernated_message;
+        } else {
+            titleRes = R.string.windows_tools_ntfs_journal_title;
+            msgRes = R.string.windows_tools_ntfs_journal_message;
+        }
+        String errText = getString(journalOpen
+            ? R.string.windows_tools_err_ntfs_journal_open
+            : R.string.windows_tools_err_ntfs_hibernated);
         Runnable cancelAction = () -> {
             if (onFailure != null) onFailure.run();
             if (rollbackSnapshot != null) {
@@ -1749,12 +1807,13 @@ public final class WindowsDiskServiceActivity extends SwipeableTabActivity {
                 try {
                     String part = retryOperation.optString("partition", "windows");
                     if (part.isEmpty()) part = "windows";
-                    JSONObject clearOp = WindowsOperationClient.diskFsClearDirtyOp(diskId, part);
+                    JSONObject clearOp = WindowsOperationClient.diskFsClearDirtyOp(
+                        diskId, part, hibernated, journalOpen);
                     java.util.function.Consumer<WindowsOperationClient.Status> again =
                         clearStatus -> runOperationNow(retryOperation, diskId, rollbackSnapshot, onSuccess, onFailure);
-                    // The first that writes, if so far the disk was only looked at: it starts like any other change.
-                    if (isMutatingDiskOperation(retryOperation)) runOperationNow(clearOp, diskId, null, again, cancelAction);
-                    else runOperation(clearOp, again, cancelAction);
+                    ClearRetryContext retryCtx = new ClearRetryContext(
+                        retryOperation, rollbackSnapshot, onSuccess, onFailure);
+                    runOperationNow(clearOp, diskId, null, retryCtx, again, cancelAction);
                 } catch (Exception e) {
                     String err = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
                     if (onFailure != null) onFailure.run();

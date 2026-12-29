@@ -11,6 +11,7 @@
     <string name="wintool_fs_unchecked">請先重新啟動 Android，讓它檢查一遍檔案系統</string>
     <string name="wintool_fs_unsettled">檔案系統已縮小，但還沒有整理好。請不要重新啟動，先再試一次。</string>
     <string name="wintool_ntfs_check">Windows 需要先檢查這個分割區：在 Windows 裡執行 chkdsk /f 並重新啟動</string>
+    <string name="wintool_ntfs_probe_failed">無法安全檢查這個分割區的 NTFS 狀態</string>
     <string name="wintool_ntfs_open">Windows 沒有完全關機</string>
     <string name="wintool_image_damaged">映像檔案已損壞</string>
     <string name="wintool_image_sparse">不支援 Android 的 sparse 映像</string>
@@ -62,6 +63,7 @@
     <string name="wintool_driver_not_found">沒有驅動程式 %1$s</string>
     <string name="wintool_driver_arch">驅動程式 %1$s 適用於 %3$s，需要 %2$s</string>
     <string name="wintool_driver_invalid">驅動程式 %1$s 無法使用：%2$s</string>
+    <string name="wintool_driver_conflict">驅動程式 %1$s 與已安裝的驅動程式套件衝突：%2$s</string>
     <string name="wintool_driver_pack_invalid">驅動程式包無法使用：%1$s（%2$s）</string>
     <string name="remoteapp_windows_home_hint">Windows 家用版不支援</string>
     <string name="remoteapp_session_mutex_hint">與桌面主控台共用一個工作階段</string>
@@ -147,7 +149,7 @@
     <string name="win_boot_diag_storage_summary">未簽章/測試簽章驅動程式=%2$s，SiPolicy=%3$s</string>
     <string name="vm_info_disk_tools_stop_first">有其他程式正在使用此磁碟</string>
     <string name="win_boot_diag_card_storage">儲存驅動程式（0x7B）</string>
-    <string name="win_boot_diag_confirm_apply_msg">清理 NTFS 日誌和休眠檔案，復原 EFI 開機程式，啟用儲存驅動程式，修復 BCD。修改後無法復原。</string>
+    <string name="win_boot_diag_confirm_apply_msg">復原 EFI 開機程式，啟用儲存驅動程式，修復 BCD，並執行下方已勾選的可選操作。修改後無法復原。</string>
     <string name="win_boot_diag_intro">未檢查</string>
     <string name="windows_create_builtin_drivers">裝入裝置驅動程式</string>
     <string name="windows_create_builtin_drivers_sub">包含 %1$d 個 %2$s 驅動程式及其憑證</string>

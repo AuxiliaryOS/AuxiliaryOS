@@ -11,6 +11,7 @@
     <string name="wintool_fs_unchecked">Restart Android first, so that it checks the file system</string>
     <string name="wintool_fs_unsettled">The file system was made smaller but is not in order. Do not restart; try again first.</string>
     <string name="wintool_ntfs_check">Windows has to check this volume first: run chkdsk /f in Windows and restart it</string>
+    <string name="wintool_ntfs_probe_failed">The NTFS state of this volume could not be checked safely</string>
     <string name="wintool_ntfs_open">Windows was not shut down completely</string>
     <string name="wintool_image_damaged">The image file is damaged</string>
     <string name="wintool_image_sparse">Sparse images of Android are not supported</string>
@@ -62,6 +63,7 @@
     <string name="wintool_driver_not_found">No driver %1$s</string>
     <string name="wintool_driver_arch">Driver %1$s is for %3$s, %2$s is needed</string>
     <string name="wintool_driver_invalid">Driver %1$s cannot be used: %2$s</string>
+    <string name="wintool_driver_conflict">Driver %1$s conflicts with the installed package: %2$s</string>
     <string name="wintool_driver_pack_invalid">Driver pack cannot be used: %1$s (%2$s)</string>
     <string name="remoteapp_windows_home_hint">Not in Windows Home</string>
     <string name="remoteapp_session_mutex_hint">Shares one session with the console</string>
@@ -147,7 +149,7 @@
     <string name="win_boot_diag_storage_summary">Unsigned/test-signed drivers=%2$s, SiPolicy=%3$s</string>
     <string name="vm_info_disk_tools_stop_first">Something else is using this disk</string>
     <string name="win_boot_diag_card_storage">Storage drivers (0x7B)</string>
-    <string name="win_boot_diag_confirm_apply_msg">Cleans the NTFS journal and hibernation file, restores the EFI loaders, enables the storage drivers and repairs the BCD. This cannot be undone.</string>
+    <string name="win_boot_diag_confirm_apply_msg">Restores the EFI loaders, enables the storage drivers and repairs the BCD, along with any checked options below. This cannot be undone.</string>
     <string name="win_boot_diag_intro">Not checked</string>
     <string name="windows_create_builtin_drivers">Install the drivers for this device</string>
     <string name="windows_create_builtin_drivers_sub">All %1$d %2$s drivers that this app has inside, with their certificates</string>

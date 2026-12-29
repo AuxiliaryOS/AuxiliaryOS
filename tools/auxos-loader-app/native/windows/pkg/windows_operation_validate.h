@@ -806,11 +806,23 @@ inline Json::Value validate_windows_operation(const Json::Value& op) {
             normalized["safGeneration"] = look(op, "safGeneration").asUInt64();
         }
     } else if (action == "disk-fs-clear-dirty") {
-        allow_only({"action", "diskId", "partition"});
+        allow_only({"action", "diskId", "partition", "discardHibernation", "discardJournal"});
         normalized["diskId"] = id(look(op, "diskId"));
         const auto part = op.isMember("partition") ? text(look(op, "partition"), 16) : std::string("windows");
         if (!is_fs_partition(part)) invalid();
         normalized["partition"] = part;
+        bool discard_hiber = false;
+        if (op.isMember("discardHibernation")) {
+            if (!look(op, "discardHibernation").isBool()) invalid();
+            discard_hiber = look(op, "discardHibernation").asBool();
+        }
+        bool discard_journal = false;
+        if (op.isMember("discardJournal")) {
+            if (!look(op, "discardJournal").isBool()) invalid();
+            discard_journal = look(op, "discardJournal").asBool();
+        }
+        normalized["discardHibernation"] = discard_hiber;
+        normalized["discardJournal"] = discard_journal;
     } else if (action == "reset-specialize" || action == "list-capabilities") {
         allow_only({"action", "diskId"});
         normalized["diskId"] = id(look(op, "diskId"));
@@ -1101,7 +1113,7 @@ inline Json::Value validate_windows_operation(const Json::Value& op) {
         allow_only({"action", "diskId"});
         normalized["diskId"] = id(look(op, "diskId"));
     } else if (action == "repair-boot") {
-        allow_only({"action", "diskId", "dryRun", "apply", "discardHibernation", "allowTestsigning"});
+        allow_only({"action", "diskId", "dryRun", "apply", "discardHibernation", "discardJournal", "allowTestsigning"});
         normalized["diskId"] = id(look(op, "diskId"));
         const bool has_dry = op.isMember("dryRun");
         const bool has_apply = op.isMember("apply");
@@ -1116,16 +1128,22 @@ inline Json::Value validate_windows_operation(const Json::Value& op) {
             if (!look(op, "discardHibernation").isBool()) invalid();
             discard_hiber = look(op, "discardHibernation").asBool();
         }
+        bool discard_journal = false;
+        if (op.isMember("discardJournal")) {
+            if (!look(op, "discardJournal").isBool()) invalid();
+            discard_journal = look(op, "discardJournal").asBool();
+        }
         bool allow_testsigning = false;
         if (op.isMember("allowTestsigning")) {
             if (!look(op, "allowTestsigning").isBool()) invalid();
             allow_testsigning = look(op, "allowTestsigning").asBool();
         }
         // Opt-in data-loss / security-lowering flags are rejected on dry-run (`apply: false`).
-        if (!req_apply && (discard_hiber || allow_testsigning)) invalid();
+        if (!req_apply && (discard_hiber || discard_journal || allow_testsigning)) invalid();
         normalized["dryRun"] = !req_apply;
         normalized["apply"] = req_apply;
         normalized["discardHibernation"] = discard_hiber;
+        normalized["discardJournal"] = discard_journal;
         normalized["allowTestsigning"] = allow_testsigning;
     } else if (action == "deploy-sipolicy") {
         allow_only({"action", "diskId", "policyPath", "ssdeDir", "keepTestSigning", "noProductPolicy"});

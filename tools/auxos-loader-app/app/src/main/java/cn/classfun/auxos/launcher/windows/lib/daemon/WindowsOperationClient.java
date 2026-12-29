@@ -141,6 +141,12 @@ public final class WindowsOperationClient {
             return code;
         }
 
+        public boolean payloadHibernated() {
+            if (result == null) return false;
+            JSONObject payload = result.optJSONObject("payload");
+            return payload != null && payload.optBoolean("hibernated", false);
+        }
+
         @Nullable
         public WindowsSpaceError.Info insufficientSpace() {
             return WindowsSpaceError.parseFromResultAndMessage(result, rawMessage);
@@ -1424,10 +1430,22 @@ public final class WindowsOperationClient {
         String diskId,
         String partition
     ) throws JSONException {
-        return new JSONObject()
+        return diskFsClearDirtyOp(diskId, partition, false, false);
+    }
+
+    public static JSONObject diskFsClearDirtyOp(
+        String diskId,
+        String partition,
+        boolean discardHibernation,
+        boolean discardJournal
+    ) throws JSONException {
+        JSONObject op = new JSONObject()
             .put("action", "disk-fs-clear-dirty")
             .put("diskId", diskId)
             .put("partition", partition);
+        if (discardHibernation) op.put("discardHibernation", true);
+        if (discardJournal) op.put("discardJournal", true);
+        return op;
     }
 
     public static JSONObject listCapabilitiesOp(String diskId) throws JSONException {

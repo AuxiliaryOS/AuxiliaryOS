@@ -43,7 +43,7 @@ final class WindowsBootDiagJson {
 
     @NonNull
     static JSONObject buildRepairRequest(@NonNull String diskId, boolean apply) throws JSONException {
-        return buildRepairRequest(diskId, apply, false, false);
+        return buildRepairRequest(diskId, apply, false, false, false);
     }
 
     @NonNull
@@ -51,6 +51,7 @@ final class WindowsBootDiagJson {
         @NonNull String diskId,
         boolean apply,
         boolean discardHibernation,
+        boolean discardJournal,
         boolean allowTestsigning
     ) throws JSONException {
         JSONObject req = new JSONObject()
@@ -60,6 +61,7 @@ final class WindowsBootDiagJson {
             .put("apply", apply);
         if (apply) {
             if (discardHibernation) req.put("discardHibernation", true);
+            if (discardJournal) req.put("discardJournal", true);
             if (allowTestsigning) req.put("allowTestsigning", true);
         }
         return req;
@@ -115,6 +117,7 @@ final class WindowsBootDiagJson {
         }
         JSONObject optObj = payload.optJSONObject("options");
         boolean optDiscardHiber = optObj != null && optObj.optBoolean("discard_hibernation", false);
+        boolean optDiscardJournal = optObj != null && optObj.optBoolean("discard_journal", false);
         boolean optTestsigning = optObj != null && optObj.optBoolean("allow_testsigning", false);
         JSONObject beforeObj = payload.optJSONObject("diagnosis_before");
         JSONObject afterObj = payload.optJSONObject("diagnosis");
@@ -129,7 +132,7 @@ final class WindowsBootDiagJson {
                 payload.optBoolean("healthy_before", false),
                 payload.optBoolean("healthy_after", false)
             )
-            .options(optDiscardHiber, optTestsigning)
+            .options(optDiscardHiber, optDiscardJournal, optTestsigning)
             .actions(actions)
             .backups(backups)
             .diagnoses(
@@ -294,12 +297,14 @@ final class WindowsBootDiagJson {
     @NonNull
     private static NtfsSummary parseNtfs(@Nullable JSONObject ntfs) {
         if (ntfs == null) {
-            return new NtfsSummary("clean", false, false, false, 0L, false, false);
+            return new NtfsSummary("clean", false, false, false, false, false, 0L, false, false);
         }
         return new NtfsSummary(
             ntfs.optString("state", "clean"),
             ntfs.optBoolean("dirty", false),
             ntfs.optBoolean("hibernated", false),
+            ntfs.optBoolean("journal_open", false),
+            ntfs.optBoolean("probe_failed", false),
             ntfs.optBoolean("hiberfil_present", false),
             ntfs.optLong("hiberfil_bytes", 0L),
             ntfs.optBoolean("system_hive_dirty", false),

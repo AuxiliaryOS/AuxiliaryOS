@@ -20,6 +20,7 @@ public final class WindowsBootDiagModel {
     public static final String ACTION_REPAIR_BOOT = "repair-boot";
     public static final String WINDOWS_OPS_CAPABILITY = "tasks-v1";
     public static final String OPT_IN_DISCARD_HIBERNATION = "discard_hibernation";
+    public static final String OPT_IN_DISCARD_JOURNAL = "discard_journal";
     public static final String OPT_IN_ALLOW_TESTSIGNING = "allow_testsigning";
     public static final String STATUS_SKIPPED_REQUIRES_OPT_IN = "skipped_requires_opt_in";
 
@@ -359,6 +360,8 @@ public final class WindowsBootDiagModel {
         @NonNull public final String state;
         public final boolean dirty;
         public final boolean hibernated;
+        public final boolean journalOpen;
+        public final boolean probeFailed;
         public final boolean hiberfilPresent;
         public final long hiberfilBytes;
         public final boolean systemHiveDirty;
@@ -368,6 +371,8 @@ public final class WindowsBootDiagModel {
             @Nullable String state,
             boolean dirty,
             boolean hibernated,
+            boolean journalOpen,
+            boolean probeFailed,
             boolean hiberfilPresent,
             long hiberfilBytes,
             boolean systemHiveDirty,
@@ -376,6 +381,8 @@ public final class WindowsBootDiagModel {
             this.state = nonNull(state).isEmpty() ? "clean" : nonNull(state);
             this.dirty = dirty;
             this.hibernated = hibernated;
+            this.journalOpen = journalOpen;
+            this.probeFailed = probeFailed;
             this.hiberfilPresent = hiberfilPresent;
             this.hiberfilBytes = Math.max(0L, hiberfilBytes);
             this.systemHiveDirty = systemHiveDirty;
@@ -511,7 +518,7 @@ public final class WindowsBootDiagModel {
             private EspSummary esp = new EspSummary.Builder().build();
             private StorageSummary storage = new StorageSummary(false, false, false, Collections.emptyList());
             private ServicesSummary services = new ServicesSummary(0, 0, Collections.emptyList());
-            private NtfsSummary ntfs = new NtfsSummary("clean", false, false, false, 0L, false, false);
+            private NtfsSummary ntfs = new NtfsSummary("clean", false, false, false, false, false, 0L, false, false);
             private List<CrashDump> crashDumps = Collections.emptyList();
 
             @NonNull public Builder overview(boolean windows, @Nullable String arch, @Nullable String controlSet, boolean healthy) {
@@ -603,6 +610,7 @@ public final class WindowsBootDiagModel {
         public final boolean healthyBefore;
         public final boolean healthyAfter;
         public final boolean optDiscardHibernation;
+        public final boolean optDiscardJournal;
         public final boolean optAllowTestsigning;
         @NonNull public final List<RepairAction> actions;
         @NonNull public final List<BackupFile> backups;
@@ -617,6 +625,7 @@ public final class WindowsBootDiagModel {
             this.healthyBefore = b.healthyBefore;
             this.healthyAfter = b.healthyAfter;
             this.optDiscardHibernation = b.optDiscardHibernation;
+            this.optDiscardJournal = b.optDiscardJournal;
             this.optAllowTestsigning = b.optAllowTestsigning;
             this.actions = Collections.unmodifiableList(new ArrayList<>(b.actions));
             this.backups = Collections.unmodifiableList(new ArrayList<>(b.backups));
@@ -632,6 +641,7 @@ public final class WindowsBootDiagModel {
             private boolean healthyBefore = false;
             private boolean healthyAfter = false;
             private boolean optDiscardHibernation = false;
+            private boolean optDiscardJournal = false;
             private boolean optAllowTestsigning = false;
             private List<RepairAction> actions = Collections.emptyList();
             private List<BackupFile> backups = Collections.emptyList();
@@ -652,8 +662,9 @@ public final class WindowsBootDiagModel {
                 return this;
             }
 
-            @NonNull public Builder options(boolean discardHibernation, boolean allowTestsigning) {
+            @NonNull public Builder options(boolean discardHibernation, boolean discardJournal, boolean allowTestsigning) {
                 this.optDiscardHibernation = discardHibernation;
+                this.optDiscardJournal = discardJournal;
                 this.optAllowTestsigning = allowTestsigning;
                 return this;
             }
@@ -685,6 +696,9 @@ public final class WindowsBootDiagModel {
         @Nullable Diagnosis diag,
         @Nullable RepairResult repair
     ) {
+        if (diag != null && diag.ntfs.probeFailed) {
+            return false;
+        }
         if (repair != null) {
             for (RepairAction a : repair.actions) {
                 if (OPT_IN_DISCARD_HIBERNATION.equalsIgnoreCase(a.requiresOptIn)
@@ -700,6 +714,33 @@ public final class WindowsBootDiagModel {
                 }
             }
             return diag.ntfs.hibernated || diag.ntfs.hiberfilPresent;
+        }
+        return false;
+    }
+
+    /** True when diagnostics or preview show a gated discard-journal opt-in action. */
+    public static boolean hasDiscardJournalOptIn(
+        @Nullable Diagnosis diag,
+        @Nullable RepairResult repair
+    ) {
+        if (diag != null && diag.ntfs.probeFailed) {
+            return false;
+        }
+        if (repair != null) {
+            for (RepairAction a : repair.actions) {
+                if (OPT_IN_DISCARD_JOURNAL.equalsIgnoreCase(a.requiresOptIn)
+                    || OPT_IN_DISCARD_JOURNAL.equalsIgnoreCase(a.action)) {
+                    return true;
+                }
+            }
+        }
+        if (diag != null) {
+            for (Issue i : diag.issues) {
+                if (OPT_IN_DISCARD_JOURNAL.equalsIgnoreCase(i.requiresOptIn)) {
+                    return true;
+                }
+            }
+            return diag.ntfs.journalOpen;
         }
         return false;
     }

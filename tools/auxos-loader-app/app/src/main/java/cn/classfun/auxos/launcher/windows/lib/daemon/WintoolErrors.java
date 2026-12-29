@@ -54,6 +54,7 @@ final class WintoolErrors {
             case "driver_not_found" -> say(context, R.string.wintool_driver_not_found, details, "name");
             case "driver_arch_mismatch" -> say(context, R.string.wintool_driver_arch, details, "name", "expected", "found");
             case "driver_invalid" -> say(context, R.string.wintool_driver_invalid, details, "name", "reason");
+            case "driver_conflict" -> say(context, R.string.wintool_driver_conflict, details, "name", "reason");
             case "driver_pack_invalid" -> say(context, R.string.wintool_driver_pack_invalid, details, "path", "reason");
             case "driver_boot_device" -> say(context, R.string.wintool_driver_boot_device, details, "device", "reason");
             // of partition_edit.cpp
@@ -77,6 +78,7 @@ final class WintoolErrors {
             case "usb_refused" -> say(context, R.string.wintool_usb_refused, details, "reason");
             case "block_device_unsupported" -> say(context, R.string.wintool_block_device, details, "reason");
             case "ntfs_needs_check" -> context.getString(R.string.wintool_ntfs_check);
+            case "ntfs_probe_failed" -> context.getString(R.string.wintool_ntfs_probe_failed);
             case "ntfs_hibernated", "ntfs_journal_open" -> context.getString(R.string.wintool_ntfs_open);
             case "image_damaged" -> context.getString(R.string.wintool_image_damaged);
             case "image_sparse" -> context.getString(R.string.wintool_image_sparse);

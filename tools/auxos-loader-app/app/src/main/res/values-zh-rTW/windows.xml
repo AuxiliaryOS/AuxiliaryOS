@@ -100,6 +100,8 @@
     <string name="win_boot_diag_opt_allow_testsigning_warn">安全性警告：會在 BCD 中降低 Windows 核心驅動程式簽章驗證強度。</string>
     <string name="win_boot_diag_opt_discard_hibernation">捨棄 Windows 休眠狀態（hiberfil.sys）</string>
     <string name="win_boot_diag_opt_discard_hibernation_warn">資料遺失警告：將刪除已儲存的休眠狀態，Windows 中未儲存的工作階段內容會遺失。</string>
+    <string name="win_boot_diag_opt_discard_journal">捨棄未回放的 NTFS 日誌（$LogFile）</string>
+    <string name="win_boot_diag_opt_discard_journal_warn">資料遺失警告：不回放直接重設 $LogFile 會捨棄未寫入磁碟的檔案系統中繼資料，可能導致 Windows 無法啟動。</string>
     <string name="win_boot_diag_preview_done">修復計畫預覽就緒：共 %1$d 項計畫操作（未修改磁碟）。</string>
     <string name="win_boot_diag_preview_repair">預覽修復計畫</string>
     <string name="win_boot_diag_previewing">正在產生唯讀修復預演計畫...</string>
@@ -871,6 +873,7 @@
     <string name="windows_tools_err_missing_gpt">此磁碟缺少 GPT 分割表（可能是空白磁碟或尚未初始化的磁碟）。</string>
     <string name="windows_tools_err_ntfs_hibernated">此磁碟上的 Windows 處於休眠或快速啟動狀態（hiberfil.sys 處於啟用狀態），已拒絕寫入。</string>
     <string name="windows_tools_err_ntfs_journal_open">此磁碟的 NTFS 日誌（$LogFile）未乾淨關閉（可能曾異常斷電、強制重啟或啟用快速啟動），已拒絕寫入。</string>
+    <string name="windows_tools_err_ntfs_probe_failed">無法安全檢查此磁碟的 NTFS 日誌或休眠狀態，已拒絕寫入。</string>
     <string name="windows_tools_failed">失敗：%1$s</string>
     <string name="windows_tools_inspect_disk">檢查磁碟</string>
     <string name="windows_tools_inspect_source">檢查來源映像</string>
@@ -879,7 +882,9 @@
     <string name="windows_tools_invalid_path">請輸入以 / 開頭的絕對路徑</string>
     <string name="windows_tools_no_disks">找不到已登記磁碟</string>
     <string name="windows_tools_ntfs_clear_and_retry">清理狀態並重試</string>
-    <string name="windows_tools_ntfs_hibernated_message">此磁碟上的 Windows 處於休眠或快速啟動狀態（hiberfil.sys 處於啟用狀態），為避免損壞休眠工作階段已拒絕寫入。\n\n建議做法：啟動 Windows，關閉快速啟動後完全關機。\n\n也可以立即清理休眠狀態（刪除 hiberfil.sys 並重設 $LogFile）以便繼續寫入，但這會捨棄未還原的休眠工作階段，並可能損壞檔案系統。</string>
+    <string name="windows_tools_ntfs_hibernated_journal_message">此磁碟上的 Windows 處於休眠狀態（hiberfil.sys 處於啟用狀態），且 NTFS 日誌（$LogFile）尚未回放，已拒絕寫入。\n\n建議做法：啟動 Windows 還原工作階段並回放日誌，然後完全關機。\n\n也可以立即同時清理休眠狀態並重設 NTFS 日誌（刪除 hiberfil.sys 並重設 $LogFile）以便繼續寫入，但這會捨棄未還原的休眠工作階段以及日誌中尚未寫入磁碟的檔案系統中繼資料，可能損壞檔案系統，使 Windows 無法啟動。</string>
+    <string name="windows_tools_ntfs_hibernated_journal_title">Windows 磁碟處於休眠且日誌未回放</string>
+    <string name="windows_tools_ntfs_hibernated_message">此磁碟上的 Windows 處於休眠或快速啟動狀態（hiberfil.sys 處於啟用狀態），為避免損壞休眠工作階段已拒絕寫入。\n\n建議做法：啟動 Windows，關閉快速啟動後完全關機。\n\n也可以立即清理休眠狀態（刪除 hiberfil.sys）以便繼續寫入，但這會捨棄未還原的休眠工作階段。</string>
     <string name="windows_tools_ntfs_hibernated_title">Windows 磁碟處於休眠狀態</string>
     <string name="windows_tools_ntfs_journal_message">此磁碟的 NTFS 日誌（$LogFile）未乾淨關閉（通常由異常斷電、強制重啟或快速啟動引起），已拒絕寫入。\n\n建議做法：啟動 Windows 並正常關機。\n\n也可以立即重設 NTFS 日誌（$LogFile）以便繼續寫入，但這會捨棄日誌中尚未寫入磁碟的檔案系統中繼資料，可能損壞檔案系統，使 Windows 無法啟動。</string>
     <string name="windows_tools_ntfs_journal_title">NTFS 磁碟未乾淨關閉</string>
