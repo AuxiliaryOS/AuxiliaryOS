@@ -3,6 +3,7 @@
 #include "vm/components.h"
 #include "common/host_path_mapper.h"
 #include "host/in_use.h"
+#include "host/mounted_files.h"
 #include "host/partitions.h"
 #include "pkg/disk_write_guard.h"
 #include "pkg/vhdx.hpp"
@@ -504,6 +505,51 @@ private:
     Json::Value entries_{Json::arrayValue};
     Json::StreamWriterBuilder writer_;
 };
+
+// The operations on files, for a partition that is mounted at `root`. They answer as wintool does.
+TaskCompletion mounted_file_operation(const Json::Value& request, const std::string& root, TaskControl& control, const std::atomic<bool>& stopping) try {
+    const auto action = request["action"].asString(), disk_id = request["diskId"].asString();
+    const auto path = request["path"].isString() && request["path"] != "\\" ? request["path"].asString() : std::string("/");
+    const auto going = [&] { return !stopping.load() && !control.cancellation_requested(); };
+    const MountedFiles files(root);
+    Json::Value result(Json::objectValue), payload(Json::objectValue);
+    result["action"] = action;
+    result["diskId"] = disk_id;
+    if (action == "list-disk-files") {
+        DiskFilesPage page(request);
+        const auto wanted = request["query"].isString() ? request["query"].asString() : std::string();
+        for (const auto& one : files.list(path))
+            if (wanted.empty() || strcasestr(one.name.c_str(), wanted.c_str())) page.add(one.name, one.path, one.folder, one.size, one.modified);
+        return page.finish(action, disk_id, "files", path);
+    }
+    if (action == "disk-fs-extract" || action == "disk-fs-pread") {
+        const bool all = action == "disk-fs-extract";
+        const auto output = request["outputPath"].asString();
+        payload["bytes"] = std::to_string(files.read(path, all ? 0 : request["offset"].asUInt64(), all ? ~0ull : request["length"].asUInt64(),
+            HostPathMapper::io_path(output), going));
+        result["outputPath"] = output;
+    } else if (action == "disk-fs-write") {
+        files.write(path, HostPathMapper::io_path(request["sourcePath"].asString()), !request.isMember("overwrite") || request["overwrite"].asBool(), going);
+    } else if (action == "disk-fs-pwrite") {
+        payload["size"] = Json::UInt64(files.write_at(path, request["offset"].asUInt64(), HostPathMapper::io_path(request["sourcePath"].asString())));
+    } else if (action == "disk-fs-truncate") {
+        files.truncate(path, request["size"].asUInt64());
+    } else if (action == "disk-fs-mkdir") {
+        files.make_folder(path, !request.isMember("overwrite") || request["overwrite"].asBool());
+    } else if (action == "disk-fs-delete") {
+        files.remove(path, going);
+    } else if (action == "disk-fs-rename") {
+        files.rename(path, request["newPath"].asString());
+    } else {
+        return TaskCompletion::failure(ErrorCode::invalid_argument, "Not for a partition without Windows: " + action);
+    }
+    result["payload"] = std::move(payload);
+    return TaskCompletion::success(std::move(result));
+} catch (const MountedFiles::Stopped&) {
+    return TaskCompletion::cancelled();
+} catch (const ServiceError& error) {
+    return TaskCompletion::failure(error.code(), error.what());
+}
 
 std::string trim_error(const ProcessOutcome& outcome, const std::string& fallback) {
     if (!outcome.worker_error.empty()) {
@@ -2182,6 +2228,38 @@ TaskCompletion WindowsOperationService::execute(
         }
         return std::nullopt;
     };
+    // A new Windows on partitions that are there: where it goes, and what became of them when it did not come to its end.
+    std::optional<PhysicalWindows> place;
+    if ((action == "uup-build" || action == "build-disk") && request["targetDiskId"].isString()) {
+        place = physical_windows(request["targetDiskId"].asString(), true);
+        if (!place) return TaskCompletion::failure(ErrorCode::conflict, "The partition is in use, or has no EFI system partition next to it");
+    }
+    const auto add_place = [&](std::vector<std::string>& args) {
+        args.insert(args.end(), {"--esp", place->esp, "--windows", place->windows});
+        if (request["formatEsp"].asBool()) args.push_back("--format-esp");
+    };
+    const auto left_behind = [&](TaskCompletion done, const ProcessOutcome& outcome) {
+        if (!place) return done;
+        if (!done.result.isObject()) done.result = Json::Value(Json::objectValue);
+        if (outcome.details["touched"].isString()) done.result["touched"] = outcome.details["touched"];
+        return done;
+    };
+    // The files are there, but not all that was wanted besides.
+    const auto unfinished = [&](TaskCompletion done) {
+        if (!place) return done;
+        if (!done.result.isObject()) done.result = Json::Value(Json::objectValue);
+        done.result["touched"] = "both";
+        return done;
+    };
+    const auto installed = [&](const ProcessOutcome& outcome) {
+        Json::Value result(Json::objectValue);
+        result["action"] = action;
+        result["diskId"] = request["targetDiskId"];
+        result["message"] = outcome.last_result["fallback_boot"] == "kept"
+            ? "Windows is installed. Another system stays the default of the EFI partition." : "Windows is installed";
+        result["fallbackBoot"] = outcome.last_result["fallback_boot"];
+        return TaskCompletion::success(std::move(result));
+    };
     const auto apply_post_build_personalization = [&](const std::string& disk_path) -> std::optional<TaskCompletion> {
         TempDirGuard tmp;
         std::string unattend_file;
@@ -2588,7 +2666,7 @@ TaskCompletion WindowsOperationService::execute(
         if (ec) {
             return TaskCompletion::failure(ErrorCode::unavailable, "Failed to create UUP cache directory: " + ec.message());
         }
-        if (auto refused = prepare_output(output_path)) return std::move(*refused);
+        if (!place) if (auto refused = prepare_output(output_path)) return std::move(*refused);
         const auto cache_in_use = use_uup_cache();
 
         // wintool writes to a temporary name and never replaces a file, so nothing of ours is at the
@@ -2644,7 +2722,7 @@ TaskCompletion WindowsOperationService::execute(
             return TaskCompletion::success(std::move(result));
         }
 
-                const std::string& build_target = io_output_path;
+        const std::string build_target = place ? place->windows : io_output_path;
         const std::string wintool_fmt = (output_kind == "raw" || output_kind == "vhdx") ? output_kind : "qcow2";
 
         std::vector<std::string> args{
@@ -2653,10 +2731,10 @@ TaskCompletion WindowsOperationService::execute(
             "--architecture", request["architecture"].asString(),
             "--language", request["language"].asString(),
             "--edition", request["edition"].asString(),
-            "--output", build_target,
-            "--format", wintool_fmt,
             "--allow-http",
         };
+        if (place) add_place(args);
+        else args.insert(args.end(), {"--output", build_target, "--format", wintool_fmt});
         if (request["catalogBuild"].isString() && !request["catalogBuild"].asString().empty()) {
             args.push_back("--catalog-build");
             args.push_back(request["catalogBuild"].asString());
@@ -2685,15 +2763,16 @@ TaskCompletion WindowsOperationService::execute(
         control.progress({"uup_build", "bytes", 0, std::nullopt});
         const auto outcome = run_wintool(tool, args, true, control, *stopping_);
         if (outcome.cancelled) {
-            return TaskCompletion::cancelled();
+            return left_behind(TaskCompletion::cancelled(), outcome);
         }
         if (outcome.exit_code != 0) {
-            return wintool_failure(outcome, "Failed to build Windows disk from UUP", action, "");
+            return left_behind(wintool_failure(outcome, "Failed to build Windows disk from UUP", action, ""), outcome);
         }
         note_uup_cache_use(cache_dir, request["catalogBuild"].asString(), request["architecture"].asString());
         if (auto post_err = apply_post_build_personalization(build_target); post_err.has_value()) {
-            return std::move(*post_err);
+            return unfinished(std::move(*post_err));
         }
+        if (place) return installed(outcome);
         publish_output(io_output_path, context_.log);
         Json::Value result(Json::objectValue);
         result["action"] = action;
@@ -2711,7 +2790,7 @@ TaskCompletion WindowsOperationService::execute(
         const auto io_output_path = opt_path(output_path);
         const auto io_source_path = opt_path(request["sourcePath"].asString());
         const auto fmt = request["format"].asString();
-        if (auto refused = prepare_output(output_path)) return std::move(*refused);
+        if (!place) if (auto refused = prepare_output(output_path)) return std::move(*refused);
         if (fmt == "wim" || fmt == "esd" || fmt == "iso") {
             std::vector<std::string> args{
                 "build",
@@ -2745,17 +2824,16 @@ TaskCompletion WindowsOperationService::execute(
             return TaskCompletion::success(std::move(result));
         }
 
-                const std::string& build_target = io_output_path;
+        const std::string build_target = place ? place->windows : io_output_path;
         const std::string& wintool_fmt = fmt;
 
         std::vector<std::string> args{
             "build",
             io_source_path,
-            "--output", build_target,
             "--index", std::to_string(request["index"].asUInt()),
-            "--size-mib", std::to_string(request["sizeMib"].asUInt()),
-            "--format", wintool_fmt,
         };
+        if (place) add_place(args);
+        else args.insert(args.end(), {"--output", build_target, "--size-mib", std::to_string(request["sizeMib"].asUInt()), "--format", wintool_fmt});
         if (request["sectorSize"].isUInt()) {
             args.push_back("--sector-size");
             args.push_back(std::to_string(request["sectorSize"].asUInt()));
@@ -2766,14 +2844,15 @@ TaskCompletion WindowsOperationService::execute(
         control.progress({"build_disk", "bytes", 0, std::nullopt});
         const auto outcome = run_wintool(tool, args, true, control, *stopping_);
         if (outcome.cancelled) {
-            return TaskCompletion::cancelled();
+            return left_behind(TaskCompletion::cancelled(), outcome);
         }
         if (outcome.exit_code != 0) {
-            return wintool_failure(outcome, "Failed to build Windows disk", action, "");
+            return left_behind(wintool_failure(outcome, "Failed to build Windows disk", action, ""), outcome);
         }
         if (auto post_err = apply_post_build_personalization(build_target); post_err.has_value()) {
-            return std::move(*post_err);
+            return unfinished(std::move(*post_err));
         }
+        if (place) return installed(outcome);
         publish_output(io_output_path, context_.log);
         Json::Value result(Json::objectValue);
         result["action"] = action;
@@ -3160,7 +3239,12 @@ TaskCompletion WindowsOperationService::execute(
         }
         binding.path = validated.physical_path;
         binding.lease = validated.lease;
-        if (writable && validated.lease) {
+        if (request["partition"] == "files") {
+            auto done = mounted_file_operation(request, validated.physical_path, control, *stopping_);
+            if (writable && done.state == TaskState::succeeded) context_.saf_exports->mark_df_dirty(disk_id);
+            return done;
+        }
+        if (writable && validated.lease && !validated.lease->paths().empty()) {
             binding.write_lock = validated.lease->acquire_write_lock(validated.logical_path);
         }
     } else {
@@ -3534,7 +3618,36 @@ TaskCompletion WindowsOperationService::execute(
         const std::string file_path = request["path"].asString();
         const size_t max_bytes = request["maxBytes"].isUInt() ? request["maxBytes"].asUInt() : 65536u;
         try {
-            const auto preview = read_windows_disk_file_preview(binding.path, partition, file_path, max_bytes);
+            DiskFsFilePreview preview;
+            if (partition.rfind("part:", 0) == 0 || !readable_here(binding.path)) {
+                std::string source = file_path;
+                std::replace(source.begin(), source.end(), '\\', '/');
+                if (source.empty() || source.front() != '/') source.insert(source.begin(), '/');
+                const auto slash = source.rfind('/');
+                const auto listed = run_wintool(tool, {"fs", "ls", binding.path, partition, slash ? source.substr(0, slash) : "/"},
+                    false, control, *stopping_, -1, max_listing_output);
+                if (listed.cancelled) return TaskCompletion::cancelled();
+                if (listed.exit_code != 0) return wintool_failure(listed, "wintool fs ls failed", action, disk_id);
+                Json::Value around;
+                (void)parse_json_object(listed.stdout_text, around);
+                for (const auto& one : around["entries"])
+                    if (!strcasecmp(one["name"].asString().c_str(), source.c_str() + slash + 1)) preview.size = one["size"].asUInt64();
+                TempDirGuard folder;
+                folder.path = make_temp_dir(resolve_cache_root(), "preview");
+                const auto copy = path_join(folder.path, "start");
+                const auto got = run_wintool(tool, {"fs", "pread", binding.path, partition, source, "0", std::to_string(max_bytes), copy},
+                    false, control, *stopping_);
+                if (got.cancelled) return TaskCompletion::cancelled();
+                if (got.exit_code != 0) return wintool_failure(got, "wintool fs pread failed", action, disk_id);
+                std::ifstream in(copy, std::ios::binary);
+                const std::vector<uint8_t> raw{std::istreambuf_iterator<char>(in), {}};
+                preview.partition = partition;
+                preview.path = source;
+                preview.size = std::max<uint64_t>(preview.size, raw.size());
+                describe_preview(preview, raw);
+            } else {
+                preview = read_windows_disk_file_preview(binding.path, partition, file_path, max_bytes);
+            }
             Json::Value payload(Json::objectValue);
             payload["partition"] = preview.partition;
             payload["path"] = preview.path;
@@ -4212,6 +4325,10 @@ void WindowsOperationService::verify_directory_exists(
     const std::string& physical_path,
     const std::string& partition,
     const std::string& root_path) const {
+    if (partition == "files") {
+        (void)MountedFiles(physical_path).list(root_path);
+        return;
+    }
     if (!available()) {
         throw ServiceError(ErrorCode::unavailable, "wintool binary is not installed");
     }
@@ -4309,6 +4426,7 @@ BeforeWintool::~BeforeWintool() { before_wintool = nullptr; }
 std::optional<uint64_t> WindowsOperationService::query_partition_free_bytes(
     const std::string& physical_path,
     const std::string& partition) const {
+    if (partition == "files") return MountedFiles(physical_path).free_bytes();
     if (!available() || partition.empty() || partition == "all") return std::nullopt;
     const auto tool = resolved_tool();
     auto words = physical_arguments({tool, "fs", "df", physical_path, partition});

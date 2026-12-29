@@ -1234,12 +1234,16 @@ DiskFsFilePreview read_windows_disk_file_preview(
     out.partition = partition == "esp" ? "esp" : "windows";
     out.path = resolved;
     out.size = total_size;
-    out.truncated = total_size > raw.size();
+    describe_preview(out, raw);
+    return out;
+}
 
+void describe_preview(DiskFsFilePreview& out, const std::vector<uint8_t>& raw) {
+    out.truncated = out.size > raw.size();
     if (raw.size() >= 2 && raw[0] == 0xFF && raw[1] == 0xFE) {
         out.content = utf16le_to_utf8(raw.data() + 2, (raw.size() - 2) / 2);
         out.is_binary = false;
-        return out;
+        return;
     }
 
     size_t non_text = 0;
@@ -1256,7 +1260,6 @@ DiskFsFilePreview read_windows_disk_file_preview(
         out.content.assign(reinterpret_cast<const char*>(raw.data() + start), raw.size() - start);
         out.is_binary = false;
     }
-    return out;
 }
 
 uint64_t extract_windows_disk_file(

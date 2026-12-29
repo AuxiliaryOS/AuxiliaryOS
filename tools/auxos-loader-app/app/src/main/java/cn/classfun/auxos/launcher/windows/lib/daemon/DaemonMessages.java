@@ -34,7 +34,7 @@ public final class DaemonMessages {
     });
 
     /** `result` is that of a task that failed with `message`. */
-    static void remember(@Nullable String message, @Nullable JSONObject result) {
+    public static void remember(@Nullable String message, @Nullable JSONObject result) {
         var error = result == null ? null : result.optJSONObject("why");
         if (error != null && message != null) KNOWN.put(message.trim(), error);
     }

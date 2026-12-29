@@ -41,6 +41,10 @@ final class WintoolErrors {
             case "service_busy" -> context.getString(R.string.wintool_service_busy);
             case "service_failed" -> say(context, R.string.wintool_service_failed, details, "status", "service_code");
             case "download_failed" -> say(context, R.string.wintool_download_failed, details, "file", "status");
+            case "cache_miss" -> context.getString(R.string.wintool_cache_miss);
+            case "insufficient_space" -> context.getString(R.string.wintool_update_space);
+            case "missing_wim_resource" -> context.getString(R.string.wintool_wim_incomplete);
+            case "needs_servicing" -> context.getString(R.string.wintool_needs_servicing);
             case "cache_busy" -> context.getString(R.string.wintool_cache_busy);
             case "update_not_found" -> say(context, R.string.wintool_update_not_found, details, "build", "architecture");
             case "update_has_no_apps" -> say(context, R.string.wintool_no_apps, details, "build");
@@ -61,8 +65,10 @@ final class WintoolErrors {
             case "fs_busy" -> context.getString(R.string.wintool_fs_busy);
             case "fs_refused" -> say(context, R.string.wintool_fs_refused, details, "reason");
             case "userdata_grow" -> context.getString(R.string.wintool_userdata_grow, details.optString("fs").toUpperCase(Locale.ROOT));
+            case "userdata_restart" -> context.getString(R.string.wintool_userdata_restart);
             case "userdata_fixed" -> say(context, R.string.wintool_userdata_fixed, details, "fs");
             case "userdata_full" -> context.getString(R.string.wintool_userdata_full, size(context, details, "free"), size(context, details, "reserve"));
+            case "mount_refused" -> say(context, R.string.wintool_mount_refused, details, "reason");
             case "usb_unsupported" -> context.getString(R.string.wintool_usb_unsupported);
             case "usb_busy" -> context.getString(R.string.wintool_usb_busy);
             case "usb_refused" -> say(context, R.string.wintool_usb_refused, details, "reason");

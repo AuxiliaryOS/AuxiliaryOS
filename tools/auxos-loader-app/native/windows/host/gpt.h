@@ -16,11 +16,13 @@ public:
         uint64_t start, size; // in bytes
         std::string name;
     };
-    static const Guid basic_data, linux_data, efi_system, microsoft_reserved;
+    static const Guid basic_data, linux_data, efi_system, microsoft_reserved, microsoft_recovery;
     static std::string text(const Guid& id); // as people write it, in small letters
 
-    // Throws std::runtime_error unless both copies of the table are complete and say the same.
-    Gpt(int fd, uint32_t sector, uint64_t disk_bytes);
+    // Throws std::runtime_error unless both copies of the table are complete and say the same. With `main` or `spare` only
+    // that one has to be complete, and write() makes the other one from it.
+    enum class Copy { both, main, spare };
+    Gpt(int fd, uint32_t sector, uint64_t disk_bytes, Copy copy = Copy::both);
 
     std::vector<Partition> partitions() const; // in the order they lie there
     const Partition& at(int number) const;

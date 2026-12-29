@@ -4,6 +4,7 @@
     <string name="wintool_usb_unsupported">這台裝置不支援 USB 掛載</string>
     <string name="wintool_usb_busy">已經有一個磁碟在透過 USB 掛載</string>
     <string name="wintool_usb_refused">USB 設定失敗：%1$s</string>
+    <string name="wintool_mount_refused">無法開啟分割區：%1$s</string>
     <string name="wintool_block_device">核心無法提供虛擬磁碟裝置：%1$s</string>
     <string name="saf_export_ongoing_text">%1$s</string>
     <string name="saf_export_ongoing_title">已匯出 %1$d 個磁碟到檔案管理</string>
@@ -23,9 +24,10 @@
     <string name="wintool_fs_full">檔案系統裡的資料放不下</string>
     <string name="wintool_fs_busy">檔案系統忙碌中，請稍後重試</string>
     <string name="wintool_fs_refused">檔案系統拒絕了新的大小：%1$s</string>
-    <string name="wintool_userdata_grow">%1$s 只能在沒有掛載時放大，而 Android 執行期間一直在使用 userdata。</string>
+    <string name="wintool_userdata_grow">Android 無法把 %1$s 的 userdata 放大到這個大小：緊接在 userdata 後面的可用空間不足，或 Android 內建的工具不支援這個大小。</string>
     <string name="wintool_userdata_fixed">%1$s 不能在 Android 使用時縮小</string>
     <string name="wintool_userdata_full">可用空間只有 %1$s，其中 %2$s 必須保留</string>
+    <string name="wintool_userdata_restart">userdata 已縮小，但核心仍在使用舊的分割區大小。請先重新啟動 Android，再繼續操作。</string>
     <string name="wintool_tool_failed">%1$s 執行失敗</string>
     <string name="wintool_argument">內部錯誤：參數 %1$s = %2$s</string>
     <string name="wintool_file_unreadable">無法讀取 %1$s：%2$s</string>
@@ -42,6 +44,10 @@
     <string name="wintool_service_busy">伺服器忙碌，請稍後重試</string>
     <string name="wintool_service_failed">伺服器傳回錯誤 %1$s（%2$s）</string>
     <string name="wintool_download_failed">下載失敗：%1$s（%2$s）</string>
+    <string name="wintool_cache_miss">下載快取裡缺少需要的檔案，請關閉離線模式後重試</string>
+    <string name="wintool_update_space">磁碟空間不足，裝不下更新</string>
+    <string name="wintool_wim_incomplete">Windows 映像不完整</string>
+    <string name="wintool_needs_servicing">這個版本的更新無法整合，請關閉整合更新後重試</string>
     <string name="wintool_cache_busy">更新快取正在使用中</string>
     <string name="wintool_update_not_found">找不到版本 %1$s（%2$s）</string>
     <string name="wintool_no_apps">版本 %1$s 不含預先安裝的應用程式</string>

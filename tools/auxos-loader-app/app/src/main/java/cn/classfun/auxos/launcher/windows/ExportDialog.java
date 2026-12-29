@@ -47,7 +47,9 @@ public final class ExportDialog {
         run(activity, () -> DiskDocumentsProvider.removeExport(activity, export), done);
     }
 
-    public static void start(@NonNull PageActivity activity, @NonNull Ui ui, @NonNull String diskId, @NonNull String name, @NonNull Runnable done) {
+    /** `windows`: there are two partitions to choose from, else the one with this ID is all. */
+    public static void start(@NonNull PageActivity activity, @NonNull Ui ui, @NonNull String diskId, @NonNull String name, boolean windows,
+                             @NonNull Runnable done) {
         var form = ui.column(10);
         ui.pad(form, 24, 12, 24, 0);
         var layout = new TextInputLayout(activity, null, com.google.android.material.R.attr.textInputOutlinedExposedDropdownMenuStyle);
@@ -57,7 +59,7 @@ public final class ExportDialog {
         part.setAdapter(new ArrayAdapter<>(activity, android.R.layout.simple_list_item_1, PART_NAMES));
         part.setText(PART_NAMES.get(0), false);
         layout.addView(part);
-        form.addView(layout, Ui.fill());
+        if (windows) form.addView(layout, Ui.fill());
         var only = new MaterialSwitch(activity);
         only.setText("只读");
         only.setTextColor(Ui.TEXT);
@@ -71,7 +73,7 @@ public final class ExportDialog {
             .setPositiveButton("导出", (dialog, which) -> {
                 if (Build.VERSION.SDK_INT >= 33) activity.requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 0);
                 var spec = new ExportSpec("saf-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12), 0, diskId, name,
-                    PARTS.get(PART_NAMES.indexOf(part.getText().toString())), "/", only.isChecked());
+                    windows ? PARTS.get(PART_NAMES.indexOf(part.getText().toString())) : "files", "/", only.isChecked());
                 run(activity, () -> DiskDocumentsProvider.addExport(activity, spec), () -> {
                     done.run();
                     open(activity, spec.exportId);

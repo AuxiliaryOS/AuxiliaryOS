@@ -18,7 +18,7 @@ struct SafExportRecord {
     uint64_t generation = 1;
     std::string disk_id;
     std::string display_name;
-    std::string partition; // "windows" | "esp" | "all"
+    std::string partition; // "windows" | "esp" | "all" | "files"
     std::string root_path; // normalized absolute path, e.g. "/" or "/Users/Admin"
     bool read_only = true;
     std::string logical_path;

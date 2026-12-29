@@ -85,6 +85,13 @@ WindowsDisksPaths prepared(const WindowsDisksPaths& paths) {
     make_root_folder(paths.data, 0700);
     return paths;
 }
+PartitionPlaces places_of(const WindowsDisksPaths& paths) {
+    PartitionPlaces places;
+    places.tools = std::filesystem::path(paths.tool).parent_path().string();
+    places.grown = paths.data + "/userdata-grown";
+    places.shrinking = paths.data + "/userdata-shrinking";
+    return places;
+}
 }
 
 WindowsDisks::WindowsDisks(const WindowsDisksPaths& paths)
@@ -104,6 +111,11 @@ WindowsDisks::WindowsDisks(const WindowsDisksPaths& paths)
     } catch (const std::exception& error) {
         log_line("WARN", std::string("exports: ") + error.what());
     }
+    try {
+        look_after_userdata(places_of(paths));
+    } catch (const std::exception& error) {
+        log_line("WARN", std::string("userdata: ") + error.what());
+    }
 }
 
 WindowsDisks::~WindowsDisks() {
@@ -118,6 +130,10 @@ std::string WindowsDisks::request(const std::string& json, Fd file) {
         result["success"] = true;
     } catch (const ServiceError& error) {
         result = failure(error);
+    } catch (const PartitionError& error) {
+        result = failure(ServiceError(ErrorCode::tool_failed, error.what()));
+        result["why"]["code"] = error.code;
+        result["why"]["details"] = error.details;
     } catch (const std::exception& error) {
         result = failure(ServiceError(ErrorCode::internal, error.what()));
     }
@@ -147,9 +163,7 @@ Json::Value WindowsDisks::execute(const Json::Value& request, Fd file) {
                             control.progress({phase, "bytes", done, total});
                             return !control.cancellation_requested();
                         }));
-                    PartitionPlaces places;
-                    places.tools = std::filesystem::path(paths_.tool).parent_path().string();
-                    return TaskCompletion::success(edit_partition(wanted, places));
+                    return TaskCompletion::success(edit_partition(wanted, places_of(paths_)));
                 } catch (const PartitionError& error) {
                     if (error.code == "cancelled") return TaskCompletion::cancelled();
                     Json::Value why(Json::objectValue);

@@ -10,6 +10,7 @@ struct DiskGuardOptions {
     bool optimize_sdcard = false;
     bool allow_hibernated_or_dirty = false; // wintool looks at that itself
     bool refuse_open_journal = false; // as well
+    bool files = false; // the disk is a partition, and what is asked for is the folder of its files
     std::string conflict_message; // for others that want the disk meanwhile
 };
 struct DiskWriteLease {

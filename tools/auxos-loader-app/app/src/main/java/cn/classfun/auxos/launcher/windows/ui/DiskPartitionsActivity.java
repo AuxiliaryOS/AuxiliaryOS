@@ -196,7 +196,9 @@ public final class DiskPartitionsActivity extends PageActivity implements Partit
         row.addView(dot, ui.size(14, 14));
         var text = ui.column(2);
         ui.pad(text, 0, 10, 0, 10);
-        var type = part.optString("fsType", "unknown").toUpperCase(Locale.ROOT);
+        var fs = part.optString("fsType", "unknown");
+        boolean msr = part.optString("typeGuid").equalsIgnoreCase("e3c9e316-0b5c-4db8-817d-f92df00215ae");
+        var type = msr ? "MSR" : fs.equals("none") || fs.equals("unknown") ? "未知" : fs.toUpperCase(Locale.ROOT);
         var name = part.optString("name");
         text.addView(segment.isGap ? ui.text("未分配", Ui.MUTED, 15)
             : ui.text("#" + part.optInt("index", 1) + "  " + (name.isEmpty() ? type : name), Ui.TEXT, 15));

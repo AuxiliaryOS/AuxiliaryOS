@@ -296,11 +296,18 @@ Json::Value list_disks() {
     return rows;
 }
 
-std::optional<PhysicalWindows> physical_windows(const std::string& wanted) {
+std::optional<Json::Value> free_partition(const std::string& id) {
+    if (id.empty()) return std::nullopt;
+    for (const auto& disk : list_disks()) for (const auto& part : disk["partitions"])
+        if (part["guid"] == id) return part["mounted"].asBool() || !part["after_userdata"].asBool() ? std::nullopt : std::optional(part);
+    return std::nullopt;
+}
+
+std::optional<PhysicalWindows> physical_windows(const std::string& wanted, bool any) {
     if (wanted.empty()) return std::nullopt;
     for (const auto& disk : list_disks()) for (const auto& part : disk["partitions"]) {
         if (part["guid"] != wanted && part["device"] != wanted) continue;
-        if (part["type"] != "ntfs" || part["mounted"].asBool() || !part["after_userdata"].asBool()) return std::nullopt;
+        if ((!any && part["type"] != "ntfs") || part["mounted"].asBool() || !part["after_userdata"].asBool()) return std::nullopt;
         PhysicalWindows found{part["device"].asString(), {}, part["name"].asString(), part["size"].asUInt64()};
         const auto start = part["start"].asUInt64();
         uint64_t best = ~0ull;

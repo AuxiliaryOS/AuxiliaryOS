@@ -71,6 +71,9 @@ DiskFsFilePreview read_windows_disk_file_preview(
     const std::string& raw_file_path,
     size_t max_bytes = 65536);
 
+// Whether it is text and which, from the start of the file; `out` has its size already.
+void describe_preview(DiskFsFilePreview& out, const std::vector<uint8_t>& raw);
+
 // Extract a single file from an offline Windows disk image to host_dest_path.
 // Returns total bytes written.
 // Throws ServiceError(resource_exhausted) rather than fill the phone, and leaves no partial file.

@@ -37,7 +37,7 @@ void sync_dir(const fs::path& dir) {
 }
 
 bool is_valid_saf_partition(const std::string& part, bool allow_all) {
-    if (part == "windows" || part == "esp") return true;
+    if (part == "windows" || part == "esp" || part == "files") return true; // the last is all there is on a partition
     if (allow_all && part == "all") return true;
     if (part.size() > 5 && part.size() <= 8 && part.rfind("part:", 0) == 0) {
         for (size_t i = 5; i < part.size(); ++i) {
@@ -198,6 +198,7 @@ size_t SafExportService::reconcile_on_startup() {
             pkg::DiskGuardOptions opts;
             opts.conflict_message = kExported;
             opts.refuse_open_journal = true;
+            opts.files = rec.partition == "files";
             auto lease = pkg::DiskWriteGuard::admit(
                 configuration_,
                 internal,
@@ -313,6 +314,7 @@ Json::Value SafExportService::add(const CallContext& caller, const Json::Value& 
     }
     const ActiveExport* reusable_same_disk = nullptr;
     std::vector<std::string> ro_siblings_to_upgrade;
+    const bool files = partition == "files";
     for (const auto& [id, entry] : active_) {
         if (entry.record.disk_id == disk_id) {
             if ((entry.record.partition == partition && entry.record.root_path == root_path) ||
@@ -347,6 +349,7 @@ Json::Value SafExportService::add(const CallContext& caller, const Json::Value& 
             pkg::DiskGuardOptions opts;
             opts.conflict_message = kExported;
             opts.refuse_open_journal = true;
+            opts.files = files;
             return admit_fn_
                 ? admit_fn_(configuration_, caller, disk_id, mode, opts)
                 : pkg::DiskWriteGuard::admit(configuration_, caller, disk_id, mode, opts);
@@ -378,6 +381,7 @@ Json::Value SafExportService::add(const CallContext& caller, const Json::Value& 
         pkg::DiskGuardOptions opts;
         opts.conflict_message = kExported;
         opts.refuse_open_journal = true;
+        opts.files = files;
         const auto mode = read_only ? pkg::DiskGuardMode::read_only : pkg::DiskGuardMode::write;
         lease = admit_fn_
             ? admit_fn_(configuration_, caller, disk_id, mode, opts)
@@ -475,6 +479,7 @@ Json::Value SafExportService::replace(
         pkg::DiskGuardOptions opts;
         opts.conflict_message = kExported;
         opts.refuse_open_journal = true;
+        opts.files = partition == "files";
         return admit_fn_
             ? admit_fn_(configuration_, caller, target_disk, mode, opts)
             : pkg::DiskWriteGuard::admit(configuration_, caller, target_disk, mode, opts);

@@ -496,7 +496,7 @@ public final class DiskInfoActivity extends PageActivity {
         var actions = new ArrayList<Choice>();
         actions.add(new Choice("Windows 磁盘设置", () -> startActivity(WindowsDiskServiceActivity.createIntent(this, id))));
         actions.add(export == null
-            ? new Choice("导出到文件管理", () -> ExportDialog.start(this, ui, id.toString(), disk.getName(), this::load))
+            ? new Choice("导出到文件管理", () -> ExportDialog.start(this, ui, id.toString(), disk.getName(), true, this::load))
             : new Choice("停止导出", () -> ExportDialog.stop(this, export, this::load)));
         var usbDialog = new UsbExportDialog(this, ui, this::load);
         actions.add(usb != null && usb.id().equals(id.toString()) ? new Choice("断开 USB 挂载", usbDialog::stop)

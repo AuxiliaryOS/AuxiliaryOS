@@ -608,7 +608,7 @@ public final class WindowsImageBuildActivity extends AppCompatActivity {
             chipState.setText(R.string.windows_build_state_cancelled);
             tvPhase.setText(R.string.windows_tools_cancelled);
             progressBuild.setIndeterminate(false);
-            tvDetail.setText(R.string.windows_tools_cancelled);
+            tvDetail.setText(getString(R.string.windows_tools_cancelled) + touched(terminal));
             btnRetry.setVisibility(VISIBLE);
             appendLog(getString(R.string.windows_tools_cancelled));
         } else {
@@ -628,6 +628,7 @@ public final class WindowsImageBuildActivity extends AppCompatActivity {
                     : (terminal.errorCode != null ? terminal.errorCode : "ERROR");
             }
             if (err == null || err.isEmpty()) err = "ERROR";
+            err = cn.classfun.auxos.launcher.windows.lib.daemon.DaemonMessages.explain(this, err) + touched(terminal);
             chipState.setText(R.string.windows_build_state_failed);
             tvPhase.setText(R.string.windows_build_state_failed);
             progressBuild.setIndeterminate(false);
@@ -635,6 +636,18 @@ public final class WindowsImageBuildActivity extends AppCompatActivity {
             btnRetry.setVisibility(VISIBLE);
             appendLog(getString(R.string.windows_tools_failed, err));
         }
+    }
+
+    /** What became of the partitions of an installation that did not come to its end. */
+    @NonNull
+    private static String touched(@Nullable WindowsOperationClient.Status terminal) {
+        String state = terminal == null || terminal.result == null ? "" : terminal.result.optString("touched");
+        return switch (state) {
+            case "none" -> "\n\n原来的分区没有被改动。";
+            case "windows" -> "\n\nWindows 分区已被清空，EFI 系统分区没有改动。";
+            case "both" -> "\n\nWindows 分区和 EFI 系统分区都已被改动。";
+            default -> "";
+        };
     }
 
     private void publishSuccessResult() {

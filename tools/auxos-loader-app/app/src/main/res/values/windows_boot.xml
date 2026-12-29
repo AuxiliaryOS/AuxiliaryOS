@@ -4,6 +4,7 @@
     <string name="wintool_usb_unsupported">This device cannot be a USB disk</string>
     <string name="wintool_usb_busy">Another disk is lent over USB already</string>
     <string name="wintool_usb_refused">USB: %1$s</string>
+    <string name="wintool_mount_refused">Cannot open the partition: %1$s</string>
     <string name="wintool_block_device">The kernel cannot make a disk of it: %1$s</string>
     <string name="saf_export_ongoing_text">%1$s</string>
     <string name="saf_export_ongoing_title">Files of %1$d disks are open to other apps</string>
@@ -23,9 +24,10 @@
     <string name="wintool_fs_full">What is in the file system does not fit</string>
     <string name="wintool_fs_busy">The file system is busy, try again later</string>
     <string name="wintool_fs_refused">The file system refused the new size: %1$s</string>
-    <string name="wintool_userdata_grow">%1$s can only grow while nothing uses it, and Android uses userdata as long as it runs.</string>
+    <string name="wintool_userdata_grow">Android cannot make its %1$s data that large: there is too little free room right behind userdata, or its own tool cannot handle this size.</string>
     <string name="wintool_userdata_fixed">%1$s cannot shrink while Android uses it</string>
     <string name="wintool_userdata_full">Only %1$s are free, %2$s of them have to stay</string>
+    <string name="wintool_userdata_restart">userdata is smaller now, but the kernel still uses the old partition size. Restart Android before you go on.</string>
     <string name="wintool_tool_failed">%1$s failed</string>
     <string name="wintool_argument">Internal error: argument %1$s = %2$s</string>
     <string name="wintool_file_unreadable">Cannot read %1$s: %2$s</string>
@@ -42,6 +44,10 @@
     <string name="wintool_service_busy">The server is busy</string>
     <string name="wintool_service_failed">The server answered with error %1$s (%2$s)</string>
     <string name="wintool_download_failed">Download failed: %1$s (%2$s)</string>
+    <string name="wintool_cache_miss">The download cache lacks files that this needs. Turn off Offline and try again.</string>
+    <string name="wintool_update_space">Not enough space on the disk for the updates</string>
+    <string name="wintool_wim_incomplete">The Windows image is not complete</string>
+    <string name="wintool_needs_servicing">The updates of this version cannot be integrated</string>
     <string name="wintool_cache_busy">The update cache is in use</string>
     <string name="wintool_update_not_found">No update %1$s for %2$s</string>
     <string name="wintool_no_apps">Version %1$s has no preinstalled apps</string>

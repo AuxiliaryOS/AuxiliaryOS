@@ -132,15 +132,15 @@ final class PartitionActions {
     }
 
     void resize(@NonNull Partition part) {
-        if (!part.type().equals("ntfs")) {
-            resizeFrom(part, part.least());
+        if (!part.type().equals("ntfs") && !part.userdata()) {
+            resizeFrom(part, part.least(), 0, 0);
             return;
         }
         runOnPool(() -> {
             try {
-                long least = WindowsOperationClient.runBlocking(operation("partition-limits").put("device", part.device()), null).optLong("min_size");
+                var limits = WindowsOperationClient.runBlocking(operation("partition-limits").put("device", part.device()), null);
                 activity.runOnUiThread(() -> {
-                    if (!gone()) resizeFrom(part, least);
+                    if (!gone()) resizeFrom(part, part.userdata() ? part.least() : limits.optLong("min_size"), limits.optLong("grow_min"), limits.optLong("grow_max"));
                 });
             } catch (Exception e) {
                 activity.runOnUiThread(() -> failed(String.valueOf(e.getMessage())));
@@ -148,15 +148,16 @@ final class PartitionActions {
         });
     }
 
-    private void resizeFrom(@NonNull Partition part, long smallest) {
+    /** `growLeast` to `growMost`: the sizes that Android can make its data larger to, 0 without any. */
+    private void resizeFrom(@NonNull Partition part, long smallest, long growLeast, long growMost) {
         long now = part.size() / MIB, least = Math.max(LEAST, (smallest + MIB - 1) / MIB);
         var form = form();
-        var size = new SizeField(ui, "大小", part.size(), least * MIB, part.userdata() ? part.size() : part.most());
+        var size = new SizeField(ui, "大小", part.size(), least * MIB, !part.userdata() ? part.most() : Math.max(growMost, part.size()));
         form.addView(size.view(), Ui.fill());
         // Android's data is allowed to be asked for more, to be told why not.
         ask("调整大小", form, "调整", () -> (size.good() || part.userdata() && size.bytes() > part.size()) && size.bytes() / MIB != now, () -> {
             long to = size.bytes() / MIB;
-            if (part.userdata() && to > now) refuseGrowth(part);
+            if (part.userdata() && to > now && (to * MIB < growLeast || to * MIB > growMost)) otherGrowth(part, growLeast, growMost);
             else if (part.userdata()) warn(part, to * MIB);
             else confirm(to > now ? "扩大分区" : "缩小分区", describe(part) + "\n" + size(part.size()) + " → " + size(to * MIB), () -> resize(part, to * MIB));
         }, size);
@@ -165,18 +166,20 @@ final class PartitionActions {
     private void resize(@NonNull Partition part, long size) throws JSONException {
         run("调整大小", operation("partition-resize").put("device", part.device()).put("size", size), !part.userdata() ? null : () ->
             new MaterialAlertDialogBuilder(activity)
-                .setTitle("userdata 已缩小")
-                .setMessage("请现在重启安卓，开机时会检查一遍数据。")
+                .setTitle(size > part.size() ? "userdata 分区已扩大" : "userdata 已缩小")
+                .setMessage(size > part.size() ? "请现在重启安卓。安卓会在启动时把文件系统放大到新的大小。" : "请现在重启安卓，新的大小在重启后才会完全生效。")
                 .setPositiveButton(android.R.string.ok, null)
                 .show());
     }
 
-    private void refuseGrowth(@NonNull Partition part) {
-        new MaterialAlertDialogBuilder(activity)
-            .setTitle("无法放大 userdata")
-            .setMessage(activity.getString(R.string.wintool_userdata_grow, part.typeName()))
-            .setPositiveButton(android.R.string.ok, null)
-            .show();
+    /** Android's own tool does it, and only for some sizes. */
+    private void otherGrowth(@NonNull Partition part, long least, long most) {
+        var dialog = new MaterialAlertDialogBuilder(activity).setTitle("无法放大到这个大小");
+        if (least == 0) dialog.setMessage(activity.getString(R.string.wintool_userdata_grow, part.typeName())).setPositiveButton(android.R.string.ok, null);
+        else dialog.setMessage("userdata 由安卓在启动时放大，目前只能放大到 " + size(least) + " 至 " + size(most) + "。\n\n如果需要中间的大小，请先放大到 " + size(most) + "，重启后再缩小。")
+            .setPositiveButton("放大到 " + size(most), (d, which) -> warn(part, most))
+            .setNegativeButton(android.R.string.cancel, null);
+        dialog.show();
     }
 
     /** Nothing goes on before both of the boxes are ticked. */
@@ -185,12 +188,12 @@ final class PartitionActions {
         ui.pad(box, 24, 24, 24, 4);
         var head = ui.row(12);
         head.addView(ui.icon(R.drawable.ic_line_warning, 0xFFFFFFFF, 32));
-        head.addView(ui.title("可能摧毁所有数据", 20), Ui.wide());
+        head.addView(ui.title("可能摧毁所有用户数据", 20), Ui.wide());
         box.addView(head, Ui.fill());
-        box.addView(ui.text("调整 userdata 大小的功能还在测试中，可能摧毁安卓系统内的所有数据，并使安卓无法启动。", 0xFFFFFFFF, 15));
+        box.addView(ui.text("调整 userdata 大小可能摧毁安卓系统内的所有用户数据，并使安卓无法启动。", 0xFFFFFFFF, 15));
         box.addView(Ui.mono(ui.text("userdata  " + size(part.size()) + " → " + size(size), 0xFFFFFFFF, 14)));
-        var known = box("我已知晓该功能可能损坏已有安卓系统数据");
-        var saved = box("我已经备份了安卓系统内的所有数据");
+        var known = box("我已知晓该功能可能损坏已有安卓系统内的用户数据");
+        var saved = box("我已经备份了安卓系统内的所有用户数据");
         box.addView(known, Ui.fill());
         box.addView(saved, Ui.fill());
         var dialog = new MaterialAlertDialogBuilder(activity)

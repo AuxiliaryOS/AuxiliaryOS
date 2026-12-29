@@ -1,0 +1,81 @@
+Subject: [PATCH] resize.f2fs: grow what the kernel made smaller, keep the orphans
+
+After F2FS_IOC_RESIZE_FS made a file system smaller, its metadata areas are
+larger than the size asks for. Growing worked out smaller ones, so the main
+area had to start earlier, which the code cannot do: offset wrapped around and
+the data was lost. Keep the areas that are there then; they are large enough.
+
+rebuild_checkpoint() left the orphan blocks out of cp_pack_start_sum, so that
+the kernel did not see them, and copied the first one for each of them.
+---
+diff --git a/fsck/resize.c b/fsck/resize.c
+index 2fd3941..7283768 100644
+--- a/fsck/resize.c
++++ b/fsck/resize.c
+@@ -497,9 +497,9 @@ static void rebuild_checkpoint(struct f2fs_sb_info *sbi,
+ 			get_cp(overprov_segment_count)) * c.blks_per_seg));
+ 
+ 	if (is_set_ckpt_flags(cp, CP_ORPHAN_PRESENT_FLAG))
+-		orphan_blks = __start_sum_addr(sbi) - 1;
++		orphan_blks = __start_sum_addr(sbi) - 1 - get_sb(cp_payload);
+ 
+-	set_cp(cp_pack_start_sum, 1 + get_newsb(cp_payload));
++	set_cp(cp_pack_start_sum, 1 + orphan_blks + get_newsb(cp_payload));
+ 	set_cp(cp_pack_total_block_count, 8 + orphan_blks + get_newsb(cp_payload));
+ 
+ 	/* cur->segno - offset */
+@@ -568,9 +568,8 @@ static void rebuild_checkpoint(struct f2fs_sb_info *sbi,
+ 	}
+ 
+ 	for (i = 0; i < orphan_blks; i++) {
+-		block_t orphan_blk_no = old_cp_blk_no + 1 + get_sb(cp_payload);
+-
+-		ret = dev_read_block(buf, orphan_blk_no++);
++		ret = dev_read_block(buf, old_cp_blk_no + 1 +
++						get_sb(cp_payload) + i);
+ 		ASSERT(ret >= 0);
+ 
+ 		ret = dev_write_block(buf, new_cp_blk_no++);
+@@ -624,6 +623,32 @@ static int f2fs_resize_check(struct f2fs_sb_info *sbi, struct f2fs_super_block *
+ 	return 0;
+ }
+ 
++/*
++ * After the kernel made it smaller, a file system has more metadata than its
++ * size asks for. The main area can only move to the back, so what would let it
++ * start earlier keeps the areas that are there.
++ */
++static int get_grown_sb(struct f2fs_super_block *sb,
++			struct f2fs_super_block *new_sb)
++{
++	int err;
++
++	memcpy(new_sb, sb, sizeof(*new_sb));
++	if (get_new_sb(new_sb))
++		return -1;
++	if (get_newsb(main_blkaddr) >= get_sb(main_blkaddr))
++		return 0;
++
++	if (get_newsb(segment_count_sit) > get_sb(segment_count_sit) ||
++	    get_newsb(segment_count_ssa) > get_sb(segment_count_ssa))
++		return -1;
++	memcpy(new_sb, sb, sizeof(*new_sb));
++	c.safe_resize = 1;
++	err = get_new_sb(new_sb);
++	c.safe_resize = 0;
++	return err;
++}
++
+ static int f2fs_resize_grow(struct f2fs_sb_info *sbi)
+ {
+ 	struct f2fs_super_block *sb = F2FS_RAW_SUPER(sbi);
+@@ -637,8 +662,7 @@ static int f2fs_resize_grow(struct f2fs_sb_info *sbi)
+ 	/* flush NAT/SIT journal entries */
+ 	flush_journal_entries(sbi);
+ 
+-	memcpy(new_sb, F2FS_RAW_SUPER(sbi), sizeof(*new_sb));
+-	if (get_new_sb(new_sb))
++	if (get_grown_sb(sb, new_sb))
+ 		return -1;
+ 
+ 	if (f2fs_resize_check(sbi, new_sb) < 0)

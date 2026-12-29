@@ -18,8 +18,12 @@ struct PhysicalWindows {
     std::string name;
     uint64_t size = 0;
 };
-// By the id of the partition in the table, or by its device. Nothing when it has no NTFS or is in use.
-std::optional<PhysicalWindows> physical_windows(const std::string& id_or_device);
+// By the id of the partition in the table, or by its device. Nothing when it is in use, or has no NTFS unless `any`:
+// one that a new Windows is to go to may be empty.
+std::optional<PhysicalWindows> physical_windows(const std::string& id_or_device, bool any = false);
+
+// The row of one behind Android's data that nothing uses. By its id in the table.
+std::optional<Json::Value> free_partition(const std::string& id);
 
 // Of what is on an open device, as above.
 std::string file_system_type(int fd);

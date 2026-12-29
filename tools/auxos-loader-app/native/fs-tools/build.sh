@@ -20,7 +20,7 @@ get https://github.com/exfatprogs/exfatprogs/releases/download/1.2.5/exfatprogs-
 export CFLAGS="-O2 -std=gnu11 -ffile-prefix-map=$WORK=." PKG_CONFIG_LIBDIR=$WORK/root/lib/pkgconfig PKG_CONFIG_PATH=
 
 (cd e2fsprogs-1.47.2 && ./configure -q --host=$CROSS --prefix="$WORK/root" --disable-nls --disable-fuse2fs --disable-debugfs --disable-imager --disable-defrag --disable-uuidd --without-libarchive LDFLAGS=-static && make -s -j$JOBS libs && make -s -j$JOBS -C misc mke2fs tune2fs && make -s -j$JOBS -C e2fsck e2fsck && make -s -j$JOBS -C resize resize2fs && make -s -C lib/uuid install >/dev/null)
-(cd f2fs-tools-1.16.0 && patch -p1 < "$HERE/f2fs-tools-lseek.patch" && autoreconf -fi >/dev/null 2>&1 && ./configure -q --host=$CROSS --disable-shared --enable-static --without-selinux --without-blkid --without-lzo2 --without-lz4 CPPFLAGS="-I$WORK/root/include" LDFLAGS="-L$WORK/root/lib" && make -s -j$JOBS LDFLAGS="-L$WORK/root/lib -all-static")
+(cd f2fs-tools-1.16.0 && patch -p1 < "$HERE/f2fs-tools-lseek.patch" && patch -p1 < "$HERE/f2fs-tools-resize.patch" && autoreconf -fi >/dev/null 2>&1 && ./configure -q --host=$CROSS --disable-shared --enable-static --without-selinux --without-blkid --without-lzo2 --without-lz4 CPPFLAGS="-I$WORK/root/include" LDFLAGS="-L$WORK/root/lib" && make -s -j$JOBS LDFLAGS="-L$WORK/root/lib -all-static")
 (cd exfatprogs-1.2.5 && ./configure -q --host=$CROSS --disable-shared --enable-static && make -s -j$JOBS LDFLAGS=-all-static)
 put() { $CROSS-strip -o "$OUT/lib$2.so" "$1"; }
 put e2fsprogs-1.47.2/misc/mke2fs mke2fs; put e2fsprogs-1.47.2/e2fsck/e2fsck e2fsck; put e2fsprogs-1.47.2/resize/resize2fs resize2fs

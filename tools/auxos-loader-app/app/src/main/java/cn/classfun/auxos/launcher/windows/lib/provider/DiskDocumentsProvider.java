@@ -53,6 +53,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 import cn.classfun.auxos.launcher.R;
 import cn.classfun.auxos.launcher.windows.lib.daemon.DaemonConnection;
+import cn.classfun.auxos.launcher.windows.lib.daemon.DaemonMessages;
 import cn.classfun.auxos.launcher.windows.lib.daemon.WindowsOperationClient;
 
 /**
@@ -153,6 +154,7 @@ public final class DiskDocumentsProvider extends DocumentsProvider {
         JSONObject resp = DaemonConnection.getInstance().request(req);
         if (resp != null && resp.optBoolean("success", false)) return resp;
         String message = resp != null ? resp.optString("message", "") : "";
+        if (resp != null) DaemonMessages.remember(message, resp);
         throw new IOException(message.isEmpty() ? "The daemon refused the request"
             : message);
     }
@@ -339,7 +341,7 @@ public final class DiskDocumentsProvider extends DocumentsProvider {
             row.add(Root.COLUMN_FLAGS, flags);
             row.add(Root.COLUMN_ICON, R.drawable.ic_documents_disk);
             row.add(Root.COLUMN_TITLE, exp.displayName);
-            row.add(Root.COLUMN_SUMMARY, exp.partition.toUpperCase(Locale.ROOT) + " " + exp.rootPath
+            row.add(Root.COLUMN_SUMMARY, ("files".equals(exp.partition) ? "" : exp.partition.toUpperCase(Locale.ROOT) + " ") + exp.rootPath
                 + (exp.readOnly ? " (RO)" : " (RW)"));
             row.add(Root.COLUMN_DOCUMENT_ID, rootDocId);
             row.add(Root.COLUMN_MIME_TYPES, "*/*");
@@ -1177,7 +1179,12 @@ public final class DiskDocumentsProvider extends DocumentsProvider {
                 JSONObject e = entries.optJSONObject(i);
                 if (e == null) continue;
                 String name = e.optString("name", "");
-                if (name.equalsIgnoreCase(targetName)) return e;
+                if (name.equals(targetName)) return e;
+            }
+            if (parentTarget.partition.equals("files")) return null;
+            for (int i = 0; i < entries.length(); i++) {
+                JSONObject e = entries.optJSONObject(i);
+                if (e != null && e.optString("name", "").equalsIgnoreCase(targetName)) return e;
             }
             return null;
         } catch (Exception e) {

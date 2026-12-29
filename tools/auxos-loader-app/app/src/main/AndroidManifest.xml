@@ -56,6 +56,12 @@
             android:theme="@style/Theme.AuxOSLauncher" />
 
         <activity
+            android:name=".windows.ui.ReinstallWindowsActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize"
+            android:exported="false"
+            android:theme="@style/Theme.AuxOSLauncher" />
+
+        <activity
             android:name=".windows.ui.CreateWindowsBootDiskActivity"
             android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize"
             android:exported="false"

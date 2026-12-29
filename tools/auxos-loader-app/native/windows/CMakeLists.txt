@@ -30,7 +30,7 @@ add_library(windows_disks STATIC
 	pkg/vhdx.cpp pkg/windows_disk_fs.cpp pkg/windows_driver_archive.cpp pkg/windows_operation.cpp pkg/winvdisks.cpp
 	services/context.cpp services/saf_export.cpp services/events.cpp services/tasks.cpp services/uup_cache.cpp
 	store/disk_file_leases.cpp
-	host/configuration.cpp host/disk_write_guard.cpp host/gpt.cpp host/in_use.cpp host/partition_edit.cpp host/partition_image.cpp host/partitions.cpp host/paths.cpp host/service.cpp host/usb_export.cpp
+	host/configuration.cpp host/disk_write_guard.cpp host/gpt.cpp host/in_use.cpp host/mounted_files.cpp host/partition_edit.cpp host/partition_image.cpp host/partitions.cpp host/paths.cpp host/service.cpp host/usb_export.cpp
 	host/vhdx_summary.cpp)
 # host answers for the headers of the daemon that are not here
 target_include_directories(windows_disks PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/host)

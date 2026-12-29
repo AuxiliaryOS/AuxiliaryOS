@@ -80,6 +80,15 @@ public final class Prefs {
         store.edit().putString("boot_default", chosen).apply();
     }
 
+    /** Whether there is nobody yet who has seen the App. To be asked before anything else is written here. */
+    public boolean first() {
+        return !store.getBoolean("welcomed", false) && store.getAll().isEmpty();
+    }
+
+    public void setWelcomed() {
+        store.edit().putBoolean("welcomed", true).apply();
+    }
+
     /** `listener` has to be kept by somebody. */
     public void listen(@NonNull SharedPreferences.OnSharedPreferenceChangeListener listener) {
         store.registerOnSharedPreferenceChangeListener(listener);

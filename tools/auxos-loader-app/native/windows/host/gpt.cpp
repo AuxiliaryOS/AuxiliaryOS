@@ -89,6 +89,7 @@ const Gpt::Guid Gpt::linux_data{0xAF, 0x3D, 0xC6, 0x0F, 0x83, 0x84, 0x72, 0x47, 
 const Gpt::Guid Gpt::efi_system{0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11, 0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B};
 
 const Gpt::Guid Gpt::microsoft_reserved{0x16, 0xE3, 0xC9, 0xE3, 0x5C, 0x0B, 0xB8, 0x4D, 0x81, 0x7D, 0xF9, 0x2D, 0xF0, 0x02, 0x15, 0xAE};
+const Gpt::Guid Gpt::microsoft_recovery{0xA4, 0xBB, 0x94, 0xDE, 0xD1, 0x06, 0x40, 0x4D, 0xA1, 0x6A, 0xBF, 0xD5, 0x01, 0x79, 0xD6, 0xAC};
 
 std::string Gpt::text(const Guid& id) {
     std::string text;
@@ -99,7 +100,7 @@ std::string Gpt::text(const Guid& id) {
     return text;
 }
 
-Gpt::Gpt(int fd, uint32_t sector, uint64_t disk_bytes) : sector_(sector) {
+Gpt::Gpt(int fd, uint32_t sector, uint64_t disk_bytes, Copy copy) : sector_(sector) {
     if (sector < 512 || sector & (sector - 1) || disk_bytes % sector || disk_bytes / sector < 6)
         throw std::runtime_error("Not a disk with a partition table");
     const uint64_t last = disk_bytes / sector - 1;
@@ -111,8 +112,15 @@ Gpt::Gpt(int fd, uint32_t sector, uint64_t disk_bytes) : sector_(sector) {
             throw std::runtime_error("A copy of the partition table is damaged");
         return data;
     };
-    main_ = header(1, last);
-    spare_ = header(last, 1);
+    // Of one copy the other one is made again, with its entries where they always lie.
+    const auto beside = [&](const std::vector<uint8_t>& from, uint64_t here, uint64_t other) {
+        auto data = from;
+        const uint64_t room = (get(&from[80], 4) * get(&from[84], 4) + sector - 1) / sector;
+        put(&data[24], here, 8), put(&data[32], other, 8), put(&data[72], here == 1 ? 2 : last - room, 8);
+        return data;
+    };
+    main_ = copy == Copy::spare ? beside(header(last, 1), 1, last) : header(1, last);
+    spare_ = copy == Copy::main ? beside(main_, last, 1) : header(last, 1);
     // All but where they lie themselves: first and last sector, id of the disk, number, size and sum of the entries.
     if (std::memcmp(&main_[40], &spare_[40], 32) || std::memcmp(&main_[80], &spare_[80], 12))
         throw std::runtime_error("The two copies of the partition table differ");
@@ -122,8 +130,8 @@ Gpt::Gpt(int fd, uint32_t sector, uint64_t disk_bytes) : sector_(sector) {
     const uint64_t first = get(&main_[40], 8), usable = get(&main_[48], 8), here = get(&main_[72], 8), there = get(&spare_[72], 8);
     if (here < 2 || here > last || here + sectors > first || first > usable || usable >= last || there <= usable || there > last || there + sectors > last)
         throw std::runtime_error("The partition table is damaged");
-    entries_ = read_all(fd, here * sector_, std::size_t(sectors * sector));
-    if (read_all(fd, there * sector_, bytes) != std::vector<uint8_t>(entries_.begin(), entries_.begin() + long(bytes)))
+    entries_ = read_all(fd, (copy == Copy::spare ? there : here) * sector_, std::size_t(sectors * sector));
+    if (copy == Copy::both && read_all(fd, there * sector_, bytes) != std::vector<uint8_t>(entries_.begin(), entries_.begin() + long(bytes)))
         throw std::runtime_error("The two copies of the partition table differ");
     if (crc32(entries_.data(), bytes) != get(&main_[88], 4)) throw std::runtime_error("The partition table is damaged");
     first_ = first * sector, end_ = (usable + 1) * sector;

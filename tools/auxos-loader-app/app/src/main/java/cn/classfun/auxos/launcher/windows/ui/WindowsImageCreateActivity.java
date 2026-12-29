@@ -364,6 +364,48 @@ public class WindowsImageCreateActivity extends AppCompatActivity {
     private ActivityResultLauncher<Uri> folderPickerLauncher;
     private ActivityResultLauncher<Intent> buildLauncher;
 
+    /** Partitions of the device that Windows goes to in place of a new disk; `id` is the GUID of the one for Windows. */
+    protected record Target(@NonNull String id, @NonNull String name, long size) {
+    }
+
+    @Nullable
+    protected Target target() {
+        return null;
+    }
+
+    private com.google.android.material.materialswitch.MaterialSwitch swFormatEsp;
+
+    /** What a target leaves to choose: neither a place nor a size nor a format. */
+    private void applyTarget() {
+        if (target() == null) return;
+        for (int id : new int[]{R.id.input_size, R.id.input_uup_size, R.id.chips_disk_size, R.id.dd_disk_format, R.id.dd_uup_output_kind,
+            R.id.input_output_path, R.id.input_uup_output_path, R.id.dd_sector_size, R.id.sw_data_only}) findViewById(id).setVisibility(GONE);
+        barPlanActions.setVisibility(GONE);
+        if (swFormatEsp != null) return;
+        swFormatEsp = new com.google.android.material.materialswitch.MaterialSwitch(this);
+        swFormatEsp.setText("格式化 EFI 系统分区");
+        swFormatEsp.setMinHeight(dp(56));
+        swFormatEsp.setPadding(dp(16), 0, dp(16), 0);
+        View chips = findViewById(R.id.chips_disk_size);
+        var box = (android.view.ViewGroup) chips.getParent();
+        box.addView(swFormatEsp, box.indexOfChild(chips), new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+    }
+
+    /** Asks once more, and has `op` go to the partitions. */
+    private void startOnTarget(@NonNull Target target, @NonNull JSONObject op, @NonNull String source, @NonNull String edition) throws org.json.JSONException {
+        for (String name : new String[]{"outputPath", "outputKind", "format", "sizeMib", "sectorSize", "dataOnly"}) op.remove(name);
+        boolean esp = swFormatEsp != null && swFormatEsp.isChecked();
+        op.put("targetDiskId", target.id()).put("formatEsp", esp);
+        String place = target.name() + " \u00b7 " + formatSizeSummary(target.size());
+        new MaterialAlertDialogBuilder(this)
+            .setTitle("重新安装 Windows")
+            .setMessage(source + "\n" + edition + "\n\n" + place + "\n\n这个分区里的所有文件都会丢失，无法恢复。"
+                + (esp ? "\nEFI 系统分区会被清空，其他系统可能无法启动。" : ""))
+            .setPositiveButton("清空并安装", (d, w) -> buildLauncher.launch(WindowsImageBuildActivity.createIntent(this, op, source, edition, "NTFS", place)))
+            .setNegativeButton(android.R.string.cancel, null)
+            .show();
+    }
+
     protected boolean isBootDiskMode() {
         return false;
     }
@@ -389,7 +431,7 @@ public class WindowsImageCreateActivity extends AppCompatActivity {
         appBar = findViewById(R.id.app_bar);
         scrollWizard = findViewById(R.id.scroll_wizard);
         com.google.android.material.appbar.MaterialToolbar collapsingToolbar = findViewById(R.id.toolbar);
-        collapsingToolbar.setTitle(getString(
+        collapsingToolbar.setTitle(target() != null ? "重新安装 Windows" : getString(
             bootDiskMode ? R.string.windows_boot_create_title : R.string.windows_create_title));
         MaterialToolbar toolbar = findViewById(R.id.toolbar);
         toolbar.setNavigationOnClickListener(v -> onNavigateBack());
@@ -1342,7 +1384,7 @@ public class WindowsImageCreateActivity extends AppCompatActivity {
         panelStep2Uup.setVisibility(isUup ? VISIBLE : GONE);
         applyStep4OutputFields();
         if (bootDiskMode) {
-            btnWizardFinish.setText(R.string.windows_boot_create_action);
+            btnWizardFinish.setText(target() != null ? "重新安装" : getString(R.string.windows_boot_create_action));
         } else {
             btnWizardFinish.setText(isUup ? R.string.windows_create_uup_start : R.string.windows_tools_build_disk);
         }
@@ -1372,6 +1414,7 @@ public class WindowsImageCreateActivity extends AppCompatActivity {
         swUupOffline.setVisibility(!simpleMode && isUup ? VISIBLE : GONE);
         barPlanActions.setVisibility(!simpleMode && !isUup && isDisk ? VISIBLE : GONE);
         if (simpleMode || isUup || !isDisk) tvPlanResult.setVisibility(GONE);
+        applyTarget();
     }
 
     private void applyStep() {
@@ -1509,6 +1552,8 @@ public class WindowsImageCreateActivity extends AppCompatActivity {
             }
         }
 
+        Target place = target();
+        if (place != null) rowSummaryOutput.setSubtitle(place.name() + " \u00b7 " + formatSizeSummary(place.size()));
         boolean activeIsDisk = WindowsOperationClient.isDiskOutputFormat(isUup ? uupOutputKind : diskFormat);
         if (!activeIsDisk) {
             rowSummaryPersonalize.setSubtitle(getString(R.string.windows_personalize_summary_off));
@@ -2987,6 +3032,17 @@ public class WindowsImageCreateActivity extends AppCompatActivity {
             return;
         }
         final int finalSizeMib = sizeMib;
+        Target place = target();
+        if (place != null) {
+            try {
+                JSONObject op = WindowsOperationClient.buildDiskOp(src, selectedSourceIndex, out, finalSizeMib, diskFormat);
+                attachBuildPostOptions(op, selectedSourceArch);
+                startOnTarget(place, op, src, selectedSourceLabel.isEmpty() ? fmt("#%d", selectedSourceIndex) : selectedSourceLabel);
+            } catch (Exception e) {
+                showError(e);
+            }
+            return;
+        }
         final String fmtLabel = formatOutputLabel(diskFormat);
         final String sizeLabel = isDisk ? formatSizeSummary(sizeBytes) : "-";
         final String editionText = selectedSourceLabel.isEmpty()
@@ -3228,6 +3284,22 @@ public class WindowsImageCreateActivity extends AppCompatActivity {
         final String buildLabel = effectiveCatalogBuild != null ? effectiveCatalogBuild : "latest";
         final String langDisplay = WindowsLocaleHelper.formatLocale(this, languageTag);
         final String editionDisplay = WindowsLocaleHelper.formatEdition(this, selectedEdition, selectedEdition);
+        Target place = target();
+        if (place != null) {
+            try {
+                JSONObject op = WindowsOperationClient.uupBuildOp(
+                    uupArch, effectiveCatalogBuild, languageTag.toLowerCase(Locale.ROOT), selectedEdition, uupOutputKind, out, finalSizeMib);
+                WindowsOperationClient.attachUupIntegrateUpdates(op, cbUupIntegrateUpdates.isChecked());
+                if (swUupOffline.isChecked()) op.put("offline", true);
+                if (!apps.isEmpty()) op.put("apps", apps);
+                attachBuildPostOptions(op, uupArch);
+                startOnTarget(place, op, fmt("%s \u00b7 %s (%s)", getString(R.string.windows_create_mode_uup), uupArch.toUpperCase(Locale.ROOT), buildLabel),
+                    fmt("%s \u00b7 %s", editionDisplay, langDisplay));
+            } catch (Exception e) {
+                showError(e);
+            }
+            return;
+        }
         new MaterialAlertDialogBuilder(this)
             .setTitle(bootDiskMode ? R.string.windows_boot_create_title : R.string.windows_create_uup_start)
             .setMessage(getString(

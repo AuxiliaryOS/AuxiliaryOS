@@ -10,21 +10,29 @@
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <fcntl.h>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <linux/blkpg.h>
 #include <linux/f2fs.h>
 #include <linux/fs.h>
 #include <map>
 #include <mutex>
 #include <optional>
+#include <spawn.h>
 #include <sys/ioctl.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/sysmacros.h>
+#include <sys/wait.h>
+#include <string_view>
 #include <system_error>
+#ifdef __ANDROID__
+#include <sys/system_properties.h>
+#endif
 #include <unistd.h>
 #include <vector>
 
@@ -70,12 +78,12 @@ std::string block_name(const std::string& device) {
 }
 
 struct Disk {
-    explicit Disk(const std::string& name) : name(name), file(open(("/dev/block/" + name).c_str(), O_RDWR | O_CLOEXEC)) {
+    explicit Disk(const std::string& name, Gpt::Copy copy = Gpt::Copy::both) : name(name), file(open(("/dev/block/" + name).c_str(), O_RDWR | O_CLOEXEC)) {
         if (file.get() < 0) failed("Cannot open " + name);
         int sector = 0;
         uint64_t size = 0;
         if (ioctl(file.get(), BLKSSZGET, &sector) || ioctl(file.get(), BLKGETSIZE64, &size)) failed("Cannot look at " + name);
-        table.emplace(file.get(), uint32_t(sector), size);
+        table.emplace(file.get(), uint32_t(sector), size, copy);
     }
     std::string partition(int number) const {
         return name + (std::isdigit(static_cast<unsigned char>(name.back())) ? "p" : "") + std::to_string(number);
@@ -111,7 +119,7 @@ Target target_of(const Json::Value& operation, const Disk& disk, const std::stri
     if (stat(places.userdata.c_str(), &data) || !S_ISBLK(data.st_mode) || stat(target.device.c_str(), &own) || !S_ISBLK(own.st_mode))
         throw PartitionError("partition_protected", "Android's data was not found", with({{"partition", name}}));
     target.userdata = data.st_rdev == own.st_rdev;
-    if (target.userdata && operation["action"] == "partition-resize") return target;
+    if (target.userdata && (operation["action"] == "partition-resize" || operation["action"] == "partition-limits")) return target;
     // Behind Android's data, on the same disk: everything else belongs to the device.
     const fs::path android = "/sys/dev/block/" + std::to_string(major(data.st_rdev)) + ":" + std::to_string(minor(data.st_rdev));
     std::error_code error;
@@ -231,6 +239,29 @@ uint64_t little(const uint8_t* from, int length) {
     return value;
 }
 
+// Whether the resize.f2fs of Android can make this F2FS `size` long. It works out the areas for the metadata again, and
+// ruins everything when these need less room than the ones that are there: after the kernel made the file system smaller
+// they are still those of the larger one. `super` is its superblock, `first` where resize.f2fs believes it to start.
+bool android_grows(const uint8_t* super, uint64_t first, uint64_t size) {
+    constexpr uint64_t block = 4096, segment = 512 * block, sit_entries = 55, nat_entries = 455, bitmaps = 3900;
+    const auto get = [&](int at) { return little(super + at, 4); };
+    const auto parts = [](uint64_t of, uint64_t each) { return (of + each - 1) / each; };
+    const uint64_t section = get(24), zone = section * get(28), checkpoints = get(52);
+    const uint64_t skipped = parts(first + 2 * block, zone * segment) * zone * segment - first;
+    if (!zone || size <= skipped) return false;
+    const uint64_t all = (size - skipped) / segment / section * section;
+    const uint64_t sit = parts(parts(all, sit_entries), 512) * 2;
+    if (all <= checkpoints + sit) return false;
+    const uint64_t sit_bitmap = sit / 2 * 512 / 8, payload = sit_bitmap > bitmaps - 64 ? parts(sit_bitmap, block) : 0;
+    const uint64_t nat = std::min(parts(parts((all - checkpoints - sit) * 512, nat_entries), 512),
+        (payload ? bitmaps : bitmaps - sit_bitmap) * 8 / 512) * 2;
+    if (all <= checkpoints + sit + nat) return false;
+    uint64_t ssa = parts(all - checkpoints - sit - nat + 1, 512);
+    ssa += (zone - (checkpoints + sit + nat + ssa) % zone) % zone;
+    const uint64_t old_sit = get(56), old_nat = get(60), old_ssa = get(64);
+    return sit >= old_sit && ssa >= old_ssa && sit + nat + ssa >= old_sit + old_nat + old_ssa && payload == get(1664);
+}
+
 // How many entries of the last checkpoint's SIT journal are of segments that the file system no longer has. When the
 // kernel makes an F2FS smaller it can leave some there, and then refuses to mount it ("Wrong journal entry on segno").
 int stale_entries(dev_t device) {
@@ -274,34 +305,50 @@ int stale_entries(dev_t device) {
 // their proper place, and all of it with them. The kernel counts wrong then, says so with a warning (f2fs_bug_on in
 // f2fs_flush_sit_entries) and wants the file system to be checked the next time; the check finds nothing.
 void settle_f2fs(const std::string& where, int folder, dev_t device) {
-    const auto path = where + "/.auxos-settle";
     const std::vector<char> data(MiB, 'x');
+    const auto unsettled = [&](const char* what, int error = errno) {
+        throw PartitionError("fs_unsettled", std::string("F2FS is smaller now, but not in order: ") + what + ": " + std::strerror(error));
+    };
     for (int attempt = 0; attempt < 8; ++attempt) {
-        if (syncfs(folder)) failed("Cannot write to " + where);
+        if (syncfs(folder)) unsettled("sync");
         if (!stale_entries(device)) return;
         // Every other time what is there goes away again, which changes as many segments.
-        const Fd file(open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600));
-        if (file.get() < 0) failed("Cannot write to " + where);
-        unlink(path.c_str());
-        for (int i = 0; i < 48; ++i)
-            if (write(file.get(), data.data(), data.size()) != ssize_t(data.size())) break;
-        fsync(file.get());
-        if (syncfs(folder)) failed("Cannot write to " + where);
+        auto path = where + "/.auxos-settle-XXXXXX";
+        const Fd file(mkostemp(path.data(), O_CLOEXEC));
+        if (file.get() < 0) unsettled("new file");
+        if (unlink(path.c_str())) unsettled("unlink");
+        for (std::size_t done = 0; done < 48 * data.size();) {
+            const auto n = write(file.get(), data.data(), data.size() - done % data.size());
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) unsettled("write", n ? errno : EIO);
+            done += std::size_t(n);
+        }
+        if (fsync(file.get())) unsettled("fsync");
+        if (syncfs(folder)) unsettled("sync");
         if (!stale_entries(device)) return;
     }
     throw PartitionError("fs_unsettled", "F2FS is smaller now, but its journal still names segments that are gone");
 }
 
 // Makes the F2FS that is mounted at `where` fit into `size`, while it is in use. The kernel moves what is in the way.
-void shrink_f2fs(const std::string& where, uint64_t size) {
+// `done` is told the size that it has then, which can be a little less, as soon as it has it.
+void shrink_f2fs(const std::string& where, uint64_t size, const std::function<void(uint64_t)>& done = {}) {
     const Fd folder(open(where.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
     struct stat st{};
     if (folder.get() < 0 || fstat(folder.get(), &st)) failed("Cannot open " + where);
-    const auto now = f2fs_size(st.st_dev);
-    if (now.bytes() <= size) { // an earlier attempt came that far
+    // What `done` runs into does not keep the file system from being put in order.
+    const auto finish = [&](uint64_t bytes) {
+        std::exception_ptr wrong;
+        try {
+            if (done) done(bytes);
+        } catch (...) {
+            wrong = std::current_exception();
+        }
         settle_f2fs(where, folder.get(), st.st_dev);
-        return;
-    }
+        if (wrong) std::rethrow_exception(wrong);
+    };
+    const auto now = f2fs_size(st.st_dev);
+    if (now.bytes() <= size) return finish(now.bytes()); // an earlier attempt came that far
     if (number_of("/proc/sys/kernel/panic_on_warn"))
         throw PartitionError("fs_refused", "This kernel stops at every warning, and gives one here", with({{"reason", "panic_on_warn"}}));
     // The kernel wants whole sections, and takes away whole ones of what there is: a rest at the end stays.
@@ -323,8 +370,9 @@ void shrink_f2fs(const std::string& where, uint64_t size) {
         if (error == EAGAIN || error == EBUSY) throw PartitionError("fs_busy", said, details);
         throw PartitionError("fs_refused", said, details);
     }
-    settle_f2fs(where, folder.get(), st.st_dev);
-    if (f2fs_size(st.st_dev).bytes() > size) throw PartitionError("fs_refused", "F2FS kept its size", with({{"reason", "size"}}));
+    const auto then = f2fs_size(st.st_dev).bytes();
+    if (then != now.bytes()) finish(then);
+    if (then > size) throw PartitionError("fs_refused", "F2FS is larger than it should be", with({{"reason", "size"}}));
 }
 
 class Mounted {
@@ -405,28 +453,165 @@ void set_size(Disk& disk, const Target& target, uint64_t size) {
     }
 }
 
-void resize_userdata(Disk& disk, const Target& target, uint64_t size, const PartitionPlaces& places) {
+// The device that Android's data is mounted from: the partition itself or the one mapping that encrypts it.
+dev_t userdata_device(const Target& target, const PartitionPlaces& places) {
     struct stat st{};
     if (stat(places.data.c_str(), &st)) failed("Cannot look at " + places.data);
-    // It is on the partition itself or on the one mapping that encrypts it.
     const auto name = std::to_string(major(st.st_dev)) + ":" + std::to_string(minor(st.st_dev));
     if (line_of("/sys/class/block/" + target.name + "/dev") != name && !fs::exists("/sys/dev/block/" + name + "/slaves/" + target.name))
         throw PartitionError("partition_changed", places.data + " is not on " + target.name, with({{"partition", target.name}}));
-    const auto type = mounted_type(st.st_dev);
-    if (size > target.size)
-        throw PartitionError("userdata_grow", "Android's data cannot grow while Android runs from it (" + type + ")", with({{"fs", type}}));
+    return st.st_dev;
+}
+
+// The sizes, of whole MiB, that Android's data can grow to, if any: Android does it when it starts, see android_grows().
+struct Growth {
+    uint64_t least = 0, most = 0;
+};
+// The smallest size down to `least`, in steps of a MiB from `most`, that Android's tool can fill; 0 when not even `most`.
+uint64_t least_growth(const Target& target, dev_t device, uint64_t least, uint64_t most) {
+    const Fd file(open(node_of(device).c_str(), O_RDONLY | O_CLOEXEC));
+    std::vector<uint8_t> super(2048);
+    if (file.get() < 0 || pread(file.get(), super.data(), super.size(), 1024) != ssize_t(super.size())) failed("Cannot read the file system of Android's data");
+    const uint64_t first = std::to_string(major(device)) + ":" + std::to_string(minor(device)) == line_of("/sys/class/block/" + target.name + "/dev") ? target.start : 0;
+    uint64_t found = 0;
+    for (auto size = most; size >= least && android_grows(super.data(), first, size); size -= MiB) found = size;
+    return found;
+}
+Growth userdata_growth(const Disk& disk, const Target& target, dev_t device) {
+    if (mounted_type(device) != "f2fs") return {};
+    const auto most = (target.size + disk.table->room_at(target.start + target.size)) / MiB * MiB;
+    const auto least = least_growth(target, device, target.size + 1, most);
+    return least ? Growth{least, most} : Growth{};
+}
+
+// F2FS is checked completely the next time that it is mounted by Android. One that cannot be asked for that goes without.
+void ask_for_check(const std::string& where) {
+    static_assert(F2FS_GOING_DOWN_NEED_FSCK == 4, "the others stop the file system");
+    const Fd folder(open(where.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+    __u32 how = F2FS_GOING_DOWN_NEED_FSCK;
+    if (folder.get() >= 0) (void)ioctl(folder.get(), F2FS_IOC_SHUTDOWN, &how);
+}
+
+// Android runs resize.f2fs at every start, before it mounts its data. With any room behind the file system that wants to
+// fill it, works out less room for the metadata than there is, and ruins the data. So once the file system is smaller the
+// partition ends where that does, whatever else goes wrong: the table never gets the old size back.
+void end_with_f2fs(Disk& disk, const Target& target, uint64_t size) {
+    for (int attempt = 0;; ++attempt) try {
+        if (disk.table->at(target.number).size != size) disk.table->resize(target.number, size);
+        disk.table->write(disk.file.get());
+        if (Disk(disk.name).table->at(target.number).size != size) throw std::runtime_error("The table has another size");
+        break;
+    } catch (const std::exception& error) {
+        if (attempt == 3) throw PartitionError("fs_unsettled", std::string("F2FS is smaller now, but its partition is not: ") + error.what());
+    }
+    try {
+        disk.tell_kernel(BLKPG_RESIZE_PARTITION, target.number, target.start, size);
+    } catch (const std::exception& error) {
+        throw PartitionError("userdata_restart", std::string("The partition is smaller, but the kernel does not know: ") + error.what());
+    }
+}
+
+// A size that has to be known again after this process was stopped. Nothing goes on before it is on the storage.
+void remember(const std::string& path, uint64_t size) {
+    if (path.empty()) return;
+    const auto line = std::to_string(size) + '\n';
+    const Fd file(open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600));
+    const Fd folder(open(fs::path(path).parent_path().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+    if (file.get() < 0 || folder.get() < 0 || write(file.get(), line.data(), line.size()) != ssize_t(line.size()) || fsync(file.get()) || fsync(folder.get()))
+        failed("Cannot write " + path);
+}
+void forget(const std::string& path) {
+    if (!path.empty()) unlink(path.c_str());
+}
+
+// Brings an attempt to its end that began to make Android's data smaller and was stopped or failed on the way: only with
+// the note that it left. Who else may have left room behind the file system, and why, is not known here. One copy of the
+// partition table can be damaged or older then, and the kernel can still have the old size.
+void finish_shrinking(const PartitionPlaces& places) {
+    if (places.shrinking.empty() || !fs::exists(places.shrinking)) return;
+    const auto name = fs::canonical(places.userdata).filename().string();
+    const fs::path about = "/sys/class/block/" + name;
+    Target target{"/dev/block/" + name, name, int(number_of(about / "partition")), number_of(about / "start") * 512, 0, true};
+    const auto device = userdata_device(target, places);
+    if (mounted_type(device) != "f2fs") return;
+    const auto now = f2fs_size(device).bytes();
+    const auto unit = fs::canonical(about).parent_path().filename().string();
+    std::optional<Disk> disk;
+    bool whole = true;
+    try {
+        disk.emplace(unit);
+    } catch (const std::runtime_error&) {
+        whole = false;
+        disk.reset();
+        // The copy that has the new size already, or else the one that can be read.
+        for (const auto copy : {Gpt::Copy::main, Gpt::Copy::spare}) try {
+            const Disk one(unit, copy);
+            if (one.table->at(target.number).start == target.start && (!disk || one.table->at(target.number).size == now)) disk.emplace(unit, copy);
+        } catch (const std::runtime_error&) {} // that one is damaged
+        if (!disk) throw;
+    }
+    if (disk->table->at(target.number).start != target.start)
+        throw PartitionError("partition_changed", "The kernel has another place for " + name + " than the partition table", with({{"partition", name}}));
+    target.size = disk->table->at(target.number).size;
+    shrink_f2fs(places.data, now, [&](uint64_t bytes) {
+        if (!whole || bytes < target.size || number_of(about / "size") * 512 != target.size) end_with_f2fs(*disk, target, std::min(bytes, target.size));
+    });
+    ask_for_check(places.data);
+    forget(places.shrinking);
+}
+
+void resize_userdata(Disk& disk, const Target& target, uint64_t size, const PartitionPlaces& places) {
+    const auto type = mounted_type(userdata_device(target, places));
+    if (size > target.size) {
+        const auto growth = userdata_growth(disk, target, userdata_device(target, places));
+        if (!growth.least || size < growth.least || size > growth.most)
+            throw PartitionError("userdata_grow", "Android cannot make its data that large (" + type + ")",
+                with({{"fs", type}, {"min", Json::UInt64(growth.least)}, {"max", Json::UInt64(growth.most)}}));
+        set_size(disk, target, size);
+        remember(places.grown, size);
+        ask_for_check(places.data); // without one, what the restart leaves behind is no clean F2FS, and resize.f2fs refuses that
+        return;
+    }
     if (type != "f2fs") throw PartitionError("userdata_fixed", "Android's data cannot shrink while Android runs from it (" + type + ")", with({{"fs", type}}));
     struct statvfs space{};
     if (statvfs(places.data.c_str(), &space)) failed("Cannot look at " + places.data);
     const uint64_t free = uint64_t(space.f_bavail) * space.f_frsize;
     if (target.size - size + userdata_reserve > free)
         throw PartitionError("userdata_full", "Android's data has too little free space", with({{"free", Json::UInt64(free)}, {"reserve", Json::UInt64(userdata_reserve)}}));
-    // The partition only after the file system, which does not mind room behind it.
-    shrink_f2fs(places.data, size);
-    set_size(disk, target, size);
+    const auto device = userdata_device(target, places);
+    const auto before = f2fs_size(device).bytes();
+    remember(places.shrinking, size);
+    std::exception_ptr wrong;
+    try {
+        shrink_f2fs(places.data, size, [&](uint64_t now) { end_with_f2fs(disk, target, now); });
+    } catch (...) {
+        wrong = std::current_exception();
+    }
+    ask_for_check(places.data);
+    if (wrong) {
+        // Refused before anything changed: there is nothing to finish. If it cannot be looked at, the note stays.
+        if (f2fs_size(device).bytes() == before && before >= target.size) forget(places.shrinking);
+        std::rethrow_exception(wrong);
+    }
+    forget(places.shrinking), forget(places.grown);
 }
 
-const Gpt::Guid& type_for(const std::string& kind) { return kind == "ext4" || kind == "f2fs" ? Gpt::linux_data : Gpt::basic_data; }
+bool is_y700() {
+#ifdef __ANDROID__
+    // A system of another maker keeps the name in the boot image.
+    for (const auto* key : {"ro.product.bootimage.device", "ro.product.device"}) {
+        char name[PROP_VALUE_MAX]{};
+        if (__system_property_get(key, name) > 0 && !strcmp(name, "TB322FC")) return true;
+    }
+#endif
+    return false;
+}
+
+// For what Windows is to use. The firmware of the Y700 finds the modem, and in it what the secure processor runs, by the
+// type "basic data", and gives up unless there is exactly one of them on all units. With another one the secure processor
+// does not start, and spdaemon makes Android's kernel panic for that. Windows knows its own recovery partitions as well.
+const Gpt::Guid& windows_data() { return is_y700() ? Gpt::microsoft_recovery : Gpt::basic_data; }
+const Gpt::Guid& type_for(const std::string& kind) { return kind == "ext4" || kind == "f2fs" ? Gpt::linux_data : windows_data(); }
 
 // `none`: whether one without is meant to be there.
 void check_format(const std::string& kind, bool none = false) {
@@ -441,8 +626,36 @@ const Gpt::Guid& type_of(const Json::Value& wanted) {
     if (type == "esp") return Gpt::efi_system;
     if (type == "msr") return Gpt::microsoft_reserved;
     if (type == "linux") return Gpt::linux_data;
-    if (type == "basic") return Gpt::basic_data;
+    if (type == "basic") return windows_data();
     throw PartitionError("argument_invalid", "Unknown type " + type, with({{"name", "type"}, {"value", type}}));
+}
+
+// Only on request: a Y700 whose keys lie in the secure processor cannot open Android's data without spdaemon. KernelSU
+// gives init this file before those of the vendor, whose service of the same name then does not count.
+void turn_off_spdaemon() {
+    static constexpr std::string_view service =
+        "service vendor.spdaemon /system/bin/true\n"
+        "    class core\n"
+        "    user system\n"
+        "    group system\n"
+        "    disabled\n"
+        "    oneshot\n";
+    const std::string folder = "/data/adb/initrc.d", file = folder + "/spdaemon-off.rc", part = folder + "/.spdaemon-off";
+    if (!is_y700() || fs::exists(file)) return;
+    if (mkdir(folder.c_str(), 0755) && errno != EEXIST) failed("Cannot make " + folder);
+    {
+        const Fd out(open(part.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0755));
+        if (out.get() < 0 || write(out.get(), service.data(), service.size()) != ssize_t(service.size()) || fchmod(out.get(), 0755) || fsync(out.get()))
+            failed("Cannot write " + part);
+    }
+    if (rename(part.c_str(), file.c_str())) failed("Cannot write " + file);
+    const Fd there(open(folder.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+    if (there.get() < 0 || fsync(there.get())) failed("Cannot write " + folder);
+    // Some versions only take it over when they are told.
+    char program[] = "/data/adb/ksud", initrc[] = "initrc", refresh[] = "refresh";
+    char* const words[] = {program, initrc, refresh, nullptr};
+    pid_t child = 0;
+    if (!posix_spawn(&child, program, nullptr, nullptr, words, environ)) waitpid(child, nullptr, 0);
 }
 
 void make_file_system(const std::string& device, const std::string& kind, const std::string& label, const PartitionPlaces& places) {
@@ -474,13 +687,46 @@ void wait_for(const std::string& device) {
     for (int i = 0; i < 100; ++i, usleep(50000)) if (const Fd file(open(device.c_str(), O_RDONLY | O_CLOEXEC)); file.get() >= 0) return;
     throw std::runtime_error("There is no " + device);
 }
+
+// Returns its device.
+std::string add_partition(Disk& disk, uint64_t at, uint64_t size, const Gpt::Guid& type, const std::string& name) {
+    const int number = disk.table->add(at, size, type, name);
+    disk.table->write(disk.file.get());
+    try {
+        disk.tell_kernel(BLKPG_ADD_PARTITION, number, at, size);
+    } catch (...) {
+        disk.table->remove(number);
+        disk.table->write(disk.file.get());
+        throw;
+    }
+    const auto device = "/dev/block/" + disk.partition(number);
+    wait_for(device);
+    return device;
+}
+}
+
+static std::mutex one; // change at a time
+
+void look_after_userdata(const PartitionPlaces& places) {
+    const std::lock_guard lock(one);
+    finish_shrinking(places);
+    const auto name = block_name("/dev/block/" + fs::canonical(places.userdata).filename().string());
+    Disk disk(fs::canonical("/sys/class/block/" + name).parent_path().filename().string());
+    Json::Value operation;
+    operation["action"] = "partition-limits";
+    const auto target = target_of(operation, disk, name, places);
+    const auto device = userdata_device(target, places);
+    const auto wanted = number_of(places.grown);
+    if (!wanted || mounted_type(device) != "f2fs" || f2fs_size(device).bytes() != wanted) return;
+    ask_for_check(places.data);
+    forget(places.grown);
 }
 
 Json::Value edit_partition(const Json::Value& operation, const PartitionPlaces& places) {
-    static std::mutex one;
     const std::lock_guard lock(one);
     const auto action = text(operation, "action");
     Json::Value result(Json::objectValue);
+    finish_shrinking(places); // before anything else changes
 
     if (action == "partition-create") {
         Disk disk(block_name(text(operation, "disk")));
@@ -505,23 +751,13 @@ Json::Value edit_partition(const Json::Value& operation, const PartitionPlaces& 
             needed += size;
             if (needed > room) throw PartitionError("partition_too_small", "There is too little room", with({{"max", Json::UInt64(room)}}));
         }
+        if (operation["spdaemon_off"].asBool()) turn_off_spdaemon();
         auto at = start;
         result["devices"] = Json::Value(Json::arrayValue);
         for (const auto& one : wanted) {
             const auto size = bytes(one, "size") / MiB * MiB;
-            const auto kind = text(one, "fs");
-            const int number = disk.table->add(at, size, type_of(one), text(one, "name"));
-            disk.table->write(disk.file.get());
-            try {
-                disk.tell_kernel(BLKPG_ADD_PARTITION, number, at, size);
-            } catch (...) {
-                disk.table->remove(number);
-                disk.table->write(disk.file.get());
-                throw;
-            }
-            const auto device = "/dev/block/" + disk.partition(number);
-            wait_for(device);
-            make_file_system(device, kind, one["label"].asString(), places);
+            const auto device = add_partition(disk, at, size, type_of(one), text(one, "name"));
+            make_file_system(device, text(one, "fs"), one["label"].asString(), places);
             result["devices"].append(device);
             at += size;
         }
@@ -535,14 +771,17 @@ Json::Value edit_partition(const Json::Value& operation, const PartitionPlaces& 
     const auto target = target_of(operation, disk, name, places);
     result["device"] = target.device, result["size"] = Json::UInt64(target.size);
 
-    if (action == "partition-limits") {
+    if (action == "partition-limits" && target.userdata) {
+        const auto growth = userdata_growth(disk, target, userdata_device(target, places));
+        result["grow_min"] = Json::UInt64(growth.least), result["grow_max"] = Json::UInt64(growth.most);
+    } else if (action == "partition-limits") {
         const auto type = file_system_type(claim(target).get());
         result["min_size"] = Json::UInt64(least_size(target, type, places));
     } else if (action == "partition-resize") {
         const auto room = disk.table->room_at(target.start + target.size);
-        const auto size = bytes(operation, "size") / MiB * MiB;
+        const auto wanted = bytes(operation, "size"), size = wanted / MiB * MiB;
         if (target.userdata) {
-            if (size != target.size) resize_userdata(disk, target, size, places);
+            if (size != target.size && wanted != target.size) resize_userdata(disk, target, size, places);
         } else {
             if (size < 16 * MiB) throw PartitionError("partition_too_small", "That is too small", with({{"max", Json::UInt64(target.size + room)}}));
             if (size > target.size + room)
@@ -583,7 +822,7 @@ Json::Value edit_partition(const Json::Value& operation, const PartitionPlaces& 
         make_file_system(target.device, kind, operation["label"].asString(), places);
         const auto type = disk.table->at(target.number).type;
         // The system partition of EFI stays one.
-        if (type != type_for(kind) && (type == Gpt::basic_data || type == Gpt::linux_data)) {
+        if (type != type_for(kind) && (type == Gpt::basic_data || type == Gpt::linux_data || type == Gpt::microsoft_recovery)) {
             disk.table->set_type(target.number, type_for(kind));
             disk.table->write(disk.file.get());
         }

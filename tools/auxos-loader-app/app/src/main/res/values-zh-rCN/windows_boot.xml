@@ -4,6 +4,7 @@
     <string name="wintool_usb_unsupported">这台设备不支持 USB 挂载</string>
     <string name="wintool_usb_busy">已经有一个磁盘在通过 USB 挂载</string>
     <string name="wintool_usb_refused">USB 设置失败：%1$s</string>
+    <string name="wintool_mount_refused">无法打开分区：%1$s</string>
     <string name="wintool_block_device">内核无法提供虚拟磁盘设备：%1$s</string>
     <string name="saf_export_ongoing_text">%1$s</string>
     <string name="saf_export_ongoing_title">已导出 %1$d 个磁盘到文件管理</string>
@@ -23,9 +24,10 @@
     <string name="wintool_fs_full">文件系统里的数据放不下</string>
     <string name="wintool_fs_busy">文件系统正忙，请稍后重试</string>
     <string name="wintool_fs_refused">文件系统拒绝了新的大小：%1$s</string>
-    <string name="wintool_userdata_grow">%1$s 只能在没有挂载时放大，而安卓运行期间一直在使用 userdata。</string>
+    <string name="wintool_userdata_grow">安卓无法把 %1$s 的 userdata 放大到这个大小：紧接在 userdata 后面的空闲空间不足，或安卓自带的工具不支持这个大小。</string>
     <string name="wintool_userdata_fixed">%1$s 不能在安卓使用时缩小</string>
     <string name="wintool_userdata_full">可用空间只有 %1$s，其中 %2$s 必须保留</string>
+    <string name="wintool_userdata_restart">userdata 已缩小，但内核仍在使用旧的分区大小。请先重启安卓，再继续操作。</string>
     <string name="wintool_tool_failed">%1$s 执行失败</string>
     <string name="wintool_argument">内部错误：参数 %1$s = %2$s</string>
     <string name="wintool_file_unreadable">无法读取 %1$s：%2$s</string>
@@ -42,6 +44,10 @@
     <string name="wintool_service_busy">服务器繁忙，请稍后重试</string>
     <string name="wintool_service_failed">服务器返回错误 %1$s（%2$s）</string>
     <string name="wintool_download_failed">下载失败：%1$s（%2$s）</string>
+    <string name="wintool_cache_miss">下载缓存里缺少需要的文件，请关闭离线模式后重试</string>
+    <string name="wintool_update_space">磁盘空间不足，装不下更新</string>
+    <string name="wintool_wim_incomplete">Windows 映像不完整</string>
+    <string name="wintool_needs_servicing">这个版本的更新无法集成，请关闭集成更新后重试</string>
     <string name="wintool_cache_busy">更新缓存正在使用中</string>
     <string name="wintool_update_not_found">没有找到版本 %1$s（%2$s）</string>
     <string name="wintool_no_apps">版本 %1$s 不含预装应用</string>

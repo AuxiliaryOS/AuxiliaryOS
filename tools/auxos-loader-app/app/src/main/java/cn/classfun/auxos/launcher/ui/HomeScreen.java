@@ -101,7 +101,7 @@ public final class HomeScreen implements Screen {
             mark.setAlpha(0.14f);
             space.addView(mark, new FrameLayout.LayoutParams(ui.dp(200), ui.dp(200), Gravity.CENTER));
             side.addView(space, Ui.tall());
-            side.addView(root(s), Ui.fill());
+            side.addView(root(ui, vm, s), Ui.fill());
             var top = ui.row(0);
             top.setMinimumHeight(ui.dp(48));
             top.addView(ui.title("启动配置", 20), Ui.wide());
@@ -111,12 +111,12 @@ public final class HomeScreen implements Screen {
             content.addView(disks.view(), Ui.fill());
             content.addView(partitions.view(), Ui.fill());
         } else if (width == Width.PORTRAIT) {
-            content.addView(pair(root(s), images(s)), Ui.fill());
+            content.addView(pair(root(ui, vm, s), images(s)), Ui.fill());
             content.addView(disks.view(), Ui.fill());
             content.addView(partitions.view(), Ui.fill());
             content.addView(options(s), Ui.fill());
         } else {
-            content.addView(root(s), Ui.fill());
+            content.addView(root(ui, vm, s), Ui.fill());
             content.addView(disks.view(), Ui.fill());
             content.addView(partitions.view(), Ui.fill());
             content.addView(images(s), Ui.fill());
@@ -125,6 +125,7 @@ public final class HomeScreen implements Screen {
         var boot = ui.filled("启动 AuxOS", s.canBoot(), host::confirmBoot);
         boot.setTextSize(width.tablet() ? 20 : 18);
         boot.setMinHeight(ui.dp(width.tablet() ? 72 : 60));
+        side.addView(ui.outlined("安装系统", Ui.TEXT, true, vm::openSetup));
         side.addView(boot);
     }
 
@@ -138,7 +139,7 @@ public final class HomeScreen implements Screen {
     }
 
     @NonNull
-    private View root(@NonNull UiState s) {
+    static View root(@NonNull Ui ui, @NonNull LauncherViewModel vm, @NonNull UiState s) {
         var card = ui.card();
         ui.pad(card, 16, 14, 16, 14);
         var row = ui.row(10);

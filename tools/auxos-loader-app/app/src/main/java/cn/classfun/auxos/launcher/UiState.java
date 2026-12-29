@@ -14,7 +14,7 @@ import cn.classfun.auxos.launcher.data.StoredImage;
 public final class UiState {
     public enum Root {NONE, ASKING, GRANTED, DENIED}
 
-    public enum Page {HOME, SETTINGS, CMDLINE, LOG}
+    public enum Page {HOME, SETUP, SETTINGS, CMDLINE, LOG}
 
     public enum Section {OPTIONS, CMDLINE, IMAGES, LOGS, ABOUT}
 
@@ -40,6 +40,7 @@ public final class UiState {
     public Page page = Page.HOME;
     /** where the command line page returns to */
     Page cmdFrom = Page.HOME;
+    public SetupPlan setup = new SetupPlan();
     public Section section = Section.OPTIONS;
     public List<StoredImage> kernels = List.of();
     public List<StoredImage> initramfses = List.of();

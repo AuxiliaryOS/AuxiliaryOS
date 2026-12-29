@@ -29,6 +29,7 @@ import cn.classfun.auxos.launcher.data.ImageStore;
 import cn.classfun.auxos.launcher.data.Prefs;
 import cn.classfun.auxos.launcher.data.StoredImage;
 import cn.classfun.auxos.launcher.kexec.BootRunner;
+import cn.classfun.auxos.launcher.windows.lib.provider.DiskDocumentsProvider;
 import cn.classfun.auxos.launcher.windows.lib.store.disk.UsbExport;
 import cn.classfun.auxos.launcher.root.Root;
 
@@ -62,6 +63,10 @@ public final class LauncherViewModel extends AndroidViewModel {
     public LauncherViewModel(@NonNull Application app) {
         super(app);
         prefs = new Prefs(app);
+        if (prefs.first()) {
+            now.page = UiState.Page.SETUP;
+            now.setup.first = true;
+        }
         store = new ImageStore(app, prefs);
         now.kernel = prefs.kernel();
         now.initramfs = prefs.initramfs();
@@ -140,6 +145,28 @@ public final class LauncherViewModel extends AndroidViewModel {
         go(UiState.Page.SETTINGS);
     }
 
+    public void openSetup() {
+        now.setup = new SetupPlan();
+        go(UiState.Page.SETUP);
+    }
+
+    public void setupStep(@NonNull SetupPlan.Step step) {
+        now.setup.step = step;
+        changed();
+    }
+
+    /** For the page that waits for it. */
+    void setupFile(@NonNull Uri file, @NonNull String name) {
+        now.setup.file = file;
+        now.setup.fileName = name;
+        changed();
+    }
+
+    public void leaveSetup() {
+        prefs.setWelcomed();
+        go(UiState.Page.HOME);
+    }
+
     public void openLog() {
         go(UiState.Page.LOG);
     }
@@ -159,6 +186,16 @@ public final class LauncherViewModel extends AndroidViewModel {
 
     /** One page back. */
     public void back() {
+        if (now.page == UiState.Page.SETUP) {
+            switch (now.setup.step) {
+                case PLACE -> setupStep(SetupPlan.Step.WELCOME);
+                case SYSTEM -> setupStep(SetupPlan.Step.PLACE);
+                case CHECK -> setupStep(SetupPlan.Step.SYSTEM);
+                case WORK -> { } // only its button ends that
+                case WELCOME, DONE -> leaveSetup();
+            }
+            return;
+        }
         go(now.page == UiState.Page.LOG ? UiState.Page.SETTINGS : now.page == UiState.Page.CMDLINE ? now.cmdFrom : UiState.Page.HOME);
     }
 
@@ -250,6 +287,7 @@ public final class LauncherViewModel extends AndroidViewModel {
             String error = null;
             try {
                 if (UsbExport.status() != null) UsbExport.stop(); // the computer's writes have to be on the storage
+                if (!DiskDocumentsProvider.loadExports(getApplication()).isEmpty()) DiskDocumentsProvider.removeAllExports(getApplication()); // and those of other apps
                 var plan = plan(kernel, initramfs, adbKeys, cmdline, keepDisplay);
                 new BootRunner(getApplication(), plan, listener(current), () -> current.cancelled).run();
             } catch (BootRunner.Cancelled e) {

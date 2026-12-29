@@ -23,6 +23,9 @@ public interface Screen {
     interface Host {
         void pickImage(@NonNull ImageKind kind, boolean select);
 
+        /** The image of a system to install. */
+        void pickSystem();
+
         void chooseKernel();
 
         void confirmBoot();

@@ -15,6 +15,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 
 import cn.classfun.auxos.launcher.R;
@@ -24,11 +25,16 @@ import cn.classfun.auxos.launcher.windows.lib.store.disk.DiskStore;
 import cn.classfun.auxos.launcher.windows.lib.store.disk.Partition;
 import cn.classfun.auxos.launcher.windows.lib.store.disk.PhysicalDisk;
 import cn.classfun.auxos.launcher.windows.lib.store.disk.UsbExport;
+import cn.classfun.auxos.launcher.windows.ui.ReinstallWindowsActivity;
 import cn.classfun.auxos.launcher.windows.ui.WindowsDiskServiceActivity;
 
 /** A partition of the device's own storage. */
 public final class PartitionInfoActivity extends PageActivity {
     private static final String EXTRA_DEVICE = "device";
+    /** What an installation that was interrupted leaves has no file system, and is about this large at least. */
+    private static final long INSTALLABLE = 16L << 30;
+    /** What Linux reads itself. */
+    private static final List<String> FILES = List.of("ext2", "ext3", "ext4", "f2fs", "exfat", "vfat");
     private PartitionActions actions;
     private ActivityResultLauncher<String> saved;
     private ActivityResultLauncher<String[]> opened;
@@ -93,31 +99,39 @@ public final class PartitionInfoActivity extends PageActivity {
         if (partition.mounted()) row.addView(ui.pill("使用中", Ui.ORANGE));
         head.addView(row, Ui.fill());
         add(head);
-        boolean free = partition.free();
+        // Its files are open to other apps: that has to end before anything else changes it.
+        boolean free = partition.free(), idle = export == null, known = !partition.guid().isEmpty();
         var pairs = new ArrayList<View>();
         if (free && partition.type().equals("ntfs") && disk.esp(partition) != null && !partition.guid().isEmpty())
         {
             pairs.add(ui.outlined("Windows 磁盘设置", Ui.ACCENT, true, () ->
                 startActivity(WindowsDiskServiceActivity.createIntent(this, UUID.fromString(partition.guid())))));
+            pairs.add(ui.outlined("重新安装 Windows", Ui.RED, idle, () -> startActivity(ReinstallWindowsActivity.createIntent(this, partition))));
             pairs.add(export == null
-                ? ui.outlined("导出到文件管理", Ui.ACCENT, true, () -> ExportDialog.start(this, ui, partition.guid(), partition.title(), this::load))
+                ? ui.outlined("导出到文件管理", Ui.ACCENT, true, () -> ExportDialog.start(this, ui, partition.guid(), partition.title(), true, this::load))
                 : ui.outlined("停止导出", Ui.ACCENT, true, () -> ExportDialog.stop(this, export, this::load)));
         }
-        if (free || partition.userdata()) pairs.add(ui.outlined("调整大小", Ui.ACCENT, true, () -> actions.resize(partition)));
+        else if (free && known && FILES.contains(partition.type()))
+            pairs.add(idle
+                ? ui.outlined("导出到文件管理", Ui.ACCENT, true, () -> ExportDialog.start(this, ui, partition.guid(), partition.title(), false, this::load))
+                : ui.outlined("停止导出", Ui.ACCENT, true, () -> ExportDialog.stop(this, export, this::load)));
+        else if (free && partition.type().isEmpty() && partition.size() >= INSTALLABLE && disk.esp(partition) != null && !partition.guid().isEmpty())
+            pairs.add(ui.outlined("重新安装 Windows", Ui.RED, true, () -> startActivity(ReinstallWindowsActivity.createIntent(this, partition))));
+        if (free || partition.userdata()) pairs.add(ui.outlined("调整大小", Ui.ACCENT, idle, () -> actions.resize(partition)));
         if (free) {
-            pairs.add(ui.outlined("重命名", Ui.ACCENT, true, () -> actions.rename(disk, partition)));
-            pairs.add(ui.outlined("格式化", Ui.RED, true, () -> actions.format(partition)));
-            pairs.add(ui.outlined("删除分区", Ui.RED, true, () -> actions.delete(partition)));
+            pairs.add(ui.outlined("重命名", Ui.ACCENT, idle, () -> actions.rename(disk, partition)));
+            pairs.add(ui.outlined("格式化", Ui.RED, idle, () -> actions.format(partition)));
+            pairs.add(ui.outlined("删除分区", Ui.RED, idle, () -> actions.delete(partition)));
         }
         if (usb != null && usb.partitions().contains(partition.device()))
             pairs.add(ui.outlined("断开 USB 挂载", Ui.ACCENT, true, () -> new UsbExportDialog(this, ui, this::load).stop()));
-        else if (free) pairs.add(pairs.size() - 2, ui.outlined("USB 挂载", Ui.ACCENT, true, () -> new UsbExportDialog(this, ui, this::load).partitions(disk, partition)));
+        else if (free) pairs.add(pairs.size() - 2, ui.outlined("USB 挂载", Ui.ACCENT, idle, () -> new UsbExportDialog(this, ui, this::load).partitions(disk, partition)));
         int copies = free ? pairs.size() - 2 : pairs.size(); // the two that destroy stay last
         pairs.add(copies, ui.outlined("备份", Ui.ACCENT, true, () -> actions.askBackup(partition, name -> {
             shown = partition;
             saved.launch(name);
         })));
-        pairs.add(copies + 1, ui.outlined("还原", Ui.RED, !partition.mounted(), () -> {
+        pairs.add(copies + 1, ui.outlined("还原", Ui.RED, idle && !partition.mounted(), () -> {
             shown = partition;
             opened.launch(new String[]{"*/*"});
         }));

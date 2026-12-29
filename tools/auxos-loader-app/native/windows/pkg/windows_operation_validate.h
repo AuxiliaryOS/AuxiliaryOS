@@ -78,7 +78,7 @@ inline Json::Value validate_windows_operation(const Json::Value& op) {
         if (format == "vhd") throw ServiceError(ErrorCode::invalid_argument, "This app writes VHDX, not VHD");
     };
     auto is_fs_partition = [](const std::string& p) {
-        if (p == "windows" || p == "esp") return true;
+        if (p == "windows" || p == "esp" || p == "files") return true;
         if (p.size() > 5 && p.size() <= 8 && p.rfind("part:", 0) == 0) {
             for (size_t i = 5; i < p.size(); ++i) {
                 if (p[i] < '0' || p[i] > '9') return false;
@@ -249,8 +249,19 @@ inline Json::Value validate_windows_operation(const Json::Value& op) {
             "outputPath", "sizeMib", "sectorSize", "dataOnly", "integrateUpdates", "offline", "apps",
             "unattendPath", "unattendXml", "driverPath", "driverPaths",
             "installBuiltinDrivers", "builtinDriverIds", "autoTrustDriverCerts", "certPaths",
-            "bcdTestSigning", "bcdNoIntegrityChecks", "bcdDebug", "tweaks",
+            "bcdTestSigning", "bcdNoIntegrityChecks", "bcdDebug", "tweaks", "targetDiskId", "formatEsp",
         });
+        // Partitions that are there, in place of a new disk.
+        const bool on_target = op.isMember("targetDiskId");
+        if (on_target) {
+            normalized["targetDiskId"] = id(look(op, "targetDiskId"));
+            if (op.isMember("formatEsp")) {
+                if (!look(op, "formatEsp").isBool()) invalid();
+                normalized["formatEsp"] = look(op, "formatEsp").asBool();
+            }
+            for (const char* other : {"outputPath", "outputKind", "format", "sizeMib", "sectorSize", "dataOnly"})
+                if (op.isMember(other)) look(op, other), invalid();
+        }
         if (op.isMember("tweaks") && !look(op, "tweaks").isNull()) normalized["tweaks"] = tweak_set(look(op, "tweaks"));
         const auto arch = text(look(op, "architecture"), 16);
         if (arch != "arm64" && arch != "amd64") invalid();
@@ -272,11 +283,11 @@ inline Json::Value validate_windows_operation(const Json::Value& op) {
         if (edition.size() < 2 || edition.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != std::string::npos)
             invalid();
         normalized["edition"] = edition;
-        const auto kind = text(look(op, "outputKind"), 16);
+        const auto kind = on_target ? std::string("raw") : text(look(op, "outputKind"), 16);
         if (kind != "disk" && kind != "qcow2" && kind != "raw" && kind != "vhd" && kind != "vhdx"
             && kind != "iso" && kind != "wim" && kind != "esd") invalid();
         normalized["outputKind"] = kind;
-        normalized["outputPath"] = abs_path(look(op, "outputPath"));
+        if (!on_target) normalized["outputPath"] = abs_path(look(op, "outputPath"));
         if (op.isMember("sizeMib")) {
             if (!look(op, "sizeMib").isUInt() || look(op, "sizeMib").asUInt() < 8192 || look(op, "sizeMib").asUInt() > 262144) invalid(8192, 262144);
             normalized["sizeMib"] = look(op, "sizeMib").asUInt();
@@ -421,19 +432,30 @@ inline Json::Value validate_windows_operation(const Json::Value& op) {
             "action", "sourcePath", "index", "outputPath", "sizeMib", "format", "sectorSize", "dataOnly",
             "unattendPath", "unattendXml", "driverPath", "driverPaths",
             "installBuiltinDrivers", "builtinDriverIds", "autoTrustDriverCerts", "certPaths",
-            "bcdTestSigning", "bcdNoIntegrityChecks", "bcdDebug", "tweaks",
+            "bcdTestSigning", "bcdNoIntegrityChecks", "bcdDebug", "tweaks", "targetDiskId", "formatEsp",
         });
+        // Partitions that are there, in place of a new disk.
+        const bool on_target = op.isMember("targetDiskId");
+        if (on_target) {
+            normalized["targetDiskId"] = id(look(op, "targetDiskId"));
+            if (op.isMember("formatEsp")) {
+                if (!look(op, "formatEsp").isBool()) invalid();
+                normalized["formatEsp"] = look(op, "formatEsp").asBool();
+            }
+            for (const char* other : {"outputPath", "outputKind", "format", "sizeMib", "sectorSize", "dataOnly"})
+                if (op.isMember(other)) look(op, other), invalid();
+        }
         if (op.isMember("tweaks") && !look(op, "tweaks").isNull()) normalized["tweaks"] = tweak_set(look(op, "tweaks"));
         normalized["sourcePath"] = abs_path(look(op, "sourcePath"));
-        normalized["outputPath"] = abs_path(look(op, "outputPath"));
+        if (!on_target) normalized["outputPath"] = abs_path(look(op, "outputPath"));
         if (!look(op, "index").isUInt() || look(op, "index").asUInt() < 1 || look(op, "index").asUInt() > 64) invalid(1, 64);
         normalized["index"] = look(op, "index").asUInt();
-        const auto fmt = text(look(op, "format"), 16);
+        const auto fmt = on_target ? std::string("raw") : text(look(op, "format"), 16);
         if (fmt != "qcow2" && fmt != "raw" && fmt != "vhd" && fmt != "vhdx"
             && fmt != "wim" && fmt != "esd" && fmt != "iso") invalid();
         normalized["format"] = fmt;
         const bool is_archive = (fmt == "wim" || fmt == "esd" || fmt == "iso");
-        if (!is_archive || op.isMember("sizeMib")) {
+        if (!on_target && (!is_archive || op.isMember("sizeMib"))) {
             if (!look(op, "sizeMib").isUInt() || look(op, "sizeMib").asUInt() < 8192 || look(op, "sizeMib").asUInt() > 4194304) invalid(8192, 4194304);
             normalized["sizeMib"] = look(op, "sizeMib").asUInt();
         }

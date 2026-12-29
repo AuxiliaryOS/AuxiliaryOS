@@ -1,0 +1,719 @@
+// SPDX-License-Identifier: GPL-2.0
+package cn.classfun.auxos.launcher.ui;
+
+import static cn.classfun.auxos.launcher.windows.lib.utils.ThreadUtils.runOnPool;
+
+import android.content.Context;
+import android.content.res.ColorStateList;
+import android.graphics.Typeface;
+import android.text.Editable;
+import android.text.InputType;
+import android.text.TextUtils;
+import android.text.format.Formatter;
+import android.view.Gravity;
+import android.view.View;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.Space;
+
+import androidx.annotation.DrawableRes;
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+
+import com.google.android.material.checkbox.MaterialCheckBox;
+import com.google.android.material.progressindicator.LinearProgressIndicator;
+import com.google.android.material.textfield.TextInputEditText;
+import com.google.android.material.textfield.TextInputLayout;
+
+import org.json.JSONArray;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.Consumer;
+
+import cn.classfun.auxos.launcher.LauncherViewModel;
+import cn.classfun.auxos.launcher.R;
+import cn.classfun.auxos.launcher.SetupPlan;
+import cn.classfun.auxos.launcher.SetupPlan.Kind;
+import cn.classfun.auxos.launcher.SetupPlan.Place;
+import cn.classfun.auxos.launcher.SetupPlan.Step;
+import cn.classfun.auxos.launcher.UiState;
+import cn.classfun.auxos.launcher.windows.lib.daemon.DaemonMessages;
+import cn.classfun.auxos.launcher.windows.lib.daemon.WindowsOperationClient;
+import cn.classfun.auxos.launcher.windows.lib.store.disk.DiskStore;
+import cn.classfun.auxos.launcher.windows.lib.ui.SimpleTextWatcher;
+import cn.classfun.auxos.launcher.windows.ui.WindowsLocaleHelper;
+
+/** The way to a system: which one, where to, how it is set up, and its installation. */
+public final class SetupScreen implements Screen {
+    private static final int WIDEST = 720;
+    private static final List<String> STEPS = List.of("安装位置", "系统设置", "确认", "安装");
+    private static final List<String> EDITIONS = List.of("professional", "core", "education", "enterprise");
+    private static final List<String> LANGUAGES = List.of("zh-cn", "zh-tw", "en-us", "en-gb", "ja-jp", "ko-kr", "de-de", "fr-fr", "es-es", "ru-ru");
+    /** The stages of an installation, and where in it each one ends. */
+    private static final List<String> STAGES = List.of("下载", "分区", "安装 Windows", "安装驱动");
+    private static final float[] ENDS = {0.45f, 0.5f, 0.9f, 1};
+
+    private final Ui ui;
+    private final Context context;
+    private final LauncherViewModel vm;
+    private final Host host;
+    private final Width width;
+    private final FrameLayout page;
+    private LinearLayout content, footer;
+    private UiState state;
+    /** What is on the screen now. */
+    private String drawn = "";
+    private boolean reading;
+
+    public SetupScreen(@NonNull Ui ui, @NonNull LauncherViewModel vm, @NonNull Host host, @NonNull Width width) {
+        this.ui = ui;
+        this.vm = vm;
+        this.host = host;
+        this.width = width;
+        context = ui.context;
+        page = new FrameLayout(context);
+    }
+
+    @NonNull
+    @Override
+    public View view() {
+        return page;
+    }
+
+    @Override
+    public void bind(@NonNull UiState s) {
+        state = s;
+        var plan = s.setup;
+        var wanted = plan.step + " " + s.root + " " + plan.fileName;
+        if (wanted.equals(drawn)) return;
+        boolean same = drawn.startsWith(plan.step + " ");
+        drawn = wanted;
+        if (!same) {
+            page.removeAllViews();
+            page.addView(plan.step == Step.WELCOME ? open() : frame(plan.step), Ui.MATCH, Ui.MATCH);
+        }
+        draw();
+        if (plan.step == Step.PLACE && s.root == UiState.Root.GRANTED) read();
+        if (plan.step == Step.SYSTEM && !same && plan.versions == null) readVersions();
+        if (plan.step == Step.WORK && !same) page.postDelayed(this::sample, 300);
+    }
+
+    /** The content anew; the frame around it stays as it is, and so does how far it was scrolled. */
+    private void draw() {
+        content.removeAllViews();
+        footer.removeAllViews();
+        switch (state.setup.step) {
+            case WELCOME -> welcome();
+            case PLACE -> place();
+            case SYSTEM -> system();
+            case CHECK -> check();
+            case WORK -> work();
+            case DONE -> done();
+        }
+    }
+
+    // ---- frames
+
+    @NonNull
+    private ScrollView scroll(int widest, boolean middle) {
+        content = ui.column(width.tablet() ? 16 : 12);
+        var scroll = new ScrollView(context);
+        scroll.setClipToPadding(false);
+        scroll.setFillViewport(true);
+        if (middle) content.setGravity(Gravity.CENTER_VERTICAL);
+        scroll.addView(content);
+        scroll.addOnLayoutChangeListener((v, left, top, right, bottom, l, t, r, b) -> {
+            int side = Math.max(ui.dp(width.tablet() ? 32 : 20), (right - left - ui.dp(widest)) / 2);
+            var box = content;
+            if (box.getPaddingLeft() != side) scroll.post(() -> box.setPadding(side, ui.dp(20), side, ui.dp(24)));
+        });
+        return scroll;
+    }
+
+    @NonNull
+    private View open() {
+        var box = ui.column(0);
+        box.addView(scroll(880, true), Ui.tall());
+        footer = ui.row(12);
+        ui.pad(footer, 32, 12, 32, 20);
+        footer.setGravity(Gravity.CENTER);
+        box.addView(footer, Ui.fill());
+        return box;
+    }
+
+    @NonNull
+    private View frame(@NonNull Step step) {
+        var body = ui.column(0);
+        int now = Math.min(step.ordinal() - 1, STEPS.size());
+        if (width != Width.LAND) {
+            var top = ui.column(8);
+            ui.pad(top, 20, 12, 20, 0);
+            boolean back = step.compareTo(Step.WORK) < 0;
+            top.addView(back ? ui.header(titleOf(step), vm::back) : ui.title(titleOf(step), 20), Ui.fill());
+            var bar = new LinearProgressIndicator(context);
+            bar.setMax(STEPS.size());
+            bar.setProgress(Math.min(now + 1, STEPS.size()));
+            bar.setIndicatorColor(Ui.ACCENT);
+            bar.setTrackColor(Ui.LINE);
+            top.addView(bar, Ui.fill());
+            body.addView(top, Ui.fill());
+        }
+        body.addView(scroll(WIDEST, step == Step.DONE), Ui.tall());
+        var line = ui.divider();
+        body.addView(line);
+        footer = ui.row(12);
+        ui.pad(footer, width.tablet() ? 32 : 20, 14, width.tablet() ? 32 : 20, 18);
+        body.addView(footer, Ui.fill());
+        if (width != Width.LAND) return body;
+        var side = ui.column(0);
+        side.setBackgroundColor(Ui.PANE);
+        ui.pad(side, 32, 28, 32, 32);
+        side.addView(ui.logo());
+        var title = ui.title("安装 Windows", 24);
+        ui.pad(title, 0, 36, 0, 16);
+        side.addView(title);
+        for (int i = 0; i < STEPS.size(); i++) {
+            var row = ui.row(14);
+            row.setMinimumHeight(ui.dp(52));
+            var mark = new BootScreen.MarkView(context, ui.dp(2));
+            mark.set(i < now ? BootScreen.Mark.DONE : i == now ? BootScreen.Mark.ACTIVE : BootScreen.Mark.WAITING);
+            row.addView(mark, ui.size(26, 26));
+            var name = ui.text(STEPS.get(i), i > now ? Ui.MUTED : Ui.TEXT, ui.body);
+            if (i == now) name.setTypeface(Typeface.DEFAULT_BOLD);
+            row.addView(name);
+            side.addView(row, Ui.fill());
+        }
+        var both = ui.row(0);
+        both.addView(side, new LinearLayout.LayoutParams(ui.dp(340), Ui.MATCH));
+        var edge = new View(context);
+        edge.setBackgroundColor(Ui.LINE);
+        both.addView(edge, new LinearLayout.LayoutParams(ui.dp(1), Ui.MATCH));
+        both.addView(body, new LinearLayout.LayoutParams(0, Ui.MATCH, 1));
+        return both;
+    }
+
+    @NonNull
+    private static String titleOf(@NonNull Step step) {
+        return switch (step) {
+            case WELCOME -> "";
+            case PLACE -> "安装到哪里";
+            case SYSTEM -> "系统设置";
+            case CHECK -> "确认";
+            case WORK -> "正在安装";
+            case DONE -> "完成";
+        };
+    }
+
+    /** On the phone the title is above the content already. */
+    private void heading() {
+        var row = ui.row(12);
+        if (width == Width.LAND) row.addView(ui.title(titleOf(state.setup.step), 24), Ui.wide());
+        if (SetupPlan.PREVIEW) row.addView(ui.pill("预览", Ui.ORANGE));
+        if (row.getChildCount() > 0) content.addView(row, Ui.fill());
+    }
+
+    private void buttons(@Nullable String back, @NonNull String next, boolean ready, @NonNull Runnable go) {
+        footer.removeAllViews();
+        if (back != null) footer.addView(ui.outlined(back, Ui.TEXT, true, vm::back), Ui.wide());
+        else footer.addView(new Space(context), Ui.wide());
+        footer.addView(ui.filled(next, ready, go), Ui.wide());
+    }
+
+    // ---- parts
+
+    /** All of it is the button. */
+    @NonNull
+    private LinearLayout option(@DrawableRes int icon, @NonNull String title, @Nullable String about, boolean chosen, boolean enabled, @NonNull Runnable action) {
+        var card = ui.row(16);
+        ui.pad(card, 18, 16, 18, 16);
+        card.setMinimumHeight(ui.dp(88));
+        var ground = ui.shape(chosen ? Ui.SELECTED : Ui.CARD, chosen ? Ui.ACCENT : Ui.LINE, 18);
+        if (enabled) ui.clickable(card, ground, 18, action);
+        else card.setBackground(ground);
+        card.setSelected(chosen);
+        var tile = new FrameLayout(context);
+        tile.setBackground(ui.shape(Ui.ICON_BACK, 0, 14));
+        var image = new ImageView(context);
+        image.setImageResource(icon);
+        if (icon != R.drawable.auxos_logo) image.setImageTintList(ColorStateList.valueOf(!enabled ? Ui.DIM : chosen ? Ui.ACCENT : Ui.ICON));
+        else if (!enabled) image.setAlpha(0.4f);
+        tile.addView(image, new FrameLayout.LayoutParams(ui.dp(28), ui.dp(28), Gravity.CENTER));
+        card.addView(tile, ui.size(52, 52));
+        var text = ui.column(4);
+        text.addView(Ui.medium(ui.text(title, enabled ? Ui.TEXT : Ui.MUTED, 17)));
+        if (about != null) text.addView(ui.text(about, Ui.MUTED, 13));
+        card.addView(text, Ui.wide());
+        return card;
+    }
+
+    @NonNull
+    private View pair(@NonNull View first, @NonNull View second) {
+        var box = width.tablet() ? ui.row(16) : ui.column(12);
+        box.addView(first, width.tablet() ? new LinearLayout.LayoutParams(0, Ui.MATCH, 1) : Ui.fill());
+        box.addView(second, width.tablet() ? new LinearLayout.LayoutParams(0, Ui.MATCH, 1) : Ui.fill());
+        return box;
+    }
+
+    @NonNull
+    private LinearLayout setting(@NonNull String title, @NonNull View value) {
+        var row = ui.entry(null);
+        row.setMinimumHeight(ui.dp(60));
+        row.addView(ui.text(title, Ui.TEXT, ui.body), Ui.wide());
+        row.addView(value);
+        return row;
+    }
+
+    @NonNull
+    private View input(@NonNull String hint, @NonNull String value, boolean secret, @NonNull Consumer<String> changed) {
+        var box = new TextInputLayout(context);
+        box.setHint(hint);
+        if (secret) box.setEndIconMode(TextInputLayout.END_ICON_PASSWORD_TOGGLE);
+        var input = new TextInputEditText(box.getContext());
+        input.setInputType(InputType.TYPE_CLASS_TEXT | (secret ? InputType.TYPE_TEXT_VARIATION_PASSWORD : InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS));
+        input.setSingleLine(true);
+        input.setText(value);
+        input.addTextChangedListener(new SimpleTextWatcher() {
+            @Override
+            public void afterTextChanged(Editable text) {
+                changed.accept(text.toString());
+            }
+        });
+        box.addView(input);
+        return box;
+    }
+
+    @NonNull
+    private String size(long bytes) {
+        return Formatter.formatFileSize(context, Math.max(0, bytes));
+    }
+
+    // ---- which system
+
+    private void welcome() {
+        var head = ui.column(6);
+        head.setGravity(Gravity.CENTER_HORIZONTAL);
+        head.addView(ui.logo(), new LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP));
+        var title = ui.title("欢迎", width.tablet() ? 34 : 28);
+        ui.pad(title, 0, 20, 0, 12);
+        head.addView(title, new LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP));
+        content.addView(head, Ui.fill());
+        content.addView(pair(
+            system(R.drawable.auxos_logo, "只使用 AuxOS", true, vm::leaveSetup),
+            system(R.drawable.ic_key_windows, "安装 Windows", true, () -> vm.setupStep(Step.PLACE))), Ui.fill());
+        content.addView(pair(
+            system(R.drawable.ic_system_linux, "安装 Linux", false, () -> { }),
+            system(R.drawable.ic_system_xnu, "安装 XNU", false, () -> { })), Ui.fill());
+        if (state.root != UiState.Root.GRANTED) footer.addView(HomeScreen.root(ui, vm, state), new LinearLayout.LayoutParams(ui.dp(360), Ui.WRAP));
+    }
+
+    @NonNull
+    private View system(@DrawableRes int icon, @NonNull String title, boolean there, @NonNull Runnable action) {
+        var card = option(icon, title, null, false, there, action);
+        card.addView(there ? ui.icon(R.drawable.ic_line_chevron, Ui.MUTED, 20) : ui.pill("未实现", Ui.MUTED));
+        return card;
+    }
+
+    // ---- where to
+
+    private void read() {
+        if (reading) return;
+        reading = true;
+        runOnPool(() -> {
+            String error = null;
+            var store = new DiskStore();
+            List<cn.classfun.auxos.launcher.windows.lib.store.disk.PhysicalDisk> disks = List.of();
+            try {
+                store.load(context);
+                disks = DiskStore.physicalDisks();
+            } catch (Exception e) {
+                error = String.valueOf(e.getMessage());
+            }
+            var found = disks;
+            var why = error;
+            page.post(() -> {
+                reading = false;
+                var plan = state.setup;
+                plan.failed = why;
+                if (why == null) plan.read(found, store.freeBytes);
+                if (plan.step == Step.PLACE) draw();
+            });
+        });
+    }
+
+    private void place() {
+        var plan = state.setup;
+        heading();
+        buttons("上一步", "下一步", plan.placed(), () -> vm.setupStep(Step.SYSTEM));
+        if (state.root != UiState.Root.GRANTED) {
+            content.addView(HomeScreen.root(ui, vm, state), Ui.fill());
+            return;
+        }
+        if (plan.failed != null) {
+            content.addView(ui.text(DaemonMessages.explain(context, plan.failed), Ui.RED, 14));
+            content.addView(ui.outlined("重试", Ui.ACCENT, true, this::read));
+            return;
+        }
+        if (plan.places == null) {
+            var bar = new LinearProgressIndicator(context);
+            bar.setIndeterminate(true);
+            bar.setTrackColor(Ui.LINE);
+            content.addView(bar, Ui.fill());
+            return;
+        }
+        var image = option(R.drawable.ic_line_file, "虚拟磁盘", "可用空间 " + size(plan.free), !plan.own, true, () -> choose(false, plan.place));
+        var storage = plan.storage;
+        boolean any = plan.places.stream().anyMatch(Place::enough);
+        var ufs = option(R.drawable.ic_line_disk, "直接安装到 UFS", storage == null ? null : storage.storage() + " · " + size(storage.size()), plan.own, any,
+            () -> choose(true, plan.place));
+        if (!any) ufs.addView(ui.pill("空间不足", Ui.ORANGE));
+        content.addView(pair(image, ufs), Ui.fill());
+        if (plan.own) {
+            var card = ui.card();
+            for (int i = 0; i < plan.places.size(); i++) {
+                if (i > 0) card.addView(ui.divider());
+                card.addView(place(plan.places.get(i), i));
+            }
+            content.addView(card, Ui.fill());
+        }
+        if (!plan.own) image();
+        var at = plan.chosen();
+        if (at == null ? plan.own : at.kind() == Kind.REPLACE) return;
+        long most = at == null ? plan.virtualMost() : at.most();
+        if (most < SetupPlan.LEAST) {
+            content.addView(ui.text("固定大小至少需要 " + size(SetupPlan.LEAST) + "，还差 " + size(SetupPlan.LEAST - most), Ui.RED, 14));
+            return;
+        }
+        var field = new SizeField(ui, "Windows 的大小", plan.size, SetupPlan.LEAST, most);
+        field.listen(() -> {
+            plan.size = field.bytes();
+            buttons("上一步", "下一步", plan.placed(), () -> vm.setupStep(Step.SYSTEM));
+        });
+        content.addView(field.view(), Ui.fill());
+    }
+
+    /** What kind of file the virtual disk is. */
+    private void image() {
+        var plan = state.setup;
+        var card = ui.card();
+        var formats = List.of("vhdx", "qcow2", "raw");
+        var row = setting("格式", ui.dropdown(List.of("VHDX", "QCOW2", "RAW"), formats.indexOf(plan.format), i -> {
+            plan.format = formats.get(i);
+            // only a VHDX comes both ways
+            if (i > 0) plan.fixed = i == 2;
+            plan.settle();
+            draw();
+        }));
+        if (!plan.format.equals("vhdx")) row.addView(ui.pill("AuxOS 不能启动", Ui.ORANGE), 1);
+        card.addView(row);
+        card.addView(ui.divider());
+        var kinds = List.of("动态扩展", "固定大小");
+        card.addView(setting("空间", plan.format.equals("vhdx") ? ui.dropdown(kinds, plan.fixed ? 1 : 0, i -> {
+            plan.fixed = i == 1;
+            plan.settle();
+            draw();
+        }) : ui.text(kinds.get(plan.fixed ? 1 : 0), Ui.MUTED, 15)));
+        content.addView(card, Ui.fill());
+    }
+
+    private void choose(boolean own, int place) {
+        var plan = state.setup;
+        plan.own = own;
+        plan.place = place;
+        plan.settle();
+        draw();
+    }
+
+    @NonNull
+    private View place(@NonNull Place place, int index) {
+        var part = place.part();
+        boolean chosen = index == state.setup.place, enough = place.enough();
+        var row = ui.entry(enough ? () -> choose(true, index) : null);
+        row.setMinimumHeight(ui.dp(68));
+        var dot = new BootScreen.MarkView(context, ui.dp(2));
+        dot.set(chosen ? BootScreen.Mark.ACTIVE : BootScreen.Mark.WAITING);
+        row.addView(dot, ui.size(24, 24));
+        var text = ui.column(2);
+        var name = switch (place.kind()) {
+            case REPLACE -> "替换 " + part.title();
+            case ROOM -> "未使用的空间";
+            case CARVE -> "从安卓划出空间";
+        };
+        text.addView(ui.text(name, enough ? Ui.TEXT : Ui.MUTED, 16));
+        text.addView(ui.text(switch (place.kind()) {
+            case REPLACE -> part.typeName() + " · " + size(part.size()) + " · 分区 " + part.number();
+            case ROOM -> size(part.size());
+            case CARVE -> "最多 " + size(place.most());
+        }, Ui.MUTED, 13));
+        row.addView(text, Ui.wide());
+        if (!enough) row.addView(ui.pill("至少需要 " + size(SetupPlan.LEAST), Ui.ORANGE));
+        else if (place.kind() == Kind.REPLACE) row.addView(ui.pill("清空", Ui.RED));
+        return row;
+    }
+
+    // ---- how it is set up
+
+    /** From the catalog of wintool. */
+    private void readVersions() {
+        var plan = state.setup;
+        plan.versionsFailed = null;
+        runOnPool(() -> {
+            JSONArray rows = null;
+            String error = null;
+            try {
+                var answer = WindowsOperationClient.runBlocking(WindowsOperationClient.uupUpdatesOp("arm64", "", 50), null).optJSONObject("uupCatalog");
+                rows = answer == null ? null : answer.optJSONArray("items");
+            } catch (Exception e) {
+                error = String.valueOf(e.getMessage());
+            }
+            var found = rows;
+            var why = error;
+            page.post(() -> {
+                if (found != null) plan.readVersions(found);
+                plan.versionsFailed = found == null ? String.valueOf(why) : plan.versions.isEmpty() ? "没有可以下载的版本" : null;
+                if (state.setup == plan && plan.step == Step.SYSTEM) draw();
+            });
+        });
+    }
+
+    @NonNull
+    private View versions() {
+        var plan = state.setup;
+        if (plan.versionsFailed != null) {
+            var row = ui.entry(null);
+            row.setMinimumHeight(ui.dp(60));
+            row.addView(ui.text(DaemonMessages.explain(context, plan.versionsFailed), Ui.RED, 14), Ui.wide());
+            row.addView(ui.action("重试", () -> {
+                readVersions();
+                draw();
+            }));
+            return row;
+        }
+        if (plan.versions == null) return setting("系统版本", ui.text("正在读取…", Ui.MUTED, 15));
+        var names = new ArrayList<String>();
+        for (var one : plan.versions) names.add(one.name() + " (" + one.build() + ")");
+        return setting("系统版本", ui.dropdown(names, plan.version, i -> {
+            plan.version = i;
+            draw();
+        }));
+    }
+
+    private void system() {
+        var plan = state.setup;
+        heading();
+        Runnable ready = () -> buttons("上一步", "下一步", plan.described(), () -> vm.setupStep(Step.CHECK));
+        ready.run();
+        var image = ui.card();
+        image.addView(setting("来源", ui.dropdown(List.of("在线下载", "本地文件"), plan.local ? 1 : 0, i -> {
+            plan.local = i == 1;
+            draw();
+        })));
+        if (plan.local) {
+            image.addView(ui.divider());
+            var row = ui.entry(null);
+            row.setMinimumHeight(ui.dp(60));
+            row.addView(Ui.oneLine(ui.text(plan.file == null ? "ISO / WIM / ESD" : plan.fileName, plan.file == null ? Ui.MUTED : Ui.TEXT, ui.body), TextUtils.TruncateAt.MIDDLE), Ui.wide());
+            row.addView(ui.action(plan.file == null ? "选择" : "更换", host::pickSystem));
+            image.addView(row);
+        } else {
+            image.addView(ui.divider());
+            image.addView(versions());
+            image.addView(ui.divider());
+            var names = new ArrayList<String>();
+            for (var one : EDITIONS) names.add(WindowsLocaleHelper.formatEdition(context, one, one));
+            image.addView(setting("版本类型", ui.dropdown(names, Math.max(0, EDITIONS.indexOf(plan.edition)), i -> {
+                plan.edition = EDITIONS.get(i);
+                draw();
+            })));
+            image.addView(ui.divider());
+            var tongues = new ArrayList<String>();
+            for (var one : LANGUAGES) tongues.add(WindowsLocaleHelper.formatLocale(context, one));
+            image.addView(setting("语言", ui.dropdown(tongues, language(), i -> {
+                plan.language = LANGUAGES.get(i);
+                draw();
+            })));
+        }
+        content.addView(image, Ui.fill());
+        var account = ui.card();
+        ui.pad(account, 16, 4, 16, 8);
+        account.addView(ui.label("本地账户"));
+        account.addView(ui.toggle("跳过 OOBE", plan.skipOobe, () -> {
+            plan.skipOobe = !plan.skipOobe;
+            draw();
+        }));
+        content.addView(account, Ui.fill());
+        if (!plan.skipOobe) return; // Windows asks for the account then
+        var fields = ui.column(10);
+        ui.pad(fields, 0, 6, 0, 4);
+        fields.addView(input("用户名", plan.user, false, text -> {
+            plan.user = text;
+            ready.run();
+        }), Ui.fill());
+        fields.addView(input("密码（可留空）", plan.password, true, text -> plan.password = text), Ui.fill());
+        account.addView(fields, Ui.fill());
+        account.addView(ui.toggle("自动登录", plan.signIn, () -> {
+            plan.signIn = !plan.signIn;
+            draw();
+        }));
+    }
+
+    /** The one of the device, else a neighbour, else English. */
+    private int language() {
+        var wanted = state.setup.language.toLowerCase(java.util.Locale.ROOT);
+        if (wanted.startsWith("zh")) wanted = wanted.contains("hant") || wanted.endsWith("tw") || wanted.endsWith("hk") || wanted.endsWith("mo") ? "zh-tw" : "zh-cn";
+        int at = LANGUAGES.indexOf(wanted);
+        for (int i = 0; at < 0 && i < LANGUAGES.size(); i++) if (LANGUAGES.get(i).startsWith(wanted.split("-")[0] + "-")) at = i;
+        return at < 0 ? LANGUAGES.indexOf("en-us") : at;
+    }
+
+    // ---- is that right
+
+    private void check() {
+        var plan = state.setup;
+        var at = plan.chosen();
+        heading();
+        var card = ui.card();
+        line(card, "系统", plan.local ? plan.system() : plan.system() + " " + WindowsLocaleHelper.formatEdition(context, plan.edition, plan.edition));
+        if (!plan.local) line(card, "语言", WindowsLocaleHelper.formatLocale(context, LANGUAGES.get(language())));
+        line(card, "位置", at == null ? "虚拟磁盘 · " + plan.format.toUpperCase(java.util.Locale.ROOT) : switch (at.kind()) {
+            case REPLACE -> "替换 " + at.part().title() + "（分区 " + at.part().number() + "）";
+            case ROOM -> "UFS · 未使用的空间";
+            case CARVE -> "UFS · 从安卓划出空间";
+        });
+        line(card, "大小", size(plan.size) + (at != null ? "" : plan.fixed ? " · 固定大小" : " · 动态扩展"));
+        line(card, "账户", !plan.skipOobe ? "首次启动时设置" : plan.user + (plan.password.isEmpty() ? " · 无密码" : "") + (plan.signIn ? " · 自动登录" : ""));
+        content.addView(card, Ui.fill());
+        if (at != null && at.kind() != Kind.ROOM) content.addView(danger(at), Ui.fill());
+        Runnable ready = () -> buttons("上一步", at != null && at.kind() == Kind.REPLACE ? "清空并安装" : "安装", plan.agreed(), () -> {
+            plan.done = 0;
+            vm.setupStep(Step.WORK);
+        });
+        ready.run();
+        if (at == null || at.kind() != Kind.CARVE) return;
+        var boxes = ui.column(0);
+        boxes.addView(box("我已知晓该功能可能损坏已有安卓系统内的用户数据", plan.known, on -> {
+            plan.known = on;
+            ready.run();
+        }), Ui.fill());
+        boxes.addView(box("我已经备份了安卓系统内的所有用户数据", plan.saved, on -> {
+            plan.saved = on;
+            ready.run();
+        }), Ui.fill());
+        content.addView(boxes, Ui.fill());
+    }
+
+    private void line(@NonNull LinearLayout card, @NonNull String title, @NonNull String value) {
+        if (card.getChildCount() > 0) card.addView(ui.divider());
+        var row = ui.entry(null);
+        row.setMinimumHeight(ui.dp(46));
+        row.addView(ui.text(title, Ui.MUTED, ui.body));
+        var text = ui.text(value, Ui.TEXT, ui.body);
+        text.setGravity(Gravity.END);
+        row.addView(text, Ui.wide());
+        card.addView(row);
+    }
+
+    @NonNull
+    private View danger(@NonNull Place at) {
+        var box = ui.row(14);
+        box.setBackground(ui.shape(Ui.tint(Ui.RED), Ui.RED, 18));
+        ui.pad(box, 18, 16, 18, 16);
+        box.addView(ui.icon(R.drawable.ic_line_warning, Ui.RED, 28));
+        var text = ui.column(4);
+        boolean all = at.kind() == Kind.REPLACE;
+        text.addView(Ui.medium(ui.text(all ? at.part().title() + " 里的所有文件都会丢失" : "可能摧毁安卓系统内的所有用户数据", Ui.RED, 16)));
+        text.addView(ui.text(all ? "分区 " + at.part().number() + " · " + size(at.part().size()) + " · 无法恢复"
+            : "userdata  " + size(at.part().size()) + " → " + size(at.part().size() - state.setup.size - SetupPlan.BESIDE), Ui.SUB, 13));
+        box.addView(text, Ui.wide());
+        return box;
+    }
+
+    @NonNull
+    private View box(@NonNull String text, boolean on, @NonNull Consumer<Boolean> changed) {
+        var box = new MaterialCheckBox(context);
+        box.setText(text);
+        box.setTextColor(Ui.TEXT);
+        box.setTextSize(15);
+        box.setMinHeight(ui.dp(48));
+        box.setChecked(on);
+        box.setOnCheckedChangeListener((view, now) -> changed.accept(now));
+        return box;
+    }
+
+    // ---- the installation
+
+    /** Stands in for the installation until there is one: it only counts, and changes nothing on the device. */
+    private void sample() {
+        var plan = state.setup;
+        if (plan.step != Step.WORK || !page.isAttachedToWindow()) return;
+        plan.done += 0.02f;
+        if (plan.done >= 1) {
+            vm.setupStep(Step.DONE);
+            return;
+        }
+        draw();
+        page.postDelayed(this::sample, 300);
+    }
+
+    private void work() {
+        var plan = state.setup;
+        boolean own = plan.own;
+        var top = ui.row(12);
+        top.addView(ui.title("正在安装 Windows", 24), Ui.wide());
+        top.addView(ui.pill("预览", Ui.ORANGE));
+        content.addView(top, Ui.fill());
+        var bar = new LinearProgressIndicator(context);
+        bar.setMax(1000);
+        bar.setProgress(Math.round(plan.done * 1000));
+        bar.setTrackThickness(ui.dp(6));
+        bar.setTrackCornerRadius(ui.dp(3));
+        bar.setIndicatorColor(Ui.ACCENT);
+        bar.setTrackColor(Ui.LINE);
+        content.addView(bar, Ui.fill());
+        content.addView(Ui.mono(ui.text(Math.round(plan.done * 100) + "%", Ui.MUTED, 14)));
+        var card = ui.card();
+        ui.pad(card, 16, 8, 16, 8);
+        for (int i = 0; i < STAGES.size(); i++) {
+            var name = i == 1 && !own ? "创建虚拟磁盘" : i == 0 && plan.local ? "检查映像" : STAGES.get(i);
+            float from = i == 0 ? 0 : ENDS[i - 1];
+            boolean over = plan.done >= ENDS[i], now = !over && plan.done >= from;
+            var row = ui.row(14);
+            row.setMinimumHeight(ui.dp(52));
+            var mark = new BootScreen.MarkView(context, ui.dp(2));
+            mark.set(over ? BootScreen.Mark.DONE : now ? BootScreen.Mark.ACTIVE : BootScreen.Mark.WAITING);
+            row.addView(mark, ui.size(26, 26));
+            var text = ui.text(name, over || now ? Ui.TEXT : Ui.MUTED, ui.body);
+            if (now) text.setTypeface(Typeface.DEFAULT_BOLD);
+            row.addView(text, Ui.wide());
+            if (now) row.addView(Ui.mono(ui.text(Math.round((plan.done - from) / (ENDS[i] - from) * 100) + "%", Ui.MUTED, 13)));
+            card.addView(row, Ui.fill());
+        }
+        content.addView(card, Ui.fill());
+        footer.addView(ui.outlined("取消", Ui.TEXT, true, () -> vm.setupStep(Step.CHECK)), Ui.wide());
+        footer.addView(new Space(context), Ui.wide());
+    }
+
+    private void done() {
+        var plan = state.setup;
+        var head = ui.column(16);
+        head.setGravity(Gravity.CENTER_HORIZONTAL);
+        var mark = new BootScreen.MarkView(context, ui.dp(4));
+        mark.set(BootScreen.Mark.DONE);
+        head.addView(mark, ui.size(88, 88));
+        head.addView(ui.title("Windows 已安装", 26), new LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP));
+        head.addView(ui.pill("预览", Ui.ORANGE), new LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP));
+        content.addView(head, Ui.fill());
+        if (plan.own || plan.format.equals("vhdx")) {
+            var card = ui.card();
+            card.addView(ui.toggle("设为默认启动", plan.start, () -> {
+                plan.start = !plan.start;
+                draw();
+            }));
+            content.addView(card, Ui.fill());
+        }
+        footer.addView(ui.outlined("回到主页", Ui.TEXT, true, vm::leaveSetup), Ui.wide());
+        footer.addView(ui.filled("启动 AuxOS", false, () -> { }), Ui.wide());
+    }
+}

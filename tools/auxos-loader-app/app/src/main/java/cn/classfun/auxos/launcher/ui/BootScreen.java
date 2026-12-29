@@ -28,11 +28,11 @@ public final class BootScreen implements Screen {
     private static final String[] TITLES = {
         "检查 Root 与内核版本", "载入内核模块", "载入镜像", "生成设备树", "准备跳转", "跳转到 AuxOS"};
 
-    private enum Mark {WAITING, ACTIVE, DONE, FAILED}
+    enum Mark {WAITING, ACTIVE, DONE, FAILED}
 
     /** A ring, a dot in it, a tick or a cross. */
     @SuppressLint("ViewConstructor")
-    private static final class MarkView extends View {
+    static final class MarkView extends View {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final float stroke;
         private Mark mark = Mark.WAITING;

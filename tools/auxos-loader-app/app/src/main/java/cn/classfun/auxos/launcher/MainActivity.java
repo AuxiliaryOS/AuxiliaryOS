@@ -3,6 +3,7 @@ package cn.classfun.auxos.launcher;
 
 import android.content.Intent;
 import android.os.Bundle;
+import android.provider.OpenableColumns;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 
@@ -27,13 +28,14 @@ import cn.classfun.auxos.launcher.ui.LogScreen;
 import cn.classfun.auxos.launcher.ui.Screen;
 import cn.classfun.auxos.launcher.ui.Screen.Width;
 import cn.classfun.auxos.launcher.ui.SettingsScreen;
+import cn.classfun.auxos.launcher.ui.SetupScreen;
 import cn.classfun.auxos.launcher.ui.Ui;
 import cn.classfun.auxos.launcher.windows.DiskToolsActivity;
 
 public final class MainActivity extends AppCompatActivity implements Screen.Host {
     private LauncherViewModel vm;
     private FrameLayout root;
-    private ActivityResultLauncher<String[]> files;
+    private ActivityResultLauncher<String[]> files, systems;
     /** What the file that is being picked is for. */
     private ImageKind pickedKind = ImageKind.KERNEL;
     private boolean pickedSelect;
@@ -51,6 +53,16 @@ public final class MainActivity extends AppCompatActivity implements Screen.Host
         vm = new ViewModelProvider(this).get(LauncherViewModel.class);
         files = registerForActivityResult(new ActivityResultContracts.OpenDocument(), uri -> {
             if (uri != null) vm.add(pickedKind, uri, pickedSelect);
+        });
+        systems = registerForActivityResult(new ActivityResultContracts.OpenDocument(), uri -> {
+            if (uri == null) return;
+            var name = String.valueOf(uri.getLastPathSegment());
+            try (var row = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+                if (row != null && row.moveToFirst() && !row.isNull(0)) name = row.getString(0);
+            } catch (RuntimeException e) {
+                // it is only shown
+            }
+            vm.setupFile(uri, name);
         });
         back = new OnBackPressedCallback(false) {
             @Override
@@ -86,6 +98,7 @@ public final class MainActivity extends AppCompatActivity implements Screen.Host
         }
         var wanted = state.boot != null ? BootScreen.class : switch (state.page) {
             case HOME -> HomeScreen.class;
+            case SETUP -> SetupScreen.class;
             case SETTINGS -> SettingsScreen.class;
             case CMDLINE -> now.tablet() ? SettingsScreen.class : CmdlineScreen.class;
             case LOG -> LogScreen.class;
@@ -93,13 +106,16 @@ public final class MainActivity extends AppCompatActivity implements Screen.Host
         if (screen == null || screen.getClass() != wanted) {
             screen = wanted == BootScreen.class ? new BootScreen(ui, vm, now)
                 : wanted == HomeScreen.class ? new HomeScreen(ui, vm, this, now)
+                : wanted == SetupScreen.class ? new SetupScreen(ui, vm, this, now)
                 : wanted == SettingsScreen.class ? new SettingsScreen(ui, vm, this, now)
                 : wanted == CmdlineScreen.class ? new CmdlineScreen(ui, vm) : new LogScreen(ui, vm);
             root.removeAllViews();
             root.addView(screen.view(), Ui.MATCH, Ui.MATCH);
         }
         screen.bind(state);
-        back.setEnabled(state.boot == null && state.page != UiState.Page.HOME);
+        boolean start = state.page == UiState.Page.HOME
+            || state.page == UiState.Page.SETUP && state.setup.first && state.setup.step == SetupPlan.Step.WELCOME;
+        back.setEnabled(state.boot == null && !start);
         if (picker != null) {
             if (picker.dialog.isShowing()) picker.bind(state);
             else picker = null;
@@ -120,6 +136,11 @@ public final class MainActivity extends AppCompatActivity implements Screen.Host
         pickedKind = kind;
         pickedSelect = select;
         files.launch(new String[]{"*/*"});
+    }
+
+    @Override
+    public void pickSystem() {
+        systems.launch(new String[]{"*/*"});
     }
 
     @Override
