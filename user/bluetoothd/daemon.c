@@ -37,6 +37,9 @@ static volatile sig_atomic_t stopping;
 static void stop(int signal){(void)signal;stopping=1;}
 
 static void memory_only(struct manager*m,int error){
+	int now=0;
+	/* confd says this of a broken store too, but then it is there to be asked */
+	if(bluetoothd_backend_gone(error)&&!bluetoothd_backend_status(m->client,&now)&&bluetoothd_backend_pending(now))error=now;
 	m->store.secret=false;m->storage_error=error?:EIO;
 	/* confd goes away and comes back at any point; retry_store() then saves what is in memory */
 	if(bluetoothd_backend_pending(m->storage_error)){

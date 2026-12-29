@@ -544,8 +544,9 @@ def main():
             d["Address"] for d in s.get("Devices", []) if d["Paired"]})
         assert expected_bonds <= {
             d["Address"] for d in restored["Devices"] if d["Paired"]}
-        assert "secret backend is not open" not in guest.history, \
-            "a pending secret backend is a startup dependency, not a warning"
+        for message in ("secret backend is not open", "secret store unavailable"):
+            assert message not in guest.history, \
+                "a pending secret backend is a startup dependency, not a warning"
 
         # A store of its own, in place of the system's: nothing of that is asked for after this.
         guest.command("esysctl stop bluetoothd")

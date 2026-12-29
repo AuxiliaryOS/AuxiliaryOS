@@ -46,6 +46,14 @@ int main(void){
 	check(bluetoothd_backend_status(0,&error)==0&&
 		!bluetoothd_backend_pending(error)&&error==ENOENT,
 		"provisioning failure is not a pending backend");
+	for(unsigned i=0;i<2;i++){
+		status_result=-1;status_error=i?ECONNRESET:ENOENT;error=0;
+		check(bluetoothd_backend_gone(status_error)&&bluetoothd_backend_status(0,&error)==0&&
+			bluetoothd_backend_pending(error),
+			i?"a backend that goes away while asked is pending":"a backend that is not there is pending");
+	}
+	check(!bluetoothd_backend_gone(ENOKEY)&&!bluetoothd_backend_gone(EIO)&&!bluetoothd_backend_gone(0),
+		"no other error is taken for a missing backend");
 	printf("bluetoothd backend status self test done: %u passed, %u failed\n",
 		passed,failed);
 	return failed?1:0;

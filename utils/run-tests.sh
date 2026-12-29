@@ -6730,7 +6730,7 @@ fi
 run_case "bluetooth-backend" 1 yes \
 	"loglevel=6 rdinit=/bin/bluetoothd-backend-selftest poweroff_after_test"
 expect_in "bluetooth-backend" "$LOGDIR/bluetooth-backend.log" \
-	'bluetoothd backend status self test done: 6 passed, 0 failed' \
+	'bluetoothd backend status self test done: 9 passed, 0 failed' \
 	'backend status failures keep their real errors instead of going pending'
 
 TESTS=$((TESTS+1))
