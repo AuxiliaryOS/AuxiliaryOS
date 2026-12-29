@@ -114,6 +114,9 @@
     <string name="windows_resize_only_larger">只能擴大，最大 %1$d GiB</string>
     <string name="windows_resize_in_use">請先啟動一次 Windows 並完全關機</string>
     <string name="windows_resize_no">Windows 分割區不在磁碟末端</string>
+    <string name="windows_disk_exported">這個磁碟已匯出到檔案管理，請先停止匯出。</string>
+    <string name="windows_disk_over_usb">這個磁碟正透過 USB 掛載，請先中斷。</string>
+    <string name="windows_disk_in_use">這個磁碟正在使用中：可能已匯出、正透過 USB 掛載，或被別的程式開啟。請先結束使用。</string>
     <string name="windows_resize_invalid">不能設為這個容量</string>
     <string name="windows_resize_only_vhdx">只支援 VHDX</string>
     <string name="windows_resize_snapshots">磁碟有快照</string>

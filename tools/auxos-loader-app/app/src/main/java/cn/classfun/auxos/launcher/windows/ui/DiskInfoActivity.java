@@ -46,6 +46,7 @@ import cn.classfun.auxos.launcher.windows.ExportDialog;
 import cn.classfun.auxos.launcher.windows.UsbExportDialog;
 import cn.classfun.auxos.launcher.windows.disk.DiskFormat;
 import cn.classfun.auxos.launcher.windows.lib.daemon.DaemonConnection;
+import cn.classfun.auxos.launcher.windows.lib.daemon.DaemonMessages;
 import cn.classfun.auxos.launcher.windows.lib.daemon.WindowsOperationClient;
 import cn.classfun.auxos.launcher.windows.lib.store.disk.DiskConfig;
 import cn.classfun.auxos.launcher.windows.lib.store.disk.DiskStore;
@@ -110,6 +111,9 @@ public final class DiskInfoActivity extends PageActivity {
     /** Of its files to other apps. */
     @Nullable
     private String export;
+    /** Why there is no root: somebody writes to the disk meanwhile. */
+    @Nullable
+    private String layersFailed;
     @Nullable
     private Node root;
     private Tab tab = Tab.INFO;
@@ -150,7 +154,7 @@ public final class DiskInfoActivity extends PageActivity {
             var all = new ArrayList<DiskConfig>();
             DiskConfig own = null;
             Node tree = null;
-            String error = null, answer = "", lent = null;
+            String error = null, answer = "", lent = null, hidden = null;
             UsbExport lentUsb = null;
             try {
                 store.load(this);
@@ -162,10 +166,15 @@ public final class DiskInfoActivity extends PageActivity {
                 lent = ExportDialog.exportOf(this, id.toString());
                 lentUsb = UsbExport.status();
                 answer += lent + lentUsb;
-                if (own != null && own.getFormat() == DiskFormat.VHDX) {
+                if (own != null && own.getFormat() == DiskFormat.VHDX) try {
                     var nodes = WindowsOperationClient.runBlocking(operation("disk-layers", id), null);
                     tree = tree(nodes);
                     answer += nodes;
+                } catch (Exception e) {
+                    // Lent for writing. That is ended on this page, so all the rest of it has to be there.
+                    if (lent == null && (lentUsb == null || !lentUsb.id().equals(id.toString()))) throw e;
+                    hidden = String.valueOf(e.getMessage());
+                    answer += hidden;
                 }
             } catch (Exception e) {
                 error = String.valueOf(e.getMessage());
@@ -176,6 +185,7 @@ public final class DiskInfoActivity extends PageActivity {
             var said = answer;
             var exported = lent;
             var overUsb = lentUsb;
+            var noLayers = hidden;
             runOnUiThread(() -> {
                 if (gone() || mine != asked || busy) return;
                 if (found == null && why == null) {
@@ -190,6 +200,7 @@ public final class DiskInfoActivity extends PageActivity {
                 export = exported;
                 usb = overUsb;
                 root = first;
+                layersFailed = noLayers;
                 show();
             });
         });
@@ -496,7 +507,7 @@ public final class DiskInfoActivity extends PageActivity {
         var actions = new ArrayList<Choice>();
         actions.add(new Choice("Windows 磁盘设置", () -> startActivity(WindowsDiskServiceActivity.createIntent(this, id))));
         actions.add(export == null
-            ? new Choice("导出到文件管理", () -> ExportDialog.start(this, ui, id.toString(), disk.getName(), true, this::load))
+            ? new Choice("导出到文件管理", () -> ExportDialog.disk(this, ui, id.toString(), disk.getName(), this::load))
             : new Choice("停止导出", () -> ExportDialog.stop(this, export, this::load)));
         var usbDialog = new UsbExportDialog(this, ui, this::load);
         actions.add(usb != null && usb.id().equals(id.toString()) ? new Choice("断开 USB 挂载", usbDialog::stop)
@@ -545,7 +556,7 @@ public final class DiskInfoActivity extends PageActivity {
     }
 
     private void showSnapshots(@NonNull DiskConfig disk) {
-        if (root == null) return;
+        if (root == null) { showNoLayers(); return; }
         var card = listCard("快照", "创建快照", () -> snapshot(disk));
         var path = root.path();
         var stem = disk.getName().substring(0, disk.getName().lastIndexOf('.') + 1);
@@ -554,9 +565,17 @@ public final class DiskInfoActivity extends PageActivity {
     }
 
     private void showLayers(@NonNull DiskConfig disk) {
-        if (root == null) return;
+        if (root == null) { showNoLayers(); return; }
         var card = listCard("层级", DERIVE, () -> derive(disk));
         for (var layer : layers(root)) addLayer(card, layer, 0, new HashSet<>(root.path()));
+        add(card);
+    }
+
+    private void showNoLayers() {
+        if (layersFailed == null) return;
+        var card = ui.card();
+        ui.pad(card, 16, 16, 16, 16);
+        card.addView(ui.text(DaemonMessages.explain(this, layersFailed), Ui.MUTED, 14));
         add(card);
     }
 

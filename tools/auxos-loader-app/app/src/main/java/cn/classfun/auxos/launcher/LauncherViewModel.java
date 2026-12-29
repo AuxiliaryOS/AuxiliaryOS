@@ -59,6 +59,8 @@ public final class LauncherViewModel extends AndroidViewModel {
     /** Until its thread is through, also after it was cancelled. */
     @Nullable
     private Run run;
+    @Nullable
+    private SetupInstall install;
 
     public LauncherViewModel(@NonNull Application app) {
         super(app);
@@ -159,10 +161,32 @@ public final class LauncherViewModel extends AndroidViewModel {
     void setupFile(@NonNull Uri file, @NonNull String name) {
         now.setup.file = file;
         now.setup.fileName = name;
+        now.setup.images = null;
+        now.setup.imagesFailed = null;
         changed();
     }
 
+    /** Also another try. */
+    public void install() {
+        var plan = now.setup;
+        if (plan.running) return;
+        plan.begin();
+        plan.step = SetupPlan.Step.WORK;
+        changed();
+        install = new SetupInstall(getApplication(), plan, step -> main.post(() -> {
+            step.run();
+            if (now.setup == plan) changed();
+        }));
+        install.start();
+    }
+
+    public void cancelInstall() {
+        if (install != null) install.cancel();
+    }
+
     public void leaveSetup() {
+        var plan = now.setup;
+        if (plan.step == SetupPlan.Step.DONE && plan.start && plan.entry != null) prefs.setBootDefault(plan.entry);
         prefs.setWelcomed();
         go(UiState.Page.HOME);
     }

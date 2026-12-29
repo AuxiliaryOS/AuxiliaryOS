@@ -272,7 +272,10 @@ Json::Value WindowsDisks::execute(const Json::Value& request, Fd file) {
             wanted.title = request["title"].isString() ? request["title"].asString() : std::string();
             if (request["diskId"].isString()) {
                 wanted.id = request["diskId"].asString();
-                wanted.path = HostPathMapper::to_physical(disks_.disk_path(wanted.id), true);
+                const auto path = disks_.disk_path(wanted.id);
+                // Nobody else changes or deletes it then, whatever page that is asked on.
+                wanted.lease = disks_.lease(path, !wanted.read_only, "Disk is lent over USB");
+                wanted.path = HostPathMapper::to_physical(path, true);
             }
             for (const auto& one : request["partitions"]) wanted.partitions.push_back(one.asString());
             if (wanted.path.empty()) check_partitions(wanted.partitions);

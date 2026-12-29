@@ -50,6 +50,11 @@ public final class DaemonMessages {
         + "(\\d+) given, at most (\\d+) at once|(\\S+) given, (\\d+) to (\\d+) allowed|"
         + "too long: (\\d+) bytes, at most (\\d+)|(missing|empty|none given)|not allowed: (.*))", Pattern.DOTALL);
 
+    /** From saf_export.cpp. */
+    private static final String EXPORTED = "This disk is open to the Files app";
+    /** From disk_file_leases.cpp and configuration.cpp, with the program that has it if that is known; and from service.cpp. */
+    private static final String IN_USE = "Disk file is in use", OVER_USB = "Disk is lent over USB";
+
     /** The reason in the words of the screens, and below it what the service said, for a report. */
     @Nullable
     public static String explain(@NonNull Context context, @Nullable String message) {
@@ -57,6 +62,9 @@ public final class DaemonMessages {
         var error = KNOWN.get(message.trim());
         var known = error == null ? null : WintoolErrors.text(context, error);
         if (known != null) return known + "\n\n" + message.trim();
+        if (message.contains(EXPORTED)) return context.getString(R.string.windows_disk_exported);
+        if (message.contains(OVER_USB)) return context.getString(R.string.windows_disk_over_usb);
+        if (message.contains(IN_USE)) return context.getString(R.string.windows_disk_in_use) + (message.contains(IN_USE + ": ") ? "\n\n" + message.trim() : "");
         var m = REFUSED.matcher(message.trim());
         if (!m.matches()) return message;
         var what = field(context, m.group(2));

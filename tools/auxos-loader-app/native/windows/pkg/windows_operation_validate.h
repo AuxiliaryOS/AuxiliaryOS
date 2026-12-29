@@ -246,7 +246,7 @@ inline Json::Value validate_windows_operation(const Json::Value& op) {
     } else if (action == "uup-build") {
         allow_only({
             "action", "architecture", "catalogBuild", "language", "edition", "outputKind",
-            "outputPath", "sizeMib", "sectorSize", "dataOnly", "integrateUpdates", "offline", "apps",
+            "outputPath", "sizeMib", "dynamic", "sectorSize", "dataOnly", "integrateUpdates", "offline", "apps",
             "unattendPath", "unattendXml", "driverPath", "driverPaths",
             "installBuiltinDrivers", "builtinDriverIds", "autoTrustDriverCerts", "certPaths",
             "bcdTestSigning", "bcdNoIntegrityChecks", "bcdDebug", "tweaks", "targetDiskId", "formatEsp",
@@ -288,8 +288,14 @@ inline Json::Value validate_windows_operation(const Json::Value& op) {
             && kind != "iso" && kind != "wim" && kind != "esd") invalid();
         normalized["outputKind"] = kind;
         if (!on_target) normalized["outputPath"] = abs_path(look(op, "outputPath"));
+        // A VHDX that takes its room as it fills.
+        if (op.isMember("dynamic")) {
+            if (!look(op, "dynamic").isBool() || (op["dynamic"].asBool() && kind != "vhdx")) invalid();
+            normalized["dynamic"] = op["dynamic"].asBool();
+        }
         if (op.isMember("sizeMib")) {
-            if (!look(op, "sizeMib").isUInt() || look(op, "sizeMib").asUInt() < 8192 || look(op, "sizeMib").asUInt() > 262144) invalid(8192, 262144);
+            const unsigned most = op["dynamic"].asBool() ? 2097152 : 262144;
+            if (!look(op, "sizeMib").isUInt() || look(op, "sizeMib").asUInt() < 8192 || look(op, "sizeMib").asUInt() > most) invalid(8192, most);
             normalized["sizeMib"] = look(op, "sizeMib").asUInt();
         }
         if (op.isMember("sectorSize")) {
@@ -429,7 +435,7 @@ inline Json::Value validate_windows_operation(const Json::Value& op) {
         }
     } else if (action == "build-disk") {
         allow_only({
-            "action", "sourcePath", "index", "outputPath", "sizeMib", "format", "sectorSize", "dataOnly",
+            "action", "sourcePath", "index", "outputPath", "sizeMib", "dynamic", "format", "sectorSize", "dataOnly",
             "unattendPath", "unattendXml", "driverPath", "driverPaths",
             "installBuiltinDrivers", "builtinDriverIds", "autoTrustDriverCerts", "certPaths",
             "bcdTestSigning", "bcdNoIntegrityChecks", "bcdDebug", "tweaks", "targetDiskId", "formatEsp",
@@ -454,6 +460,10 @@ inline Json::Value validate_windows_operation(const Json::Value& op) {
         if (fmt != "qcow2" && fmt != "raw" && fmt != "vhd" && fmt != "vhdx"
             && fmt != "wim" && fmt != "esd" && fmt != "iso") invalid();
         normalized["format"] = fmt;
+        if (op.isMember("dynamic")) {
+            if (!look(op, "dynamic").isBool() || (op["dynamic"].asBool() && fmt != "vhdx")) invalid();
+            normalized["dynamic"] = op["dynamic"].asBool();
+        }
         const bool is_archive = (fmt == "wim" || fmt == "esd" || fmt == "iso");
         if (!on_target && (!is_archive || op.isMember("sizeMib"))) {
             if (!look(op, "sizeMib").isUInt() || look(op, "sizeMib").asUInt() < 8192 || look(op, "sizeMib").asUInt() > 4194304) invalid(8192, 4194304);

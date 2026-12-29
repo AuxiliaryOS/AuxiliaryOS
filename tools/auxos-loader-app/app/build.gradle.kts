@@ -168,8 +168,17 @@ abstract class PackWindowsDriversTask : DefaultTask() {
                 folder.walkTopDown().filter { it.isFile }.forEach {
                     files["$id/${it.relativeTo(folder).invariantSeparatorsPath}"] = checked(pack, it, sums)
                 }
+                // One that is only for a device below ROOT has no hardware to find it: the device is made with it.
+                var models = false
+                val ids = mutableListOf<String>()
+                for (line in lines) {
+                    if (line.startsWith("[")) models = line.contains(".NTarm64", true) && !line.contains("install", true)
+                    else if (models && '=' in line) ids += line.substringAfter('=').split(',').drop(1).map { it.trim().trim('"') }.filter { it.isNotEmpty() }
+                }
+                val root = ids.firstOrNull()?.takeIf { ids.all { one -> one.startsWith("ROOT\\", true) } }
                 drivers += mapOf("id" to id, "path" to id, "inf" to inf.name, "essential" to true,
-                    "name" to "$id ${version["driverver"].orEmpty().substringAfter(',').trim()}".trim())
+                    "name" to "$id ${version["driverver"].orEmpty().substringAfter(',').trim()}".trim()) +
+                    if (root == null) emptyMap() else mapOf("rootDevice" to root)
                 taken++
             }
             if (taken == 0) throw GradleException("$pack has no drivers in it")

@@ -248,6 +248,7 @@ void UsbExport::start(const Wanted& wanted) {
         end_server();
         held_.clear();
         device_.clear();
+        now_.lease.reset();
         throw;
     }
 }
@@ -260,6 +261,7 @@ void UsbExport::stop() {
     end_server();
     held_.clear();
     device_.clear();
+    now_.lease.reset();
     active_ = false;
 }
 

@@ -13,6 +13,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 
+import cn.classfun.auxos.launcher.windows.lib.daemon.WindowsOperationClient.SourceImage;
 import cn.classfun.auxos.launcher.windows.lib.store.disk.Partition;
 import cn.classfun.auxos.launcher.windows.lib.store.disk.PhysicalDisk;
 
@@ -23,17 +24,21 @@ public final class SetupPlan {
     /** Where on the device's own storage. */
     public enum Kind {REPLACE, ROOM, CARVE}
 
+    /** Of the installation. */
+    public enum Stage {PARTITION, SOURCE, FILES, DRIVERS}
+
     public static final long GIB = 1L << 30;
-    /** Nothing is installed yet: every way can be looked at, with sizes made up where the device has no room. */
-    public static final boolean PREVIEW = true;
     /** For Windows itself, with some room to work in. */
     public static final long LEAST = 32 * GIB;
     /** Next to it: the EFI system partition and the one that Microsoft reserves. */
-    public static final long BESIDE = 528L << 20;
+    public static final long BESIDE = 530L << 20;
     /** What a virtual disk of a fixed size leaves to Android. */
     private static final long LEFT = 4 * GIB;
     /** Of one that grows with what is in it, whatever room there is now. */
     private static final long LARGEST = 2048 * GIB;
+    /** Of any other. */
+    private static final long FIXED = 256 * GIB;
+    public static final List<String> LANGUAGES = List.of("zh-cn", "zh-tw", "en-us", "en-gb", "ja-jp", "ko-kr", "de-de", "fr-fr", "es-es", "ru-ru");
 
     /** A Windows that the catalog of wintool has. */
     public record Version(@NonNull String name, @NonNull String build, boolean preview) {
@@ -89,12 +94,73 @@ public final class SetupPlan {
     /** Windows asks nothing at its first start, and has the account from here. Otherwise it asks for all of that itself. */
     public boolean skipOobe = true, signIn = true;
 
+    /** What the local image has in it; null until that was read. */
+    @Nullable
+    public List<SourceImage> images;
+    @Nullable
+    public String imagesFailed;
+    public int image;
+
     public boolean known, saved, start = true;
-    /** Of the whole installation, 0 to 1. */
-    public float done;
+
+    public boolean running;
+    @Nullable
+    public Stage stage;
+    /** What it does in this stage, and how much of that is done, 0 to 1 or -1. */
+    @NonNull
+    public String phase = "";
+    public float part = -1;
+    /** Why it ended early, and what it had written to by then, as wintool says it. */
+    @Nullable
+    public String error;
+    @NonNull
+    public String touched = "";
+    /** The partition for Windows, once it is there: another try takes it again. */
+    @Nullable
+    public String target;
+    /** What AuxOS starts for this Windows, as its kernel parameter has it; null for one that it cannot start. */
+    @Nullable
+    public String entry;
 
     public long virtualMost() {
-        return fixed ? free - LEFT : LARGEST;
+        if (format.equals("vhdx") && !fixed) return LARGEST;
+        return fixed ? Math.min(free - LEFT, FIXED) : FIXED;
+    }
+
+    /** In their order. */
+    @NonNull
+    public List<Stage> stages() {
+        return own ? List.of(Stage.PARTITION, Stage.SOURCE, Stage.FILES, Stage.DRIVERS) : List.of(Stage.SOURCE, Stage.PARTITION, Stage.FILES, Stage.DRIVERS);
+    }
+
+    /** `next`: null when what it does now belongs to no stage of its own. It never goes back to an earlier one. */
+    void reach(@Nullable Stage next, @NonNull String phase, float part) {
+        if (next != null && (stage == null || stages().indexOf(next) > stages().indexOf(stage))) stage = next;
+        this.phase = phase;
+        this.part = part;
+    }
+
+    /** For another installation or another try. */
+    void begin() {
+        running = true;
+        stage = null;
+        phase = touched = "";
+        part = -1;
+        error = entry = null;
+    }
+
+    /** Of the languages that there are, the one of the device, else a neighbour, else English. */
+    public int languageAt() {
+        var wanted = language.toLowerCase(Locale.ROOT);
+        if (wanted.startsWith("zh")) wanted = wanted.contains("hant") || wanted.endsWith("tw") || wanted.endsWith("hk") || wanted.endsWith("mo") ? "zh-tw" : "zh-cn";
+        int at = LANGUAGES.indexOf(wanted);
+        for (int i = 0; at < 0 && i < LANGUAGES.size(); i++) if (LANGUAGES.get(i).startsWith(wanted.split("-")[0] + "-")) at = i;
+        return at < 0 ? LANGUAGES.indexOf("en-us") : at;
+    }
+
+    @NonNull
+    public String tag() {
+        return LANGUAGES.get(languageAt());
     }
 
     @Nullable
@@ -156,15 +222,14 @@ public final class SetupPlan {
 
     public void read(@NonNull List<PhysicalDisk> disks, long free) {
         this.free = free;
+        target = null;
         var found = new ArrayList<Place>();
         for (var disk : disks) for (var part : disk.parts()) {
             if (part.userdata()) storage = disk;
             if (part.free() && part.type().equals("ntfs") && disk.esp(part) != null && !part.guid().isEmpty()) found.add(new Place(Kind.REPLACE, disk, part, part.size()));
             else if (part.unused() && part.other()) found.add(new Place(Kind.ROOM, disk, part, part.size() - BESIDE));
-            else if (part.userdata() && part.least() > 0) found.add(new Place(Kind.CARVE, disk, part, Math.max(part.size() - part.least() - BESIDE, PREVIEW ? 64 * GIB : 0)));
+            else if (part.userdata() && part.least() > 0) found.add(new Place(Kind.CARVE, disk, part, part.size() - part.least() - BESIDE));
         }
-        if (PREVIEW && storage != null && found.stream().noneMatch(one -> one.kind() == Kind.ROOM && one.enough()))
-            found.add(new Place(Kind.ROOM, storage, new Partition("", 0, "", 0, 128 * GIB, 128 * GIB, 0, "", "", "", false, false, true, "", false), 128 * GIB - BESIDE));
         found.sort((a, b) -> a.kind().compareTo(b.kind()));
         places = found;
         if (place >= found.size()) place = -1;
@@ -188,7 +253,7 @@ public final class SetupPlan {
     }
 
     public boolean described() {
-        if (local ? file == null : versions == null || versions.isEmpty()) return false;
+        if (local ? file == null || images == null || images.isEmpty() : versions == null || versions.isEmpty()) return false;
         return !skipOobe || !user.isBlank() && user.length() <= 20 && user.chars().noneMatch(c -> "\"/\\[]:;|=,+*?<>@".indexOf(c) >= 0);
     }
 

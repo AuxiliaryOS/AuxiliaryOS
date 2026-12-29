@@ -114,6 +114,9 @@
     <string name="windows_resize_only_larger">It can only be made larger, up to %1$d GiB</string>
     <string name="windows_resize_in_use">Start Windows once and shut it down completely first</string>
     <string name="windows_resize_no">The Windows partition is not the last one</string>
+    <string name="windows_disk_exported">This disk is open to the Files app. Stop that export first.</string>
+    <string name="windows_disk_over_usb">This disk is lent over USB. Disconnect it first.</string>
+    <string name="windows_disk_in_use">This disk is in use: by an export, over USB or by another program. End that first.</string>
     <string name="windows_resize_invalid">The disk cannot have this size</string>
     <string name="windows_resize_only_vhdx">VHDX only</string>
     <string name="windows_resize_snapshots">The disk has snapshots</string>

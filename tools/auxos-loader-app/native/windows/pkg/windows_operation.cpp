@@ -310,9 +310,14 @@ void read_error(ProcessOutcome& outcome) {
 std::vector<std::string> physical_arguments(const std::vector<std::string>& args) {
     std::vector<std::string> all;
     for (const auto& arg : args) {
-        const auto physical = arg.starts_with("/dev/block/") ? physical_windows(arg) : std::nullopt;
-        if (physical) all.insert(all.end(), {"--esp", physical->esp, "--windows", physical->windows});
-        else all.push_back(arg);
+        const bool named = !all.empty() && (all.back() == "--esp" || all.back() == "--windows"); // both are there already
+        const auto physical = !named && arg.starts_with("/dev/block/") ? physical_windows(arg) : std::nullopt;
+        if (physical) {
+            const auto words = physical->words();
+            all.insert(all.end(), words.begin(), words.end());
+        } else {
+            all.push_back(arg);
+        }
     }
     return all;
 }
@@ -749,8 +754,11 @@ DiskBinding bind_registered_disk(
     binding.reservation = std::move(guarded.reservation);
     if (writable && guarded.file_lease) {
         auto file_lease = std::static_pointer_cast<const config::DiskFileLeases::Lease>(guarded.file_lease);
-        binding.write_lock = file_lease->acquire_write_lock(guarded.logical_path);
-        check_locked_disk(file_lease->read_fd(guarded.logical_path), {binding.path});
+        // Windows on partitions of its own is no file: wintool opens those for itself alone.
+        if (!file_lease->paths().empty()) {
+            binding.write_lock = file_lease->acquire_write_lock(guarded.logical_path);
+            check_locked_disk(file_lease->read_fd(guarded.logical_path), {binding.path});
+        }
     }
     binding.lease = std::move(guarded.file_lease);
     return binding;
@@ -2234,8 +2242,14 @@ TaskCompletion WindowsOperationService::execute(
         place = physical_windows(request["targetDiskId"].asString(), true);
         if (!place) return TaskCompletion::failure(ErrorCode::conflict, "The partition is in use, or has no EFI system partition next to it");
     }
+    // Right before wintool gets their names: a name is of another partition once the table has changed.
+    const auto place_changed = [&]() -> std::optional<TaskCompletion> {
+        if (!place || physical_windows(request["targetDiskId"].asString(), true) == place) return std::nullopt;
+        return TaskCompletion::failure(ErrorCode::conflict, "The partition has changed meanwhile");
+    };
     const auto add_place = [&](std::vector<std::string>& args) {
-        args.insert(args.end(), {"--esp", place->esp, "--windows", place->windows});
+        const auto words = place->words();
+        args.insert(args.end(), words.begin(), words.end());
         if (request["formatEsp"].asBool()) args.push_back("--format-esp");
     };
     const auto left_behind = [&](TaskCompletion done, const ProcessOutcome& outcome) {
@@ -2735,6 +2749,7 @@ TaskCompletion WindowsOperationService::execute(
         };
         if (place) add_place(args);
         else args.insert(args.end(), {"--output", build_target, "--format", wintool_fmt});
+        if (request["dynamic"].asBool()) args.push_back("--dynamic");
         if (request["catalogBuild"].isString() && !request["catalogBuild"].asString().empty()) {
             args.push_back("--catalog-build");
             args.push_back(request["catalogBuild"].asString());
@@ -2761,6 +2776,7 @@ TaskCompletion WindowsOperationService::execute(
             args.push_back("--offline");
         }
         control.progress({"uup_build", "bytes", 0, std::nullopt});
+        if (auto changed = place_changed()) return std::move(*changed);
         const auto outcome = run_wintool(tool, args, true, control, *stopping_);
         if (outcome.cancelled) {
             return left_behind(TaskCompletion::cancelled(), outcome);
@@ -2834,6 +2850,7 @@ TaskCompletion WindowsOperationService::execute(
         };
         if (place) add_place(args);
         else args.insert(args.end(), {"--output", build_target, "--size-mib", std::to_string(request["sizeMib"].asUInt()), "--format", wintool_fmt});
+        if (request["dynamic"].asBool()) args.push_back("--dynamic");
         if (request["sectorSize"].isUInt()) {
             args.push_back("--sector-size");
             args.push_back(std::to_string(request["sectorSize"].asUInt()));
@@ -2842,6 +2859,7 @@ TaskCompletion WindowsOperationService::execute(
             args.push_back("--data-only");
         }
         control.progress({"build_disk", "bytes", 0, std::nullopt});
+        if (auto changed = place_changed()) return std::move(*changed);
         const auto outcome = run_wintool(tool, args, true, control, *stopping_);
         if (outcome.cancelled) {
             return left_behind(TaskCompletion::cancelled(), outcome);
@@ -3355,7 +3373,7 @@ TaskCompletion WindowsOperationService::execute(
         if (action == "disk-size-limits") {
             auto& payload = result["payload"];
             payload["inUse"] = in_use;
-            payload["canGrow"] = ntfs && !in_use;
+            payload["canGrow"] = !in_use;
             payload["canShrink"] = sizes["canSafeShrink"].asBool() && least > 0;
             payload["minMib"] = Json::UInt64((least + (1u << 20) - 1) >> 20);
             return TaskCompletion::success(std::move(result));
@@ -3364,7 +3382,7 @@ TaskCompletion WindowsOperationService::execute(
         const bool larger = action == "disk-grow";
         if (in_use)
             return TaskCompletion::failure(ErrorCode::conflict, "Windows has to check its disk first: start it and shut it down");
-        if (!ntfs || (!larger && !sizes["canSafeShrink"].asBool()))
+        if (!larger && (!ntfs || !sizes["canSafeShrink"].asBool()))
             return TaskCompletion::failure(ErrorCode::conflict, "The Windows partition is not the last one on the disk");
         if (larger ? bytes <= now : bytes >= now)
             return TaskCompletion::failure(ErrorCode::invalid_argument, "The disk has that size, or is beyond it");
@@ -3395,7 +3413,14 @@ TaskCompletion WindowsOperationService::execute(
                 return TaskCompletion::cancelled();
             }
             if (!larger) control.progress({"disk_shrink", "items", 0, 2});
-            const auto out = run_wintool(tool, larger
+            if (larger && sizes["partitions"].empty()) { // nor is there a table that has to know
+                result["message"] = "Enlarged";
+                return TaskCompletion::success(std::move(result));
+            }
+            // With another file system at the end the new room stays free: the table is only written again, for its new end.
+            const auto out = run_wintool(tool, larger && !ntfs
+                    ? std::vector<std::string>{"disk", "part-edit", binding.path, "--partition", partition}
+                    : larger
                     ? std::vector<std::string>{"disk", "expand-partition", binding.path, "--partition", partition}
                     : std::vector<std::string>{"disk", "shrink-partition", binding.path, "--partition", partition,
                                                "--target-disk-bytes", std::to_string(bytes), "--relocate-trailing-recovery"},

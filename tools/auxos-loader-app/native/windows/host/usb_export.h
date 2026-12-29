@@ -3,6 +3,7 @@
 #pragma once
 #include "common/fd.h"
 #include <json/json.h>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <sys/types.h>
@@ -22,6 +23,7 @@ public:
         std::string path;
         std::vector<std::string> partitions;
         bool bare = false, read_only = true;
+        std::shared_ptr<const void> lease; // of the image, for as long as it is lent
     };
     void start(const Wanted& wanted);
     void stop();

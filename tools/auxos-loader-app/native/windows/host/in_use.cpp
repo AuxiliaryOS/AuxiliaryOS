@@ -267,10 +267,16 @@ std::string program_user(const struct stat& image) {
             return named() + ", which cannot be looked at";
         }
         while (const auto* fd = readdir(fds.get())) {
-            struct stat st{};
-            if (number(fd->d_name) && !fstatat(dirfd(fds.get()), fd->d_name, &st, 0) && S_ISREG(st.st_mode) &&
-                st.st_dev == image.st_dev && st.st_ino == image.st_ino)
-                return named();
+            // What the kernel knows already. Behind a file of FUSE there is a program that would be asked, and it can be
+            // our own app, which waits for this very answer while it lends a file for writing.
+            struct statx st{};
+            if (!number(fd->d_name)) continue;
+            if (statx(dirfd(fds.get()), fd->d_name, AT_STATX_DONT_SYNC, STATX_TYPE | STATX_INO, &st)) {
+                // Closed meanwhile, or of a FUSE whose program is gone, where no image lies. Anything else can be ours.
+                if (errno == ENOENT || errno == ESRCH || errno == ENOTCONN || errno == ECONNABORTED) continue;
+                return named() + ", which cannot be looked at";
+            }
+            if (S_ISREG(st.stx_mode) && makedev(st.stx_dev_major, st.stx_dev_minor) == image.st_dev && st.stx_ino == image.st_ino) return named();
         }
         if (const int mapped = maps_image(base, image)) return named() + (mapped < 0 ? ", which cannot be looked at" : "");
     }

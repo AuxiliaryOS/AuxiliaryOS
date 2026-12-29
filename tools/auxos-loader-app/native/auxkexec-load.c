@@ -27,6 +27,37 @@
 #include <libfdt.h>
 #include "akl-internal.h"
 #include "kexec-into-auxos-policy.h"
+#ifndef AKL_HOST_TEST
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
+#include "kexec-into-auxos-rtc.h"
+#pragma GCC diagnostic pop
+
+/* What time it is, by the counter of the RTC, which AuxOS and Windows can only read. They go without if this fails. */
+static void set_clock(struct akl *a, void *fdt)
+{
+	static const char dir[] = "/sys/class/rtc/rtc0";
+	char why[PATH_MAX + 64] = "no room for it in the tree", path[PATH_MAX];
+	int64_t utc, width;
+	uint32_t count;
+	fdt32_t pair[2];
+	int node;
+
+	if (!rtc_sample(dir, &count, &utc, &width, why, sizeof(why)) &&
+	    (node = rtc_node(fdt, dir, path, sizeof(path), why, sizeof(why))) >= 0) {
+		/* one of an earlier start would be wrong by now */
+		fdt_delprop(fdt, node, AUXKEXEC_RTC_PROP);
+		pair[0] = cpu_to_fdt32(count);
+		pair[1] = cpu_to_fdt32((uint32_t)utc);
+		if (!fdt_setprop(fdt, node, AUXKEXEC_RTC_PROP, pair, sizeof(pair))) {
+			info(a, "clock     %" PRId64 " at %" PRIu32 " of %s", utc, count, path);
+			return;
+		}
+		snprintf(why, sizeof(why), "no room for it in the tree");
+	}
+	info(a, "clock     not handed over: %s", why);
+}
+#endif
 
 void akl_vlog(akl_log_fn log, void *ctx, enum akl_level level, const char *fmt, va_list ap)
 {
@@ -280,6 +311,9 @@ int akl_load(const struct akl_options *o, akl_log_fn log, void *ctx)
 		goto out;
 	}
 	sanitize_chosen(fdt, chosen);
+#ifndef AKL_HOST_TEST
+	set_clock(a, fdt);
+#endif
 	fdt_pack(fdt);
 	/*
 	 * The tree goes in the 2 MB block below the initramfs's own: destination

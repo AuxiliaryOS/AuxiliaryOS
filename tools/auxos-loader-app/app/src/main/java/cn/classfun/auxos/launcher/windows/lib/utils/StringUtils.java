@@ -104,7 +104,7 @@ public final class StringUtils {
                 shellCheckExists(path) &&
                 path.startsWith("/") &&
                 !path.endsWith(" (deleted)")
-            ) return path;
+            ) return path.replaceFirst("^/mnt/user/[0-9]+/", "/storage/");
         }
         return null;
     }

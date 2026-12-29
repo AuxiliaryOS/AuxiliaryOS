@@ -19,6 +19,9 @@
 #include <sys/sysmacros.h>
 #include <unistd.h>
 #include <vector>
+#ifdef __ANDROID__
+#include <sys/system_properties.h>
+#endif
 
 namespace droidvm {
 namespace {
@@ -245,13 +248,14 @@ Json::Value list_disks() {
                 row["name"] = known.name;
                 row["guid"] = Gpt::text(known.id);
                 row["esp"] = known.type == Gpt::efi_system;
+                row["kind"] = Gpt::text(known.type);
                 room = table->room_at(start + size);
             } catch (const std::exception&) {}
             row["device"] = device;
             row["number"] = Json::UInt64(number);
             row["max_size"] = Json::UInt64(size + room);
             row["min_size"] = 0;
-            if (!row.isMember("guid")) row["guid"] = "", row["esp"] = false;
+            if (!row.isMember("guid")) row["guid"] = "", row["esp"] = false, row["kind"] = "";
             row["start"] = Json::UInt64(start);
             row["size"] = Json::UInt64(size);
             bool held = used.contains(id);
@@ -307,9 +311,14 @@ std::optional<PhysicalWindows> physical_windows(const std::string& wanted, bool 
     if (wanted.empty()) return std::nullopt;
     for (const auto& disk : list_disks()) for (const auto& part : disk["partitions"]) {
         if (part["guid"] != wanted && part["device"] != wanted) continue;
-        if ((!any && part["type"] != "ntfs") || part["mounted"].asBool() || !part["after_userdata"].asBool()) return std::nullopt;
-        PhysicalWindows found{part["device"].asString(), {}, part["name"].asString(), part["size"].asUInt64()};
+        const auto kind = part["kind"].asString();
+        const bool ours = kind == Gpt::text(windows_data());
+        const bool system = part["esp"].asBool() || kind == Gpt::text(Gpt::microsoft_reserved);
+        if (system || (part["type"] != "ntfs" && !(any && ours && part["type"] == ""))) return std::nullopt;
+        if (part["mounted"].asBool() || !part["after_userdata"].asBool()) return std::nullopt;
+        PhysicalWindows found{part["device"].asString(), {}, part["name"].asString(), part["size"].asUInt64(), part["kind"].asString()};
         const auto start = part["start"].asUInt64();
+        found.start = start;
         uint64_t best = ~0ull;
         for (const auto& other : disk["partitions"]) {
             const auto at = other["start"].asUInt64(), apart = at < start ? start - at : at - start;
@@ -318,5 +327,24 @@ std::optional<PhysicalWindows> physical_windows(const std::string& wanted, bool 
         return found.esp.empty() ? std::nullopt : std::optional(found);
     }
     return std::nullopt;
+}
+
+bool is_y700() {
+#ifdef __ANDROID__
+    // A system of another maker keeps the name in the boot image.
+    for (const auto* key : {"ro.product.bootimage.device", "ro.product.device"}) {
+        char name[PROP_VALUE_MAX]{};
+        if (__system_property_get(key, name) > 0 && !strcmp(name, "TB322FC")) return true;
+    }
+#endif
+    return false;
+}
+
+const Gpt::Guid& windows_data() { static const bool y700 = is_y700(); return y700 ? Gpt::microsoft_recovery : Gpt::basic_data; }
+
+std::vector<std::string> PhysicalWindows::words() const {
+    std::vector<std::string> all{"--esp", esp, "--windows", windows};
+    if (!type.empty()) all.insert(all.end(), {"--windows-type", type});
+    return all;
 }
 }
