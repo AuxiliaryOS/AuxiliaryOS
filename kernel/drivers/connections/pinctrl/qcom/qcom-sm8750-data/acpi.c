@@ -66,6 +66,8 @@ static const acpi_pin_controller tlmm_sm8750={
 	.compatible="qcom,sm8750-tlmm",
 	.functions=tlmm_sm8750_functions,
 	.count=ARRAY_SIZE(tlmm_sm8750_functions),
+	.egpio_present=11,
+	.egpio_enable=12,
 };
 
 const acpi_pin_controller*const acpi_pin_controllers[]={

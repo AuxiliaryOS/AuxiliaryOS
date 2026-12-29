@@ -355,6 +355,25 @@ static void pinctrl_end(aml_bytes*scope,acpi_dt_context*context,size_t claimed){
 		aml_gen_integer(&value,pin->value);
 		aml_gen_and(&expression,&field,&mask,&field);
 		aml_gen_or(&expression,&field,&value,&field);
+		if(state->table->egpio_present&&state->table->egpio_enable){
+			aml_bytes present,enable,null,predicate,body;
+			aml_bytes_init(&present);
+			aml_bytes_init(&enable);
+			aml_bytes_init(&null);
+			aml_bytes_init(&predicate);
+			aml_bytes_init(&body);
+			aml_gen_integer(&present,1U<<state->table->egpio_present);
+			aml_gen_integer(&enable,1U<<state->table->egpio_enable);
+			aml_bytes_append_byte(&null,0);
+			aml_gen_and(&predicate,&field,&present,&null);
+			aml_gen_or(&body,&field,&enable,&field);
+			aml_gen_if_else(&expression,&predicate,&body,NULL);
+			aml_bytes_free(&body);
+			aml_bytes_free(&predicate);
+			aml_bytes_free(&null);
+			aml_bytes_free(&enable);
+			aml_bytes_free(&present);
+		}
 		aml_bytes_append_bytes(&context->system_init,&expression);
 		aml_bytes_free(&expression);
 		aml_bytes_free(&value);

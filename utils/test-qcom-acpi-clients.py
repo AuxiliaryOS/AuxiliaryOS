@@ -1210,6 +1210,22 @@ def camss(source, output):
 
     two_links = {"CMSS": (r'(?s)I2cSerialBusV2 \(0x002F,.*?I2cSerialBusV2 \(0x0010,.*?0x00061A80,.*?GpioIo',)}
     cases.add("camss-serial", serial(), front_plan(1), resources=two_links, verify=serial_power(True))
+
+    def serial_egpio(dtb):
+        for name, pin, func, ph in (("se-sda", "gpio4", "qup2_se1_l0", "201"),
+                                    ("se-scl", "gpio5", "qup2_se1_l1", "202")):
+            node = f"{tlmm}/{name}"
+            fdtput(dtb, "-c", node)
+            fdtput(dtb, "-t", "x", node, "phandle", ph)
+            fdtput(dtb, "-t", "s", node, "pins", pin)
+            fdtput(dtb, "-t", "s", node, "function", func)
+        fdtput(dtb, "-t", "s", bus, "pinctrl-names", "default")
+        fdtput(dtb, "-t", "x", bus, "pinctrl-0", "201", "202")
+
+    cases.add("camss-serial-egpio", serial(serial_egpio), front_plan(1), resources=two_links,
+              steps=("_INI",), tables=(r"If \(\(P004 & 0x0800\)\)\s+\{\s+P004 \|= 0x1000\s+\}",
+                                       r"If \(\(P005 & 0x0800\)\)\s+\{\s+P005 \|= 0x1000\s+\}"),
+              verify=serial_power(True))
     split_plan = present | {"CMSS.CPLN": [9, 1, 1, 0, 0, 0, "cam_cc_cci_0_clk", 37500000,
                                           "cam_bist_mclk_cc_mclk3_clk", 19200000], "CMSS.CSUP": None}
     for key, change, reason in (

@@ -347,3 +347,9 @@ int pinctrl_apply_default(struct device*consumer){
 	int r=pinctrl_select_state(consumer,"default");
 	return r==ENOENT?0:r;
 }
+
+void pinctrl_handoff_debug(void){
+	for(pinctrl_dev*p=pinctrl_devices;p;p=p->next)
+		if(p->registered&&p->desc->ops->handoff_debug)
+			p->desc->ops->handoff_debug(p);
+}

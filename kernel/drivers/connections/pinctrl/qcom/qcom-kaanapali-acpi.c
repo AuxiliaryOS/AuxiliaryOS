@@ -76,4 +76,6 @@ const acpi_pin_controller acpi_pin_kaanapali={
 	.compatible="qcom,kaanapali-tlmm",
 	.functions=tlmm_kaanapali_functions,
 	.count=ARRAY_SIZE(tlmm_kaanapali_functions),
+	.egpio_present=11,
+	.egpio_enable=12,
 };

@@ -28,6 +28,127 @@ static int msm_pinctrl_dt_apply(pinctrl_dev*pctldev,of_node*node){
 	return msm_apply_dt_tree(pinctrl_get_drvdata(pctldev),node);
 }
 
+static bool msm_dt_enabled(const void*tree,int node){
+	for(;node>=0;node=of_parent_offset(tree,node)){
+		int len;
+		const char*status=fdt_getprop(tree,node,"status",&len);
+		if(status&&len>0&&strcmp(status,"okay")&&strcmp(status,"ok"))return false;
+	}
+	return true;
+}
+
+static void msm_handoff_add_pin(unsigned*pins,size_t*count,size_t capacity,unsigned pin){
+	for(size_t i=0;i<*count;i++)if(pins[i]==pin)return;
+	if(*count<capacity)pins[(*count)++]=pin;
+}
+
+static void msm_handoff_collect_leaf(msm_pinctrl*p,const void*tree,int group,
+                                     unsigned*pins,size_t*count,size_t capacity){
+	int n=fdt_stringlist_count(tree,group,"pins");
+	for(int i=0;i<n;i++){
+		const char*name=fdt_stringlist_get(tree,group,"pins",i,NULL);
+		unsigned pin=0;
+		if(!name||strncmp(name,"gpio",4)||!name[4])continue;
+		const char*s=name+4;
+		while(*s>='0'&&*s<='9')pin=pin*10U+(unsigned)(*s++-'0');
+		if(!*s&&pin<p->soc->ngpios)msm_handoff_add_pin(pins,count,capacity,pin);
+	}
+}
+
+static bool msm_node_under(const void*tree,int node,int ancestor){
+	for(;node>=0;node=of_parent_offset(tree,node))if(node==ancestor)return true;
+	return false;
+}
+
+static void msm_handoff_collect_pinctrl(msm_pinctrl*p,const void*tree,int node,
+                                        unsigned*pins,size_t*count,size_t capacity){
+	char prop[32];
+	int active=fdt_stringlist_search(tree,node,"pinctrl-names","active");
+	int len,child;
+	snprintf(prop,sizeof(prop),"pinctrl-%d",active>0?active:0);
+	const fdt32_t*states=fdt_getprop(tree,node,prop,&len);
+	if(!states||len<=0||len%(int)sizeof(*states))return;
+	for(int i=0;i<len/(int)sizeof(*states);i++){
+		int state=of_node_offset_by_phandle(tree,fdt32_to_cpu(states[i]));
+		if(state<0||!msm_node_under(tree,state,p->dev->of.node))continue;
+		msm_handoff_collect_leaf(p,tree,state,pins,count,capacity);
+		for(child=fdt_first_subnode(tree,state);child>=0;child=fdt_next_subnode(tree,child))
+			msm_handoff_collect_leaf(p,tree,child,pins,count,capacity);
+	}
+}
+
+static void msm_handoff_collect_gpios(msm_pinctrl*p,const void*tree,int node,const char*prop,
+                                      uint32_t self,unsigned*pins,size_t*count,size_t capacity){
+	int len;
+	const fdt32_t*cells=fdt_getprop(tree,node,prop,&len);
+	if(!cells||len<=0||len%(3*(int)sizeof(*cells)))return;
+	for(int i=0;i<len/(int)sizeof(*cells);i+=3){
+		if(fdt32_to_cpu(cells[i])!=self)continue;
+		unsigned pin=fdt32_to_cpu(cells[i+1]);
+		if(pin<p->soc->ngpios)msm_handoff_add_pin(pins,count,capacity,pin);
+	}
+}
+
+static const char*msm_pull_name(const msm_pinctrl*p,unsigned pull){
+	switch(pull){
+		case MSM_NO_PULL:return "none";
+		case MSM_PULL_DOWN:return "down";
+		case MSM_KEEPER:return p->soc->pull_no_keeper?"up":"keeper";
+		case MSM_PULL_UP:return "up";
+		default:return "?";
+	}
+}
+
+static void msm_handoff_log_pin(msm_pinctrl*p,unsigned pin){
+	if(!msm_gpio_valid(p,pin))return;
+	const struct msm_pingroup*g=&p->soc->groups[pin];
+	uint32_t ctl=msm_read(p,g,g->ctl_reg);
+	uint32_t io=(g->in_bit>=0||g->out_bit>=0)?msm_read(p,g,g->io_reg):0;
+	unsigned mux=(g->mux_bit>=0&&g->nfuncs)?((ctl>>g->mux_bit)&msm_mux_mask(g->nfuncs)):0U;
+	const char*func=(g->funcs&&mux<g->nfuncs&&g->funcs[mux]<p->soc->nfunctions&&
+		p->soc->functions[g->funcs[mux]].name)?p->soc->functions[g->funcs[mux]].name:"?";
+	bool oe=g->oe_bit>=0&&(ctl&BIT(g->oe_bit));
+	bool in_val=g->in_bit>=0&&(io&BIT(g->in_bit));
+	bool out_val=g->out_bit>=0&&(io&BIT(g->out_bit));
+	unsigned pull=g->pull_bit>=0?((ctl>>g->pull_bit)&3U):0U;
+	unsigned drv=g->drv_bit>=0?((((ctl>>g->drv_bit)&7U)+1U)*2U):0U;
+	bool egpio_p=g->egpio_present>0&&(ctl&BIT(g->egpio_present));
+	bool egpio_e=g->egpio_enable>0&&(ctl&BIT(g->egpio_enable));
+	dev_debug(
+		p->dev,
+		"handoff gpio%u: ctl=0x%08x func=%s(%u) dir=%s in=%u out=%u pull=%s drv=%umA egpio=%u/%u",
+		pin,ctl,func,mux,oe?"out":"in",in_val?1U:0U,out_val?1U:0U,
+		msm_pull_name(p,pull),drv,egpio_p?1U:0U,egpio_e?1U:0U
+	);
+}
+
+static void msm_pinctrl_handoff_debug(pinctrl_dev*pctldev){
+	msm_pinctrl*p=pinctrl_get_drvdata(pctldev);
+	fdt tree;
+	unsigned pins[32];
+	size_t count=0;
+	if(!p||!p->dev||!(tree=of_node_get_fdt(&p->dev->of)))return;
+	uint32_t self=fdt_get_phandle(tree,p->dev->of.node);
+	for(int node=of_node_offset_by_compatible(tree,-1,"qcom,cam-i2c-sensor");node>=0;
+		node=of_node_offset_by_compatible(tree,node,"qcom,cam-i2c-sensor")){
+		if(!msm_dt_enabled(tree,node))continue;
+		int parent=of_parent_offset(tree,node);
+		if(parent>=0)msm_handoff_collect_pinctrl(p,tree,parent,pins,&count,ARRAY_SIZE(pins));
+		msm_handoff_collect_pinctrl(p,tree,node,pins,&count,ARRAY_SIZE(pins));
+		if(self){
+			msm_handoff_collect_gpios(p,tree,node,"reset-gpios",self,pins,&count,ARRAY_SIZE(pins));
+			msm_handoff_collect_gpios(p,tree,node,"gpios",self,pins,&count,ARRAY_SIZE(pins));
+		}
+	}
+	for(size_t i=1;i<count;i++){
+		unsigned pin=pins[i];
+		size_t j=i;
+		for(;j>0&&pins[j-1]>pin;j--)pins[j]=pins[j-1];
+		pins[j]=pin;
+	}
+	for(size_t i=0;i<count;i++)msm_handoff_log_pin(p,pins[i]);
+}
+
 static const pinctrl_ops msm_pinctrl_ops={
 	.get_groups_count=msm_get_groups_count,
 	.get_group_name=msm_get_group_name,
@@ -41,6 +162,7 @@ static const pinctrl_ops msm_pinctrl_ops={
 	.pin_config_set=msm_pinctrl_pin_config,
 	.group_config_set=msm_pinctrl_group_config,
 	.dt_node_apply=msm_pinctrl_dt_apply,
+	.handoff_debug=msm_pinctrl_handoff_debug,
 };
 
 static int msm_gpio_request(gpio_chip*chip,unsigned offset){

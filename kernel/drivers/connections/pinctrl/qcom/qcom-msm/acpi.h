@@ -19,6 +19,8 @@ typedef struct acpi_pin_controller{
 	const char*compatible;
 	const acpi_pin_function*functions;
 	size_t count;
+	uint8_t egpio_present;
+	uint8_t egpio_enable;
 }acpi_pin_controller;
 
 extern const acpi_pin_controller acpi_pin_eliza;

@@ -59,6 +59,7 @@ struct pinctrl_ops{
 	/* Optional direct DT-state hook for bindings that do not use the
 	 * generic function/group string representation. */
 	int(*dt_node_apply)(pinctrl_dev*pctldev,of_node*node);
+	void(*handoff_debug)(pinctrl_dev*pctldev);
 };
 
 struct pinctrl_desc{
@@ -85,6 +86,7 @@ extern int pinctrl_pin_config_set(pinctrl_dev*pctldev,unsigned pin,enum pin_conf
 extern int pinctrl_group_config_set(pinctrl_dev*pctldev,const char*group,enum pin_config_param param,uint32_t argument);
 extern int pinctrl_gpio_request(pinctrl_dev*pctldev,unsigned pin);
 extern int pinctrl_gpio_direction(pinctrl_dev*pctldev,unsigned pin,bool input);
+extern void pinctrl_handoff_debug(void);
 
 #ifdef __cplusplus
 }

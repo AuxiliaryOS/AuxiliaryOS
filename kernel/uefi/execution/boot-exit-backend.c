@@ -3,6 +3,7 @@
 #include"boot-exit-private.h"
 #include"retained-binding-private.h"
 #include<kernel/core/driver.h>
+#include<kernel/connections/pinctrl.h>
 #include<kernel/mm/inventory.h>
 #include<kernel/soc/iommu.h>
 #include<kernel/storage/block-registry.h>
@@ -219,6 +220,7 @@ static void commit(kexec_plan*plan,void*context){
 		const char*failed=device_handoff_stop_failure(exit->devices,&error);
 		panic("EFI handoff failed to stop DMA producer %s: %d",failed?:"?",error);
 	}
+	pinctrl_handoff_debug();
 	efi_service_trace_handoff(exit->image,EFI_HANDOFF_TRACE_STOP_DMA,EFI_SUCCESS,0,exit->key);
 	(void)efi_handoff_results_publish(exit->runtime->runtime);
 	PANIC_IF(sched_handoff_commit(exit->scheduler),"EFI handoff scheduler commit failed");

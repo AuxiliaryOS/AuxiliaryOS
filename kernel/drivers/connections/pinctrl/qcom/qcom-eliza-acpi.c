@@ -81,4 +81,6 @@ const acpi_pin_controller acpi_pin_eliza={
 	.compatible="qcom,eliza-tlmm",
 	.functions=tlmm_eliza_functions,
 	.count=ARRAY_SIZE(tlmm_eliza_functions),
+	.egpio_present=11,
+	.egpio_enable=12,
 };
