@@ -55,6 +55,7 @@ extern const dsdt_camera_soc dsdt_sm8750_camera;
 typedef struct dsdt_camera_vote{
 	char name[48];
 	uint32_t uv;
+	uint8_t type,mode;
 }dsdt_camera_vote;
 extern bool dsdt_camera_rail(const dsdt_rpmh_rail_id*rail,dsdt_camera_vote*vote);
 /* A sensor's supply: an RPMh rail, or a switch on a pin, which has no rail name. */
@@ -63,7 +64,8 @@ typedef struct dsdt_camera_supply{
 	dsdt_tlmm_pin pin;
 	bool high,keep;
 }dsdt_camera_supply;
-enum{CAMERA_VIO,CAMERA_VDIG,CAMERA_VANA,CAMERA_VAF,CAMERA_SUPPLIES};
+enum{CAMERA_VIO,CAMERA_VDIG,CAMERA_VANA,CAMERA_VAF,CAMERA_BOB,CAMERA_SUPPLIES};
+#define CAMERA_CSUP_MASK ((1U<<CAMERA_VIO)|(1U<<CAMERA_VDIG)|(1U<<CAMERA_VANA)|(1U<<CAMERA_VAF))
 /* Whether an enabled node beside consumer, and those compatible with except, names the supply. */
 extern bool dsdt_supply_shared(const void*fdt,int supply,int consumer,const char*const*except,size_t count);
 typedef struct dsdt_camera_phy{

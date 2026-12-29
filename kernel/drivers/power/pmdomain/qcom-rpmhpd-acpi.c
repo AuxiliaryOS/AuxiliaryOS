@@ -29,6 +29,7 @@
 #define PEP_VREG_TYPE_LDO 1
 #define PEP_VREG_TYPE_SMPS 2
 #define PEP_VREG_TYPE_CXO_BUFFER 6
+#define PEP_VREG_TYPE_BUCK_BOOST 12
 #define PEP_VREG_MODE_RET 3
 #define PEP_VREG_MODE_LPM 4
 #define PEP_VREG_MODE_HPM 7
@@ -445,14 +446,15 @@ static void pep_add_resource(aml_bytes*elements,const char*keyword,size_t count,
 static void pep_emit_rail(aml_bytes*elements,const char*name,uint32_t type,uint64_t uv,
                           bool enable,uint32_t mode){
 	aml_bytes fields;
+	bool bob=type==PEP_VREG_TYPE_BUCK_BOOST;
 	aml_bytes_init(&fields);
 	aml_gen_string(&fields,name);
 	aml_gen_integer(&fields,type);
 	aml_gen_integer(&fields,uv);
 	aml_gen_integer(&fields,enable?1:0);
 	aml_gen_integer(&fields,mode);
-	aml_gen_integer(&fields,0);
-	pep_add_resource(elements,"PMICVREGVOTE",6,&fields);
+	if(!bob)aml_gen_integer(&fields,0);
+	pep_add_resource(elements,"PMICVREGVOTE",bob?5:6,&fields);
 	aml_bytes_free(&fields);
 }
 
@@ -859,13 +861,16 @@ bool dsdt_supply_shared(const void*fdt,int supply,int consumer,const char*const*
  * It takes the number of an id outside every range from its name, and only needs
  * the bank to have a range, which pep_add_ppp gives each bank it lists. */
 bool dsdt_camera_rail(const dsdt_rpmh_rail_id*rail,dsdt_camera_vote*vote){
-	if(!rail||!rail->index||strcmp(rail->kind,"ldo"))return false;
+	bool ldo=rail&&!strcmp(rail->kind,"ldo"),bob=rail&&!strcmp(rail->kind,"bob");
+	if(!rail||!rail->index||(!ldo&&!bob))return false;
 	for(size_t i=0;i<ARRAY_SIZE(pep_ppp_banks);i++){
 		const pep_ppp_bank*bank=pep_ppp_banks+i;
 		if(bank->pmic!=rail->pmic||strcmp(bank->node,rail->kind))continue;
 		if(rail->index>bank->count)return false;
 		snprintf(vote->name,sizeof(vote->name),"PPP_RESOURCE_ID_%s%u_%c",
 		         bank->kind,rail->index,pep_upper(rail->pmic));
+		vote->type=bob?PEP_VREG_TYPE_BUCK_BOOST:PEP_VREG_TYPE_LDO;
+		vote->mode=PEP_VREG_MODE_HPM;
 		return true;
 	}
 	return false;
@@ -941,7 +946,8 @@ static size_t pep_camera_supply(aml_bytes*state,const dsdt_camera_supply*s,bool 
 	aml_bytes fields;
 	if(!on&&s->keep)return 0;
 	if(s->rail.name[0]){
-		pep_emit_rail(state,s->rail.name,PEP_VREG_TYPE_LDO,s->rail.uv,on,PEP_VREG_MODE_HPM);
+		pep_emit_rail(state,s->rail.name,s->rail.type?:PEP_VREG_TYPE_LDO,s->rail.uv,on,
+		              s->rail.mode?:PEP_VREG_MODE_HPM);
 		return 1;
 	}
 	aml_bytes_init(&fields);

@@ -494,17 +494,54 @@ static bool camera_supply_limits(const void*fdt,int node,const char*name,uint32_
 	return true;
 }
 
-/* The lowest voltage which both the range and the regulator allow. */
-static bool camera_rail(const void*fdt,int regulator,uint32_t low,uint32_t high,dsdt_camera_vote*vote){
+/* The lowest voltage which both the range and the regulator allow, or a
+ * buck-boost regulator's DT initial voltage when it falls within that range. */
+static bool camera_rail(const void*fdt,int regulator,uint32_t low,uint32_t high,
+                        bool allow_bob,dsdt_camera_vote*vote){
 	uint64_t minimum,maximum;
 	dsdt_rpmh_rail_id id;
-	if(!dsdt_rpmh_rail(fdt,regulator,&id)||!dsdt_camera_rail(&id,vote)||
+	if(!dsdt_rpmh_rail(fdt,regulator,&id)||(!allow_bob&&strcmp(id.kind,"ldo"))||
+	   !dsdt_camera_rail(&id,vote)||
 	   acpi_dt_get_integer(fdt,regulator,"regulator-min-microvolt",&minimum)||
 	   acpi_dt_get_integer(fdt,regulator,"regulator-max-microvolt",&maximum))return false;
 	if(minimum<low)minimum=low;
-	if(minimum>high||minimum>maximum)return false;
+	if(maximum>high)maximum=high;
+	if(minimum>maximum)return false;
+	if(!strcmp(id.kind,"bob")){
+		uint64_t initial;
+		if(!acpi_dt_get_integer(fdt,regulator,"qcom,init-voltage",&initial)&&
+		   initial>=minimum&&initial<=maximum)minimum=initial;
+	}
 	vote->uv=(uint32_t)minimum;
 	return true;
+}
+
+/* Map consumer load current and regulator mode thresholds to a PMIC BOB hardware mode. */
+static uint8_t camera_bob_mode(const void*fdt,int node,const char*name,int regulator){
+	static const uint8_t pmic5[5]={2,0,4,6,7};
+	static const uint8_t pmic4[5]={0,0,1,2,3};
+	int parent=acpi_dt_parent(fdt,regulator),index=fdt_stringlist_search(fdt,node,"regulator-names",name);
+	int load_len,mode_len,thresh_len;
+	if(parent<0||index<0)return 7;
+	const char*type=fdt_getprop(fdt,parent,"qcom,regulator-type",NULL);
+	const uint8_t*table=NULL;
+	if(type&&(!strcmp(type,"pmic5-bob")||!strcmp(type,"pmic7-bob")))table=pmic5;
+	else if(type&&!strcmp(type,"pmic4-bob"))table=pmic4;
+	if(!table)return 7;
+	const uint32_t*loads=fdt_getprop(fdt,node,"rgltr-load-current",&load_len);
+	const uint32_t*modes=fdt_getprop(fdt,parent,"qcom,supported-modes",&mode_len);
+	const uint32_t*thresholds=fdt_getprop(fdt,parent,"qcom,mode-threshold-currents",&thresh_len);
+	if(!loads||load_len%4||index>=load_len/4||!modes||!thresholds||
+	   mode_len<=0||mode_len%4||mode_len!=thresh_len)return 7;
+	uint32_t load=fdt32_to_cpu(loads[index]);
+	uint8_t chosen=7;
+	for(int i=0;i<mode_len/4;i++){
+		uint32_t generic=fdt32_to_cpu(modes[i]);
+		if(fdt32_to_cpu(thresholds[i])>load||generic>=5)continue;
+		if(table==pmic5&&!table[generic])continue;
+		chosen=table[generic];
+	}
+	return chosen;
 }
 
 static int camera_phandle(const void*fdt,int node,const char*property){
@@ -527,7 +564,7 @@ static int camera_phy_supply(const void*fdt,int node,int index,bool pll,
 		snprintf(name,sizeof(name),"csi-vdd-%s-supply",rail);
 	}else snprintf(name,sizeof(name),"vdd-csiphy%d-%s-supply",index,rail);
 	int regulator=camera_phandle(fdt,node,name);
-	if(regulator<0||!acpi_dt_is_enabled(fdt,regulator)||!camera_rail(fdt,regulator,low,high,vote))return -1;
+	if(regulator<0||!acpi_dt_is_enabled(fdt,regulator)||!camera_rail(fdt,regulator,low,high,false,vote))return -1;
 	return regulator;
 }
 
@@ -542,6 +579,7 @@ static const char*const camera_supply_names[CAMERA_SUPPLIES][2]={
 	[CAMERA_VDIG]={"cam_vdig","vddd"},
 	[CAMERA_VANA]={"cam_vana","vdda"},
 	[CAMERA_VAF]={"cam_vaf","afvdd"},
+	[CAMERA_BOB]={"cam_bob",NULL},
 };
 
 /* A fixed regulator which one pin turns on. The delay after a sensor's
@@ -562,11 +600,12 @@ static bool camera_switch(const void*fdt,int regulator,uint32_t low,uint32_t hig
 }
 
 /* Zero when the module has no such supply, negative when it has one that cannot be driven. */
-static int camera_supply(const void*fdt,int sensor,unsigned role,bool vendor,dsdt_camera_supply*s){
+static int camera_supply(const void*fdt,int sensor,unsigned role,bool vendor,bool serial,dsdt_camera_supply*s){
 	const char*name=camera_supply_names[role][vendor?0:1];
 	uint32_t low=0,high=UINT32_MAX;
 	char property[24];
 	int node=sensor;
+	if(!name||(role==CAMERA_BOB&&!serial))return 0;
 	snprintf(property,sizeof(property),"%s-supply",name);
 	/* Downstream the lens is a node of its own. */
 	if(vendor&&role==CAMERA_VAF&&!fdt_getprop(fdt,sensor,property,NULL)){
@@ -581,11 +620,15 @@ static int camera_supply(const void*fdt,int sensor,unsigned role,bool vendor,dsd
 	   (vendor&&!camera_supply_limits(fdt,node,name,&low,&high)))return -1;
 	*s=(dsdt_camera_supply){0};
 	if(acpi_dt_is_compatible(fdt,regulator,"regulator-fixed")){
-		if(!camera_switch(fdt,regulator,low,high,s))return -1;
-	}else if(!camera_rail(fdt,regulator,low,high,&s->rail))return -1;
+		if(role==CAMERA_BOB||!camera_switch(fdt,regulator,low,high,s))return -1;
+	}else if(!camera_rail(fdt,regulator,low,high,role==CAMERA_BOB,&s->rail))return -1;
+	if(role==CAMERA_BOB)s->rail.mode=camera_bob_mode(fdt,node,name,regulator);
+	static const char*const serial_bob_siblings[]={"qcom,cam-i2c-eeprom"};
+	const char*const*except=role==CAMERA_BOB?serial_bob_siblings:camera_modules;
+	size_t except_count=role==CAMERA_BOB?ARRAY_SIZE(serial_bob_siblings):ARRAY_SIZE(camera_modules);
 	s->keep=fdt_getprop(fdt,regulator,"regulator-always-on",NULL)||
 	        fdt_getprop(fdt,regulator,"regulator-boot-on",NULL)||
-	        dsdt_supply_shared(fdt,regulator,sensor,camera_modules,ARRAY_SIZE(camera_modules));
+	        dsdt_supply_shared(fdt,regulator,sensor,except,except_count);
 	return 1;
 }
 
@@ -605,13 +648,17 @@ static bool camera_pin_used(const void*fdt,const camss_resources*r,const dsdt_ca
 	return false;
 }
 
-/* Record the power-up order of a sensor's supplies. Serial-bus sensors
- * follow their DT regulator-names order; CCI sensors keep the default. */
+/* Record the power-up order of a sensor's supplies. A buck-boost pre-regulator
+ * goes first; serial-bus sensors then follow DT regulator-names, while CCI keeps the default. */
 static uint8_t camera_supply_order(const void*fdt,int sensor,unsigned mask,
                                    bool vendor,bool serial,uint8_t*order){
-	static const uint8_t defaults[CAMERA_SUPPLIES]={CAMERA_VIO,CAMERA_VDIG,CAMERA_VANA,CAMERA_VAF};
+	static const uint8_t defaults[]={CAMERA_VIO,CAMERA_VDIG,CAMERA_VANA,CAMERA_VAF};
 	unsigned added=0;
 	uint8_t count=0;
+	if(mask&(1U<<CAMERA_BOB)){
+		order[count++]=CAMERA_BOB;
+		added|=1U<<CAMERA_BOB;
+	}
 	if(serial&&vendor){
 		int names=fdt_stringlist_count(fdt,sensor,"regulator-names");
 		for(int i=0;i<names;i++){
@@ -646,7 +693,7 @@ static void camera_supplies(const void*fdt,const camss_resources*r,int sensor,un
 	if(io<0||acpi_dt_is_compatible(fdt,acpi_dt_parent(fdt,io),"will,wl2868c"))return;
 	for(unsigned role=0;role<CAMERA_SUPPLIES;role++){
 		dsdt_camera_supply*s=&found[role];
-		int result=camera_supply(fdt,sensor,role,vendor,s);
+		int result=camera_supply(fdt,sensor,role,vendor,serial,s);
 		if(!result)continue;
 		bool pin=result>0&&!s->rail.name[0];
 		bool taken=pin&&camera_pin_used(fdt,r,plan,s->pin.number);
@@ -1078,7 +1125,7 @@ static void camera_supply_method(aml_bytes*device,const dsdt_camera_plan*plan,co
 	for(unsigned i=0;i<plan->sensors;i++){
 		if(!plan->supplied[i])continue;
 		aml_gen_integer(&fields,plan->mclk[i].index);
-		aml_gen_integer(&fields,plan->supplied[i]);
+		aml_gen_integer(&fields,plan->supplied[i]&CAMERA_CSUP_MASK);
 		aml_gen_integer(&fields,plan->mclk[i].rate);
 		aml_gen_integer(&fields,connections[i]);
 		aml_gen_integer(&fields,dsdt_camera_supply_component(plan,i));

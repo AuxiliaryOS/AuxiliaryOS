@@ -1239,6 +1239,59 @@ def camss(source, output):
 
     cases.add("camss-serial-order", serial(serial_order), front_plan(1), resources=two_links,
               verify=serial_power(True, ("LDO1_D", "LDO10_B", "LDO2_G")))
+
+    def serial_bob(shared=False):
+        def edit(dtb):
+            serial_order(dtb)
+            fdtput(dtb, "-c", "/front-bob-supply")
+            fdtput(dtb, "-t", "s", "/front-bob-supply", "qcom,resource-name", "bobb1")
+            fdtput(dtb, "-t", "s", "/front-bob-supply", "qcom,regulator-type", "pmic5-bob")
+            fdtput(dtb, "-t", "u", "/front-bob-supply", "qcom,supported-modes", "0", "3", "4")
+            fdtput(dtb, "-t", "u", "/front-bob-supply", "qcom,mode-threshold-currents", "0", "1000000", "2000000")
+            fdtput(dtb, "-c", "/front-bob-supply/regulator")
+            fdtput(dtb, "-t", "x", "/front-bob-supply/regulator", "phandle", "210")
+            fdtput(dtb, "-t", "u", "/front-bob-supply/regulator", "regulator-min-microvolt", "3008000")
+            fdtput(dtb, "-t", "u", "/front-bob-supply/regulator", "regulator-max-microvolt", "3960000")
+            fdtput(dtb, "-t", "u", "/front-bob-supply/regulator", "qcom,init-voltage", "3328000")
+            fdtput(dtb, "-t", "s", front, "regulator-names", "cam_vana", "cam_vio", "cam_vdig", "cam_bob")
+            fdtput(dtb, "-t", "u", front, "rgltr-min-voltage", "2800000", "1800000", "1100000", "3008000")
+            fdtput(dtb, "-t", "u", front, "rgltr-max-voltage", "2800000", "1800000", "1100000", "4000000")
+            fdtput(dtb, "-t", "u", front, "rgltr-load-current", "150000", "150000", "150000", "2000000")
+            fdtput(dtb, "-t", "x", front, "cam_bob-supply", "210")
+            if shared:
+                fdtput(dtb, "-c", "/audio-codec")
+                fdtput(dtb, "-t", "s", "/audio-codec", "compatible", "qcom,wcd939x-codec")
+                fdtput(dtb, "-t", "x", "/audio-codec", "cdc-vdd-mic-bias-supply", "210")
+        return edit
+
+    def serial_bob_verify(shared):
+        def verify(dsl, log):
+            pep = device_block(dsl, "PEP0") or ""
+            entry = pep.split("Method (CPMX", 1)[1].split("Method (", 1)[0]
+            component = entry.split('"COMPONENT"')[-1]
+            if '"PPP_RESOURCE_ID_BUCK_BOOST1_B"' not in pep.split("Method (PPPM", 1)[1].split("Method (", 1)[0]:
+                yield "PPPM does not list BUCK_BOOST1_B"
+            steps = re.findall(
+                r'"PSTATE",\s+(Zero|One)|'
+                r'"PPP_RESOURCE_ID_(BUCK_BOOST1_B)",\s+0x0C,\s+0x0032C800,\s+(Zero|One),\s+0x07\s*\}|'
+                r'"PPP_RESOURCE_ID_(LDO[^"]+)",\s+One,\s+\w+,\s+(Zero|One)|'
+                r'"DELAY",\s+Package \(0x01\)\s+\{\s+(\w+)|"ABANDON_PSTATE",\s+(Zero|One)',
+                component,
+            )
+            steps = ["".join(step) for step in steps]
+            off = ["LDO2_GZero", "One", "LDO10_BZero", "One", "LDO1_DZero", "One"]
+            if not shared:
+                off += ["BUCK_BOOST1_BZero", "One"]
+            on = ["BUCK_BOOST1_BOne", "One", "LDO1_DOne", "One", "LDO10_BOne", "One", "LDO2_GOne", "One"]
+            want = ["Zero", *off, "One", *on, "Zero"]
+            if steps != want:
+                yield f"wrong BOB supply sequence {steps}"
+        return verify
+
+    cases.add("camss-serial-bob", serial(serial_bob(False)), front_plan(1), resources=two_links,
+              verify=serial_bob_verify(False))
+    cases.add("camss-serial-bob-shared", serial(serial_bob(True)), front_plan(1), resources=two_links,
+              verify=serial_bob_verify(True))
     split_plan = present | {"CMSS.CPLN": [9, 1, 1, 0, 0, 0, "cam_cc_cci_0_clk", 37500000,
                                           "cam_bist_mclk_cc_mclk3_clk", 19200000], "CMSS.CSUP": None}
     for key, change, reason in (
