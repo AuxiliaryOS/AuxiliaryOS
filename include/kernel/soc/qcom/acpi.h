@@ -89,6 +89,8 @@ typedef struct dsdt_camera_plan{
 	size_t pad_count;
 	/* By sensor clock. No bit in supplied is a sensor which the driver powers. */
 	dsdt_camera_supply supplies[8][CAMERA_SUPPLIES];
+	uint8_t supply_order[8][CAMERA_SUPPLIES];
+	uint8_t supply_count[8];
 	uint8_t supplied[8];
 	int nodes[8]; /* The first sensor of each clock. */
 	dsdt_camera_phy phy[6];

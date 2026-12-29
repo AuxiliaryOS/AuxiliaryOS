@@ -1165,7 +1165,7 @@ def camss(source, output):
                                         "cam_bist_mclk_cc_mclk4_clk", 19200000],
                           "CMSS.CSUP": [2, 1, 4, 7, 19200000, 2, 4] if supplied else None}
 
-    def serial_power(connected):
+    def serial_power(connected, order=("LDO10_B", "LDO1_D", "LDO2_G")):
         def verify(dsl, log):
             pep = device_block(dsl, "PEP0") or ""
             if "Method (CPMX" not in pep:
@@ -1188,12 +1188,17 @@ def camss(source, output):
                 yield "a supply component has what stops the PEP or powers a sensor unasked"
             if re.findall(r'"FSTATE",\s+(Zero|One)', component) != ["Zero", "One"]:
                 yield "a supply component needs two empty idle states"
-            # Off in reverse, and the I/O supply first on the way up.
+            # Follow DT regulator-names order on power-up, and reverse on power-down.
             steps = re.findall(r'"PSTATE",\s+(Zero|One)|"PPP_RESOURCE_ID_(LDO[^"]+)",\s+One,\s+\w+,\s+(Zero|One)|'
                                r'"DELAY",\s+Package \(0x01\)\s+\{\s+(\w+)|"ABANDON_PSTATE",\s+(Zero|One)', component)
             steps = ["".join(step) for step in steps]
-            want = ["Zero", "LDO1_DZero", "One", "LDO2_GZero", "One", "LDO10_BZero", "One",
-                    "One", "LDO10_BOne", "One", "LDO2_GOne", "One", "LDO1_DOne", "One", "Zero"]
+            want = ["Zero"]
+            for rail in reversed(order):
+                want += [f"{rail}Zero", "One"]
+            want.append("One")
+            for rail in order:
+                want += [f"{rail}One", "One"]
+            want.append("Zero")
             if steps != want:
                 yield f"wrong order of the sensor supplies {steps}"
         return verify
@@ -1226,6 +1231,14 @@ def camss(source, output):
               steps=("_INI",), tables=(r"If \(\(P004 & 0x0800\)\)\s+\{\s+P004 \|= 0x1000\s+\}",
                                        r"If \(\(P005 & 0x0800\)\)\s+\{\s+P005 \|= 0x1000\s+\}"),
               verify=serial_power(True))
+
+    def serial_order(dtb):
+        fdtput(dtb, "-t", "s", front, "regulator-names", "cam_vana", "cam_vio", "cam_vdig")
+        fdtput(dtb, "-t", "u", front, "rgltr-min-voltage", "2800000", "1800000", "1100000")
+        fdtput(dtb, "-t", "u", front, "rgltr-max-voltage", "2800000", "1800000", "1100000")
+
+    cases.add("camss-serial-order", serial(serial_order), front_plan(1), resources=two_links,
+              verify=serial_power(True, ("LDO1_D", "LDO10_B", "LDO2_G")))
     split_plan = present | {"CMSS.CPLN": [9, 1, 1, 0, 0, 0, "cam_cc_cci_0_clk", 37500000,
                                           "cam_bist_mclk_cc_mclk3_clk", 19200000], "CMSS.CSUP": None}
     for key, change, reason in (

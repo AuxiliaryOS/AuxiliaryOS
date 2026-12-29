@@ -956,12 +956,12 @@ static size_t pep_camera_supply(aml_bytes*state,const dsdt_camera_supply*s,bool 
 	return 1;
 }
 
-/* I/O first, then the core and the analogue part, each settled before the next, and back in reverse. */
+/* Follow each sensor's planned supply order on power-up, each settled before the next, and back in reverse. */
 static size_t pep_camera_supplies(aml_bytes*state,const dsdt_camera_plan*plan,unsigned i,bool active){
-	static const uint8_t order[]={CAMERA_VIO,CAMERA_VDIG,CAMERA_VANA,CAMERA_VAF};
-	size_t count=0;
-	for(size_t n=0;n<ARRAY_SIZE(order);n++){
-		unsigned role=order[active?n:ARRAY_SIZE(order)-1-n];
+	const uint8_t*order=plan->supply_order[i];
+	size_t n_roles=plan->supply_count[i],count=0;
+	for(size_t n=0;n<n_roles;n++){
+		unsigned role=order[active?n:n_roles-1-n];
 		if(!(plan->supplied[i]&(1U<<role))||!pep_camera_supply(state,&plan->supplies[i][role],active))continue;
 		count++;
 		/* The lens is no supply that another waits for as it goes. */

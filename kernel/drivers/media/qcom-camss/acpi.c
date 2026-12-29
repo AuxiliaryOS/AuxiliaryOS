@@ -605,12 +605,42 @@ static bool camera_pin_used(const void*fdt,const camss_resources*r,const dsdt_ca
 	return false;
 }
 
+/* Record the power-up order of a sensor's supplies. Serial-bus sensors
+ * follow their DT regulator-names order; CCI sensors keep the default. */
+static uint8_t camera_supply_order(const void*fdt,int sensor,unsigned mask,
+                                   bool vendor,bool serial,uint8_t*order){
+	static const uint8_t defaults[CAMERA_SUPPLIES]={CAMERA_VIO,CAMERA_VDIG,CAMERA_VANA,CAMERA_VAF};
+	unsigned added=0;
+	uint8_t count=0;
+	if(serial&&vendor){
+		int names=fdt_stringlist_count(fdt,sensor,"regulator-names");
+		for(int i=0;i<names;i++){
+			const char*name=fdt_stringlist_get(fdt,sensor,"regulator-names",i,NULL);
+			if(!name)continue;
+			for(unsigned role=0;role<CAMERA_SUPPLIES;role++){
+				const char*want=camera_supply_names[role][0];
+				if(!want||strcmp(name,want)||!(mask&(1U<<role))||(added&(1U<<role)))continue;
+				order[count++]=(uint8_t)role;
+				added|=1U<<role;
+			}
+		}
+	}
+	for(size_t i=0;i<ARRAY_SIZE(defaults);i++){
+		unsigned role=defaults[i];
+		if(!(mask&(1U<<role))||(added&(1U<<role)))continue;
+		order[count++]=(uint8_t)role;
+		added|=1U<<role;
+	}
+	return count;
+}
+
 /* Let PEP power a sensor from the platform's regulators. A module behind a
  * camera regulator of its own stays with the driver. Publish all or nothing. */
 static void camera_supplies(const void*fdt,const camss_resources*r,int sensor,unsigned slot,dsdt_camera_plan*plan){
 	const unsigned required=1U<<CAMERA_VIO|1U<<CAMERA_VDIG|1U<<CAMERA_VANA;
 	dsdt_camera_supply found[CAMERA_SUPPLIES];
 	bool vendor=fdt_getprop(fdt,sensor,"cam_vio-supply",NULL)!=NULL;
+	bool serial=camera_serial_bus(fdt,acpi_dt_parent(fdt,sensor));
 	int io=camera_phandle(fdt,sensor,vendor?"cam_vio-supply":"vddio-supply");
 	unsigned mask=0;
 	if(io<0||acpi_dt_is_compatible(fdt,acpi_dt_parent(fdt,io),"will,wl2868c"))return;
@@ -636,6 +666,7 @@ static void camera_supplies(const void*fdt,const camss_resources*r,int sensor,un
 		return;
 	}
 	for(unsigned role=0;role<CAMERA_SUPPLIES;role++)if(mask&(1U<<role))plan->supplies[slot][role]=found[role];
+	plan->supply_count[slot]=camera_supply_order(fdt,sensor,mask,vendor,serial,plan->supply_order[slot]);
 	plan->supplied[slot]=(uint8_t)mask;
 }
 
