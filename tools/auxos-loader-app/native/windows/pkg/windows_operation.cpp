@@ -3136,26 +3136,148 @@ TaskCompletion WindowsOperationService::execute(
         payload["partition"] = place.partition;
         payload["path"] = place.path;
         if (action == "winvdisks-own") {
+            struct BootRegState {
+                std::string path;
+                std::string partition;
+                std::string format;
+                bool has_format = false;
+                bool has_writable = false;
+                bool writable = false;
+            };
+            auto is_valid_hex = [](const std::string& h) {
+                if (h.empty() || (h.size() & 1u) != 0) return false;
+                for (unsigned char c : h) {
+                    if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) return false;
+                }
+                return true;
+            };
+            auto parse_boot_key = [&](const Json::Value& key, BootRegState& st, std::string& err_out) -> bool {
+                if (!key.isObject() || !key["values"].isArray()) {
+                    err_out = "Invalid JSON from wintool image reg-list";
+                    return false;
+                }
+                bool has_disk = false, has_fs = false;
+                for (const auto& value : key["values"]) {
+                    const std::string name = as_string(value["name"]);
+                    const bool has_type_id = value.isMember("type_id") && value["type_id"].isUInt();
+                    const unsigned type_id = has_type_id ? value["type_id"].asUInt() : 0u;
+                    const bool has_hex = value.isMember("hex") && value["hex"].isString();
+                    const std::string hex = has_hex ? value["hex"].asString() : std::string();
+                    if (strcasecmp(name.c_str(), "Path") == 0) {
+                        if (!has_type_id || type_id != 1u || !value["data"].isString()
+                            || !has_hex || !is_valid_hex(hex) || (hex.size() % 4u) != 0) {
+                            err_out = "Unsupported winvdisks Boot Path value";
+                            return false;
+                        }
+                        st.path = value["data"].asString();
+                    } else if (strcasecmp(name.c_str(), "Partition") == 0) {
+                        if (!has_type_id || type_id != 1u || !value["data"].isString()
+                            || !has_hex || !is_valid_hex(hex) || (hex.size() % 4u) != 0) {
+                            err_out = "Unsupported winvdisks Boot Partition value";
+                            return false;
+                        }
+                        st.partition = value["data"].asString();
+                    } else if (strcasecmp(name.c_str(), "Disk") == 0) {
+                        has_disk = true;
+                    } else if (strcasecmp(name.c_str(), "FileSystem") == 0) {
+                        has_fs = true;
+                    } else if (strcasecmp(name.c_str(), "Format") == 0) {
+                        if (!has_type_id || type_id != 1u || !value["data"].isString()
+                            || !has_hex || !is_valid_hex(hex) || (hex.size() % 4u) != 0) {
+                            err_out = "Unsupported winvdisks Boot Format value";
+                            return false;
+                        }
+                        st.has_format = true;
+                        st.format = value["data"].asString();
+                    } else if (strcasecmp(name.c_str(), "Writable") == 0) {
+                        if (!has_type_id || type_id != 4u || !value["data"].isUInt()
+                            || !has_hex || hex.size() != 8u || !is_valid_hex(hex)) {
+                            err_out = "Unsupported winvdisks Boot Writable value";
+                            return false;
+                        }
+                        const unsigned raw_w = value["data"].asUInt();
+                        if (strcasecmp(hex.c_str(), "00000000") == 0 && raw_w == 0u) {
+                            st.writable = false;
+                        } else if (strcasecmp(hex.c_str(), "01000000") == 0 && raw_w == 1u) {
+                            st.writable = true;
+                        } else {
+                            err_out = "Unsupported winvdisks Boot Writable value";
+                            return false;
+                        }
+                        st.has_writable = true;
+                    }
+                }
+                if (has_disk || has_fs) {
+                    err_out = "Unsupported winvdisks Boot configuration (Disk/FileSystem value present)";
+                    return false;
+                }
+                if (st.has_format && !st.format.empty() && strcasecmp(st.format.c_str(), "vhdx") != 0) {
+                    err_out = "Unsupported winvdisks Boot format: " + st.format;
+                    return false;
+                }
+                if (st.path.empty() || st.partition.empty()) {
+                    err_out = "Incomplete winvdisks Boot configuration (missing Path or Partition)";
+                    return false;
+                }
+                return true;
+            };
+
             // A copy of a disk names the file that it was copied from, and Windows would go on with that one.
             const auto named = run_wintool(tool, {"image", "reg-list", binding.path, boot_key}, false, control, *stopping_);
             if (named.cancelled) return TaskCompletion::cancelled();
-            Json::Value key;
-            std::string path, partition;
-            if (named.exit_code == 0 && parse_json_object(named.stdout_text, key))
-                for (const auto& value : key["values"]) {
-                    if (value["name"] == "Path") path = as_string(value["data"]);
-                    if (value["name"] == "Partition") partition = as_string(value["data"]);
+            if (named.exit_code != 0) {
+                if (named.stderr_text.find("registry key not found:") != std::string::npos) {
+                    payload["changed"] = false;
+                    payload["configured"] = false;
+                    payload["named"] = "";
+                    return TaskCompletion::success(std::move(result));
                 }
-            const bool changed = !path.empty() && (path != place.path || strcasecmp(partition.c_str(), place.partition.c_str()));
+                return wintool_failure(named, "Failed to read winvdisks boot configuration", action, disk_id);
+            }
+            Json::Value key;
+            if (!parse_json_object(named.stdout_text, key)) {
+                return TaskCompletion::failure(ErrorCode::internal, "Invalid JSON from wintool image reg-list");
+            }
+            BootRegState st;
+            std::string parse_err;
+            if (!parse_boot_key(key, st, parse_err)) {
+                return TaskCompletion::failure(ErrorCode::conflict, parse_err);
+            }
+            const bool changed = st.path != place.path || strcasecmp(st.partition.c_str(), place.partition.c_str()) != 0;
             if (changed) {
-                const auto out = run_wintool(tool, {"image", "set-boot-disk", binding.path, "--partition", place.partition,
-                    "--path", place.path, "--format", "vhdx"}, false, control, *stopping_, binding.write_lock.get());
+                if (!st.writable) {
+                    return TaskCompletion::failure(
+                        ErrorCode::conflict,
+                        "Read-only winvdisks boot disk points to a different path; refusing to modify SYSTEM automatically");
+                }
+                std::vector<std::string> set_args{"image", "set-boot-disk", binding.path,
+                    "--partition", place.partition, "--path", place.path, "--format", "vhdx"};
+                const auto out = run_wintool(tool, set_args, false, control, *stopping_, binding.write_lock.get());
                 if (out.cancelled) return TaskCompletion::cancelled();
-                if (out.exit_code != 0)
-                    return wintool_failure(out, "Failed to set up winvdisks", action, request["diskId"].asString());
+                if (out.exit_code != 0) {
+                    return wintool_failure(out, "Failed to set up winvdisks", action, disk_id);
+                }
+                // Read back the on-disk SYSTEM hive rather than trusting echoed CLI arguments.
+                const auto verify_run = run_wintool(tool, {"image", "reg-list", binding.path, boot_key}, false, control, *stopping_);
+                if (verify_run.cancelled) return TaskCompletion::cancelled();
+                Json::Value verify_key;
+                BootRegState after;
+                std::string verify_err;
+                if (verify_run.exit_code != 0
+                    || !parse_json_object(verify_run.stdout_text, verify_key)
+                    || !parse_boot_key(verify_key, after, verify_err)
+                    || after.path != place.path
+                    || strcasecmp(after.partition.c_str(), place.partition.c_str()) != 0
+                    || !after.has_format || strcasecmp(after.format.c_str(), "vhdx") != 0
+                    || !after.has_writable || !after.writable) {
+                    return TaskCompletion::failure(ErrorCode::internal, "winvdisks boot disk read-back verification failed");
+                }
             }
             payload["changed"] = changed;
-            payload["named"] = path;
+            payload["configured"] = true;
+            payload["named"] = st.path;
+            payload["writable"] = st.writable;
+            payload["hadWritable"] = st.has_writable;
             return TaskCompletion::success(std::move(result));
         }
         if (action == "winvdisks-setup") {

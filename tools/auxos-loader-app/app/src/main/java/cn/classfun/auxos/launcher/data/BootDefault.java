@@ -50,8 +50,19 @@ public final class BootDefault {
 
     /** Whether AuxOS is to start a disk image, which it cannot without addKeys(). */
     public static boolean startsFile(@NonNull String cmdline) {
-        for (var token : Cmdline.tokens(cmdline)) if (token.startsWith("bootmenu.default=file:")) return true;
-        return false;
+        return chosenFile(cmdline) != null;
+    }
+
+    /** The `file:...` value of the first `bootmenu.default=` token in `cmdline`, or null. */
+    @Nullable
+    public static String chosenFile(@NonNull String cmdline) {
+        for (var token : Cmdline.tokens(cmdline)) {
+            if (token.startsWith("bootmenu.default=")) {
+                var val = token.substring("bootmenu.default=".length());
+                return val.startsWith("file:") ? val : null;
+            }
+        }
+        return null;
     }
 
     /**

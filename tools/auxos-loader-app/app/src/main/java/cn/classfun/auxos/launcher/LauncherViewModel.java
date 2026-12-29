@@ -391,7 +391,8 @@ public final class LauncherViewModel extends AndroidViewModel {
                         if (fromFile) throw e;
                         listener(current).log(String.valueOf(e.getMessage())); // the menu has the rest all the same
                     }
-                    ownDisks(disks, listener(current));
+                    var chosen = BootDefault.chosenFile(cmdline);
+                    if (chosen != null) ownChosenDisk(disks, chosen, listener(current));
                 }
                 var plan = plan(kernel, initramfs, adbKeys, line, keepDisplay);
                 new BootRunner(getApplication(), plan, listener(current), () -> current.cancelled).run();
@@ -423,16 +424,44 @@ public final class LauncherViewModel extends AndroidViewModel {
         return found;
     }
 
-    /** The Windows on a copy would start from the disk it was copied from. */
-    private void ownDisks(@NonNull List<DiskConfig> disks, @NonNull BootRunner.Listener listener) throws JSONException, InterruptedException {
+    /** Only update the explicitly chosen VHDX; never modify unselected disks or ignore failures. */
+    private void ownChosenDisk(
+        @NonNull List<DiskConfig> disks,
+        @NonNull String chosen,
+        @NonNull BootRunner.Listener listener
+    ) throws IOException, JSONException, InterruptedException {
+        DiskConfig target = null;
         for (var disk : disks) {
-            try {
-                var answer = WindowsOperationClient.runBlocking(WindowsOperationClient.winvdisksOwnOp(disk.getId().toString()), null).optJSONObject("payload");
-                if (answer != null && answer.optBoolean("changed"))
-                    listener.log(LauncherApp.str(R.string.boot_own_disk, disk.getName(), answer.optString("named")));
-            } catch (IOException e) {
-                listener.log(LauncherApp.str(R.string.boot_no_own_disk, disk.getName(), DaemonMessages.explain(getApplication(), e.getMessage())));
+            if (chosen.equals(BootDefault.file(disk.getFullPath()))) {
+                target = disk;
+                break;
             }
+        }
+        if (target == null) {
+            throw new IOException(LauncherApp.str(
+                R.string.boot_no_own_disk,
+                chosen,
+                LauncherApp.str(R.string.windows_tools_no_disks)
+            ));
+        }
+        try {
+            var answer = WindowsOperationClient.runBlocking(
+                WindowsOperationClient.winvdisksOwnOp(target.getId().toString()), null
+            ).optJSONObject("payload");
+            if (answer == null) {
+                throw new IOException("empty winvdisks-own payload");
+            }
+            if (answer.optBoolean("changed")) {
+                listener.log(LauncherApp.str(R.string.boot_own_disk, target.getName(), answer.optString("named")));
+            }
+        } catch (IOException e) {
+            String msg = LauncherApp.str(
+                R.string.boot_no_own_disk,
+                target.getName(),
+                DaemonMessages.explain(getApplication(), e.getMessage())
+            );
+            listener.log(msg);
+            throw new IOException(msg, e);
         }
     }
 
