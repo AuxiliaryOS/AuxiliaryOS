@@ -250,6 +250,7 @@ static void cdc_mi2s_pinctrl_cases(unsigned*passed,unsigned*failed){
 	   fdt_setprop_u32(f->tree,st_sleep,"test-state",2)||
 	   cdc_pinctrl_add_consumer(f->tree,"sec_mi2s_pinctrl")||
 	   cdc_pinctrl_add_consumer(f->tree,"pri_mi2s_pinctrl@0")||
+	   cdc_pinctrl_add_consumer(f->tree,"sec_tdm_pinctrl")||
 	   cdc_pinctrl_add_consumer(f->tree,"wcd_pinctrl")||
 	   fdt_add_subnode(f->tree,0,"tert_mi2s_pinctrl")<0){
 		check(false,"build cdc-pinctrl test FDT");
@@ -270,6 +271,7 @@ static void cdc_mi2s_pinctrl_cases(unsigned*passed,unsigned*failed){
 	if(f->pins&&drv&&drv->probe&&drv->remove){
 		device sec_dev={.id="sec_mi2s_pinctrl",.of={.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/sec_mi2s_pinctrl")}};
 		device pri_dev={.id="pri_mi2s_pinctrl",.of={.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/pri_mi2s_pinctrl@0")}};
+		device tdm_dev={.id="sec_tdm_pinctrl",.of={.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/sec_tdm_pinctrl")}};
 		device wcd_dev={.id="wcd_pinctrl",.of={.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/wcd_pinctrl")}};
 		device tert_dev={.id="tert_mi2s_pinctrl",.of={.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/tert_mi2s_pinctrl")}};
 		f->applied_mask=0;
@@ -281,6 +283,9 @@ static void cdc_mi2s_pinctrl_cases(unsigned*passed,unsigned*failed){
 		f->applied_mask=0;
 		check(drv->probe(&pri_dev)==0&&f->applied_mask==BIT(1),
 			"apply aud_active on unit-addressed mi2s_pinctrl probe");
+		f->applied_mask=0;
+		check(drv->probe(&tdm_dev)==0&&f->applied_mask==BIT(1),
+			"apply aud_active on a port named after its TDM mode");
 		f->applied_mask=0;
 		check(drv->probe(&wcd_dev)==0&&f->applied_mask==0,
 			"leave non-MI2S qcom,msm-cdc-pinctrl nodes untouched");
