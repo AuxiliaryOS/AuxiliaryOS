@@ -1,11 +1,11 @@
 # AuxOS 启动器
 
-从已 root 的 Android 一键 kexec 进 AuxOS。界面用 Jetpack Compose，root 用 libsu。
+从已 root 的 Android 一键 kexec 进 AuxOS。用 Java 编写，root 用 libsu。
 
 ## 结构
 
 ```
-app/                     Android App（Kotlin + Compose）
+app/                     Android App（Java）
   kexec/BootRunner.kt    启动流程：检查 → 载入内核模块 → 载入镜像 → 设备树 → 准备跳转 → 跳转
   root/LoaderService.kt  libsu RootService：在 root 进程里调用 libauxkexec-load.jni.so
 native/                  auxkexec-load，拆成三部分
@@ -19,6 +19,7 @@ native/                  auxkexec-load，拆成三部分
   jni.c                  libauxkexec-load.jni.so  JNI 包装（App 用）
   cli.c                  auxkexec-load            命令行包装（adb / 主机测试用）
   tests/host-test.sh     主机上的规划测试
+  windows/               libwindows-disks.jni.so  创建和维护 Windows 磁盘，见 native/windows/README.md
 prebuilt/                内置 AuxOS 与内核模块（不进 git，见 prebuilt/README.md）
 ```
 

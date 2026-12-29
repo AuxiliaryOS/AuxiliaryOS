@@ -1,9 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0
+import groovy.json.JsonOutput
 import java.security.MessageDigest
+import java.security.cert.CertificateFactory
+import java.security.cert.X509Certificate
 import org.gradle.api.DefaultTask
 import org.gradle.api.GradleException
 import org.gradle.api.file.ConfigurableFileCollection
 import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.provider.ListProperty
+import org.gradle.api.tasks.CacheableTask
+import org.gradle.api.tasks.InputFile
 import org.gradle.api.tasks.InputFiles
 import org.gradle.api.tasks.Internal
 import org.gradle.api.tasks.OutputDirectory
@@ -13,8 +20,6 @@ import org.gradle.api.tasks.TaskAction
 
 plugins {
     alias(libs.plugins.android.application)
-    // AGP 9 compiles Kotlin out of the box; only the Compose compiler plugin is applied.
-    alias(libs.plugins.kotlin.compose)
 }
 
 abstract class GenerateAssetManifestTask : DefaultTask() {
@@ -70,6 +75,154 @@ abstract class GenerateAssetManifestTask : DefaultTask() {
     }
 }
 
+/**
+ * Puts packs of Windows drivers into the assets, for the disks the app makes. A pack is a folder with a folder
+ * for each driver, with one INF in it, and with the certificates in certificates/. Whatever is wrong with a
+ * pack has to come out here: on the tablet it would be a Windows that does not start.
+ */
+@CacheableTask // compressing them takes minutes
+abstract class PackWindowsDriversTask : DefaultTask() {
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val packFiles: ConfigurableFileCollection
+
+    @get:Internal
+    abstract val packDirectories: ListProperty<File>
+
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val skipList: RegularFileProperty
+
+    @get:OutputDirectory
+    abstract val outputDirectory: DirectoryProperty
+
+    private fun infText(inf: File): String {
+        val bytes = inf.readBytes()
+        val wide = bytes.size > 1 && (bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte() || bytes[1] == 0.toByte())
+        return String(bytes, if (wide) Charsets.UTF_16LE else Charsets.UTF_8).removePrefix("\uFEFF")
+    }
+
+    /** What SHA256SUMS of the pack says, which then has to name every file. Null without one. */
+    private fun sums(pack: File): Map<String, String>? = File(pack, "SHA256SUMS").takeIf { it.isFile }?.readLines()
+        ?.filter { it.isNotBlank() }
+        ?.associate { it.substring(64).trimStart(' ', '*').removePrefix("./") to it.substring(0, 64).lowercase() }
+
+    private fun checked(pack: File, file: File, sums: Map<String, String>?): ByteArray {
+        val name = file.relativeTo(pack).invariantSeparatorsPath
+        val bytes = file.readBytes()
+        val hash = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        if (sums != null && sums[name] != hash)
+            throw GradleException("$file ${if (name in sums) "is not the one" else "is missing"} in SHA256SUMS")
+        return bytes
+    }
+
+    /** What a program is for; 0 when it is none. */
+    private fun machine(file: ByteArray): Int {
+        fun two(at: Int) = if (at in 0..file.size - 2) file[at].toInt() and 0xFF or (file[at + 1].toInt() and 0xFF shl 8) else 0
+        return if (two(0) == 0x5A4D) two((two(60) or (two(62) shl 16)) + 4) else 0
+    }
+
+    /** Of a plain file. The same files make the same archive, whoever builds it and when. */
+    private fun tarHeader(name: String, size: Int): ByteArray {
+        val header = ByteArray(512)
+        fun put(at: Int, text: String) = text.toByteArray().copyInto(header, at)
+        if (name.toByteArray().size > 100) throw GradleException("$name: too long a name")
+        put(0, name)
+        put(100, "0000644\u00000000000\u00000000000\u0000%011o\u000000000000000\u0000".format(size))
+        put(148, "        0") // the sum counts itself as spaces, 0 is a file
+        put(257, "ustar\u000000")
+        put(148, "%06o\u0000 ".format(header.sumOf { it.toInt() and 0xFF }))
+        return header
+    }
+
+    @TaskAction
+    fun pack() {
+        val skip = skipList.get().asFile.readLines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
+            .associate { it.substringBefore(' ') to it.substringAfter(' ', "").trim() }
+        val drivers = mutableListOf<Map<String, Any>>()
+        val certificates = mutableListOf<Map<String, Any>>()
+        val files = sortedMapOf<String, ByteArray>()
+        for (pack in packDirectories.get()) {
+            if (!pack.isDirectory) throw GradleException("auxos.windowsDrivers: there is no folder $pack")
+            val sums = sums(pack)
+            sums?.keys?.firstOrNull { !File(pack, it).isFile }?.let { throw GradleException("$pack has no $it") }
+            var taken = 0
+            for (folder in pack.listFiles()!!.filter { it.isDirectory && it.name != "certificates" }.sortedBy { it.name }) {
+                val id = folder.name
+                if (id in skip) {
+                    logger.lifecycle("windows drivers: without $id: ${skip[id]}")
+                    continue
+                }
+                if (!Regex("[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}").matches(id) || ".." in id)
+                    throw GradleException("$folder: no name for a driver")
+                if (drivers.any { it["id"] == id }) throw GradleException("$folder: there is another $id")
+                val inf = folder.listFiles()!!.filter { it.extension.equals("inf", true) }.singleOrNull()
+                    ?: throw GradleException("$folder needs to have one INF")
+                val lines = infText(inf).lines().map { it.substringBefore(';').trim() }
+                val version = lines.dropWhile { !it.equals("[Version]", true) }.drop(1).takeWhile { !it.startsWith("[") }
+                    .filter { '=' in it }.associate { it.substringBefore('=').trim().lowercase() to it.substringAfter('=').trim() }
+                if (lines.none { it.contains("NTarm64", true) }) throw GradleException("$inf is not for ARM64")
+                val catalog = version.entries.firstOrNull { it.key.startsWith("catalogfile") }?.value
+                    ?: throw GradleException("$inf names no catalog, so it is not signed")
+                if (folder.list()!!.none { it.equals(catalog, true) }) throw GradleException("$folder has no $catalog")
+                folder.walkTopDown().filter { it.isFile }.forEach {
+                    files["$id/${it.relativeTo(folder).invariantSeparatorsPath}"] = checked(pack, it, sums)
+                }
+                drivers += mapOf("id" to id, "path" to id, "inf" to inf.name, "essential" to true,
+                    "name" to "$id ${version["driverver"].orEmpty().substringAfter(',').trim()}".trim())
+                taken++
+            }
+            if (taken == 0) throw GradleException("$pack has no drivers in it")
+            val found = File(pack, "certificates").listFiles().orEmpty().filter { it.extension.equals("cer", true) }.sorted()
+            for (file in found) {
+                val bytes = checked(pack, file, sums)
+                val certificate = CertificateFactory.getInstance("X.509")
+                    .generateCertificate(bytes.inputStream()) as X509Certificate
+                val path = "certificates/${file.name}"
+                if (files.put(path, bytes)?.contentEquals(bytes) == false) throw GradleException("$file: there is another one")
+                val stores = mutableListOf<String>()
+                if (certificate.subjectX500Principal == certificate.issuerX500Principal) stores += "ROOT"
+                if (certificate.basicConstraints < 0) stores += "TrustedPublisher"
+                if (certificates.none { it["path"] == path }) certificates += mapOf("path" to path, "stores" to stores)
+            }
+            if (found.isEmpty()) logger.warn("windows drivers: $pack has no certificates")
+            logger.lifecycle("windows drivers: $taken from $pack")
+        }
+        val output = File(outputDirectory.get().asFile, "windows-drivers-extra")
+        output.deleteRecursively()
+        output.mkdirs()
+        File(output, "manifest.json").writeText(
+            JsonOutput.prettyPrint(JsonOutput.toJson(mapOf("drivers" to drivers, "certs" to certificates))))
+        // Like next to like, and 128 MiB to find it in: as small as with 7z, and the tablet has the memory for it.
+        // The filter is for the code of ARM64, which most of it is. It takes xz 5.4 or later.
+        val order = files.entries.sortedWith(compareBy(
+            { machine(it.value) }, { it.key.substringAfterLast('.').lowercase() }, { it.key.substringAfterLast('/').lowercase() }))
+        val xz = ProcessBuilder("xz", "-z", "-c", "-T1", "--arm64", "--lzma2=preset=9e,dict=128MiB")
+            .redirectOutput(File(output, "files.tar.xz")).redirectError(ProcessBuilder.Redirect.INHERIT).start()
+        xz.outputStream.buffered(1 shl 20).use { tar ->
+            for ((name, bytes) in order) {
+                tar.write(tarHeader(name, bytes.size))
+                tar.write(bytes)
+                tar.write(ByteArray((512 - bytes.size % 512) % 512))
+            }
+            tar.write(ByteArray(1024))
+        }
+        if (xz.waitFor() != 0) throw GradleException("xz could not pack the drivers")
+        logger.warn("windows drivers: this APK has the files of others in it. Pass it on only if you may pass them on.")
+    }
+}
+
+/** Folders, with the separator of PATH between them. Without any, the app has the drivers of prebuilt/ alone. */
+val windowsDriverPacks: List<File> = providers.gradleProperty("auxos.windowsDrivers")
+    .orElse(providers.environmentVariable("AUXOS_WINDOWS_DRIVERS")).orNull.orEmpty()
+    .split(File.pathSeparator).filter { it.isNotBlank() }.map { rootProject.file(it.trim()) }
+val packWindowsDrivers = tasks.register<PackWindowsDriversTask>("packWindowsDrivers") {
+    packFiles.from(windowsDriverPacks.map { fileTree(it) })
+    packDirectories.set(windowsDriverPacks)
+    skipList.set(rootProject.layout.projectDirectory.file("windows-drivers-skip.txt"))
+    outputDirectory.set(layout.buildDirectory.dir("generated/windows-drivers"))
+}
+
 val prebuiltAssetDirectory = rootProject.layout.projectDirectory.dir("prebuilt/assets")
 val generateAssetManifest = tasks.register<GenerateAssetManifestTask>("generateAssetManifest") {
     assetFiles.from(fileTree(prebuiltAssetDirectory))
@@ -82,6 +235,10 @@ androidComponents {
         variant.sources.assets?.addGeneratedSourceDirectory(
             generateAssetManifest,
             GenerateAssetManifestTask::outputDirectory,
+        )
+        if (windowsDriverPacks.isNotEmpty()) variant.sources.assets?.addGeneratedSourceDirectory(
+            packWindowsDrivers,
+            PackWindowsDriversTask::outputDirectory,
         )
     }
 }
@@ -111,6 +268,13 @@ val aklVersion: String = gitVersion()
     ?: providers.environmentVariable("AKL_VERSION").orNull
     ?: "0.1.0-dev"
 
+/** Of prebuilt/jniLibs/arm64-v8a/libwintool.so, which packaging must then leave as it is. */
+fun wintoolHash(): String = providers.fileContents(
+    layout.projectDirectory.file("../prebuilt/jniLibs/arm64-v8a/libwintool.so")
+).asBytes.orNull?.let { bytes ->
+    MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+}.orEmpty().also { logger.lifecycle("wintool: ${it.ifEmpty { "none" }}") }
+
 android {
     namespace = "cn.classfun.auxos.launcher"
     compileSdk {
@@ -130,6 +294,8 @@ android {
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
+        // The root service runs only this wintool. Empty in a build without one.
+        buildConfigField("String", "WINTOOL_SHA256", "\"${wintoolHash()}\"")
         externalNativeBuild {
             cmake {
                 arguments += "-DAKL_VERSION=${versionName}"
@@ -160,21 +326,17 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlin {
-        compilerOptions {
-            jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
-        }
-    }
     buildFeatures {
         aidl = true
         buildConfig = true
-        compose = true
     }
     sourceSets {
         getByName("main") {
             // The built-in AuxOS (zstd-compressed) and the kexec modules per GKI
             // generation are build inputs kept out of git: see prebuilt/README.md.
             assets.srcDir(rootProject.file("prebuilt/assets"))
+            // wintool, as lib/arm64-v8a/libwintool.so: only there may a program lie that the app runs
+            jniLibs.srcDir(rootProject.file("prebuilt/jniLibs"))
         }
     }
     packaging {
@@ -182,27 +344,27 @@ android {
             // Extracted to nativeLibraryDir, so the root service process loads
             // libauxkexec-load.jni.so from a real path.
             useLegacyPackaging = true
+            // else it is stripped, and is no longer the file of WINTOOL_SHA256
+            keepDebugSymbols += "**/libwintool.so"
         }
     }
     androidResources {
-        // already zstd-compressed: storing them deflated again gains nothing
-        noCompress += listOf("zst", "ko")
+        // already compressed: storing them deflated again gains nothing
+        noCompress += listOf("zst", "ko", "xz")
     }
 }
 
 dependencies {
-    implementation(platform(libs.compose.bom))
-    implementation(libs.compose.ui)
-    implementation(libs.compose.foundation)
-    implementation(libs.compose.material3)
-    implementation(libs.compose.ui.tooling.preview)
-    debugImplementation(libs.compose.ui.tooling)
-    implementation(libs.activity.compose)
-    implementation(libs.core.ktx)
-    implementation(libs.lifecycle.viewmodel.compose)
-    implementation(libs.lifecycle.runtime.compose)
+    implementation(libs.activity)
+    implementation(libs.core)
+    implementation(libs.lifecycle.livedata)
+    implementation(libs.lifecycle.viewmodel)
+    implementation(libs.appcompat)
+    implementation(libs.material)
     implementation(libs.libsu.core)
     implementation(libs.libsu.service)
     implementation(libs.zstd) { artifact { type = "aar" } }
+    implementation(libs.xz)
     testImplementation(libs.junit)
+    testImplementation(libs.json.jvm)
 }

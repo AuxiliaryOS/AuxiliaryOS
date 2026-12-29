@@ -18,7 +18,7 @@ dependencyResolutionManagement {
         google()
         mavenCentral()
         // libsu is published only on JitPack: take that group, and nothing
-        // else, from it; gradle/verification-metadata.xml pins every artifact
+        // else, from it
         exclusiveContent {
             forRepository { maven { url = uri("https://jitpack.io") } }
             filter { includeGroup("com.github.topjohnwu.libsu") }

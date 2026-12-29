@@ -10,13 +10,42 @@ prebuilt/assets/
                                      the AuxOS commit it was built from
   modules/<kmi>/kexec-into-auxos.ko  the kexec module for one GKI generation,
                                      e.g. modules/android15-6.6/kexec-into-auxos.ko
+  windows-drivers/                   the signed drivers for Windows disks
+prebuilt/jniLibs/arm64-v8a/
+  libwintool.so                      wintool, which makes and changes those disks
 ```
+
+The last two are described in `native/windows/README.md`; without them the app still
+builds and boots AuxOS.
 
 The app unpacks `builtin/kernel.zst` to its own storage on first start (and
 again when `version.txt` changes), and picks the module whose `<kmi>` matches
 the running kernel (`uname -r` 6.6.56-android15-8-... gives android15-6.6).
 
 Without `builtin/`, the app still builds; it then boots only imported kernels.
+
+## Drivers for the device
+
+Windows disks also get the drivers of the device when the build is told where they are:
+
+```sh
+./gradlew assembleDebug -Pauxos.windowsDrivers=/path/to/windows-drivers-auxos-261226
+```
+
+or `AUXOS_WINDOWS_DRIVERS` in the environment; several folders have the separator of `PATH` between them.
+Each has a folder for every driver, with one INF in it, the certificates in `certificates/`, and
+`SHA256SUMS`, which is checked when it is there. `windows-drivers-skip.txt` names the drivers that stay
+out, and why. It takes `xz` 5.4 or later, and about three minutes when the drivers have changed.
+
+These are files of others, and they are not in git. Nobody has said that they may be passed on, so keep
+an APK that was built with them to yourself. Without the property the APK has none of them.
+
+- `qcdx` needs an AuxOS that reports the ID of the device, `c77f86b290` or later: else the panel has no settings.
+- They are for the Y700 and Piano. Do not start such a disk on Warsaw yet.
+- No image has been started with all of them so far. Try it on a disk that may be lost, and stay with the
+  device when it charges in that Windows for the first time.
+
+## The other files
 
 To make them:
 

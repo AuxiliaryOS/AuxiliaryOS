@@ -18,12 +18,12 @@ std::string bytes(JNIEnv* env, jbyteArray array) {
 }
 
 extern "C" JNIEXPORT void JNICALL Java_cn_classfun_auxos_launcher_windows_root_WindowsDisks_open(
-    JNIEnv* env, jclass, jbyteArray tool, jbyteArray data, jbyteArray drivers, jbyteArray disks) {
+    JNIEnv* env, jclass, jbyteArray tool, jbyteArray data, jbyteArray app, jbyteArray drivers, jbyteArray disks) {
     try {
         const std::lock_guard guard(lock);
         if (!service)
             service = std::make_unique<droidvm::WindowsDisks>(droidvm::WindowsDisksPaths{
-                bytes(env, tool), bytes(env, data), bytes(env, drivers), bytes(env, disks)});
+                bytes(env, tool), bytes(env, data), bytes(env, app), bytes(env, drivers), bytes(env, disks)});
     } catch (const std::exception& error) {
         env->ThrowNew(env->FindClass("java/io/IOException"), error.what());
     }

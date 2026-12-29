@@ -13,6 +13,7 @@
 #include <fstream>
 #include <linux/fiemap.h>
 #include <linux/fs.h>
+#include <string_view>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/vfs.h>
@@ -68,12 +69,12 @@ std::string partition_guid(const std::string& device) {
 WinvdisksPlace winvdisks_place(const std::string& image) {
     const std::string path = real(image);
     struct stat file{}, data{};
-    if (stat(path.c_str(), &file) || stat("/data", &data) || file.st_dev != data.st_dev || path.rfind("/data/", 0) != 0)
+    constexpr std::string_view folder = "/data/auxos/disks/"; // where AuxOS finds it, and only root changes it
+    if (path.rfind(folder, 0) != 0 || path.find('/', folder.size()) != std::string::npos)
+        throw ServiceError(ErrorCode::invalid_argument, "A boot disk must be right in /data/auxos/disks: " + path);
+    if (stat(path.c_str(), &file) || stat("/data", &data) || file.st_dev != data.st_dev)
         throw ServiceError(ErrorCode::invalid_argument, "The image is not on the userdata partition: " + path);
-    // AuxOS finds images at the top of userdata and in the folders there.
     const std::string inside = path.substr(5);
-    if (std::count(inside.begin(), inside.end(), '/') > 2)
-        throw ServiceError(ErrorCode::invalid_argument, "The image is too deep in /data; keep it in /data/winvdisks: " + path);
     return {partition_guid(real(userdata)), inside};
 }
 

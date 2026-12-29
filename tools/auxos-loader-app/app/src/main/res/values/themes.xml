@@ -1,11 +1,37 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- SPDX-License-Identifier: GPL-2.0 -->
 <resources>
-    <!-- Compose draws everything; the window only needs the dark ground. -->
-    <style name="Theme.AuxOSLauncher" parent="android:Theme.Material.NoActionBar">
+    <!-- The colours of ui/Ui.java. -->
+    <style name="Theme.AuxOSLauncher" parent="Theme.Material3.Dark.NoActionBar">
         <item name="android:windowBackground">@color/window_background</item>
+        <item name="android:colorBackground">@color/window_background</item>
+        <item name="colorPrimary">#4DA6FF</item>
+        <item name="colorOnPrimary">#0E1116</item>
+        <item name="colorPrimaryContainer">#1A73D9</item>
+        <item name="colorOnPrimaryContainer">#FFFFFF</item>
+        <item name="colorSecondary">#3DD6C6</item>
+        <item name="colorSecondaryContainer">#1C2431</item>
+        <item name="colorOnSecondaryContainer">#E6E9EF</item>
+        <item name="colorTertiary">#F2A14A</item>
+        <item name="colorError">#FF8A8A</item>
+        <item name="colorSurface">#0E1116</item>
+        <item name="colorOnSurface">#E6E9EF</item>
+        <item name="colorOnSurfaceVariant">#9BA4B4</item>
+        <item name="colorSurfaceVariant">#232A36</item>
+        <item name="colorSurfaceContainerLowest">#090B0F</item>
+        <item name="colorSurfaceContainerLow">#161A21</item>
+        <item name="colorSurfaceContainer">#1B2029</item>
+        <item name="colorSurfaceContainerHigh">#1F2530</item>
+        <item name="colorSurfaceContainerHighest">#232A36</item>
+        <item name="colorOutline">#3A414E</item>
+        <item name="colorOutlineVariant">#232833</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
-        <item name="android:windowLightStatusBar">false</item>
+    </style>
+
+    <style name="TextAppearance.AuxOSLauncher.Title" parent="TextAppearance.Material3.TitleLarge">
+        <item name="android:textSize">20sp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:textColor">#E6E9EF</item>
     </style>
 </resources>

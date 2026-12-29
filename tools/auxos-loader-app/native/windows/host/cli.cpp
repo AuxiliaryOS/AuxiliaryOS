@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // windows-disks: the same work from a root shell, for tests over adb.
 //   windows-disks TOOL DATA DRIVERS DISKS REQUEST...
-// The folders are those of WindowsDisksPaths. A request is one of the app's in JSON; one with an "action" is a
+// The folders are those of WindowsDisksPaths; DATA is also the place for files to work with, instead of the app's. A request is one of the app's in JSON; one with an "action" is a
 // Windows operation, which is waited for. Every answer is a line of its own, progress goes to standard error.
 #include "common/wire.h"
 #include "host/service.h"
@@ -13,7 +13,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "usage: %s TOOL DATA DRIVERS DISKS REQUEST...\n", argv[0]);
         return 2;
     }
-    droidvm::WindowsDisks disks({argv[1], argv[2], argv[3], argv[4]});
+    droidvm::WindowsDisks disks({argv[1], argv[2], argv[2], argv[3], argv[4]});
     bool good = true;
     for (int i = 5; i < argc; ++i) {
         std::string answer;

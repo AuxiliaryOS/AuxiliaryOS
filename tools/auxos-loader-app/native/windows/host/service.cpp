@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "partitions.h"
 #include "host/service.h"
+#include "host/vhdx_summary.h"
+#include "common/fd.h"
+#include <fcntl.h>
 #include "common/host_path_mapper.h"
 #include "common/wire.h"
 #include "pkg/winvdisks.h"
 #include "services/uup_cache.h"
 #include <android/log.h>
-#include <cerrno>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -31,9 +34,11 @@ pkg::WindowsOperationContext context(ConfigurationService& disks, const WindowsD
     setenv("DROIDVM_UUP_CACHE_DIR", (paths.data + "/uup").c_str(), 1);
     setenv("WINTOOL_BUILTIN_DRIVERS_DIR", paths.drivers.c_str(), 1);
     setenv("TMPDIR", (paths.data + "/tmp").c_str(), 1);
-    std::error_code error;
-    std::filesystem::create_directories(paths.data + "/uup", error);
-    std::filesystem::create_directories(paths.data + "/tmp", error);
+    unsetenv("WINTOOL_UUP_API"); // the catalog is the one built in, over HTTPS
+    unsetenv("SSL_CERT_FILE");
+    unsetenv("SSL_CERT_DIR");
+    make_root_folder(paths.data + "/uup", 0700);
+    make_root_folder(paths.data + "/tmp", 0700);
     pkg::WindowsOperationContext c;
     c.configuration = &disks;
     c.data_dir = paths.data;
@@ -57,15 +62,17 @@ std::string text(const Json::Value& request, const char* key) {
         throw ServiceError(ErrorCode::invalid_argument, std::string("Missing ") + key);
     return request[key].asString();
 }
-// Not below a folder that Android encrypts by itself, so that the metadata key alone opens what is in it.
-void make_disk_folder(const std::string& path) {
-    if (mkdir(path.c_str(), 0700) && errno != EEXIST)
-        throw ServiceError(ErrorCode::unavailable, "Cannot create " + path + ": " + std::strerror(errno));
+// Before the list of disks looks for its file there.
+WindowsDisksPaths prepared(const WindowsDisksPaths& paths) {
+    make_root_folder(paths.disks, 0700);
+    make_root_folder(paths.data, 0700);
+    return paths;
 }
 }
 
 WindowsDisks::WindowsDisks(const WindowsDisksPaths& paths)
-    : paths_(paths), disks_(paths.data + "/disks.json", paths.disks), tasks_(limits()), windows_(context(disks_, paths)) {}
+    : paths_(prepared(paths)), allowed_({paths.disks, paths.app, "/data/media"}, {"/mnt/media_rw"}),
+      disks_(paths.data + "/disks.json", paths.disks, allowed_), tasks_(limits()), windows_(context(disks_, paths)) {}
 
 WindowsDisks::~WindowsDisks() {
     windows_.shutdown();
@@ -97,14 +104,16 @@ Json::Value WindowsDisks::execute(const Json::Value& request) {
     } else if (command == "windows_operation_start") {
         if (!windows_.available()) throw ServiceError(ErrorCode::unavailable, "wintool is not in this app");
         const auto operation = pkg::validate_windows_operation(request["operation"]);
+        allowed_.check_operation(operation);
         const auto action = operation["action"].asString();
-        if (action == "build-disk" || action == "uup-build") make_disk_folder(paths_.disks);
         TaskSpec spec;
         spec.kind = "windows_operation";
         spec.resource = "windows:" + action;
         spec.result_bytes = 256u << 10;
         spec.background = true;
         const auto ref = tasks_.submit(app, std::move(spec), [this, operation](TaskControl& control) {
+            // It may have waited, and what it writes to may be long after what it reads.
+            const pkg::BeforeWintool check([&] { allowed_.check_operation(operation, true); });
             return windows_.execute(app, operation, control);
         });
         result["epoch"] = ref.epoch;
@@ -140,18 +149,26 @@ Json::Value WindowsDisks::execute(const Json::Value& request) {
         result["busy"] = busy;
     } else if (command == "disk_list") {
         auto& rows = result["disks"] = Json::Value(Json::arrayValue);
-        for (Json::Value row : disks_.snapshot(app).disks->document["disks"]) {
+        const auto now = disks_.snapshot(app).disks;
+        for (Json::Value row : now->document["disks"]) {
             const auto path = std::filesystem::path(row["folder"].asString()) / row["name"].asString();
             struct stat st{};
             if (stat(HostPathMapper::io_path(path.string()).c_str(), &st)) continue;
             row["size"] = Json::UInt64(st.st_size);
             row["allocated"] = Json::UInt64(uint64_t(st.st_blocks) * 512);
             row["modified"] = Json::Int64(st.st_mtime);
+            const Fd file(open(HostPathMapper::io_path(path.string()).c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
+            if (const auto vhdx = file.get() < 0 ? std::nullopt : vhdx_summary(file.get())) {
+                row["disk_size"] = Json::UInt64(vhdx->size);
+                row["differencing"] = vhdx->differencing;
+            }
             rows.append(row);
         }
         struct statvfs space{};
         if (statvfs("/data", &space) == 0)
             result["free_bytes"] = Json::UInt64(uint64_t(space.f_bavail) * space.f_frsize);
+    } else if (command == "partition_list") {
+        result["partitions"] = list_partitions();
     } else if (command == "disk_add") {
         result["id"] = disks_.add_disk(text(request, "path"));
     } else if (command == "disk_remove") {

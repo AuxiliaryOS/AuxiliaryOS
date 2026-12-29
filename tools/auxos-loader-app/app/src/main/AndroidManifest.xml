@@ -2,6 +2,8 @@
 <!-- SPDX-License-Identifier: GPL-2.0 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <application
         android:name=".LauncherApp"
         android:allowBackup="false"
@@ -19,6 +21,77 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <activity
+            android:name=".windows.DiskToolsActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize"
+            android:exported="false"
+            android:theme="@style/Theme.AuxOSLauncher" />
+
+        <activity
+            android:name=".windows.PhysicalDisksActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize"
+            android:exported="false"
+            android:theme="@style/Theme.AuxOSLauncher" />
+
+        <activity
+            android:name=".windows.PartitionInfoActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize"
+            android:exported="false"
+            android:theme="@style/Theme.AuxOSLauncher" />
+
+        <activity
+            android:name=".windows.ui.DiskInfoActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize"
+            android:exported="false"
+            android:theme="@style/Theme.AuxOSLauncher" />
+
+        <activity
+            android:name=".windows.ui.DiskPartitionsActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize"
+            android:exported="false"
+            android:theme="@style/Theme.AuxOSLauncher" />
+
+        <activity
+            android:name=".windows.ui.CreateWindowsBootDiskActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize"
+            android:exported="false"
+            android:theme="@style/Theme.AuxOSLauncher"
+            android:windowSoftInputMode="adjustNothing" />
+
+        <activity
+            android:name=".windows.ui.WindowsImageCreateActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize"
+            android:exported="false"
+            android:theme="@style/Theme.AuxOSLauncher"
+            android:windowSoftInputMode="adjustNothing" />
+
+        <activity
+            android:name=".windows.ui.WindowsImageBuildActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize"
+            android:exported="false"
+            android:theme="@style/Theme.AuxOSLauncher"
+            android:windowSoftInputMode="adjustNothing" />
+
+        <activity
+            android:name=".windows.ui.WindowsDiskServiceActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize"
+            android:exported="false"
+            android:theme="@style/Theme.AuxOSLauncher"
+            android:windowSoftInputMode="adjustNothing" />
+
+        <activity
+            android:name=".windows.ui.WindowsTweaksActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize"
+            android:exported="false"
+            android:theme="@style/Theme.AuxOSLauncher" />
+
+        <activity
+            android:name=".windows.ui.WindowsBcdEditorActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize"
+            android:exported="false"
+            android:theme="@style/Theme.AuxOSLauncher"
+            android:windowSoftInputMode="adjustNothing" />
     </application>
 
 </manifest>

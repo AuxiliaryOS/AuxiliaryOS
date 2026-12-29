@@ -2,6 +2,7 @@
 #include "windows_operation.h"
 #include "vm/components.h"
 #include "common/host_path_mapper.h"
+#include "host/in_use.h"
 #include "pkg/disk_write_guard.h"
 #include "pkg/vhdx.hpp"
 #include "pkg/winvdisks.h"
@@ -100,11 +101,30 @@ struct ProcessOutcome {
     std::string worker_failed_phase;
 };
 
+// The password policy of the local accounts, as "net accounts" sets it: value F of the account domain. MaxPasswordAge
+// is there at 0x18, a negative count of 100 ns; the smallest number stands for never. A Windows that has not started
+// yet has no account domain.
+constexpr const char* account_domain_key = "HKLM\\SAM\\SAM\\Domains\\Account";
+constexpr std::size_t max_password_age_digits = 0x18 * 2;
+constexpr const char* password_never_expires = "0000000000000080";
+constexpr const char* password_expires_after_42_days = "0080a60affdeffff";
+
+// F in hexadecimal digits, empty if it is not there or not what it should be.
+std::string account_domain_value(const Json::Value& key) {
+    if (!key["values"].isArray()) return {};
+    for (const auto& value : key["values"]) {
+        if (!value.isObject() || value["name"].asString() != "F" || !value["hex"].isString()) continue;
+        const auto hex = value["hex"].asString();
+        if (value["type"].asString() == "REG_BINARY" && hex.size() >= max_password_age_digits + 16 && hex.size() % 2 == 0) return hex;
+    }
+    return {};
+}
+
 std::string progress_unit_for(const std::string& phase) {
     if (phase == "apply_windows" || phase == "fetch" || phase == "download" ||
         phase == "transfer" || phase == "resume_transfer" ||
         phase == "verify_package" || phase == "plan_download" ||
-        phase == "write_wim" || phase == "write_esd" || phase == "write_iso") {
+        phase == "write_wim" || phase == "write_esd" || phase == "write_iso" || phase == "merge") {
         return "bytes";
     }
     if (phase == "verified_files" || phase == "read_manifest" ||
@@ -237,6 +257,22 @@ void process_stdout_line(
     }
 }
 
+thread_local const std::function<void()>* before_wintool = nullptr;
+
+bool same_file(const struct stat& a, const struct stat& b) { return a.st_dev == b.st_dev && a.st_ino == b.st_ino; }
+
+// Before something writes to the disk that `lock_fd` holds. The lock keeps other tools out, but no loop device,
+// mapping or mount, and it is the file's, not the path's.
+void check_locked_disk(int lock_fd, const std::vector<std::string>& paths) {
+    struct stat held{}, there{};
+    if (fstat(lock_fd, &held) || std::none_of(paths.begin(), paths.end(), [&](const std::string& path) {
+            return !path.empty() && path.front() == '/' && !stat(path.c_str(), &there) && same_file(held, there);
+        }))
+        throw ServiceError(ErrorCode::conflict, "Disk file changed after lease admission");
+    if (const auto user = image_in_use(lock_fd); !user.empty())
+        throw ServiceError(ErrorCode::conflict, "Disk file is in use: " + user);
+}
+
 ProcessOutcome run_wintool(
     const std::string& tool,
     const std::vector<std::string>& args,
@@ -245,6 +281,8 @@ ProcessOutcome run_wintool(
     const std::atomic<bool>& stopping,
     int lock_fd = -1,
     size_t max_stdout = 4u << 20) {
+    if (before_wintool) (*before_wintool)();
+    if (lock_fd >= 0) check_locked_disk(lock_fd, args);
     std::vector<char*> argv;
     argv.reserve(args.size() + 2);
     std::string tool_copy = tool;
@@ -612,6 +650,7 @@ DiskBinding bind_registered_disk(
     if (writable && guarded.file_lease) {
         auto file_lease = std::static_pointer_cast<const config::DiskFileLeases::Lease>(guarded.file_lease);
         binding.write_lock = file_lease->acquire_write_lock(guarded.logical_path);
+        check_locked_disk(file_lease->read_fd(guarded.logical_path), {binding.path});
     }
     binding.lease = std::move(guarded.file_lease);
     return binding;
@@ -1301,6 +1340,7 @@ struct BuiltinDriverPack {
     std::string root_dir;
     std::string drivers_dir;
     std::vector<std::string> cert_paths;
+    std::map<std::string, std::vector<std::string>> cert_stores; // of those that belong into some only
     std::string arch = "arm64";
     std::string source;
     std::string commit;
@@ -1373,6 +1413,13 @@ BuiltinDriverPack load_builtin_driver_pack(const std::string& data_dir) {
         if (manifest["certs"].isArray()) {
             for (const auto& c : manifest["certs"]) {
                 if (c.isString()) append_cert_rel(c.asString());
+                if (!c.isObject() || !c["path"].isString() || !c["stores"].isArray()) continue;
+                std::vector<std::string> stores;
+                for (const auto& store : c["stores"])
+                    if (store.isString() && (store.asString() == "ROOT" || store.asString() == "TrustedPublisher"))
+                        stores.push_back(store.asString());
+                if (stores.empty()) continue;
+                if (const auto path = append_cert_rel(c["path"].asString()); !path.empty()) pack.cert_stores[path] = stores;
             }
         }
         if (manifest["driversDir"].isString() && is_safe_relative_subpath(manifest["driversDir"].asString())) {
@@ -1760,9 +1807,6 @@ TaskCompletion WindowsOperationService::execute(
         parsed["action"] = action;
         return TaskCompletion::success(std::move(parsed));
     }
-    if (action == "disk-snapshot") {
-        return TaskCompletion::failure(ErrorCode::unavailable, "This app keeps no snapshots of a disk");
-    }
     if (action != "list-disk-files" && !available()) {
         return TaskCompletion::failure(ErrorCode::unavailable, "wintool binary is not installed");
     }
@@ -1934,17 +1978,19 @@ TaskCompletion WindowsOperationService::execute(
                 certs_to_install = pack.cert_paths;
             } else {
                 for (const auto& d : selected) {
-                    const std::string& c = !d.cert_path.empty() ? d.cert_path : pack.cert_paths.front();
-                    if (!c.empty() && std::find(certs_to_install.begin(), certs_to_install.end(), c) == certs_to_install.end()) {
-                        certs_to_install.push_back(c);
-                    }
+                    // A driver that does not say which one may need any of them.
+                    for (const auto& c : d.cert_path.empty() ? pack.cert_paths : std::vector<std::string>{d.cert_path})
+                        if (std::find(certs_to_install.begin(), certs_to_install.end(), c) == certs_to_install.end())
+                            certs_to_install.push_back(c);
                 }
             }
             for (size_t i = 0; i < certs_to_install.size(); ++i) {
                 control.progress({"add_certificate", "items", static_cast<uint64_t>(i), static_cast<uint64_t>(certs_to_install.size())});
-                const auto out = run_wintool(
-                    tool, {"image", "add-certificate", disk_path, certs_to_install[i], "ROOT", "TrustedPublisher"},
-                    false, control, *stopping_);
+                std::vector<std::string> args{"image", "add-certificate", disk_path, certs_to_install[i]};
+                const auto stores = pack.cert_stores.find(certs_to_install[i]);
+                if (stores == pack.cert_stores.end()) args.insert(args.end(), {"ROOT", "TrustedPublisher"});
+                else args.insert(args.end(), stores->second.begin(), stores->second.end());
+                const auto out = run_wintool(tool, args, false, control, *stopping_);
                 if (out.cancelled) return TaskCompletion::cancelled();
                 if (out.exit_code != 0) {
                     return TaskCompletion::failure(map_error_code(out), trim_error(out, "Failed to import built-in driver certificate"));
@@ -1956,24 +2002,31 @@ TaskCompletion WindowsOperationService::execute(
             }
         }
 
-        if (select_all && !pack.drivers_dir.empty()) {
+        // The same package is there after an earlier setup: nothing to add. Another version of it is added.
+        const auto in_store = [](const ProcessOutcome& out) {
+            return contains_ci(out.stderr_text + "\n" + out.stdout_text, "package already in the driver store");
+        };
+        bool one_by_one = !select_all || pack.drivers_dir.empty();
+        if (!one_by_one) {
             control.progress({"add_builtin_drivers", "items", 0, static_cast<uint64_t>(selected.size())});
             const auto out = run_wintool(
                 tool, {"image", "add-driver", disk_path, pack.drivers_dir, "--recurse"},
                 false, control, *stopping_);
             if (out.cancelled) return TaskCompletion::cancelled();
-            if (out.exit_code != 0) {
+            if (out.exit_code != 0 && !in_store(out)) {
                 return TaskCompletion::failure(map_error_code(out), trim_error(out, "Failed to inject built-in Windows drivers"));
             }
-            control.progress({"add_builtin_drivers", "items", static_cast<uint64_t>(selected.size()), static_cast<uint64_t>(selected.size())});
-        } else {
+            one_by_one = out.exit_code != 0; // some of them are there
+            if (!one_by_one) control.progress({"add_builtin_drivers", "items", static_cast<uint64_t>(selected.size()), static_cast<uint64_t>(selected.size())});
+        }
+        if (one_by_one) {
             for (size_t i = 0; i < selected.size(); ++i) {
                 control.progress({"add_builtin_drivers", "items", static_cast<uint64_t>(i), static_cast<uint64_t>(selected.size())});
                 const auto out = run_wintool(
                     tool, {"image", "add-driver", disk_path, selected[i].path, "--recurse"},
                     false, control, *stopping_);
                 if (out.cancelled) return TaskCompletion::cancelled();
-                if (out.exit_code != 0) {
+                if (out.exit_code != 0 && !in_store(out)) {
                     return TaskCompletion::failure(map_error_code(out), trim_error(out, "Failed to inject built-in driver " + selected[i].id));
                 }
             }
@@ -2370,6 +2423,51 @@ TaskCompletion WindowsOperationService::execute(
         return TaskCompletion::success(std::move(result));
     }
 
+    if (action == "uup-apps") {
+        const std::string cache_dir = !context_.cache_dir.empty()
+            ? context_.cache_dir
+            : (!context_.data_dir.empty() ? path_join(context_.data_dir, "cache/uup") : std::string("/data/local/tmp/droidvm-uup-cache"));
+        std::error_code ec;
+        std::filesystem::create_directories(cache_dir, ec);
+        if (ec) {
+            return TaskCompletion::failure(ErrorCode::unavailable, "Failed to create UUP cache directory: " + ec.message());
+        }
+        const auto cache_in_use = use_uup_cache();
+        std::vector<std::string> args{"uup", "apps"};
+        args.push_back("--cache-dir");
+        args.push_back(cache_dir);
+        args.push_back("--architecture");
+        args.push_back(request["architecture"].asString());
+        args.push_back("--language");
+        args.push_back(request["language"].asString());
+        args.push_back("--edition");
+        args.push_back(request["edition"].asString());
+        if (request["catalogBuild"].isString() && !request["catalogBuild"].asString().empty()) {
+            args.push_back("--catalog-build");
+            args.push_back(request["catalogBuild"].asString());
+        }
+        if (request.get("offline", false).asBool()) {
+            args.push_back("--offline");
+        } else {
+            args.push_back("--allow-http");
+        }
+        control.progress({"uup_apps", "items", 0, std::nullopt});
+        const auto outcome = run_wintool(tool, args, true, control, *stopping_);
+        if (outcome.cancelled) return TaskCompletion::cancelled();
+        if (outcome.exit_code != 0) {
+            return TaskCompletion::failure(map_error_code(outcome), trim_error(outcome, "Failed to list the apps of the update"));
+        }
+        Json::Value raw;
+        if (!parse_json_object(outcome.stdout_text, raw) || !raw["apps"].isArray()) {
+            return TaskCompletion::failure(ErrorCode::internal, "Invalid JSON from wintool uup apps");
+        }
+        Json::Value result(Json::objectValue);
+        result["action"] = action;
+        result["uupApps"]["apps"] = raw["apps"];
+        result["uupApps"]["frameworks"] = raw["frameworks"];
+        return TaskCompletion::success(std::move(result));
+    }
+
     if (action == "uup-servicing-plan") {
         const std::string cache_dir = !context_.cache_dir.empty()
             ? context_.cache_dir
@@ -2457,6 +2555,10 @@ TaskCompletion WindowsOperationService::execute(
             if (request.isMember("integrateUpdates") && !request["integrateUpdates"].asBool()) {
                 args.push_back("--base-only");
             }
+            if (request["apps"].isString()) {
+                args.push_back("--apps");
+                args.push_back(request["apps"].asString());
+            }
             if (request.get("offline", false).asBool()) {
                 args.push_back("--offline");
             }
@@ -2516,6 +2618,10 @@ TaskCompletion WindowsOperationService::execute(
         }
         if (request.isMember("integrateUpdates") && !request["integrateUpdates"].asBool()) {
             args.push_back("--base-only");
+        }
+        if (request["apps"].isString()) {
+            args.push_back("--apps");
+            args.push_back(request["apps"].asString());
         }
         if (request.get("offline", false).asBool()) {
             args.push_back("--offline");
@@ -2889,9 +2995,85 @@ TaskCompletion WindowsOperationService::execute(
                           action != "get-system-state" && action != "get-default-associations" &&
                           action != "reg-list" && action != "get-tweaks" &&
                           action != "sipolicy-status" && action != "diagnose-boot" &&
-                          action != "winvdisks-status" &&
+                          action != "winvdisks-status" && action != "disk-layers" && action != "disk-size-limits" &&
                           !is_readonly_component && !is_readonly_remove_pkg &&
                           !is_readonly_repair_boot;
+    // A VHDX with snapshots is several files, see src/vhdx_chain.hpp of wintool: the disk, its snapshots down to
+    // the first one, and other disks that were made from one of them.
+    const auto layers_of = [&](const std::string& path, Json::Value& layers) -> std::optional<TaskCompletion> {
+        const auto out = run_wintool(tool, {"disk", "layers", path}, false, control, *stopping_);
+        if (out.cancelled) return TaskCompletion::cancelled();
+        Json::Value found;
+        if (out.exit_code != 0 || !parse_json_object(out.stdout_text, found) || !found["layers"].isArray() || found["layers"].empty())
+            return TaskCompletion::failure(map_error_code(out), trim_error(out, "Cannot read the snapshots of the disk"));
+        layers = std::move(found["layers"]);
+        return std::nullopt;
+    };
+    const auto is_vhdx = [](const std::string& path) { return path.size() > 5 && !strcasecmp(path.c_str() + path.size() - 5, ".vhdx"); };
+    // By the name of a file in the folder: the files right on top of it. One that cannot be read may be on top of any.
+    using Children = std::map<std::string, std::vector<std::string>>;
+    // The files that go back to the same first one as `name`, each after the one it stands on.
+    const auto family_of = [](std::string name, const Children& children) {
+        for (bool up = true; up;) {
+            up = false;
+            for (const auto& [below, above] : children)
+                if (std::find(above.begin(), above.end(), name) != above.end()) {
+                    name = below;
+                    up = true;
+                    break;
+                }
+        }
+        std::vector<std::string> family{name};
+        for (std::size_t i = 0; i < family.size(); ++i)
+            if (const auto above = children.find(family[i]); above != children.end())
+                family.insert(family.end(), above->second.begin(), above->second.end());
+        return family;
+    };
+    const auto children_in = [&](const std::string& folder, Children& children) -> std::optional<TaskCompletion> {
+        std::error_code error;
+        for (std::filesystem::directory_iterator at(folder, error), end; !error && at != end; at.increment(error)) {
+            const auto name = at->path().filename().string();
+            const auto type = at->path().extension().string();
+            if (name.front() == '.' || (strcasecmp(type.c_str(), ".vhdx") && strcasecmp(type.c_str(), ".avhdx"))) continue;
+            Json::Value layers;
+            if (auto failed = layers_of(at->path().string(), layers)) {
+                if (failed->state == TaskState::cancelled) return failed;
+                return TaskCompletion::failure(ErrorCode::conflict, "Cannot tell which snapshot this file needs: " + name);
+            }
+            // An unfinished chain in a circle does not get here: wintool refuses to read it.
+            if (layers.size() > 1) children[layers[1]["name"].asString()].push_back(name);
+        }
+        if (error) return TaskCompletion::failure(ErrorCode::io_error, "Cannot list the disks: " + error.message());
+        return std::nullopt;
+    };
+    if (action == "disk-delete") {
+        const auto path = context_.configuration->disk_path(disk_id);
+        const auto folder = std::filesystem::path(path).parent_path();
+        Json::Value layers;
+        Children children;
+        // A disk that cannot be read has no snapshots that could be told.
+        if (is_vhdx(path) && !layers_of(opt_path(path), layers) && layers.size() > 1)
+            if (auto failed = children_in(opt_path(folder.string()), children)) return *failed;
+        const auto self = std::filesystem::path(path).filename().string();
+        const auto family = family_of(self, children);
+        const bool last = std::none_of(family.begin(), family.end(), [&](const std::string& name) { return name != self && is_vhdx(name); });
+        context_.configuration->remove_disk(disk_id, true);
+        // With no disk left, nothing leads to the snapshots any more. The uppermost go first.
+        if (last) {
+            for (auto name = family.rbegin(); name != family.rend(); ++name)
+                if (*name != self) context_.configuration->erase_file((folder / *name).string());
+            layers = Json::Value(Json::arrayValue);
+        }
+        for (Json::ArrayIndex i = 1; i < layers.size(); ++i) {
+            const auto name = layers[i]["name"].asString();
+            if (children[name].size() > 1) break; // another disk goes on with this one and those below
+            context_.configuration->erase_file((folder / name).string());
+        }
+        Json::Value result(Json::objectValue);
+        result["action"] = action;
+        result["diskId"] = disk_id;
+        return TaskCompletion::success(std::move(result));
+    }
     DiskBinding binding;
     bool saf_no_symlinks = false;
     if (request["safExportId"].isString() && !request["safExportId"].asString().empty()) {
@@ -2929,41 +3111,175 @@ TaskCompletion WindowsOperationService::execute(
         binding = bind_registered_disk(context_.configuration, caller, disk_id, writable, optimize_sdcard);
     }
 
-    if (action == "disk-grow") {
-        const uint64_t bytes = uint64_t(request["sizeMib"].asUInt()) << 20;
-        try {
-            const auto table = list_disk_partitions(binding.path); // before anything changes
-            const auto last = std::max_element(table.partitions.begin(), table.partitions.end(),
-                [](const auto& a, const auto& b) { return a.start_bytes < b.start_bytes; });
-            if (last == table.partitions.end() || last->filesystem != "NTFS")
-                return TaskCompletion::failure(ErrorCode::conflict, "The Windows partition is not the last one on the disk");
-            if (table.disk_size < bytes) {
-                Fd file(open(binding.path.c_str(), O_RDWR | O_CLOEXEC | O_NOFOLLOW));
-                if (file.get() < 0) return TaskCompletion::failure(ErrorCode::io_error, std::strerror(errno));
-                struct Cancelled {};
-                try {
-                    (void)wt_vhdx::grow(file.get(), bytes, [&](uint64_t done, uint64_t total) {
-                        if (control.cancellation_requested() || stopping_->load()) throw Cancelled{};
-                        control.progress({"disk_grow", "bytes", done, total});
-                    });
-                } catch (const Cancelled&) {
-                    return TaskCompletion::cancelled();
-                }
-            }
-            const auto out = run_wintool(tool, {"disk", "expand-partition", binding.path, "--partition",
-                std::to_string(last->index)}, false, control, *stopping_, binding.write_lock.get());
-            if (out.cancelled) return TaskCompletion::cancelled();
-            if (out.exit_code != 0)
-                return TaskCompletion::failure(map_error_code(out), trim_error(out, "Failed to enlarge the Windows partition"));
-        } catch (const std::system_error& e) {
-            return TaskCompletion::failure(e.code().value() == ENOSPC ? ErrorCode::resource_exhausted : ErrorCode::io_error, e.what());
-        } catch (const std::exception& e) {
-            return TaskCompletion::failure(ErrorCode::invalid_argument, e.what());
+    if (action == "disk-layers" || action == "disk-snapshot" || action == "disk-revert" || action == "disk-merge" ||
+        action == "disk-derive" || action == "disk-drop-snapshot") {
+        const auto folder = std::filesystem::path(binding.path).parent_path();
+        const auto beside = [&](const std::string& name) { return (folder / name).string(); };
+        Json::Value layers;
+        Children children;
+        if (!is_vhdx(binding.path)) return TaskCompletion::failure(ErrorCode::invalid_argument, "Only a VHDX has snapshots");
+        if (auto failed = layers_of(binding.path, layers)) return *failed;
+        if (auto failed = children_in(folder.string(), children)) return *failed;
+        const auto self = std::filesystem::path(binding.path).filename().string();
+        const auto family = family_of(self, children);
+        const auto snapshot = request.isMember("snapshot") ? request["snapshot"].asString() : std::string();
+        Json::ArrayIndex at = 0; // of the snapshot, among those that this disk stands on
+        if (!snapshot.empty()) {
+            if (is_vhdx(snapshot) || std::find(family.begin(), family.end(), snapshot) == family.end())
+                return TaskCompletion::failure(ErrorCode::not_found, "This disk has no such snapshot");
+            for (Json::ArrayIndex i = 1; i < layers.size(); ++i)
+                if (layers[i]["name"].asString() == snapshot) at = i;
         }
         Json::Value result(Json::objectValue);
         result["action"] = action;
         result["diskId"] = disk_id;
-        result["message"] = "Enlarged";
+        std::vector<std::string> command;
+        bool the_disk = true; // the command writes to it, not to a snapshot alone
+        std::string made;
+        if (action == "disk-snapshot") {
+            const auto stem = std::filesystem::path(binding.path).stem().string();
+            const auto file = beside(stem + "." + request["name"].asString() + ".avhdx");
+            command = {"disk", "snapshot", binding.path, file};
+            if (!snapshot.empty()) { // a branch of its own from there; the disk goes on as it is
+                command = {"disk", "derive", beside(snapshot), file};
+                the_disk = false;
+            }
+        } else if (action == "disk-revert") {
+            command = {"disk", "revert", binding.path};
+            if (!snapshot.empty()) command.push_back(beside(snapshot));
+        } else if (action == "disk-derive") {
+            made = beside(request["name"].asString() + ".vhdx");
+            command = {"disk", "derive", beside(snapshot), made};
+            the_disk = false;
+        } else if (action == "disk-merge") {
+            const auto& name = snapshot;
+            if (!at) return TaskCompletion::failure(ErrorCode::not_found, "This disk does not stand on that snapshot");
+            if (children[name].size() != 1)
+                return TaskCompletion::failure(ErrorCode::conflict, "Another disk needs this snapshot");
+            command = {"disk", "merge", beside(layers[at - 1]["name"].asString()), beside(name)};
+            the_disk = at == 1;
+            for (size_t i = 2; i < command.size(); ++i) {
+                Fd file(open(command[i].c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC));
+                if (file.get() < 0) return TaskCompletion::failure(ErrorCode::io_error, std::strerror(errno));
+                if (const auto user = image_in_use(file.get()); !user.empty())
+                    return TaskCompletion::failure(ErrorCode::conflict, "Disk file is in use: " + user);
+            }
+        }
+        if (action == "disk-drop-snapshot") {
+            if (!children[snapshot].empty()) return TaskCompletion::failure(ErrorCode::conflict, "Another disk needs this snapshot");
+            const auto logical = std::filesystem::path(context_.configuration->disk_path(disk_id)).parent_path();
+            context_.configuration->erase_file((logical / snapshot).string());
+        }
+        if (!command.empty()) {
+            const auto out = run_wintool(tool, command, true, control, *stopping_, the_disk ? binding.write_lock.get() : -1);
+            if (out.cancelled) return TaskCompletion::cancelled();
+            if (out.exit_code != 0) return TaskCompletion::failure(map_error_code(out), trim_error(out, "The snapshot operation failed"));
+        }
+        if (!made.empty()) result["payload"]["diskId"] = context_.configuration->add_disk(made);
+        if (action == "disk-layers") {
+            auto& nodes = result["payload"]["nodes"] = Json::Value(Json::arrayValue);
+            for (const auto& name : family) {
+                Json::Value node(Json::objectValue);
+                node["name"] = name;
+                for (const auto& [below, above] : children)
+                    if (std::find(above.begin(), above.end(), name) != above.end()) node["parent"] = below;
+                struct stat st{};
+                if (!stat(beside(name).c_str(), &st)) {
+                    node["modified"] = Json::Int64(st.st_mtime);
+                    node["allocated"] = Json::UInt64(st.st_blocks) * 512;
+                }
+                node["disk"] = is_vhdx(name);
+                node["current"] = name == self;
+                nodes.append(std::move(node));
+            }
+        }
+        return TaskCompletion::success(std::move(result));
+    }
+    if (action == "disk-size-limits" || action == "disk-shrink" || action == "disk-grow") {
+        if (Json::Value layers; !is_vhdx(binding.path) || layers_of(binding.path, layers) || layers.size() > 1)
+            return TaskCompletion::failure(ErrorCode::conflict, "Only a VHDX without snapshots gets another size");
+        const auto plan = run_wintool(tool, {"disk", "resize-plan", binding.path}, false, control, *stopping_);
+        if (plan.cancelled) return TaskCompletion::cancelled();
+        Json::Value sizes;
+        if (plan.exit_code != 0 || !parse_json_object(plan.stdout_text, sizes) || !sizes["virtualSize"].isUInt64())
+            return TaskCompletion::failure(map_error_code(plan), trim_error(plan, "Cannot tell what is on the disk"));
+        const uint64_t now = sizes["virtualSize"].asUInt64(), least = sizes["minDiskBytes"].asUInt64();
+        // Marked for a check, as after every change of the size, or with changes in a journal that nothing here
+        // replays: Windows has to start and shut down first.
+        const bool in_use = sizes["isDirty"].asBool() || sizes["isHibernated"].asBool();
+        const bool ntfs = sizes["targetFs"].asString() == "ntfs";
+        const auto partition = std::to_string(sizes["targetPartition"].asInt());
+        Json::Value result(Json::objectValue);
+        result["action"] = action;
+        result["diskId"] = disk_id;
+        if (action == "disk-size-limits") {
+            auto& payload = result["payload"];
+            payload["inUse"] = in_use;
+            payload["canGrow"] = ntfs && !in_use;
+            payload["canShrink"] = sizes["canSafeShrink"].asBool() && least > 0;
+            payload["minMib"] = Json::UInt64((least + (1u << 20) - 1) >> 20);
+            return TaskCompletion::success(std::move(result));
+        }
+        const uint64_t bytes = uint64_t(request["sizeMib"].asUInt()) << 20;
+        const bool larger = action == "disk-grow";
+        if (in_use)
+            return TaskCompletion::failure(ErrorCode::conflict, "Windows has to check its disk first: start it and shut it down");
+        if (!ntfs || (!larger && !sizes["canSafeShrink"].asBool()))
+            return TaskCompletion::failure(ErrorCode::conflict, "The Windows partition is not the last one on the disk");
+        if (larger ? bytes <= now : bytes >= now)
+            return TaskCompletion::failure(ErrorCode::invalid_argument, "The disk has that size, or is beyond it");
+        if (!larger && (!least || bytes < least))
+            return TaskCompletion::failure(ErrorCode::invalid_argument, "The disk has more on it than that");
+        try {
+            Fd file(open(binding.path.c_str(), O_RDWR | O_CLOEXEC | O_NOFOLLOW));
+            if (file.get() < 0) return TaskCompletion::failure(ErrorCode::io_error, std::strerror(errno));
+            struct stat held{}, opened{};
+            if (fstat(binding.write_lock.get(), &held) || fstat(file.get(), &opened) || !same_file(held, opened))
+                return TaskCompletion::failure(ErrorCode::conflict, "Disk file changed after lease admission");
+            // Until the partition table knows of it, more room is nothing but a tail to cut off again.
+            const auto back = [&] {
+                if (larger && wt_vhdx::open(file.get()).size > now) (void)wt_vhdx::shrink(file.get(), now);
+            };
+            struct Cancelled {};
+            if (larger) try {
+                (void)wt_vhdx::grow(file.get(), bytes, [&](uint64_t done, uint64_t total) {
+                    if (control.cancellation_requested() || stopping_->load()) throw Cancelled{};
+                    control.progress({"disk_grow", "bytes", done, total});
+                });
+            } catch (const Cancelled&) {
+                return TaskCompletion::cancelled();
+            }
+            // Files are moved, or the partition table written, from here on: stopping halfway would lose something.
+            if (!control.enter_commit()) {
+                back();
+                return TaskCompletion::cancelled();
+            }
+            if (!larger) control.progress({"disk_shrink", "items", 0, 2});
+            const auto out = run_wintool(tool, larger
+                    ? std::vector<std::string>{"disk", "expand-partition", binding.path, "--partition", partition}
+                    : std::vector<std::string>{"disk", "shrink-partition", binding.path, "--partition", partition,
+                                               "--target-disk-bytes", std::to_string(bytes), "--relocate-trailing-recovery"},
+                false, control, *stopping_, binding.write_lock.get());
+            if (out.exit_code != 0) {
+                // Only while the table is the old one, which is where the old disk ended.
+                const auto left = run_wintool(tool, {"disk", "resize-plan", binding.path}, false, control, *stopping_);
+                Json::Value after;
+                if (left.exit_code == 0 && parse_json_object(left.stdout_text, after) &&
+                    after["partitions"] == sizes["partitions"]) back();
+                return TaskCompletion::failure(map_error_code(out), trim_error(out, "Failed to change the Windows partition"));
+            }
+            if (!larger) {
+                control.progress({"disk_shrink", "items", 1, 2});
+                (void)wt_vhdx::shrink(file.get(), bytes);
+            }
+        } catch (const std::system_error& e) {
+            return TaskCompletion::failure(e.code().value() == ENOSPC ? ErrorCode::resource_exhausted : ErrorCode::io_error, e.what());
+        } catch (const ServiceError&) {
+            throw;
+        } catch (const std::exception& e) {
+            return TaskCompletion::failure(ErrorCode::invalid_argument, e.what());
+        }
+        result["message"] = larger ? "Enlarged" : "Made smaller";
         return TaskCompletion::success(std::move(result));
     }
     if (action == "winvdisks-status" || action == "winvdisks-setup") {
@@ -2992,7 +3308,6 @@ TaskCompletion WindowsOperationService::execute(
             // PnP binds a root device only after the system disk is there, and this driver makes that disk. So
             // it is a boot driver, and its device is set up as if it had been installed already.
             const std::string device = "HKLM\\SYSTEM\\CurrentControlSet\\Enum\\ROOT\\WINVDISKS\\0000";
-            const std::string writable = request.get("writable", true).asBool() ? "1" : "0";
             const std::vector<std::vector<std::string>> steps = {
                 {"fs", "put", binding.path, "windows", path_join(driver->path, "winvdisks.sys"),
                  "/Windows/System32/drivers/winvdisks.sys", "--overwrite"},
@@ -3005,7 +3320,7 @@ TaskCompletion WindowsOperationService::execute(
                 {"image", "set-registry", binding.path, boot_key, "Partition", "REG_SZ", place.partition},
                 {"image", "set-registry", binding.path, boot_key, "Path", "REG_SZ", place.path},
                 {"image", "set-registry", binding.path, boot_key, "Format", "REG_SZ", "vhdx"},
-                {"image", "set-registry", binding.path, boot_key, "Writable", "REG_DWORD", writable},
+                {"image", "set-registry", binding.path, boot_key, "Writable", "REG_DWORD", "1"},
                 {"image", "set-registry", binding.path, device, "DeviceDesc", "REG_SZ", "winvdisks Virtual Disk Bus"},
                 {"image", "set-registry", binding.path, device, "ClassGUID", "REG_SZ",
                  "{4d36e97d-e325-11ce-bfc1-08002be10318}"},
@@ -3022,7 +3337,7 @@ TaskCompletion WindowsOperationService::execute(
                 if (out.exit_code != 0)
                     return TaskCompletion::failure(map_error_code(out), trim_error(out, "Failed to set up winvdisks"));
             }
-            result["message"] = "Windows starts from this image through winvdisks";
+            result["message"] = "Windows starts from this image";
         }
         control.progress({"winvdisks_status", "items", 0, std::nullopt});
         const auto query = run_wintool(tool, {"image", "reg-list", binding.path, boot_key}, false, control, *stopping_);
@@ -3030,7 +3345,11 @@ TaskCompletion WindowsOperationService::execute(
         Json::Value registry; // without the key this image was never set up
         payload["installed"] = query.exit_code == 0 && parse_json_object(query.stdout_text, registry);
         payload["registry"] = registry;
-        payload["fit"] = winvdisks_fit_json(winvdisks_fit(binding.path));
+        Json::Value layers;
+        if (is_vhdx(binding.path) && !layers_of(binding.path, layers) && layers.size() > 1)
+            payload["fit"] = winvdisks_fit_json({"snapshots", std::to_string(layers.size() - 1), 0});
+        else
+            payload["fit"] = winvdisks_fit_json(winvdisks_fit(binding.path));
         return TaskCompletion::success(std::move(result));
     }
 
@@ -3467,7 +3786,7 @@ TaskCompletion WindowsOperationService::execute(
     }
 
     if (action == "get-system-state") {
-        control.progress({"get_system_state", "items", 0, 4});
+        control.progress({"get_system_state", "items", 0, 5});
         Json::Value payload(Json::objectValue);
         auto run_sub = [&](const std::vector<std::string>& sub_args, const char* key, uint64_t step) -> std::optional<TaskCompletion> {
             const auto out = run_wintool(tool, sub_args, false, control, *stopping_);
@@ -3480,13 +3799,18 @@ TaskCompletion WindowsOperationService::execute(
                 err["error"] = trim_error(out, "Unavailable");
                 payload[key] = std::move(err);
             }
-            control.progress({"get_system_state", "items", step, 4});
+            control.progress({"get_system_state", "items", step, 5});
             return std::nullopt;
         };
         if (auto c = run_sub({"image", "intl", binding.path}, "intl", 1)) return *c;
         if (auto c = run_sub({"image", "target-editions", binding.path}, "targetEditions", 2)) return *c;
         if (auto c = run_sub({"image", "reserved-storage", binding.path}, "reservedStorage", 3)) return *c;
         if (auto c = run_sub({"image", "check-health", binding.path}, "health", 4)) return *c;
+        if (auto c = run_sub({"image", "reg-list", binding.path, account_domain_key}, "accountDomain", 5)) return *c;
+        const auto account_domain = account_domain_value(payload["accountDomain"]);
+        payload.removeMember("accountDomain"); // that is nothing for the screen
+        if (!account_domain.empty())
+            payload["passwordNeverExpires"] = account_domain.compare(max_password_age_digits, 16, password_never_expires) == 0;
         Json::Value result(Json::objectValue);
         result["action"] = action;
         result["diskId"] = disk_id;
@@ -3625,6 +3949,16 @@ TaskCompletion WindowsOperationService::execute(
     } else if (action == "set-reserved-storage") {
         args = {"image", "set-reserved-storage", binding.path,
                 request["enabled"].asBool() ? "enabled" : "disabled"};
+    } else if (action == "set-password-expiry") {
+        const auto out = run_wintool(tool, {"image", "reg-list", binding.path, account_domain_key}, false, control, *stopping_);
+        if (out.cancelled) return TaskCompletion::cancelled();
+        if (out.exit_code != 0) return wintool_failure(out, "Failed to read the password policy", action, disk_id);
+        Json::Value key;
+        if (!parse_json_object(out.stdout_text, key)) return TaskCompletion::failure(ErrorCode::internal, "Invalid JSON from wintool image reg-list");
+        auto value = account_domain_value(key);
+        if (value.empty()) return TaskCompletion::failure(ErrorCode::unavailable, "The account database of this Windows has no password policy");
+        value.replace(max_password_age_digits, 16, request["neverExpires"].asBool() ? password_never_expires : password_expires_after_42_days);
+        args = {"image", "set-registry", binding.path, account_domain_key, "F", "REG_BINARY", value};
     } else if (action == "component-maintenance") {
         const auto mode = request["mode"].asString();
         if (mode == "analyze") args = {"image", "analyze-components", binding.path};
@@ -3912,6 +4246,9 @@ void WindowsOperationService::verify_directory_exists(
         throw ServiceError(bad_target ? ErrorCode::invalid_argument : ErrorCode::not_found, msg);
     }
 }
+
+BeforeWintool::BeforeWintool(std::function<void()> check) : check_(std::move(check)) { before_wintool = &check_; }
+BeforeWintool::~BeforeWintool() { before_wintool = nullptr; }
 
 std::optional<uint64_t> WindowsOperationService::query_partition_free_bytes(
     const std::string& physical_path,

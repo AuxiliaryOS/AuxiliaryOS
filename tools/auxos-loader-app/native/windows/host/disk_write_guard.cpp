@@ -9,7 +9,7 @@ DiskWriteLease DiskWriteGuard::admit(ConfigurationService* configuration, const 
     lease.logical_path = configuration->disk_path(disk_id);
     lease.physical_path = options.optimize_sdcard ? HostPathMapper::to_physical(lease.logical_path, true)
                                                   : HostPathMapper::io_path(lease.logical_path);
-    lease.file_lease = configuration->leases().acquire({{lease.logical_path, mode != DiskGuardMode::read_only}});
+    lease.file_lease = configuration->lease(lease.logical_path, mode != DiskGuardMode::read_only);
     return lease;
 }
 }

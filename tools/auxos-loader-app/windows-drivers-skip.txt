@@ -1,0 +1,2 @@
+# Drivers of the packs in auxos.windowsDrivers that stay out of the app, and why: "folder reason", one a line.
+qcom_qtee no hardware asks for it, its device has to be made by hand

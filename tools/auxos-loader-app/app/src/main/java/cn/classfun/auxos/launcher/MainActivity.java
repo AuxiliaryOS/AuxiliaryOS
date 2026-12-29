@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: GPL-2.0
+package cn.classfun.auxos.launcher;
+
+import android.content.Intent;
+import android.os.Bundle;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+
+import androidx.activity.OnBackPressedCallback;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import androidx.appcompat.app.AppCompatActivity;
+import androidx.lifecycle.ViewModelProvider;
+
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
+import com.google.android.material.snackbar.Snackbar;
+
+import cn.classfun.auxos.launcher.data.ImageKind;
+import cn.classfun.auxos.launcher.ui.BootScreen;
+import cn.classfun.auxos.launcher.ui.CmdlineScreen;
+import cn.classfun.auxos.launcher.ui.EdgeToEdgePage;
+import cn.classfun.auxos.launcher.ui.HomeScreen;
+import cn.classfun.auxos.launcher.ui.KernelPicker;
+import cn.classfun.auxos.launcher.ui.LogScreen;
+import cn.classfun.auxos.launcher.ui.Screen;
+import cn.classfun.auxos.launcher.ui.Screen.Width;
+import cn.classfun.auxos.launcher.ui.SettingsScreen;
+import cn.classfun.auxos.launcher.ui.Ui;
+import cn.classfun.auxos.launcher.windows.DiskToolsActivity;
+
+public final class MainActivity extends AppCompatActivity implements Screen.Host {
+    private LauncherViewModel vm;
+    private FrameLayout root;
+    private ActivityResultLauncher<String[]> files;
+    /** What the file that is being picked is for. */
+    private ImageKind pickedKind = ImageKind.KERNEL;
+    private boolean pickedSelect;
+    private Width width;
+    private Ui ui;
+    private Screen screen;
+    @Nullable
+    private KernelPicker picker;
+    private OnBackPressedCallback back;
+
+    @Override
+    protected void onCreate(@Nullable Bundle saved) {
+        EdgeToEdgePage.enable(this);
+        super.onCreate(saved);
+        vm = new ViewModelProvider(this).get(LauncherViewModel.class);
+        files = registerForActivityResult(new ActivityResultContracts.OpenDocument(), uri -> {
+            if (uri != null) vm.add(pickedKind, uri, pickedSelect);
+        });
+        back = new OnBackPressedCallback(false) {
+            @Override
+            public void handleOnBackPressed() {
+                vm.back();
+            }
+        };
+        getOnBackPressedDispatcher().addCallback(this, back);
+        root = new FrameLayout(this);
+        EdgeToEdgePage.show(this, root);
+        root.addOnLayoutChangeListener((v, left, top, right, bottom, l, t, r, b) -> {
+            // turned, or in a window of another size
+            if (width != null && widthNow() != width) root.post(this::render);
+        });
+        vm.state().observe(this, state -> render());
+    }
+
+    @NonNull
+    private Width widthNow() {
+        int inside = root.getWidth() - root.getPaddingLeft() - root.getPaddingRight();
+        float dp = inside > 0 ? inside / getResources().getDisplayMetrics().density : getResources().getConfiguration().screenWidthDp;
+        return dp < 600 ? Width.PHONE : dp < 840 ? Width.PORTRAIT : Width.LAND;
+    }
+
+    private void render() {
+        var state = vm.state().getValue();
+        if (state == null || isFinishing()) return;
+        var now = widthNow();
+        if (now != width) {
+            width = now;
+            ui = new Ui(this, now.tablet());
+            screen = null;
+        }
+        var wanted = state.boot != null ? BootScreen.class : switch (state.page) {
+            case HOME -> HomeScreen.class;
+            case SETTINGS -> SettingsScreen.class;
+            case CMDLINE -> now.tablet() ? SettingsScreen.class : CmdlineScreen.class;
+            case LOG -> LogScreen.class;
+        };
+        if (screen == null || screen.getClass() != wanted) {
+            screen = wanted == BootScreen.class ? new BootScreen(ui, vm, now)
+                : wanted == HomeScreen.class ? new HomeScreen(ui, vm, this, now)
+                : wanted == SettingsScreen.class ? new SettingsScreen(ui, vm, this, now)
+                : wanted == CmdlineScreen.class ? new CmdlineScreen(ui, vm) : new LogScreen(ui, vm);
+            root.removeAllViews();
+            root.addView(screen.view(), Ui.MATCH, Ui.MATCH);
+        }
+        screen.bind(state);
+        back.setEnabled(state.boot == null && state.page != UiState.Page.HOME);
+        if (picker != null) {
+            if (picker.dialog.isShowing()) picker.bind(state);
+            else picker = null;
+        }
+        var message = vm.takeMessage();
+        if (message != null) Snackbar.make(root, message, 5000).show();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        // also after a disk was made or changed on another page
+        if (focused && screen instanceof HomeScreen home) home.refreshDisks();
+    }
+
+    @Override
+    public void pickImage(@NonNull ImageKind kind, boolean select) {
+        pickedKind = kind;
+        pickedSelect = select;
+        files.launch(new String[]{"*/*"});
+    }
+
+    @Override
+    public void chooseKernel() {
+        picker = new KernelPicker(ui, vm, this);
+        render();
+    }
+
+    @Override
+    public void confirmBoot() {
+        var state = vm.state().getValue();
+        if (state == null || !state.canBoot()) return;
+        var page = ui.column(6);
+        ui.pad(page, 24, 12, 24, 0);
+        var warning = ui.text("Android 会立即停止，未保存的数据将丢失", Ui.ORANGE, 14);
+        ui.pad(warning, 0, 0, 0, 10);
+        page.addView(warning);
+        addRow(page, "内核", state.kernelName());
+        addRow(page, "initramfs", state.initramfs == null ? "未添加" : state.initramfs);
+        addRow(page, "带入 adb 授权", state.adbKeys ? "开" : "关");
+        addRow(page, "保持显示", state.keepDisplay ? "开" : "关");
+        new MaterialAlertDialogBuilder(this)
+            .setTitle("启动 AuxOS？")
+            .setView(page)
+            .setPositiveButton("启动", (dialog, which) -> vm.startBoot())
+            .setNegativeButton(android.R.string.cancel, null)
+            .show();
+    }
+
+    private void addRow(@NonNull LinearLayout page, @NonNull String title, @NonNull String value) {
+        var row = ui.row(12);
+        row.addView(ui.text(title, Ui.MUTED, 14));
+        var text = ui.text(value, Ui.TEXT, 14);
+        text.setGravity(android.view.Gravity.END);
+        row.addView(text, Ui.wide());
+        page.addView(row, Ui.fill());
+    }
+
+    @Override
+    public void exportLog() {
+        var text = vm.readLastLog();
+        if (text.isEmpty()) return;
+        var send = new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text);
+        startActivity(Intent.createChooser(send, "导出日志"));
+    }
+
+    @Override
+    public void openTools() {
+        startActivity(new Intent(this, DiskToolsActivity.class));
+    }
+}

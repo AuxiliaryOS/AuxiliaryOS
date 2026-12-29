@@ -30,6 +30,18 @@ struct WindowsOperationContext {
     std::function<void(const char* level, const std::string& text)> log = [](const char*, const std::string&) {};
 };
 
+// While it lives, `check` runs on this thread right before each start of wintool, and can throw to prevent it.
+class BeforeWintool {
+public:
+    explicit BeforeWintool(std::function<void()> check);
+    ~BeforeWintool();
+    BeforeWintool(const BeforeWintool&) = delete;
+    BeforeWintool& operator=(const BeforeWintool&) = delete;
+
+private:
+    std::function<void()> check_;
+};
+
 // Runs offline Windows image inspection, creation (ISO/WIM/ESD -> raw/qcow2),
 // UUP catalog query, and offline servicing (drivers, certificates, BCD, unattend,
 // reset-specialize) through the packaged `wintool` binary.

@@ -3,6 +3,7 @@
 #include "common/host_path_mapper.h"
 #include "common/identity.h"
 #include "common/wire.h"
+#include "host/in_use.h"
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
@@ -19,10 +20,6 @@ namespace {
 std::string row_path(const Json::Value& row) {
     return (fs::path(row["folder"].asString()) / row["name"].asString()).string();
 }
-bool is_file(const std::string& path) {
-    struct stat st{};
-    return lstat(HostPathMapper::io_path(path).c_str(), &st) == 0 && S_ISREG(st.st_mode);
-}
 bool is_image(const fs::path& path) {
     for (const char* end : {".vhdx", ".qcow2", ".img", ".raw"})
         if (!strcasecmp(path.extension().c_str(), end)) return true;
@@ -30,8 +27,29 @@ bool is_image(const fs::path& path) {
 }
 }
 
-ConfigurationService::ConfigurationService(std::string file, std::string folder)
-    : file_(std::move(file)), folder_(std::move(folder)) {}
+ConfigurationService::ConfigurationService(std::string file, std::string folder, const AllowedPaths& allowed)
+    : file_(std::move(file)), folder_(std::move(folder)), allowed_(allowed) {}
+
+bool ConfigurationService::is_disk(const std::string& path) const {
+    struct stat st{};
+    if (lstat(HostPathMapper::io_path(path).c_str(), &st) || !S_ISREG(st.st_mode)) return false;
+    try {
+        allowed_.check_existing(path);
+        return true;
+    } catch (const ServiceError&) {
+        return false;
+    }
+}
+
+std::shared_ptr<config::DiskFileLeases::Lease> ConfigurationService::lease(const std::string& path, bool write) {
+    allowed_.check_existing(path);
+    auto lease = leases_.acquire({{path, write}});
+    allowed_.check_opened(path, lease->read_fd(path));
+    if (write)
+        if (const auto user = image_in_use(lease->read_fd(path)); !user.empty())
+            throw ServiceError(ErrorCode::conflict, "Disk file is in use: " + user);
+    return lease;
+}
 
 Json::Value ConfigurationService::load() const {
     Json::Value document;
@@ -78,18 +96,19 @@ ConfigurationSnapshot ConfigurationService::snapshot(const CallContext&) {
     const auto before = document;
     std::error_code error;
     for (fs::directory_iterator at(folder_, error), end; !error && at != end; at.increment(error))
-        if (at->path().filename().string().front() != '.' && is_image(at->path()) && is_file(at->path().string()))
+        if (at->path().filename().string().front() != '.' && is_image(at->path()) && is_disk(at->path().string()))
             add(document, at->path().string());
     auto snapshot = std::make_shared<DiskConfigSnapshot>();
     auto& present = snapshot->document["disks"] = Json::Value(Json::arrayValue);
     for (const auto& row : document["disks"])
-        if (is_file(row_path(row))) present.append(row);
+        if (is_disk(row_path(row))) present.append(row);
     if (snapshot->document != before) save(snapshot->document);
     return {snapshot};
 }
 
 std::string ConfigurationService::add_disk(const std::string& path) {
-    if (path.empty() || path.front() != '/' || !is_file(path))
+    allowed_.check_existing(path);
+    if (!is_disk(path))
         throw ServiceError(ErrorCode::not_found, "Not a disk image: " + path);
     const std::lock_guard lock(mutex_);
     auto document = load();
@@ -107,15 +126,19 @@ std::string ConfigurationService::disk_path(const std::string& id) {
 
 void ConfigurationService::remove_disk(const std::string& id, bool erase) {
     const auto path = disk_path(id);
-    const auto lease = leases_.acquire({{path, true}});
+    const auto held = lease(path, erase);
     const std::lock_guard lock(mutex_);
-    if (erase && unlink(HostPathMapper::io_path(path).c_str()))
-        throw ServiceError(ErrorCode::io_error, std::string("Cannot delete the disk: ") + std::strerror(errno));
+    if (erase) allowed_.remove_file(path, held->read_fd(path));
     auto document = load();
     Json::Value rest(Json::arrayValue);
     for (const auto& row : document["disks"])
         if (row["id"].asString() != id) rest.append(row);
     document["disks"] = std::move(rest);
     save(document);
+}
+
+void ConfigurationService::erase_file(const std::string& path) {
+    const auto held = lease(path, true);
+    allowed_.remove_file(path, held->read_fd(path));
 }
 }
