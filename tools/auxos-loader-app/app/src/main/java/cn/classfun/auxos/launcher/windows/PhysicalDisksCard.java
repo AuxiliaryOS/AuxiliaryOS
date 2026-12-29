@@ -18,6 +18,7 @@ import androidx.annotation.Nullable;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 
@@ -30,7 +31,7 @@ import cn.classfun.auxos.launcher.windows.lib.daemon.DaemonMessages;
 import cn.classfun.auxos.launcher.windows.lib.store.disk.DiskStore;
 import cn.classfun.auxos.launcher.windows.lib.store.disk.Partition;
 
-/** For the home page: what is behind Android's data, partitions with a file system and unused room. */
+/** For the home page: the Windows partitions behind Android's data that AuxOS can start, and nothing else. PhysicalDisksActivity has the rest. */
 public final class PhysicalDisksCard {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Ui ui;
@@ -75,19 +76,22 @@ public final class PhysicalDisksCard {
             try {
                 var partitions = new ArrayList<Partition>();
                 var known = new HashMap<String, String>();
-                for (var disk : DiskStore.physicalDisks())
-                    for (var part : disk.parts()) if (part.other() && (part.unused() || !part.type().isEmpty() && !part.type().equals("vfat"))) {
-                        partitions.add(part);
-                        var esp = part.type().equals("ntfs") ? disk.esp(part) : null;
-                        if (esp != null) known.put(part.device(), BootDefault.partition(esp.guid()));
+                var there = new HashSet<String>(); // whatever is on them now
+                for (var disk : DiskStore.physicalDisks()) {
+                    for (var one : disk.parts()) if (!one.guid().isEmpty()) there.add(BootDefault.partition(one.guid()));
+                    for (var part : disk.windows().entrySet()) {
+                        partitions.add(part.getKey());
+                        known.put(part.getKey().device(), BootDefault.partition(part.getValue().guid()));
                     }
+                }
                 main.post(() -> {
                     var chosen = prefs.bootDefault();
-                    if (chosen != null && chosen.startsWith("partuuid:") && !known.containsValue(chosen)) prefs.setBootDefault(null); // it is gone
+                    if (chosen != null && chosen.startsWith("partuuid:") && !there.isEmpty() && !there.contains(chosen))
+                        prefs.setBootDefault(null); // it is gone
                     if (partitions.equals(shown) && known.equals(starts)) return; // drawing it again would swallow a tap
                     starts = known;
                     shown = partitions;
-                    show(partitions.isEmpty() ? "没有分区" : null);
+                    show(partitions.isEmpty() ? "没有 Windows 分区" : null);
                 });
             } catch (Exception e) {
                 main.post(() -> {
@@ -110,23 +114,22 @@ public final class PhysicalDisksCard {
         card.addView(ui.link("全部分区", null, () -> context.startActivity(new Intent(context, PhysicalDisksActivity.class))));
     }
 
-    /** It opens the page of the partition; for unused room, what can be made of it. */
+    /** It opens the page of the partition. */
     @NonNull
     private View row(@NonNull Partition partition) {
-        boolean unused = partition.unused();
-        var row = ui.entry(() -> context.startActivity(unused ? PhysicalDisksActivity.forRoom(context, partition) : PartitionInfoActivity.createIntent(context, partition)));
+        var row = ui.entry(() -> context.startActivity(PartitionInfoActivity.createIntent(context, partition)));
         row.setMinimumHeight(ui.dp(60));
-        row.addView(ui.icon(unused ? R.drawable.ic_line_plus : R.drawable.ic_line_disk, unused ? Ui.DIM : Ui.ICON, 24));
+        row.addView(ui.icon(R.drawable.ic_line_disk, Ui.ICON, 24));
         var text = ui.column(2);
         ui.pad(text, 0, 8, 0, 8);
-        text.addView(Ui.oneLine(ui.text(partition.title(), unused ? Ui.MUTED : Ui.TEXT, 15), TextUtils.TruncateAt.MIDDLE));
-        var place = Formatter.formatFileSize(context, partition.size()) + " · 起始 " + Formatter.formatFileSize(context, partition.start());
-        text.addView(Ui.mono(ui.text(unused ? place : partition.typeName() + " · " + place + " · 分区 " + partition.number(), Ui.MUTED, 12)));
+        text.addView(Ui.oneLine(ui.text(partition.title(), Ui.TEXT, 15), TextUtils.TruncateAt.MIDDLE));
+        text.addView(Ui.mono(ui.text(partition.typeName() + " · " + Formatter.formatFileSize(context, partition.size())
+            + " · 起始 " + Formatter.formatFileSize(context, partition.start()) + " · 分区 " + partition.number(), Ui.MUTED, 12)));
         row.addView(text, Ui.wide());
         if (partition.mounted()) row.addView(ui.pill("使用中", Ui.ORANGE));
         var start = starts.get(partition.device());
         if (start != null) addDefault(ui, prefs, row, start);
-        if (!unused) row.addView(ui.icon(R.drawable.ic_line_chevron, Ui.MUTED, 18));
+        row.addView(ui.icon(R.drawable.ic_line_chevron, Ui.MUTED, 18));
         return row;
     }
 

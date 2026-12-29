@@ -51,6 +51,8 @@ public final class WindowsOperationClient {
         public final long fileIndex;
         public final long fileCount;
         public final long speedBps;
+        /** How often the server was asked for the addresses by now. */
+        public final long attempt;
         public final boolean hasCacheSummary;
         public final long cachedFiles;
         public final long cachedBytes;
@@ -67,6 +69,7 @@ public final class WindowsOperationClient {
             completed = parseCount(task.optString("completed", "0"));
             total = parseCount(task.optString("total", "0"));
             JSONObject details = task.optJSONObject("details");
+            attempt = parseDetailLong(details, "attempt");
             if (details != null) {
                 fileName = details.optString("file", "");
                 fileDone = parseDetailLong(details, "file_done");

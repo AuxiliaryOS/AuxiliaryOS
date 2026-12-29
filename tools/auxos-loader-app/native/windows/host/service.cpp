@@ -11,11 +11,15 @@
 #include "pkg/winvdisks.h"
 #include "services/uup_cache.h"
 #include <android/log.h>
+#include <cerrno>
+#include <csignal>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <unistd.h>
 
 namespace droidvm {
 namespace {
@@ -79,10 +83,30 @@ void check_partitions(const std::vector<std::string>& devices) {
         if (!good) throw ServiceError(ErrorCode::permission_denied, "Not to be lent: " + device);
     }
 }
+// wintool writes a new disk as .wintool-PID-N.tmp and names it at the end. One that was killed leaves many GiB that nobody sees.
+// Only what surely has no writer any more goes; nothing here keeps the service from starting.
+void remove_unfinished(const std::string& folder) {
+    std::error_code error;
+    for (std::filesystem::directory_iterator entry(folder, error), end; !error && entry != end; entry.increment(error)) {
+        const auto name = entry->path().filename().string();
+        long pid = 0;
+        unsigned long long number = 0;
+        if (std::sscanf(name.c_str(), ".wintool-%ld-%llu.tmp", &pid, &number) != 2 || pid < 2 ||
+            name != ".wintool-" + std::to_string(pid) + "-" + std::to_string(number) + ".tmp") continue;
+        struct stat file{};
+        if (lstat(entry->path().c_str(), &file) || !S_ISREG(file.st_mode)) continue;
+        if (!kill(static_cast<pid_t>(pid), 0) || errno != ESRCH) {
+            log_line("WARN", "Kept " + name + ": process " + std::to_string(pid) + " is there");
+            continue;
+        }
+        if (unlink(entry->path().c_str())) log_line("WARN", "Cannot remove " + name + ": " + std::strerror(errno));
+    }
+}
 // Before the list of disks looks for its file there.
 WindowsDisksPaths prepared(const WindowsDisksPaths& paths) {
     make_root_folder(paths.disks, 0700);
     make_root_folder(paths.data, 0700);
+    remove_unfinished(paths.disks);
     return paths;
 }
 PartitionPlaces places_of(const WindowsDisksPaths& paths) {

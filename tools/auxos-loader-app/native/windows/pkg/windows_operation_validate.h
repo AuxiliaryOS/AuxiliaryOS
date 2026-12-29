@@ -466,7 +466,8 @@ inline Json::Value validate_windows_operation(const Json::Value& op) {
         }
         const bool is_archive = (fmt == "wim" || fmt == "esd" || fmt == "iso");
         if (!on_target && (!is_archive || op.isMember("sizeMib"))) {
-            if (!look(op, "sizeMib").isUInt() || look(op, "sizeMib").asUInt() < 8192 || look(op, "sizeMib").asUInt() > 4194304) invalid(8192, 4194304);
+            const unsigned most = op["dynamic"].asBool() ? 2097152 : 262144; // as wintool has it
+            if (!look(op, "sizeMib").isUInt() || look(op, "sizeMib").asUInt() < 8192 || look(op, "sizeMib").asUInt() > most) invalid(8192, most);
             normalized["sizeMib"] = look(op, "sizeMib").asUInt();
         }
         if (op.isMember("sectorSize")) {

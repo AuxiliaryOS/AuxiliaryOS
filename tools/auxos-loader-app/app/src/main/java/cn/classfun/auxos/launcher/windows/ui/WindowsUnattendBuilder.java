@@ -93,9 +93,7 @@ public final class WindowsUnattendBuilder {
         }
 
         // oobeSystem pass
-        boolean needOobe = opts.skipOobe || opts.bypassNro || !username.isEmpty()
-            || !timeZone.isEmpty() || !locale.isEmpty();
-        if (needOobe) {
+        {
             sb.append("  <settings pass=\"oobeSystem\">\n");
             if (!locale.isEmpty()) {
                 String escapedLocale = xmlEscape(locale);
@@ -159,6 +157,14 @@ public final class WindowsUnattendBuilder {
                     sb.append("      </AutoLogon>\n");
                 }
             }
+            // The image has this already, but Windows makes the key anew when it is set up, and takes the clock for local time then.
+            sb.append("      <FirstLogonCommands>\n");
+            sb.append("        <SynchronousCommand wcm:action=\"add\" xmlns:wcm=\"http://schemas.microsoft.com/WMIConfig/2002/State\">\n");
+            sb.append("          <Order>1</Order>\n");
+            sb.append("          <Description>RealTimeIsUniversal</Description>\n");
+            sb.append("          <CommandLine>reg add HKLM\\SYSTEM\\CurrentControlSet\\Control\\TimeZoneInformation /v RealTimeIsUniversal /t REG_DWORD /d 1 /f</CommandLine>\n");
+            sb.append("        </SynchronousCommand>\n");
+            sb.append("      </FirstLogonCommands>\n");
             sb.append("    </component>\n");
             sb.append("  </settings>\n");
         }

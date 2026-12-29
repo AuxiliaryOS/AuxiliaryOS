@@ -64,6 +64,10 @@ std::size_t checked(std::size_t result) {
 void backup(int from, uint64_t size, int to, bool compress, const PartitionProgress& progress) {
     std::vector<char> data(piece);
     uint64_t written = 0;
+    // An existing file that the user chose still has all that was in it. Android cannot cut one that another app provides.
+    struct stat64 before{};
+    if (fstat64(to, &before)) failed("Cannot write");
+    const bool empty = !before.st_size || !ftruncate64(to, 0);
     const std::unique_ptr<ZSTD_CCtx, decltype(&ZSTD_freeCCtx)> packer(compress ? ZSTD_createCCtx() : nullptr, ZSTD_freeCCtx);
     std::vector<char> packed(compress ? ZSTD_CStreamOutSize() : 0);
     if (compress) {
@@ -78,8 +82,8 @@ void backup(int from, uint64_t size, int to, bool compress, const PartitionProgr
         forget(from, at, length);
         at += length;
         if (!compress) {
-            // Zeros are left out: the file has a hole there.
-            if (data[0] || std::memcmp(data.data(), data.data() + 1, length - 1)) write_all(to, data.data(), length, at - length);
+            // Zeros are left out of an empty file: it has a hole there.
+            if (!empty || data[0] || std::memcmp(data.data(), data.data() + 1, length - 1)) write_all(to, data.data(), length, at - length);
             continue;
         }
         ZSTD_inBuffer in{data.data(), length, 0};
@@ -90,7 +94,12 @@ void backup(int from, uint64_t size, int to, bool compress, const PartitionProgr
             written += out.pos;
         }
     }
-    if (ftruncate64(to, off64_t(compress ? written : size)) || fsync(to)) failed("Cannot finish the file");
+    // A file that another app provides can be written, but Android cannot set its length.
+    const auto length = compress ? written : size;
+    struct stat64 now{};
+    if (fstat64(to, &now)) failed("Cannot finish the file");
+    if (uint64_t(now.st_size) < length) write_all(to, "", 1, length - 1); // there is a hole at the end
+    if ((uint64_t(now.st_size) > length && ftruncate64(to, off64_t(length))) || fsync(to)) failed("Cannot finish the file");
 }
 
 // Gives all of the content to `take`, in order. Returns how long it is.

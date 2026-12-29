@@ -2,6 +2,8 @@
 #pragma once
 #include <cstdint>
 #include <functional>
+#include <stdexcept>
+#include <vector>
 
 // VHDX files whose blocks are all present, in order and without a gap. What such a file holds is a raw
 // disk that starts at `base`, so it is read and written in place like one and never grows. Drivers that
@@ -12,10 +14,20 @@ struct Extent {
     uint32_t sector = 512;
 };
 using Progress = std::function<void(uint64_t done, uint64_t total)>; // may throw to give up
+// It has a log to replay: whoever wrote it last was stopped, and did not lose anything by that.
+struct NotClosed : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
 
 bool is_vhdx(int fd);
 // Throws unless the file is a consistent VHDX of this kind with no log to replay.
 Extent open(int fd);
+// Of a dynamic one too, whose blocks get their places when they are written. grow() and shrink() take those as well:
+// nothing is written for the new room then, and there is no `base`.
+uint64_t virtual_size(int fd);
+uint32_t sector_size(int fd);
+// Whether grow() and shrink() take it: something they do not know may lie behind the blocks of a fixed one.
+bool resizable(int fd);
 // Makes the empty regular file such a VHDX of `bytes`, all zero. Every byte is written: a file system may
 // report space that was only reserved as unwritten, and it cannot be used without the file system. On f2fs
 // the file is pinned before it gets its blocks, so that cleaning never moves them.

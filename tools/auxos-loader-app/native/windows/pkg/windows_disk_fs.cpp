@@ -744,14 +744,16 @@ std::vector<DataRun> parse_data_runs(const uint8_t* p, size_t max_len) {
     return runs;
 }
 
-bool apply_usa_fixup(uint8_t* buf, size_t len, uint32_t sector_size) {
-    if (len < 48 || sector_size < 512) return false;
+// The last two bytes of every 512 were put away, also on a disk with larger sectors.
+bool apply_usa_fixup(uint8_t* buf, size_t len) {
+    constexpr size_t stride = 512;
+    if (len < 48) return false;
     uint16_t usa_off = le16(buf + 4);
     uint16_t usa_cnt = le16(buf + 6);
     if (usa_cnt < 2 || static_cast<size_t>(usa_off) + static_cast<size_t>(usa_cnt) * 2 > len) return false;
     uint16_t usn = le16(buf + usa_off);
     for (uint16_t i = 1; i < usa_cnt; ++i) {
-        size_t end_off = static_cast<size_t>(i) * sector_size;
+        size_t end_off = static_cast<size_t>(i) * stride;
         if (end_off > len) break;
         if (le16(buf + end_off - 2) != usn) return false;
         buf[end_off - 2] = buf[usa_off + i * 2];
@@ -814,7 +816,8 @@ struct NtfsAttribute {
     uint16_t flags = 0;
     std::vector<uint8_t> value; // resident contents
     uint64_t start_vcn = 0;
-    uint64_t real_size = 0; // said by the first piece only
+    uint64_t real_size = 0; // said by the first piece only, as is the next
+    uint64_t written = 0;   // what follows up to real_size reads as zeros, whatever is on the disk there
     std::vector<DataRun> runs;
 };
 
@@ -911,7 +914,7 @@ std::vector<uint8_t> NtfsVolume::record(uint64_t index) const {
     const uint64_t at = index * record_bytes_;
     if (at + record_bytes_ > size_of(mft_runs_)) throw std::runtime_error("Cannot locate NTFS MFT record");
     read(mft_runs_, at, rec.data(), rec.size());
-    if (std::memcmp(rec.data(), "FILE", 4) != 0 || !apply_usa_fixup(rec.data(), rec.size(), sector_bytes_)) {
+    if (std::memcmp(rec.data(), "FILE", 4) != 0 || !apply_usa_fixup(rec.data(), rec.size())) {
         throw std::runtime_error("Corrupt NTFS MFT record");
     }
     return rec;
@@ -949,7 +952,7 @@ void NtfsVolume::collect(const std::vector<uint8_t>& rec, uint32_t type, const s
             const uint16_t run_off = le16(a + 32);
             if (run_off >= len) continue;
             piece.start_vcn = le64(a + 16);
-            if (piece.start_vcn == 0 && len >= 56) piece.real_size = le64(a + 48);
+            if (piece.start_vcn == 0 && len >= 64) piece.real_size = le64(a + 48), piece.written = le64(a + 56);
             piece.runs = parse_data_runs(a + run_off, len - run_off);
         }
         out.push_back(std::move(piece));
@@ -965,6 +968,8 @@ std::vector<uint8_t> NtfsVolume::contents(const std::vector<NtfsAttribute>& piec
     if (size > limit) throw std::runtime_error("NTFS metadata is too large");
     std::vector<uint8_t> out(static_cast<size_t>(size));
     read(runs, 0, out.data(), out.size());
+    if (const uint64_t written = pieces.front().written; written < size)
+        std::memset(out.data() + written, 0, static_cast<size_t>(size - written));
     return out;
 }
 
@@ -1021,7 +1026,7 @@ std::vector<NtfsDirItem> NtfsVolume::list(uint64_t dir) const {
             if (!used.empty() && (i / 8 >= used.size() || !(used[i / 8] & (1u << (i % 8))))) continue;
             read(runs, i * block_bytes, block.data(), block.size());
             if (std::memcmp(block.data(), "INDX", 4) != 0) continue;
-            if (!apply_usa_fixup(block.data(), block.size(), sector_bytes_)) continue;
+            if (!apply_usa_fixup(block.data(), block.size())) continue;
             const uint32_t first = le32(block.data() + 24);
             const uint32_t total = le32(block.data() + 28);
             if (first < total && total <= block.size() - 24) parse_index_entries(block.data() + 24 + first, total - first, found);
@@ -1124,6 +1129,11 @@ uint64_t stream_ntfs_file(
     for (uint64_t at = 0; at < wanted;) {
         const size_t take = static_cast<size_t>(std::min<uint64_t>(wanted - at, buf.size()));
         volume.read(runs, at, buf.data(), take);
+        const uint64_t written = data.front().written;
+        if (at + take > written) {
+            const size_t keep = written > at ? static_cast<size_t>(written - at) : 0;
+            std::memset(buf.data() + keep, 0, take - keep);
+        }
         sink(buf.data(), take);
         at += take;
     }
@@ -1596,7 +1606,7 @@ bool ntfs_volume_dirty(const VirtualDisk& disk, uint64_t offset) {
     if (record_size < 512 || record_size > 16384) throw std::runtime_error("Unsupported NTFS MFT record size");
     std::vector<uint8_t> rec(static_cast<size_t>(record_size));
     disk.read(offset + le64(bpb + 48) * cluster_bytes + 3 * record_size, rec.data(), rec.size());
-    if (std::memcmp(rec.data(), "FILE", 4) != 0 || !apply_usa_fixup(rec.data(), rec.size(), bps))
+    if (std::memcmp(rec.data(), "FILE", 4) != 0 || !apply_usa_fixup(rec.data(), rec.size()))
         throw std::runtime_error("Invalid NTFS $Volume record");
     size_t at = le16(rec.data() + 20);
     while (at + 24 <= rec.size()) {
@@ -1654,7 +1664,7 @@ bool ntfs_journal_open(const VirtualDisk& disk, uint64_t offset, uint64_t length
         uint8_t* page = pages.data() + at;
         if (std::memcmp(page, "RSTR", 4) != 0 && std::memcmp(page, "CHKD", 4) != 0) continue;
         const size_t area = le16(page + 24);
-        if (area + 16 > page_size || !apply_usa_fixup(page, page_size, 512)) continue;
+        if (area + 16 > page_size || !apply_usa_fixup(page, page_size)) continue;
         const uint64_t lsn = le64(page + area);
         if (found && lsn <= newest) continue;
         found = true;

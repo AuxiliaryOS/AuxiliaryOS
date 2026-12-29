@@ -20,6 +20,7 @@ import java.util.function.Consumer;
 import cn.classfun.auxos.launcher.data.BootDefault;
 import cn.classfun.auxos.launcher.windows.PartitionTemplates;
 import cn.classfun.auxos.launcher.windows.lib.daemon.DaemonConnection;
+import cn.classfun.auxos.launcher.windows.lib.daemon.DaemonMessages;
 import cn.classfun.auxos.launcher.windows.lib.daemon.WindowsOperationClient;
 import cn.classfun.auxos.launcher.windows.lib.daemon.WindowsOperationClient.Status;
 import cn.classfun.auxos.launcher.windows.lib.store.disk.DiskStore;
@@ -27,6 +28,7 @@ import cn.classfun.auxos.launcher.windows.lib.store.disk.Partition;
 import cn.classfun.auxos.launcher.windows.lib.utils.StringUtils;
 import cn.classfun.auxos.launcher.windows.root.WindowsDisksService;
 import cn.classfun.auxos.launcher.windows.ui.WindowsUnattendBuilder;
+import cn.classfun.auxos.launcher.windows.ui.WinvdisksDialog;
 
 /** Does what a SetupPlan says, on a thread of its own. The plan itself is only touched where `main` runs things. */
 final class SetupInstall {
@@ -78,6 +80,7 @@ final class SetupInstall {
             main.accept(() -> {
                 plan.running = false;
                 plan.error = why;
+                plan.log.add(ended ? "已取消" : why == null ? "安装完成" : "安装失败：" + DaemonMessages.explain(context, why));
                 if (ended) plan.step = SetupPlan.Step.CHECK;
                 else if (why == null) plan.step = SetupPlan.Step.DONE;
             });
@@ -168,9 +171,12 @@ final class SetupInstall {
         var target = new JSONObject().put("outputPath", path).put(plan.local ? "format" : "outputKind", plan.format).put("sizeMib", size / MIB).put("sectorSize", 4096);
         if (plan.format.equals("vhdx") && !plan.fixed) target.put("dynamic", true);
         var id = build(target).optString("diskId");
-        if (!plan.format.equals("vhdx")) return null;
-        if (!id.isEmpty()) run(WindowsOperationClient.winvdisksSetupOp(id));
-        return BootDefault.file(path);
+        boolean vhdx = plan.format.equals("vhdx");
+        var status = id.isEmpty() ? null
+            : run(vhdx ? WindowsOperationClient.winvdisksSetupOp(id) : WindowsOperationClient.winvdisksStatusOp(id)).optJSONObject("payload");
+        var problem = WinvdisksDialog.problem(context, status);
+        main.accept(() -> plan.problem = problem);
+        return vhdx ? BootDefault.file(path) : null;
     }
 
     // ---- both
@@ -255,6 +261,9 @@ final class SetupInstall {
         var stage = DRIVERS.contains(phase) ? SetupPlan.Stage.DRIVERS : FILES.contains(phase) ? SetupPlan.Stage.FILES
             : SPACE.contains(phase) ? SetupPlan.Stage.PARTITION : null;
         var percent = status.percent();
-        main.accept(() -> plan.reach(stage, phase, percent == null ? -1 : (float) (percent / 100)));
+        main.accept(() -> {
+            plan.log.tell(context, status);
+            plan.reach(stage, phase, percent == null ? -1 : (float) (percent / 100));
+        });
     }
 }

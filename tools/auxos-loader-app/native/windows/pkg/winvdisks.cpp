@@ -16,13 +16,12 @@
 #include <string_view>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
-#include <sys/vfs.h>
+#include <utility>
 #include <vector>
 
 namespace droidvm::pkg {
 namespace {
 constexpr const char* userdata = "/dev/block/by-name/userdata";
-constexpr uint32_t f2fs_magic = 0xF2F52010;
 
 uint64_t number(const std::string& file) {
     uint64_t value = 0;
@@ -39,6 +38,12 @@ std::string real(const std::string& path) {
     if (!realpath(path.c_str(), out))
         throw ServiceError(ErrorCode::not_found, path + ": " + std::strerror(errno));
     return out;
+}
+
+// Of the disk that userdata is on.
+uint32_t storage_sector() {
+    const std::string device = real(userdata), sys = "/sys/class/block/" + device.substr(device.rfind('/') + 1);
+    return uint32_t(number(real(sys + "/..") + "/queue/logical_block_size"));
 }
 
 // The partition's own GUID, read from the disk: older kernels do not tell it.
@@ -78,56 +83,51 @@ WinvdisksPlace winvdisks_place(const std::string& image) {
     return {partition_guid(real(userdata)), inside};
 }
 
-WinvdisksFit winvdisks_fit(const std::string& image) {
+WinvdisksFit winvdisks_fit(const std::vector<std::string>& images) {
     WinvdisksFit fit;
     const auto fail = [&](const char* problem, const std::string& detail) {
         fit.problem = problem;
         fit.detail = detail;
         return fit;
     };
-    Fd file(open(image.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
-    struct stat st{};
-    struct statfs fs{};
-    if (file.get() < 0 || fstat(file.get(), &st) || fstatfs(file.get(), &fs)) return fail("unreadable", std::strerror(errno));
-    if (!wt_vhdx::is_vhdx(file.get())) return fail("not_vhdx", "AuxOS only finds VHDX files");
-    try {
-        (void)wt_vhdx::open(file.get());
-    } catch (const std::exception& e) {
-        return fail("vhdx_layout", e.what());
-    }
-    unsigned flags = 0;
-    if (!ioctl(file.get(), FS_IOC_GETFLAGS, &flags) && flags & FS_ENCRYPT_FL)
-        return fail("encrypted", "Android encrypts this folder separately");
-    if (uint32_t(fs.f_type) == f2fs_magic && !(flags & FS_NOCOW_FL)) // how f2fs shows a pinned file
-        return fail("not_pinned", "f2fs may move its blocks");
-
     constexpr uint32_t unusable = FIEMAP_EXTENT_UNKNOWN | FIEMAP_EXTENT_DELALLOC | FIEMAP_EXTENT_ENCODED |
         FIEMAP_EXTENT_DATA_ENCRYPTED | FIEMAP_EXTENT_NOT_ALIGNED | FIEMAP_EXTENT_DATA_INLINE |
         FIEMAP_EXTENT_DATA_TAIL | FIEMAP_EXTENT_UNWRITTEN | FIEMAP_EXTENT_SHARED;
     constexpr uint32_t batch = 512;
     std::vector<uint8_t> buffer(sizeof(fiemap) + batch * sizeof(fiemap_extent));
     auto* map = reinterpret_cast<fiemap*>(buffer.data());
-    uint64_t at = 0, next = UINT64_MAX;
-    const uint64_t size = uint64_t(st.st_size);
-    while (at < size) {
-        std::fill(buffer.begin(), buffer.end(), uint8_t(0));
-        map->fm_start = at;
-        map->fm_length = size - at;
-        map->fm_flags = FIEMAP_FLAG_SYNC;
-        map->fm_extent_count = batch;
-        if (ioctl(file.get(), FS_IOC_FIEMAP, map)) return fail("unreadable", std::string("block map: ") + std::strerror(errno));
-        if (!map->fm_mapped_extents) break;
-        for (uint32_t i = 0; i < map->fm_mapped_extents; ++i) {
-            const auto& e = map->fm_extents[i];
-            if (e.fe_logical > at) return fail("not_written", "nothing is stored at " + std::to_string(at));
-            if (e.fe_flags & unusable) return fail("not_written", "blocks of another kind at " + std::to_string(e.fe_logical));
-            if (e.fe_physical != next) ++fit.pieces;
-            next = e.fe_physical + e.fe_length;
-            at = e.fe_logical + e.fe_length;
+    for (const auto& image : images) {
+        Fd file(open(image.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
+        struct stat st{};
+        if (file.get() < 0 || fstat(file.get(), &st)) return fail("unreadable", std::strerror(errno));
+        if (!wt_vhdx::is_vhdx(file.get())) return fail("not_vhdx", "AuxOS only finds VHDX files");
+        unsigned flags = 0;
+        if (!ioctl(file.get(), FS_IOC_GETFLAGS, &flags) && flags & FS_ENCRYPT_FL)
+            return fail("encrypted", "Android encrypts this folder separately");
+        if (images.size() > 1) continue; // the kernel reads those by itself
+        try {
+            const auto sector = wt_vhdx::sector_size(file.get()), below = storage_sector();
+            if (sector != below) return fail("sector", std::to_string(sector) + " on " + std::to_string(below));
+        } catch (const wt_vhdx::NotClosed&) {
+            continue; // and one with a log
+        } catch (const std::exception& e) {
+            return fail("vhdx_layout", e.what());
+        }
+        for (uint64_t at = 0, size = uint64_t(st.st_size); at < size;) {
+            std::fill(buffer.begin(), buffer.end(), uint8_t(0));
+            map->fm_start = at;
+            map->fm_length = size - at;
+            map->fm_flags = FIEMAP_FLAG_SYNC;
+            map->fm_extent_count = batch;
+            if (ioctl(file.get(), FS_IOC_FIEMAP, map)) return fail("unreadable", std::string("block map: ") + std::strerror(errno));
+            if (!map->fm_mapped_extents) break;
+            for (uint32_t i = 0; i < map->fm_mapped_extents; ++i) {
+                const auto& e = map->fm_extents[i];
+                if (e.fe_flags & unusable) return fail("not_written", "blocks of another kind at " + std::to_string(e.fe_logical));
+                at = e.fe_logical + e.fe_length;
+            }
         }
     }
-    if (at < size) return fail("not_written", "nothing is stored at " + std::to_string(at));
-    if (fit.pieces > WinvdisksFit::most_pieces) return fail("fragmented", std::to_string(fit.pieces) + " pieces");
     return fit;
 }
 
@@ -136,7 +136,6 @@ Json::Value winvdisks_fit_json(const WinvdisksFit& fit) {
     value["ok"] = fit.problem.empty();
     value["problem"] = fit.problem;
     value["detail"] = fit.detail;
-    value["pieces"] = Json::UInt64(fit.pieces);
     return value;
 }
 }

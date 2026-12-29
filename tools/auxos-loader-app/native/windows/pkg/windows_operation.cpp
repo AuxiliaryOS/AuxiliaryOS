@@ -32,6 +32,7 @@
 #include <poll.h>
 #include <set>
 #include <signal.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <unistd.h>
@@ -186,6 +187,7 @@ struct WintoolProgressState {
     uint64_t download_bytes = 0;
     uint64_t total_files = 0;
     uint64_t total_bytes = 0;
+    bool boot_begun = false; // it writes what the device starts with, or waits for the permit to
     std::string last_phase;
     std::string last_unit;
     uint64_t last_completed = 0;
@@ -203,6 +205,8 @@ void process_stdout_line(
     if (!parse_json_object(line, obj)) return;
     if (!obj["phase"].isString()) return;
     const auto phase = obj["phase"].asString();
+    if (phase == "configure_boot" || phase == "esp_permit") state.boot_begun = true;
+    if (phase == "esp_permit") return; // a question to this service, not a step
     if (phase == "complete") {
         if (obj.isMember("result")) outcome.last_result = obj["result"];
         return;
@@ -250,6 +254,7 @@ void process_stdout_line(
         if (obj["file_index"].isUInt64()) details["file_index"] = std::to_string(obj["file_index"].asUInt64());
         if (obj["file_count"].isUInt64()) details["file_count"] = std::to_string(obj["file_count"].asUInt64());
         if (obj["speed_bps"].isUInt64()) details["speed_bps"] = std::to_string(obj["speed_bps"].asUInt64());
+        if (obj["attempt"].isUInt64()) details["attempt"] = std::to_string(obj["attempt"].asUInt64());
         if (state.has_cache_summary) {
             details["cached_files"] = std::to_string(state.cached_files);
             details["cached_bytes"] = std::to_string(state.cached_bytes);
@@ -322,6 +327,43 @@ std::vector<std::string> physical_arguments(const std::vector<std::string>& args
     return all;
 }
 
+// Whatever is thrown, no wintool stays that nobody waits for. One that writes to a disk that is there comes to its end by itself; what it still says is read, or it would wait for that.
+struct RunningWintool {
+    pid_t pid;
+    bool may_be_killed;
+    Fd& out;
+    Fd& err;
+    bool reaped = false;
+    ~RunningWintool() {
+        if (reaped) return;
+        if (may_be_killed) kill(-pid, SIGKILL);
+        char rest[4096];
+        for (;;) {
+            struct pollfd fds[2]{};
+            Fd* of[2]{};
+            nfds_t count = 0;
+            for (Fd* one : {&out, &err}) if (one->get() >= 0) {
+                of[count] = one;
+                fds[count++] = {one->get(), POLLIN, 0};
+            }
+            if (!count) break;
+            if (poll(fds, count, -1) < 0 && errno != EINTR) break;
+            for (nfds_t i = 0; i < count; ++i) {
+                if (!(fds[i].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL))) continue;
+                const ssize_t n = read(fds[i].fd, rest, sizeof(rest));
+                if (n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR)) *of[i] = Fd{};
+            }
+        }
+        int status = 0;
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    }
+};
+
+// When a wintool may be stopped before its end: what only reads, or writes what nobody has yet, when that is asked for, a new file also
+// when the service is gone. What writes to a disk that is there ends by itself. An installation into partitions does so from the moment on
+// that it writes to the EFI partition, which may hold what other systems start with; the partition for Windows was given up before.
+enum class Ends { on_request, with_service, by_itself, by_itself_from_boot };
+
 ProcessOutcome run_wintool(
     const std::string& tool,
     const std::vector<std::string>& args,
@@ -329,9 +371,17 @@ ProcessOutcome run_wintool(
     TaskControl& control,
     const std::atomic<bool>& stopping,
     int lock_fd = -1,
-    size_t max_stdout = 4u << 20) {
+    size_t max_stdout = 4u << 20,
+    Ends ends = Ends::on_request) {
     if (before_wintool) (*before_wintool)();
     if (lock_fd >= 0) check_locked_disk(lock_fd, args);
+    // What writes to a disk that is there runs to its end, also when the service stops; one that was cancelled before does not begin.
+    if (lock_fd >= 0) ends = Ends::by_itself;
+    if (ends == Ends::by_itself && !control.enter_commit()) {
+        ProcessOutcome none;
+        none.cancelled = true;
+        return none;
+    }
     std::vector<char*> argv;
     argv.reserve(args.size() + 8);
     std::string tool_copy = tool;
@@ -347,12 +397,36 @@ ProcessOutcome run_wintool(
     opts.stdio[1] = -1;
     opts.stdio[2] = -1;
     opts.new_process_group = 1;
+    // A new file is of no use before it is whole, and nobody would take it over from a wintool that is left alone.
+    opts.kill_with_parent = ends == Ends::with_service;
     // Do NOT set kill_with_parent for in-place disk mutations: killing wintool
     // mid-write leaves a half-written NTFS/GPT/registry. Instead pass the held
     // flock FD via preserve_fds so a restarted daemon refuses conflicting leases
     // until this child finishes cleanly.
     if (lock_fd >= 0) {
         opts.preserve_fds = &lock_fd;
+        opts.preserve_count = 1;
+    }
+    // wintool asks here before its first write to the EFI partition. Without an answer, also when the service is gone, it ends and leaves that partition as it was.
+    Fd permit, permit_child;
+    std::string permit_name;
+    std::vector<char*> environment;
+    const int permit_fd = [&] {
+        if (ends != Ends::by_itself_from_boot) return -1;
+        int pair[2];
+        if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair)) throw ServiceError(ErrorCode::unavailable, "Failed to launch wintool (errno=" + std::to_string(errno) + ")");
+        permit = Fd(pair[0]);
+        permit_child = Fd(pair[1]);
+        return pair[1];
+    }();
+    if (permit_fd >= 0) {
+        permit_name = "WINTOOL_ESP_PERMIT_FD=" + std::to_string(permit_fd);
+        for (char** e = environ; e && *e; ++e)
+            if (std::string_view(*e).rfind("WINTOOL_ESP_PERMIT_FD=", 0) != 0) environment.push_back(*e);
+        environment.push_back(permit_name.data());
+        environment.push_back(nullptr);
+        opts.envp = environment.data();
+        opts.preserve_fds = &permit_fd; // such a build has no locked disk
         opts.preserve_count = 1;
     }
 
@@ -363,7 +437,9 @@ ProcessOutcome run_wintool(
     }
     Fd out_fd(spawned.pipes[1]);
     Fd err_fd(spawned.pipes[2]);
+    permit_child = Fd{}; // the child has its own
     const pid_t pid = spawned.pid;
+    RunningWintool child{pid, ends != Ends::by_itself, out_fd, err_fd};
 
     if (out_fd.get() >= 0) fcntl(out_fd.get(), F_SETFL, O_NONBLOCK);
     if (err_fd.get() >= 0) fcntl(err_fd.get(), F_SETFL, O_NONBLOCK);
@@ -410,9 +486,16 @@ ProcessOutcome run_wintool(
         }
     };
 
-    bool reaped = false;
+    bool& reaped = child.reaped;
     while (out_fd.get() >= 0 || err_fd.get() >= 0 || !reaped) {
-        if ((control.cancellation_requested() || stopping.load()) && !term_sent) {
+        if (ends == Ends::by_itself_from_boot && !term_sent && progress_state.boot_begun && !stopping.load() && control.enter_commit()) {
+            ends = Ends::by_itself;
+            child.may_be_killed = false; // before the permit: nothing may end it once it writes
+            while (send(permit.get(), "1", 1, MSG_NOSIGNAL) < 0 && errno == EINTR) {
+            }
+            permit = Fd{}; // if the permit did not get there, it reads the end and stops before it writes
+        }
+        if (!reaped && child.may_be_killed && (control.cancellation_requested() || stopping.load()) && !term_sent) {
             outcome.cancelled = true;
             kill(-pid, SIGTERM);
             term_sent = true;
@@ -442,6 +525,9 @@ ProcessOutcome run_wintool(
             const int w = droidvm_process_wait(pid, 0, &code);
             if (w == 1) {
                 outcome.exit_code = code;
+                reaped = true;
+            } else if (w < 0) { // nobody can wait for it any more
+                outcome.exit_code = -1;
                 reaped = true;
             } else if (term_sent && ++term_ticks >= 30) {
                 kill(-pid, SIGKILL);
@@ -2275,6 +2361,7 @@ TaskCompletion WindowsOperationService::execute(
         return TaskCompletion::success(std::move(result));
     };
     const auto apply_post_build_personalization = [&](const std::string& disk_path) -> std::optional<TaskCompletion> {
+        const auto ends = place ? Ends::by_itself : Ends::on_request; // it writes to the EFI partition again
         TempDirGuard tmp;
         std::string unattend_file;
         if (request["unattendPath"].isString() && !request["unattendPath"].asString().empty()) {
@@ -2295,7 +2382,7 @@ TaskCompletion WindowsOperationService::execute(
         }
         if (!unattend_file.empty()) {
             control.progress({"set_unattend", "items", 0, std::nullopt});
-            const auto out = run_wintool(tool, {"image", "set-unattend", disk_path, unattend_file}, false, control, *stopping_);
+            const auto out = run_wintool(tool, {"image", "set-unattend", disk_path, unattend_file}, false, control, *stopping_, -1, 4u << 20, ends);
             if (out.cancelled) return TaskCompletion::cancelled();
             if (out.exit_code != 0) {
                 return TaskCompletion::failure(map_error_code(out), trim_error(out, "Failed to apply unattend.xml"));
@@ -2349,7 +2436,7 @@ TaskCompletion WindowsOperationService::execute(
                     return TaskCompletion::failure(ErrorCode::unavailable, e.what());
                 }
                 const auto ext = run_wintool(
-                    tool, {"driver", "extract-certs", "--out-dir", cert_tmp.path, effective_drv}, false, control, *stopping_);
+                    tool, {"driver", "extract-certs", "--out-dir", cert_tmp.path, effective_drv}, false, control, *stopping_, -1, 4u << 20, ends);
                 if (ext.cancelled) return TaskCompletion::cancelled();
                 if (ext.exit_code != 0) {
                     return TaskCompletion::failure(
@@ -2367,7 +2454,7 @@ TaskCompletion WindowsOperationService::execute(
                     if (cer_path.empty()) continue;
                     const auto cert_out = run_wintool(
                         tool, {"image", "add-certificate", disk_path, cer_path, "ROOT", "TrustedPublisher"},
-                        false, control, *stopping_);
+                        false, control, *stopping_, -1, 4u << 20, ends);
                     if (cert_out.cancelled) return TaskCompletion::cancelled();
                     if (cert_out.exit_code != 0) {
                         return TaskCompletion::failure(
@@ -2377,7 +2464,7 @@ TaskCompletion WindowsOperationService::execute(
                 }
             }
             control.progress({"add_driver", "items", static_cast<uint64_t>(i), static_cast<uint64_t>(all_drivers.size())});
-            const auto out = run_wintool(tool, {"image", "add-driver", disk_path, effective_drv, "--recurse"}, false, control, *stopping_);
+            const auto out = run_wintool(tool, {"image", "add-driver", disk_path, effective_drv, "--recurse"}, false, control, *stopping_, -1, 4u << 20, ends);
             if (out.cancelled) return TaskCompletion::cancelled();
             if (out.exit_code != 0) {
                 return TaskCompletion::failure(map_error_code(out), trim_error(out, "Failed to inject pre-installed drivers"));
@@ -2388,7 +2475,7 @@ TaskCompletion WindowsOperationService::execute(
                 if (!cp.isString() || cp.asString().empty()) continue;
                 const auto cert_out = run_wintool(
                     tool, {"image", "add-certificate", disk_path, opt_path(cp.asString()), "ROOT", "TrustedPublisher"},
-                    false, control, *stopping_);
+                    false, control, *stopping_, -1, 4u << 20, ends);
                 if (cert_out.cancelled) return TaskCompletion::cancelled();
                 if (cert_out.exit_code != 0) {
                     return TaskCompletion::failure(
@@ -2398,7 +2485,7 @@ TaskCompletion WindowsOperationService::execute(
             }
         }
         const auto apply_bcd_elem = [&](const std::string& obj, const std::string& elem, const std::string& val) -> std::optional<TaskCompletion> {
-            const auto out = run_wintool(tool, {"bcd", "set", disk_path, obj, elem, val}, false, control, *stopping_);
+            const auto out = run_wintool(tool, {"bcd", "set", disk_path, obj, elem, val}, false, control, *stopping_, -1, 4u << 20, ends);
             if (out.cancelled) return TaskCompletion::cancelled();
             if (out.exit_code != 0) {
                 return TaskCompletion::failure(map_error_code(out), trim_error(out, "Failed to apply BCD option " + elem));
@@ -2457,7 +2544,7 @@ TaskCompletion WindowsOperationService::execute(
         }
         if (!request["tweaks"].empty()) {
             control.progress({"set_tweaks", "items", 0, std::nullopt});
-            const auto out = run_wintool(tool, tweak_arguments(disk_path, request["tweaks"]), false, control, *stopping_);
+            const auto out = run_wintool(tool, tweak_arguments(disk_path, request["tweaks"]), false, control, *stopping_, -1, 4u << 20, ends);
             if (out.cancelled) return TaskCompletion::cancelled();
             if (out.exit_code != 0) {
                 return TaskCompletion::failure(map_error_code(out), trim_error(out, "Failed to apply system tweaks"));
@@ -2711,7 +2798,7 @@ TaskCompletion WindowsOperationService::execute(
                 args.push_back("--offline");
             }
             control.progress({"uup_" + output_kind, "bytes", 0, std::nullopt});
-            const auto outcome = run_wintool(tool, args, true, control, *stopping_);
+            const auto outcome = run_wintool(tool, args, true, control, *stopping_, -1, 4u << 20, Ends::with_service);
             if (outcome.cancelled) return TaskCompletion::cancelled();
             if (outcome.exit_code != 0) {
                 const auto err = trim_error(outcome, "Failed to export Windows " + output_kind + " from UUP");
@@ -2777,7 +2864,7 @@ TaskCompletion WindowsOperationService::execute(
         }
         control.progress({"uup_build", "bytes", 0, std::nullopt});
         if (auto changed = place_changed()) return std::move(*changed);
-        const auto outcome = run_wintool(tool, args, true, control, *stopping_);
+        const auto outcome = run_wintool(tool, args, true, control, *stopping_, -1, 4u << 20, place ? Ends::by_itself_from_boot : Ends::with_service);
         if (outcome.cancelled) {
             return left_behind(TaskCompletion::cancelled(), outcome);
         }
@@ -2816,7 +2903,7 @@ TaskCompletion WindowsOperationService::execute(
                 "--format", fmt,
             };
             control.progress({"export_" + fmt, "bytes", 0, std::nullopt});
-            const auto outcome = run_wintool(tool, args, true, control, *stopping_);
+            const auto outcome = run_wintool(tool, args, true, control, *stopping_, -1, 4u << 20, Ends::with_service);
             if (outcome.cancelled) return TaskCompletion::cancelled();
             if (outcome.exit_code != 0) {
                 const auto err = trim_error(outcome, "Failed to export " + fmt + " image");
@@ -2860,7 +2947,7 @@ TaskCompletion WindowsOperationService::execute(
         }
         control.progress({"build_disk", "bytes", 0, std::nullopt});
         if (auto changed = place_changed()) return std::move(*changed);
-        const auto outcome = run_wintool(tool, args, true, control, *stopping_);
+        const auto outcome = run_wintool(tool, args, true, control, *stopping_, -1, 4u << 20, place ? Ends::by_itself_from_boot : Ends::with_service);
         if (outcome.cancelled) {
             return left_behind(TaskCompletion::cancelled(), outcome);
         }
@@ -3307,7 +3394,8 @@ TaskCompletion WindowsOperationService::execute(
             if (!snapshot.empty()) command.push_back(beside(snapshot));
         } else if (action == "disk-derive") {
             made = beside(request["name"].asString() + ".vhdx");
-            command = {"disk", "derive", beside(snapshot), made};
+            // With the ids of the other disk Windows could start from that one: its boot manager finds the system by them.
+            command = {"disk", "derive", beside(snapshot), made, "--new-ids"};
             the_disk = false;
         } else if (action == "disk-merge") {
             const auto& name = snapshot;
@@ -3329,7 +3417,7 @@ TaskCompletion WindowsOperationService::execute(
             context_.configuration->erase_file((logical / snapshot).string());
         }
         if (!command.empty()) {
-            const auto out = run_wintool(tool, command, true, control, *stopping_, the_disk ? binding.write_lock.get() : -1);
+            const auto out = run_wintool(tool, command, true, control, *stopping_, the_disk ? binding.write_lock.get() : -1, 4u << 20, Ends::by_itself);
             if (out.cancelled) return TaskCompletion::cancelled();
             if (out.exit_code != 0) return TaskCompletion::failure(map_error_code(out), trim_error(out, "The snapshot operation failed"));
         }
@@ -3371,10 +3459,17 @@ TaskCompletion WindowsOperationService::execute(
         result["action"] = action;
         result["diskId"] = disk_id;
         if (action == "disk-size-limits") {
+            bool takes = false;
+            try {
+                const Fd file(open(binding.path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
+                takes = file.get() >= 0 && wt_vhdx::resizable(file.get());
+            } catch (const std::exception&) {
+                // then it is one that nothing here changes
+            }
             auto& payload = result["payload"];
             payload["inUse"] = in_use;
-            payload["canGrow"] = !in_use;
-            payload["canShrink"] = sizes["canSafeShrink"].asBool() && least > 0;
+            payload["canGrow"] = !in_use && takes;
+            payload["canShrink"] = sizes["canSafeShrink"].asBool() && least > 0 && takes;
             payload["minMib"] = Json::UInt64((least + (1u << 20) - 1) >> 20);
             return TaskCompletion::success(std::move(result));
         }
@@ -3394,9 +3489,11 @@ TaskCompletion WindowsOperationService::execute(
             struct stat held{}, opened{};
             if (fstat(binding.write_lock.get(), &held) || fstat(file.get(), &opened) || !same_file(held, opened))
                 return TaskCompletion::failure(ErrorCode::conflict, "Disk file changed after lease admission");
+            // Asked before anything in it is made smaller for that.
+            if (!wt_vhdx::resizable(file.get())) return TaskCompletion::failure(ErrorCode::conflict, "This VHDX cannot get another size");
             // Until the partition table knows of it, more room is nothing but a tail to cut off again.
             const auto back = [&] {
-                if (larger && wt_vhdx::open(file.get()).size > now) (void)wt_vhdx::shrink(file.get(), now);
+                if (larger && wt_vhdx::virtual_size(file.get()) > now) (void)wt_vhdx::shrink(file.get(), now);
             };
             struct Cancelled {};
             if (larger) try {
@@ -3405,6 +3502,7 @@ TaskCompletion WindowsOperationService::execute(
                     control.progress({"disk_grow", "bytes", done, total});
                 });
             } catch (const Cancelled&) {
+                back(); // the last time that it says how far it is, it has the new size already
                 return TaskCompletion::cancelled();
             }
             // Files are moved, or the partition table written, from here on: stopping halfway would lose something.
@@ -3412,6 +3510,7 @@ TaskCompletion WindowsOperationService::execute(
                 back();
                 return TaskCompletion::cancelled();
             }
+            const std::atomic<bool> to_the_end{false}; // also when the service stops
             if (!larger) control.progress({"disk_shrink", "items", 0, 2});
             if (larger && sizes["partitions"].empty()) { // nor is there a table that has to know
                 result["message"] = "Enlarged";
@@ -3424,10 +3523,10 @@ TaskCompletion WindowsOperationService::execute(
                     ? std::vector<std::string>{"disk", "expand-partition", binding.path, "--partition", partition}
                     : std::vector<std::string>{"disk", "shrink-partition", binding.path, "--partition", partition,
                                                "--target-disk-bytes", std::to_string(bytes), "--relocate-trailing-recovery"},
-                false, control, *stopping_, binding.write_lock.get());
+                false, control, to_the_end, binding.write_lock.get());
             if (out.exit_code != 0) {
                 // Only while the table is the old one, which is where the old disk ended.
-                const auto left = run_wintool(tool, {"disk", "resize-plan", binding.path}, false, control, *stopping_);
+                const auto left = run_wintool(tool, {"disk", "resize-plan", binding.path}, false, control, to_the_end);
                 Json::Value after;
                 if (left.exit_code == 0 && parse_json_object(left.stdout_text, after) &&
                     after["partitions"] == sizes["partitions"]) back();
@@ -3482,7 +3581,9 @@ TaskCompletion WindowsOperationService::execute(
                 {"image", "set-registry", binding.path, service, "Group", "REG_SZ", "Extended Base"},
                 {"image", "set-registry", binding.path, service, "ImagePath", "REG_EXPAND_SZ",
                  "System32\\drivers\\winvdisks.sys"},
-                {"image", "set-registry", binding.path, boot_key, "Partition", "REG_SZ", place.partition},
+                // Without Path the driver takes all of the partition for the disk, and without a GUID in Partition it does
+                // nothing. So that one is empty until the others are there, in case that this ends halfway.
+                {"image", "set-registry", binding.path, boot_key, "Partition", "REG_SZ", ""},
                 {"image", "set-registry", binding.path, boot_key, "Path", "REG_SZ", place.path},
                 {"image", "set-registry", binding.path, boot_key, "Format", "REG_SZ", "vhdx"},
                 {"image", "set-registry", binding.path, boot_key, "Writable", "REG_DWORD", "1"},
@@ -3495,14 +3596,36 @@ TaskCompletion WindowsOperationService::execute(
                 {"image", "set-registry", binding.path, "HKLM\\SYSTEM\\CurrentControlSet\\Services\\storufs",
                  "Start", "REG_DWORD", "4"},
             };
-            for (size_t i = 0; i < steps.size(); ++i) {
-                control.progress({"winvdisks_setup", "items", i, steps.size()});
-                const auto out = run_wintool(tool, steps[i], false, control, *stopping_, binding.write_lock.get());
-                if (out.cancelled) return TaskCompletion::cancelled();
-                if (out.exit_code != 0)
-                    return TaskCompletion::failure(map_error_code(out), trim_error(out, "Failed to set up winvdisks"));
-            }
-            result["message"] = "Windows starts from this image";
+            size_t done = 0; // of both lists; the second one has up to three steps
+            const auto run_all = [&](const std::vector<std::vector<std::string>>& list) -> std::optional<TaskCompletion> {
+                for (const auto& step : list) {
+                    control.progress({"winvdisks_setup", "items", done++, steps.size() + 3});
+                    const auto out = run_wintool(tool, step, false, control, *stopping_, binding.write_lock.get());
+                    if (out.cancelled) return TaskCompletion::cancelled();
+                    if (out.exit_code != 0)
+                        return TaskCompletion::failure(map_error_code(out), trim_error(out, "Failed to set up winvdisks"));
+                }
+                return std::nullopt;
+            };
+            if (auto ended = run_all(steps)) return *ended;
+            const auto written = run_wintool(tool, {"image", "reg-list", binding.path, boot_key}, false, control, *stopping_);
+            if (written.cancelled) return TaskCompletion::cancelled();
+            Json::Value known;
+            if (written.exit_code != 0 || !parse_json_object(written.stdout_text, known))
+                return TaskCompletion::failure(map_error_code(written), trim_error(written, "Failed to read what winvdisks starts from"));
+            // FileSystem would hold the driver to another one than there is. With Disk, which wvdctl writes in Windows, it looks at
+            // none of the others: that one goes when they are complete.
+            std::vector<std::vector<std::string>> last;
+            const auto remove = [&](const char* old) {
+                for (const auto& value : known["values"])
+                    if (const auto name = value["name"].asString(); !strcasecmp(name.c_str(), old))
+                        last.push_back({"image", "reg-delete-value", binding.path, boot_key, name});
+            };
+            remove("FileSystem");
+            last.push_back({"image", "set-registry", binding.path, boot_key, "Partition", "REG_SZ", place.partition});
+            remove("Disk");
+            if (auto ended = run_all(last)) return *ended;
+            result["message"] = "Set up as a boot disk";
         }
         control.progress({"winvdisks_status", "items", 0, std::nullopt});
         const auto query = run_wintool(tool, {"image", "reg-list", binding.path, boot_key}, false, control, *stopping_);
@@ -3510,11 +3633,11 @@ TaskCompletion WindowsOperationService::execute(
         Json::Value registry; // without the key this image was never set up
         payload["installed"] = query.exit_code == 0 && parse_json_object(query.stdout_text, registry);
         payload["registry"] = registry;
-        Json::Value layers;
-        if (is_vhdx(binding.path) && !layers_of(binding.path, layers) && layers.size() > 1)
-            payload["fit"] = winvdisks_fit_json({"snapshots", std::to_string(layers.size() - 1), 0});
-        else
-            payload["fit"] = winvdisks_fit_json(winvdisks_fit(binding.path));
+        std::vector<std::string> images{binding.path};
+        if (Json::Value layers; is_vhdx(binding.path) && !layers_of(binding.path, layers))
+            for (Json::ArrayIndex i = 1; i < layers.size(); ++i)
+                images.push_back((std::filesystem::path(binding.path).parent_path() / layers[i]["name"].asString()).string());
+        payload["fit"] = winvdisks_fit_json(winvdisks_fit(images));
         return TaskCompletion::success(std::move(result));
     }
 

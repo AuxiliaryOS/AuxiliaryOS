@@ -210,6 +210,10 @@ public final class WindowsImageBuildActivity extends AppCompatActivity {
         if (requestedOutputPath == null) requestedOutputPath = "";
         bootDisk = intent.getBooleanExtra(EXTRA_BOOT_DISK, false);
         if (bootDisk) collapsing.setTitle(getString(R.string.windows_boot_create_title));
+        if (onPartitions()) {
+            collapsing.setTitle("重新安装 Windows");
+            rowOutput.setText("安装位置");
+        }
         rowSource.setSubtitle(nonEmpty(intent.getStringExtra(EXTRA_SOURCE_SUMMARY)));
         rowEdition.setSubtitle(nonEmpty(intent.getStringExtra(EXTRA_EDITION_SUMMARY)));
         rowFormat.setSubtitle(nonEmpty(intent.getStringExtra(EXTRA_FORMAT_SUMMARY)));
@@ -259,14 +263,19 @@ public final class WindowsImageBuildActivity extends AppCompatActivity {
         confirmCancel();
     }
 
+    /** Into partitions that are there, not into a file that this makes. */
+    private boolean onPartitions() {
+        return operationJson.contains("\"targetDiskId\"");
+    }
+
     private void confirmCancel() {
         if (!running) {
             finish();
             return;
         }
         new MaterialAlertDialogBuilder(this)
-            .setTitle(R.string.windows_build_cancel_title)
-            .setMessage(R.string.windows_build_cancel_confirm)
+            .setTitle(onPartitions() ? "取消安装？" : getString(R.string.windows_build_cancel_title))
+            .setMessage(onPartitions() ? "已经写入分区的内容不会恢复原样。" : getString(R.string.windows_build_cancel_confirm))
             .setPositiveButton(R.string.windows_build_cancel_action, (d, w) -> cancelRunningTask())
             .setNegativeButton(android.R.string.cancel, null)
             .show();
@@ -595,7 +604,8 @@ public final class WindowsImageBuildActivity extends AppCompatActivity {
             progressBuild.setIndeterminate(false);
             progressBuild.setProgress(1000);
             tvPercent.setText("100%");
-            String msg = terminal.resultMessage();
+            String msg = !onPartitions() ? terminal.resultMessage() : terminal.result != null && terminal.result.optString("fallbackBoot").equals("kept")
+                ? "Windows 已安装。EFI 系统分区的默认启动项仍是另一个系统。" : "Windows 已安装";
             String detail = msg.isEmpty() ? getString(R.string.windows_tools_done) : msg;
             tvDetail.setText(detail);
             btnRetry.setVisibility(GONE);

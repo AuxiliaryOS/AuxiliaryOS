@@ -6,21 +6,26 @@ import static cn.classfun.auxos.launcher.windows.lib.utils.ThreadUtils.runOnPool
 import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
+import android.os.SystemClock;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.text.format.Formatter;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Space;
+import android.widget.TextView;
 
 import androidx.annotation.DrawableRes;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.core.widget.NestedScrollView;
 
 import com.google.android.material.checkbox.MaterialCheckBox;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
@@ -32,10 +37,12 @@ import org.json.JSONArray;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.function.Consumer;
 
 import cn.classfun.auxos.launcher.LauncherViewModel;
 import cn.classfun.auxos.launcher.R;
+import cn.classfun.auxos.launcher.SetupLog;
 import cn.classfun.auxos.launcher.SetupPlan;
 import cn.classfun.auxos.launcher.SetupPlan.Kind;
 import cn.classfun.auxos.launcher.SetupPlan.Place;
@@ -66,6 +73,16 @@ public final class SetupScreen implements Screen {
     /** What is on the screen now. */
     private String drawn = "";
     private boolean reading;
+    /** Of the installation: what changes without the rest being drawn anew. `told`: how many lines of `logged` are in `logText`. */
+    private LinearProgressIndicator bar;
+    @Nullable
+    private TextView doing, percent;
+    @Nullable
+    private SetupLog logged;
+    private TextView logText;
+    private NestedScrollView logBox;
+    private int told;
+    private final Runnable tick = this::tick;
 
     public SetupScreen(@NonNull Ui ui, @NonNull LauncherViewModel vm, @NonNull Host host, @NonNull Width width) {
         this.ui = ui;
@@ -86,8 +103,11 @@ public final class SetupScreen implements Screen {
     public void bind(@NonNull UiState s) {
         state = s;
         var plan = s.setup;
-        var wanted = plan.step + " " + s.root + " " + plan.fileName + (plan.step != Step.WORK ? "" : " " + plan.running + plan.stage + plan.phase + Math.round(plan.part * 100));
-        if (wanted.equals(drawn)) return;
+        var wanted = plan.step + " " + s.root + " " + plan.fileName + (plan.step != Step.WORK ? "" : " " + plan.running + plan.stage);
+        if (wanted.equals(drawn)) {
+            if (plan.step == Step.WORK) progress();
+            return;
+        }
         boolean same = drawn.startsWith(plan.step + " ");
         drawn = wanted;
         if (!same) {
@@ -691,18 +711,16 @@ public final class SetupScreen implements Screen {
         content.addView(ui.title(failed ? "安装失败" : "正在安装 Windows", 24), Ui.fill());
         var stages = plan.stages();
         int at = plan.stage == null ? 0 : stages.indexOf(plan.stage);
-        var bar = new LinearProgressIndicator(context);
+        bar = new LinearProgressIndicator(context);
         bar.setMax(1000);
         bar.setTrackThickness(ui.dp(6));
         bar.setTrackCornerRadius(ui.dp(3));
         bar.setIndicatorColor(failed ? Ui.RED : Ui.ACCENT);
         bar.setTrackColor(Ui.LINE);
-        // How long one stage takes against the others is not known, so this is only for the one that runs.
-        if (plan.part < 0 && !failed) bar.setIndeterminate(true);
-        else bar.setProgress(Math.round(Math.max(0, plan.part) * 1000));
         content.addView(bar, Ui.fill());
         var card = ui.card();
         ui.pad(card, 16, 8, 16, 8);
+        doing = percent = null;
         for (int i = 0; i < stages.size(); i++) {
             boolean over = i < at, now = i == at;
             var row = ui.row(14);
@@ -712,20 +730,108 @@ public final class SetupScreen implements Screen {
             row.addView(mark, ui.size(26, 26));
             var text = ui.text(nameOf(stages.get(i), plan), over || now ? Ui.TEXT : Ui.MUTED, ui.body);
             if (now) text.setTypeface(Typeface.DEFAULT_BOLD);
-            row.addView(text, Ui.wide());
-            if (now && !failed) row.addView(Ui.mono(ui.text((plan.phase.isEmpty() ? "" : WindowsLocaleHelper.formatOperationPhase(context, plan.phase) + "  ")
-                + (plan.part < 0 ? "" : Math.round(plan.part * 100) + "%"), Ui.MUTED, 13)));
+            if (now && !failed) {
+                var lines = ui.column(2);
+                ui.pad(lines, 0, 8, 0, 8);
+                lines.addView(text, Ui.fill());
+                doing = ui.text("", Ui.MUTED, 13);
+                lines.addView(doing, Ui.fill());
+                row.addView(lines, Ui.wide());
+                percent = Ui.mono(ui.text("", Ui.TEXT, 15));
+                row.addView(percent);
+            } else {
+                row.addView(text, Ui.wide());
+            }
             card.addView(row, Ui.fill());
         }
         content.addView(card, Ui.fill());
+        if (failed) content.addView(ui.text(DaemonMessages.explain(context, String.valueOf(plan.error)) + touched(plan.touched), Ui.RED, 14), Ui.fill());
+        content.addView(logCard(plan.log), Ui.fill());
+        progress();
         if (failed) {
-            content.addView(ui.text(DaemonMessages.explain(context, String.valueOf(plan.error)) + touched(plan.touched), Ui.RED, 14), Ui.fill());
             footer.addView(ui.outlined("返回", Ui.TEXT, true, () -> vm.setupStep(Step.CHECK)), Ui.wide());
             footer.addView(ui.filled("重试", true, vm::install), Ui.wide());
             return;
         }
         footer.addView(ui.outlined("取消", Ui.TEXT, true, this::cancel), Ui.wide());
         footer.addView(new Space(context), Ui.wide());
+    }
+
+    @NonNull
+    private View logCard(@NonNull SetupLog log) {
+        var card = ui.card();
+        ui.pad(card, 16, 12, 16, 12);
+        var head = Ui.medium(ui.text("安装日志", Ui.TEXT, 14));
+        ui.pad(head, 0, 0, 0, 8);
+        card.addView(head, Ui.fill());
+        // The same view for the whole installation, so that it stays where it was scrolled to and keeps what is selected.
+        if (logged != log) {
+            logged = log;
+            told = 0;
+            logText = Ui.mono(ui.text("", Ui.MUTED, 12));
+            logText.setTextIsSelectable(true);
+            logBox = new NestedScrollView(context);
+            // Made in code it has no picture of a scroll bar, and stops the app when it is to draw one.
+            logBox.setVerticalScrollbarThumbDrawable(new ColorDrawable(Ui.OUTLINE));
+            logBox.setVerticalScrollBarEnabled(true);
+            logBox.setScrollbarFadingEnabled(false);
+            logBox.addView(logText);
+            var box = logBox;
+            // The page around it scrolls too, and would take the finger away.
+            logText.setOnTouchListener((view, event) -> {
+                if (box.canScrollVertically(1) || box.canScrollVertically(-1)) box.getParent().requestDisallowInterceptTouchEvent(true);
+                return false;
+            });
+        }
+        if (logBox.getParent() instanceof ViewGroup parent) parent.removeView(logBox);
+        card.addView(logBox, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, ui.dp(width.tablet() ? 300 : 220)));
+        return card;
+    }
+
+    /** What changes all the time, in the views that are there already. */
+    private void progress() {
+        var plan = state.setup;
+        var log = plan.log;
+        // How long one stage takes against the others is not known, so this is only for the one that runs.
+        boolean counted = plan.part >= 0 && !log.waiting;
+        if (plan.running && !counted) {
+            if (!bar.isIndeterminate()) {
+                bar.setVisibility(View.GONE); // it takes no other mode while it is seen
+                bar.setIndeterminate(true);
+                bar.setVisibility(View.VISIBLE);
+            }
+        } else {
+            bar.setProgressCompat(Math.round(Math.max(0, plan.part) * 1000), false);
+        }
+        if (doing != null) {
+            var text = new StringBuilder(plan.phase.isEmpty() ? "" : WindowsLocaleHelper.formatOperationPhase(context, plan.phase));
+            long now = SystemClock.elapsedRealtime();
+            if (log.waiting) text.append(" 已等待 ").append((now - log.since) / 1000).append(" 秒").append(log.attempt > 1 ? "（第 " + log.attempt + " 次尝试）" : "");
+            if (!log.figures.isEmpty()) text.append('\n').append(log.figures);
+            if (!log.file.isEmpty()) text.append('\n').append(log.file);
+            text.append(text.length() == 0 ? "" : "\n").append("总用时 ").append(SetupLog.time((now - log.began) / 1000));
+            if (!text.toString().contentEquals(doing.getText())) doing.setText(text);
+            percent.setText(counted ? String.format(Locale.ROOT, "%.1f%%", plan.part * 100) : "");
+        }
+        fillLog();
+        page.removeCallbacks(tick);
+        if (plan.running) page.postDelayed(tick, 1000);
+    }
+
+    private void tick() {
+        if (page.isAttachedToWindow() && state.setup.step == Step.WORK && state.setup.running) progress();
+    }
+
+    private void fillLog() {
+        var log = logged;
+        if (log != null && told < log.lines.size()) {
+            boolean end = !logBox.canScrollVertically(1);
+            var more = new StringBuilder();
+            for (; told < log.lines.size(); told++) more.append(told == 0 ? "" : "\n").append(log.lines.get(told));
+            logText.append(more);
+            var box = logBox;
+            if (end) box.post(() -> box.scrollTo(0, Math.max(0, logText.getHeight() - box.getHeight())));
+        }
     }
 
     @NonNull
@@ -755,7 +861,8 @@ public final class SetupScreen implements Screen {
         mark.set(BootScreen.Mark.DONE);
         head.addView(mark, ui.size(88, 88));
         head.addView(ui.title("Windows 已安装", 26), new LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP));
-        head.addView(ui.text("首次启动时 Windows 会自动重启一次，平板随后回到安卓。再启动一次 AuxOS，Windows 就会完成设置并进入桌面。", Ui.MUTED, 15),
+        head.addView(ui.text(plan.problem != null ? "当前的 AuxOS 不能从这个磁盘启动：" + plan.problem
+                : "首次启动时 Windows 会自动重启一次，平板随后回到安卓。再启动一次 AuxOS，Windows 就会完成设置并进入桌面。", Ui.MUTED, 15),
             new LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP));
         content.addView(head, Ui.fill());
         if (plan.entry != null) {
@@ -766,6 +873,8 @@ public final class SetupScreen implements Screen {
             }));
             content.addView(card, Ui.fill());
         }
+        content.addView(logCard(plan.log), Ui.fill());
+        fillLog();
         footer.addView(ui.outlined("回到主页", Ui.TEXT, true, vm::leaveSetup), Ui.wide());
         footer.addView(ui.filled("启动 AuxOS", state.canBoot(), () -> {
             vm.leaveSetup();

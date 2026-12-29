@@ -9,23 +9,28 @@
 | `jsoncpp/` | jsoncpp 1.9.6 | 无 |
 | App 的 `windows/` 包和 `res/*/windows.xml` | DroidVM `0a447950` | 去掉虚拟机；新增 winvdisks、快照、调整容量、设备驱动 |
 
-`pkg/` 里的改动：`windows_operation.cpp` 不再用 qemu-img，VHDX 由 wintool 直接写；去掉快照；新增 `disk-size-limits`、`disk-grow`、
+`pkg/` 里的改动：`windows_operation.cpp` 不再用 qemu-img，VHDX 由 wintool 直接写；去掉 DroidVM 的快照，另写下面的；新增 `disk-size-limits`、`disk-grow`、
 `disk-shrink`、`winvdisks-setup`、`winvdisks-status`；证书可以只进指定的存储区。`windows_disk_fs.cpp` 能读这种 VHDX。`vhdx.cpp` 与 wintool 的 `src/vhdx.cpp` 是同一份。
 
 ## 启动盘
 
 所有磁盘都放在 `/data/auxos/disks`：AuxOS 会扫描这里，Android 也没有单独加密。
 
-- VHDX，所有块都已分配、顺序排列、没有日志，所以数据区就是带偏移的 raw，wintool 原地读写。
+- VHDX，固定或动态都可以。Windows 没有正常关机时，日志由 AuxOS 的内核重放；这一种还没有在实机上启动过。
 - 逻辑扇区 4096，和 UFS 一样。AuxOS 映射出来的盘沿用底层扇区，512 的盘要再叠一层 loop 才找得到分区。
-- 先钉住再分配，然后整个写一遍零。只分配不够：f2fs 报告为未写入的块不能映射。
+- 固定的盘先钉住再分配，然后整个写一遍零。只分配不够：f2fs 报告为未写入的块不能映射，空洞可以。
+- AuxOS 的 vhdmap 把盘映射成最多 4096 段；段数更多、日志不空或有快照的，由内核直接读（`CONFIG_VDISK`，`ed2fe80c8b` 起）。
+  打开 `next-os-write` 时它会拒绝这些盘；默认是关的，App 也不打开。winvdisks 自己找到文件并给它加块，所以位置不必固定。
 - 装好后 `winvdisks-setup` 装入 `winvdisks`、`wvdufs` 两个驱动，写 `Services\winvdisks\Parameters\Boot`。磁盘改名或
   搬动后要重新设置。
 - 驱动的 INF 必须是 `StartType=0`：Windows 首次配置会按 INF 重装设备，写 3 的话第二次启动就是 0x7B。
-- `winvdisks-status` 用 FIEMAP 检查文件，并比较登记的位置。
+- `winvdisks-status` 按上面这些条件检查文件，并比较登记的位置。
 - 动态 VHDX 长大时 userdata 要有空间。放不下时数据盘会被 Windows 脱机，腾出空间再挂载就好；启动盘会蓝屏 `0x57564446`。
 - winvdisks 1.0.8.0 起另有 `Parameters\Boot\Disk`（REG_MULTI_SZ），有它就不看我们写的四个值。旧的四个值仍然有效。
-- 1.0.8.0 只在虚拟机里测过。写入是否真的存进 UFS、断电后是否还在，还没有实机结果。
+  Windows 里的 `wvdctl` 会写 `Disk`，所以 `winvdisks-setup` 写好四个值以后把它和 `FileSystem` 删掉，启动状态也先看它。
+  两种写法里没有写明可写的，驱动都按只读打开，Windows 起不来，启动状态会说“未设为启动盘”。
+- 固定和动态的 VHDX 都在实机上启动过（见“实机记录”）。断电后写入是否还在，还没有实机结果。
+- 用过 winvdisks 以后，安卓下次开机的 fsck 会重建三个配额文件（`Fixing Quota file`）。这是设计如此，winvdisks 不更新配额。
 
 ## root 服务的边界
 
@@ -69,9 +74,9 @@
 - 做快照：现在的文件改名为 `磁盘名.快照名.avhdx`，不再写入；原文件名换成一个只记差异的新 VHDX。所以盘里登记的路径不用改。
 - 还原：丢掉差异，重新从最新快照开始。删除快照：把它上面那一层并进去，磁盘内容不变。中途断电后磁盘内容仍然正确，再删一次
   即可接着做完。
-- 从快照新建磁盘：同一个快照上再建一个差异文件，并把盘里登记的路径改成新的。还有别的磁盘用着的快照不能删。
+- 从快照新建磁盘：同一个快照上再建一个差异文件，换掉磁盘和分区的 GUID（启动配置里的也一起改），并把盘里登记的路径改成新的。还有别的磁盘用着的快照不能删。
 - 删除磁盘会连同只有它在用的快照一起删。有快照的磁盘不能调整容量。
-- **暂时不能从有快照的磁盘启动**：AuxOS 还不认差分链，Windows 驱动也没在实机上验过。启动状态会这样提示。
+- 有快照的磁盘也能作启动盘；用 winvdisks 1.0.10.0 时蓝屏过，见“实机记录”，1.0.12.0 还没有结果。
 
 ## 调整容量
 
@@ -146,5 +151,19 @@ AuxOS `98920da7787c`：
 - 同日在 测试机甲：在线版本列表、开始后取消、失败后重试；虚拟磁盘里 ext4、exFAT、NTFS 分区的可写导出，写入后校验一致；USB 可写
   挂载，由电脑写入后三个文件系统都干净。
 - 同日在 piano 用命令行：装到固定和动态 VHDX、QCOW2、RAW。
-- 没有测过：从虚拟磁盘启动（等 winvdisks 1.0.8.0 的实机结果）；缩小 userdata 时断电；内核拒绝改分区大小。
+- 从虚拟磁盘启动（winvdisks 1.0.8.0）：向导把 26300.9457 装进 userdata 里 64 GiB 的固定大小 VHDX，约 3 分钟；第一次启动自动重启，
+  第二次进到桌面，C: 就在这个虚拟磁盘上。两次回到安卓后，磁盘以外的 1504 个文件校验都一致，fsck 没有报错，重建了配额文件。
+  这样启动时 GPU 和传感器报错，ADSP、CDSP 没有启动（装在分区上的都正常）：从源码看，
+  是 `wvdufs` 到 1.0.9.0 为止都没有登记 RPMB；还没有在实机上直接证实。没有 GPU 加速、声音、传感器和充电管理，
+  所以从虚拟磁盘启动算**测试未通过**，等 `wvdufs` 补上以后重测。
+- 同日下午，驱动包第七、八版（winvdisks、wvdufs 1.0.10.0）：固定和动态 VHDX 都进到桌面，GPU 画 3D 正常；动态盘用第八版时传感器、
+  Wi-Fi 扫描、视频、时钟也正常，麦克风打不开（0x8007045d），扬声器没有证实，所以仍算**测试未通过**。每次回到安卓后 1504 个文件
+  校验一致，fsck 没有报错。动态盘用的是还没合并的测试内核 `bde3403bc3`。
+- 有快照的动态盘：同一套驱动和内核，进入 Windows 约六分钟后蓝屏 0xA。原因在 winvdisks：它把当时的线程写进自己发出的读请求，
+  线程先结束，请求完成时 `EtwpTraceIo` 就读到无效地址。没有快照的盘也可能遇到，要等修好的 winvdisks 再重测。
+- 同日换成驱动包第十版（winvdisks、wvdufs 1.0.12.0）、内置 AuxOS `ed2fe80c8b`，Y700 测试机乙：单独一份动态盘、两层快照再从快照新建的盘，都跑完首次配置并正常关机，
+  打开的都是选中的那一份；回到安卓后 1504 个文件一致。
+- 同一套放到 piano（小米 Pad 8 Pro，24H2 26100.9457）：启动几秒后蓝屏 0x7E，在 Windows 自带的 `qci2c_i!bus_gsi_callback`，由 `qcgpi8750` 报上来的
+  总线错误引起；虚拟磁盘挂载正常。要等修好的 `qcgpi8750`。
+- 没有测过：没有正常关机的 VHDX 启动；Windows 写入时断电；缩小 userdata 时断电；内核拒绝改分区大小。
 - 恢复分区以外的类型只试过一次随机 GUID，那次 Windows 没有进到系统，原因未定。

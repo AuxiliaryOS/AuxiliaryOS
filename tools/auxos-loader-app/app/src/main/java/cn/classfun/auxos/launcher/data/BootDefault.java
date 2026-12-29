@@ -13,8 +13,14 @@ import cn.classfun.auxos.launcher.Cmdline;
 public final class BootDefault {
     private static final String KEY = "bootmenu.default";
     private static final String DATA = "/data/";
-    /** AuxOS looks for disk images in Android's data only with these. It never writes there. */
-    private static final String[] FOR_FILES = {"qcom_qtee.query=keymint-ro-fbe", "vhdmap.scan=1"};
+    /**
+     * For a disk image in Android's data: AuxOS opens that data, looks for images there, and hands the wrapped keys on,
+     * with which winvdisks in Windows takes over the storage. addKeys() has the rest.
+     */
+    private static final String[] FOR_FILES = {
+        "qcom_qtee.query=keymint-ro-fbe", "qcom_qtee.binding=none", "qcom_qtee.volatile_keymint=1", "qcom_qtee.fbe_conversions=3",
+        "qcom_ice.use_wrapped_keys=1", "qcom_ufs.key_handoff=1", "qcom_ufs.winvdisks=1", "vhdmap.scan=1"
+    };
 
     private BootDefault() {
     }
@@ -40,10 +46,22 @@ public final class BootDefault {
     /** What the user wrote there goes first. */
     @NonNull
     public static String addTo(@NonNull String cmdline, @Nullable String chosen) {
-        if (chosen == null) return cmdline;
-        var text = with(cmdline, KEY + "=" + chosen);
-        if (chosen.startsWith("file:")) for (var one : FOR_FILES) text = with(text, one);
+        var text = chosen == null ? cmdline : with(cmdline, KEY + "=" + chosen);
+        if (startsFile(text)) for (var one : FOR_FILES) text = with(text, one);
         return text;
+    }
+
+    /** Whether AuxOS is to start a disk image, which needs addKeys() too. */
+    public static boolean startsFile(@NonNull String cmdline) {
+        for (var token : Cmdline.tokens(cmdline)) if (token.startsWith(KEY + "=file:")) return true;
+        return false;
+    }
+
+    /** AuxOS opens Android's data only for these two partitions, by their ids in the partition table in small letters. */
+    @NonNull
+    public static String addKeys(@NonNull String cmdline, @NonNull String userdata, @NonNull String metadata) {
+        var text = with(cmdline, "qcom_ufs.userdata_partuuid=" + userdata.toLowerCase(Locale.ROOT));
+        return with(text, "qcom_ufs.metadata_partuuid=" + metadata.toLowerCase(Locale.ROOT));
     }
 
     @NonNull

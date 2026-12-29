@@ -3,8 +3,6 @@ package cn.classfun.auxos.launcher.windows;
 
 import static cn.classfun.auxos.launcher.windows.lib.utils.ThreadUtils.runOnPool;
 
-import android.content.Context;
-import android.content.Intent;
 import android.os.Bundle;
 import android.text.TextUtils;
 import android.text.format.Formatter;
@@ -30,18 +28,11 @@ import cn.classfun.auxos.launcher.windows.lib.store.disk.PhysicalDisk;
 /** All partitions of the device's own storage, one unit of it at a time, as DiskPartitionsActivity shows those of an image. */
 public final class PhysicalDisksActivity extends PageActivity {
     private static final String TITLE = "物理磁盘";
-    private static final String EXTRA_ROOM = "room";
     @Nullable
     private List<PhysicalDisk> disks;
     private int chosen;
     /** Whether the partitions in front of Android's data are shown too. */
     private boolean unfolded;
-
-    /** Asks at once what to make of `room`. */
-    @NonNull
-    static Intent forRoom(@NonNull Context context, @NonNull Partition room) {
-        return new Intent(context, PhysicalDisksActivity.class).putExtra(EXTRA_ROOM, room.start());
-    }
 
     @Override
     protected void onCreate(@Nullable Bundle saved) {
@@ -66,10 +57,6 @@ public final class PhysicalDisksActivity extends PageActivity {
                     if (disks == null) for (int i = 0; i < found.size(); i++) if (found.get(i).before() > 0) chosen = i;
                     disks = found;
                     show(found);
-                    long room = getIntent().getLongExtra(EXTRA_ROOM, -1);
-                    getIntent().removeExtra(EXTRA_ROOM);
-                    if (room >= 0) for (var part : found.get(chosen).parts())
-                        if (part.unused() && part.start() == room) new PartitionActions(this, ui, this::load).create(found.get(chosen), part);
                 });
             } catch (Exception e) {
                 runOnUiThread(() -> {

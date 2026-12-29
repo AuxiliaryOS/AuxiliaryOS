@@ -1225,6 +1225,14 @@
                             android:hint="@string/windows_tools_disk_format"
                             android:icon="@drawable/ic_disk_format" />
 
+                        <cn.classfun.auxos.launcher.windows.widgets.row.DropdownRowWidget
+                            android:id="@+id/dd_disk_space"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:hint="@string/windows_create_space"
+                            android:icon="@drawable/ic_nav_disk"
+                            android:visibility="gone" />
+
                         <cn.classfun.auxos.launcher.windows.widgets.row.TextInputRowWidget
                             android:id="@+id/input_size"
                             android:layout_width="match_parent"
@@ -1232,7 +1240,7 @@
                             android:hint="@string/disk_create_size_hint"
                             android:icon="@drawable/ic_nav_disk"
                             android:inputType="numberDecimal"
-                            app:ti_max="256TiB"
+                            app:ti_max="2TiB"
                             app:ti_min="8GiB"
                             app:ti_mode="size"
                             app:ti_precision="1MiB" />
@@ -1245,7 +1253,7 @@
                             android:icon="@drawable/ic_nav_disk"
                             android:inputType="numberDecimal"
                             android:visibility="gone"
-                            app:ti_max="256TiB"
+                            app:ti_max="2TiB"
                             app:ti_min="8GiB"
                             app:ti_mode="size"
                             app:ti_precision="1MiB" />

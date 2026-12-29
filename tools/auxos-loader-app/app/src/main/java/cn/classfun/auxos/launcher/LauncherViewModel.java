@@ -23,6 +23,8 @@ import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 
+import org.json.JSONException;
+
 import cn.classfun.auxos.launcher.data.BootDefault;
 import cn.classfun.auxos.launcher.data.ImageKind;
 import cn.classfun.auxos.launcher.data.ImageStore;
@@ -30,6 +32,7 @@ import cn.classfun.auxos.launcher.data.Prefs;
 import cn.classfun.auxos.launcher.data.StoredImage;
 import cn.classfun.auxos.launcher.kexec.BootRunner;
 import cn.classfun.auxos.launcher.windows.lib.provider.DiskDocumentsProvider;
+import cn.classfun.auxos.launcher.windows.lib.store.disk.DiskStore;
 import cn.classfun.auxos.launcher.windows.lib.store.disk.UsbExport;
 import cn.classfun.auxos.launcher.root.Root;
 
@@ -306,13 +309,13 @@ public final class LauncherViewModel extends AndroidViewModel {
         now.boot = current.shown;
         changed();
         String kernel = now.kernel, initramfs = now.initramfs;
-        boolean adbKeys = now.adbKeys, keepDisplay = now.keepDisplay;
+        boolean adbKeys = now.adbKeys, keepDisplay = now.keepDisplay, fromFile = BootDefault.startsFile(cmdline);
         new Thread(() -> {
             String error = null;
             try {
                 if (UsbExport.status() != null) UsbExport.stop(); // the computer's writes have to be on the storage
                 if (!DiskDocumentsProvider.loadExports(getApplication()).isEmpty()) DiskDocumentsProvider.removeAllExports(getApplication()); // and those of other apps
-                var plan = plan(kernel, initramfs, adbKeys, cmdline, keepDisplay);
+                var plan = plan(kernel, initramfs, adbKeys, fromFile ? withKeys(cmdline) : cmdline, keepDisplay);
                 new BootRunner(getApplication(), plan, listener(current), () -> current.cancelled).run();
             } catch (BootRunner.Cancelled e) {
                 // the screen is gone already
@@ -327,6 +330,27 @@ public final class LauncherViewModel extends AndroidViewModel {
                 changed();
             });
         }, "boot").start();
+    }
+
+    @NonNull
+    private static String withKeys(@NonNull String cmdline) throws IOException, JSONException {
+        for (var disk : DiskStore.physicalDisks()) {
+            String userdata = null;
+            var metadata = new ArrayList<String>();
+            for (var part : disk.parts()) {
+                if (part.userdata()) userdata = part.guid();
+                else if (part.name().equals("metadata")) metadata.add(part.guid());
+            }
+            if (userdata == null) continue;
+            if (metadata.size() > 1) throw new IOException("默认启动项是虚拟磁盘，但 userdata 所在的磁盘上有 " + metadata.size() + " 个 metadata 分区，无法确定密钥在哪一个里");
+            if (metadata.isEmpty()) break;
+            if (userdata.isEmpty() || metadata.get(0).isEmpty()) throw new IOException("默认启动项是虚拟磁盘，但读不到 userdata 和 metadata 分区在分区表里的标识");
+            var text = BootDefault.addKeys(cmdline, userdata, metadata.get(0));
+            var problem = Cmdline.error(text);
+            if (problem != null) throw new IOException("命令行无效：" + problem);
+            return text;
+        }
+        throw new IOException("默认启动项是虚拟磁盘。AuxOS 要用 metadata 分区里的密钥打开安卓系统内的用户数据，但在 userdata 所在的磁盘上找不到这个分区");
     }
 
     @NonNull

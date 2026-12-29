@@ -110,6 +110,9 @@ public final class SetupPlan {
     @NonNull
     public String phase = "";
     public float part = -1;
+    /** What it did so far and the figures of now, for the screen. */
+    @NonNull
+    public SetupLog log = new SetupLog();
     /** Why it ended early, and what it had written to by then, as wintool says it. */
     @Nullable
     public String error;
@@ -121,6 +124,9 @@ public final class SetupPlan {
     /** What AuxOS starts for this Windows, as its kernel parameter has it; null for one that it cannot start. */
     @Nullable
     public String entry;
+    /** Why AuxOS cannot start this Windows, null if it can. */
+    @Nullable
+    public String problem;
 
     public long virtualMost() {
         if (format.equals("vhdx") && !fixed) return LARGEST;
@@ -143,6 +149,7 @@ public final class SetupPlan {
     /** For another installation or another try. */
     void begin() {
         running = true;
+        log = new SetupLog();
         stage = null;
         phase = touched = "";
         part = -1;

@@ -8,7 +8,10 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * A unit of the device's own storage.
@@ -57,6 +60,20 @@ public record PhysicalDisk(@NonNull String block, @NonNull String model, int lun
             if (one.esp() && one.other() && !one.guid().isEmpty()
                 && (best == null || Math.abs(one.start() - part.start()) < Math.abs(best.start() - part.start()))) best = one;
         return best;
+    }
+
+    /** The Windows that each such partition starts, with that partition: the first NTFS behind it. One more is for data or recovery. */
+    @NonNull
+    public Map<Partition, Partition> windows() {
+        var first = new HashMap<String, Partition>();
+        for (var one : parts) {
+            var esp = one.other() && one.type().equals("ntfs") ? esp(one) : null;
+            if (esp == null) continue;
+            first.merge(esp.guid(), one, (old, other) -> old.start() < esp.start() && other.start() > esp.start() ? other : old);
+        }
+        var found = new LinkedHashMap<Partition, Partition>();
+        for (var one : parts) if (first.containsValue(one)) found.put(one, esp(one));
+        return found;
     }
 
     /** How many lie in front of Android's data; 0 without that. */

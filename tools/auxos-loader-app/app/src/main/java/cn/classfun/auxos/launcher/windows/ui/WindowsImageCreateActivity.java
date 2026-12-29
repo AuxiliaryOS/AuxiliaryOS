@@ -286,6 +286,9 @@ public class WindowsImageCreateActivity extends AppCompatActivity {
     private TextInputRowWidget inputOutputPath;
     private TextInputRowWidget inputUupOutputPath;
     private DropdownRowWidget ddDiskFormat;
+    /** Only a VHDX comes both ways: growing with what is in it, or with all its room from the start. */
+    private DropdownRowWidget ddDiskSpace;
+    private boolean fixedSize = false;
     private TextInputRowWidget inputSize;
     private TextInputRowWidget inputUupSize;
     private DropdownRowWidget ddSectorSize;
@@ -379,7 +382,7 @@ public class WindowsImageCreateActivity extends AppCompatActivity {
     private void applyTarget() {
         if (target() == null) return;
         for (int id : new int[]{R.id.input_size, R.id.input_uup_size, R.id.chips_disk_size, R.id.dd_disk_format, R.id.dd_uup_output_kind,
-            R.id.input_output_path, R.id.input_uup_output_path, R.id.dd_sector_size, R.id.sw_data_only}) findViewById(id).setVisibility(GONE);
+            R.id.input_output_path, R.id.input_uup_output_path, R.id.dd_sector_size, R.id.sw_data_only, R.id.dd_disk_space}) findViewById(id).setVisibility(GONE);
         barPlanActions.setVisibility(GONE);
         if (swFormatEsp != null) return;
         swFormatEsp = new com.google.android.material.materialswitch.MaterialSwitch(this);
@@ -554,6 +557,7 @@ public class WindowsImageCreateActivity extends AppCompatActivity {
         inputOutputPath = findViewById(R.id.input_output_path);
         inputUupOutputPath = findViewById(R.id.input_uup_output_path);
         ddDiskFormat = findViewById(R.id.dd_disk_format);
+        ddDiskSpace = findViewById(R.id.dd_disk_space);
         inputSize = findViewById(R.id.input_size);
         inputUupSize = findViewById(R.id.input_uup_size);
         ddSectorSize = findViewById(R.id.dd_sector_size);
@@ -715,6 +719,10 @@ public class WindowsImageCreateActivity extends AppCompatActivity {
             diskFormat = activeDiskFormats[pos];
             applyStep4OutputFields();
             syncOfflineExtension();
+            refreshStep4Summary();
+        });
+        bindDropdown(ddDiskSpace, new String[]{getString(R.string.windows_create_space_dynamic), getString(R.string.windows_create_space_fixed)}, 0, pos -> {
+            fixedSize = pos == 1;
             refreshStep4Summary();
         });
 
@@ -1395,6 +1403,26 @@ public class WindowsImageCreateActivity extends AppCompatActivity {
         }
     }
 
+    private boolean dynamic(@NonNull String format) {
+        return "vhdx".equals(format) && !fixedSize;
+    }
+
+    /** wintool makes only a VHDX that grows any larger. */
+    private long mostBytes(@NonNull String format) {
+        return (dynamic(format) ? 2048L : 256L) << 30;
+    }
+
+    @NonNull
+    private String sizeRange(@NonNull String format) {
+        return fmt("8 GiB \u2013 %s", dynamic(format) ? "2 TiB" : "256 GiB");
+    }
+
+    /** What goes behind the size. */
+    @NonNull
+    private String spaceLabel(@NonNull String format) {
+        return !"vhdx".equals(format) ? "" : " \u00b7 " + getString(fixedSize ? R.string.windows_create_space_fixed : R.string.windows_create_space_dynamic);
+    }
+
     private void applyStep4OutputFields() {
         boolean isUup = "uup".equals(sourceMode);
         String activeFmt = isUup ? uupOutputKind : diskFormat;
@@ -1408,6 +1436,7 @@ public class WindowsImageCreateActivity extends AppCompatActivity {
 
         inputOutputPath.setVisibility(!simpleMode && !isUup ? VISIBLE : GONE);
         ddDiskFormat.setVisibility(!simpleMode && !isUup ? VISIBLE : GONE);
+        ddDiskSpace.setVisibility("vhdx".equals(activeFmt) ? VISIBLE : GONE);
         inputSize.setVisibility(!isUup && isDisk ? VISIBLE : GONE);
         ddSectorSize.setVisibility(!simpleMode && isDisk ? VISIBLE : GONE);
         swDataOnly.setVisibility(!simpleMode && !bootDiskMode && !isUup && isDisk ? VISIBLE : GONE);
@@ -1535,7 +1564,7 @@ public class WindowsImageCreateActivity extends AppCompatActivity {
                 rowSummaryOutput.setSubtitle(fmt("%s\n%s", kindLabel, outPath));
             } else {
                 rowSummaryOutput.setSubtitle(fmt("%s \u00b7 %s\n%s",
-                    kindLabel, formatSizeSummary(readSizeBytes(inputUupSize)), outPath));
+                    kindLabel, formatSizeSummary(readSizeBytes(inputUupSize)) + spaceLabel(uupOutputKind), outPath));
             }
         } else {
             rowSummarySource.setSubtitle(trimText(inputSourcePath));
@@ -1544,7 +1573,7 @@ public class WindowsImageCreateActivity extends AppCompatActivity {
             if (WindowsOperationClient.isDiskOutputFormat(diskFormat)) {
                 rowSummaryOutput.setSubtitle(fmt("%s \u00b7 %s\n%s",
                     formatOutputLabel(diskFormat),
-                    formatSizeSummary(readSizeBytes(inputSize)),
+                    formatSizeSummary(readSizeBytes(inputSize)) + spaceLabel(diskFormat),
                     trimText(inputOutputPath)));
             } else {
                 rowSummaryOutput.setSubtitle(fmt("%s\n%s",
@@ -3021,8 +3050,8 @@ public class WindowsImageCreateActivity extends AppCompatActivity {
         int sizeMib = 0;
         if (isDisk) {
             sizeBytes = readSizeBytes(inputSize);
-            if (sizeBytes < MIN_DISK_BYTES) {
-                inputSize.setError(R.string.windows_tools_invalid_params);
+            if (sizeBytes < MIN_DISK_BYTES || sizeBytes > mostBytes(diskFormat)) {
+                inputSize.setError(sizeRange(diskFormat));
                 return;
             }
             sizeMib = (int) (sizeBytes / (1024L * 1024L));
@@ -3044,7 +3073,7 @@ public class WindowsImageCreateActivity extends AppCompatActivity {
             return;
         }
         final String fmtLabel = formatOutputLabel(diskFormat);
-        final String sizeLabel = isDisk ? formatSizeSummary(sizeBytes) : "-";
+        final String sizeLabel = isDisk ? formatSizeSummary(sizeBytes) + spaceLabel(diskFormat) : "-";
         final String editionText = selectedSourceLabel.isEmpty()
             ? fmt("#%d", selectedSourceIndex)
             : selectedSourceLabel;
@@ -3060,6 +3089,7 @@ public class WindowsImageCreateActivity extends AppCompatActivity {
                         src, selectedSourceIndex, out, finalSizeMib, diskFormat);
                     if (isDisk) {
                         op.put("sectorSize", sectorSize);
+                        if (dynamic(diskFormat)) op.put("dynamic", true);
                         if (!bootDiskMode && swDataOnly.isChecked()) op.put("dataOnly", true);
                         attachBuildPostOptions(op, selectedSourceArch);
                     }
@@ -3260,8 +3290,8 @@ public class WindowsImageCreateActivity extends AppCompatActivity {
         int sizeMib = 0;
         if (isDisk) {
             sizeBytes = readSizeBytes(inputUupSize);
-            if (sizeBytes < MIN_DISK_BYTES) {
-                inputUupSize.setError(R.string.windows_tools_invalid_params);
+            if (sizeBytes < MIN_DISK_BYTES || sizeBytes > mostBytes(uupOutputKind)) {
+                inputUupSize.setError(sizeRange(uupOutputKind));
                 return;
             }
             sizeMib = (int) (sizeBytes / (1024L * 1024L));
@@ -3279,7 +3309,7 @@ public class WindowsImageCreateActivity extends AppCompatActivity {
         final int appCount = uupApps == null ? 0 : uupApps.selected.size();
         final int finalSizeMib = sizeMib;
         final String kindLabel = formatOutputLabel(uupOutputKind);
-        final String sizeLabel = isDisk ? formatSizeSummary(sizeBytes) : "";
+        final String sizeLabel = isDisk ? formatSizeSummary(sizeBytes) + spaceLabel(uupOutputKind) : "";
         final String effectiveCatalogBuild = resolveEffectiveCatalogBuild();
         final String buildLabel = effectiveCatalogBuild != null ? effectiveCatalogBuild : "latest";
         final String langDisplay = WindowsLocaleHelper.formatLocale(this, languageTag);
@@ -3304,7 +3334,7 @@ public class WindowsImageCreateActivity extends AppCompatActivity {
             .setTitle(bootDiskMode ? R.string.windows_boot_create_title : R.string.windows_create_uup_start)
             .setMessage(getString(
                 R.string.windows_create_uup_confirm,
-                uupArch, buildLabel, langDisplay, editionDisplay, kindLabel, out
+                uupArch, buildLabel, langDisplay, editionDisplay, isDisk ? kindLabel + " \u00b7 " + sizeLabel : kindLabel, out
             ) + fmt("\n\n%s: %s", getString(R.string.preop_change_appx),
                 appCount == 0 ? getString(R.string.windows_uup_apps_none) : String.valueOf(appCount)))
             .setPositiveButton(bootDiskMode ? R.string.windows_boot_create_action : R.string.windows_create_uup_start, (d, w) -> {
@@ -3323,6 +3353,7 @@ public class WindowsImageCreateActivity extends AppCompatActivity {
                     if (!apps.isEmpty()) op.put("apps", apps);
                     if (isDisk) {
                         op.put("sectorSize", sectorSize);
+                        if (dynamic(uupOutputKind)) op.put("dynamic", true);
                         attachBuildPostOptions(op, uupArch);
                     }
                     Intent buildIntent = WindowsImageBuildActivity.createIntent(
