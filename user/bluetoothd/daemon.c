@@ -37,11 +37,14 @@ static volatile sig_atomic_t stopping;
 static void stop(int signal){(void)signal;stopping=1;}
 
 static void memory_only(struct manager*m,int error){
-	m->store.secret=false;m->storage_error=error?:ENOKEY;
+	m->store.secret=false;m->storage_error=error?:EIO;
+	/* confd goes away and comes back at any point; retry_store() then saves what is in memory */
+	if(bluetoothd_backend_pending(m->storage_error)){
+		aux_log(AUX_LOG_DEBUG,"bluetoothd","secret backend is not open; bonds stay in memory until it is");
+		return;
+	}
 	if(!m->persistence_warned){
-		if(m->storage_error==ENOKEY)
-			aux_log(AUX_LOG_WARN,"bluetoothd","secret backend is not open; bonds stay in memory until persistence is available");
-		else aux_log(AUX_LOG_ERR,"bluetoothd","secret store unavailable: %s; bonds stay in memory",strerror(m->storage_error));
+		aux_log(AUX_LOG_ERR,"bluetoothd","secret store unavailable: %s; bonds stay in memory",strerror(m->storage_error));
 		m->persistence_warned=true;
 	}
 }
