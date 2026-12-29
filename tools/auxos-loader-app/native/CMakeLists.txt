@@ -80,6 +80,11 @@ if(AKL_JNI)
 	set_target_properties(auxkexec_load_jni PROPERTIES OUTPUT_NAME auxkexec-load.jni)
 endif()
 
+# the Windows disks: C++ of its own, with nothing of the loader in it
+if(ANDROID)
+	add_subdirectory(windows)
+endif()
+
 if(AKL_CLI)
 	if(ANDROID)
 		# Android's CMake platform has no rpath support, so a CLI linked to

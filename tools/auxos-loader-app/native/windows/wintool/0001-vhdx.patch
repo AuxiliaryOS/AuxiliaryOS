@@ -1,0 +1,713 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index b56c7ae..36907eb 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -67,7 +67,7 @@ set(J "${libs}/jsoncpp")
+ add_library(wt_json STATIC "${J}/src/lib_json/json_reader.cpp" "${J}/src/lib_json/json_value.cpp"
+     "${J}/src/lib_json/json_writer.cpp")
+ target_include_directories(wt_json PUBLIC "${J}/include")
+-add_library(wt_disk STATIC src/disk.cpp)
++add_library(wt_disk STATIC src/disk.cpp src/vhdx.cpp)
+ if(ZSTD_LIBRARY AND ZSTD_INCLUDE_DIR)
+   target_compile_definitions(wt_disk PRIVATE WT_HAVE_ZSTD=1)
+   target_include_directories(wt_disk PRIVATE "${ZSTD_INCLUDE_DIR}")
+diff --git a/src/disk.cpp b/src/disk.cpp
+index e538667..f02e6af 100644
+--- a/src/disk.cpp
++++ b/src/disk.cpp
+@@ -1,5 +1,6 @@
+ #include "disk.hpp"
+ #include "crc32.hpp"
++#include "vhdx.hpp"
+ #include <algorithm>
+ #include <bit>
+ #include <cerrno>
+@@ -723,7 +724,40 @@ class Qcow final : public Disk {
+         }
+     }
+ };
+-std::unique_ptr<Disk> create_disk(int fd, u64 bytes, const std::string &format) {
++namespace {
++// What a VHDX with all its blocks in order holds; its own structures are never touched.
++class Vhdx final : public Disk {
++    int fd;
++    u64 base;
++    bool writable, owns_fd;
++
++  public:
++    Vhdx(int f, const wt_vhdx::Extent &x, bool wr, bool owns = false)
++        : Disk(x.size), fd(f), base(x.base), writable(wr), owns_fd(owns) {
++        logical_sector = x.sector;
++    }
++    ~Vhdx() override {
++        if (owns_fd)
++            close(fd);
++    }
++    void read(u64 o, void *p, size_t n) override {
++        range(o, n, size);
++        io(fd, base + o, p, n, false);
++    }
++    void write(u64 o, const void *p, size_t n) override {
++        if (!writable)
++            throw std::runtime_error("read-only verification");
++        range(o, n, size);
++        put(fd, base + o, p, n);
++    }
++    void sync() override {
++        if (writable && !deferred_durability && fsync(fd) < 0)
++            sysfail("sync VHDX");
++    }
++};
++} // namespace
++std::unique_ptr<Disk> create_disk(int fd, u64 bytes, const std::string &format, uint32_t sector,
++                                  const std::function<void(u64, u64)> &progress) {
+     struct stat st{};
+     if (fstat(fd, &st) < 0)
+         sysfail("stat output");
+@@ -735,7 +769,9 @@ std::unique_ptr<Disk> create_disk(int fd, u64 bytes, const std::string &format)
+         return std::make_unique<Raw>(fd, bytes);
+     if (format == "qcow2")
+         return std::make_unique<Qcow>(fd, bytes);
+-    throw std::invalid_argument("format must be raw or qcow2");
++    if (format == "vhdx")
++        return std::make_unique<Vhdx>(fd, wt_vhdx::create(fd, bytes, sector, progress), true);
++    throw std::invalid_argument("format must be raw, qcow2 or vhdx");
+ }
+ using Guid = std::array<uint8_t, 16>;
+ static Guid guid() {
+@@ -955,16 +991,14 @@ static u64 claim_block_device(int fd, bool writable, uint32_t &sector) {
+     sector = ss;
+     return bytes;
+ }
+-// Only RAW and QCOW2 are understood. Any other container must not pass for RAW:
++// Only RAW, QCOW2 and a VHDX without gaps are understood. Any other container must not pass for RAW:
+ // an edit would land on its own header or footer and destroy the image.
+ static void refuse_foreign_container(int fd, u64 bytes) {
+     uint8_t head[512], end[512];
+     io(fd, 0, head, sizeof head, false);
+     io(fd, bytes / 512 * 512 - 512, end, sizeof end, false);
+     const char *kind = nullptr;
+-    if (!memcmp(head, "vhdxfile", 8))
+-        kind = "VHDX";
+-    else if (!memcmp(head, "conectix", 8) || !memcmp(end, "conectix", 8))
++    if (!memcmp(head, "conectix", 8) || !memcmp(end, "conectix", 8))
+         kind = "VHD"; // dynamic images start with a copy of the footer, fixed ones only end with it
+     else if (!memcmp(head, "KDMV", 4) || !memcmp(head, "# Disk DescriptorFile", 21))
+         kind = "VMDK";
+@@ -989,6 +1023,8 @@ static std::unique_ptr<Disk> open_disk_impl(int fd, bool owns_fd, int depth) {
+         throw std::runtime_error("invalid disk file");
+     uint8_t b[112]{};
+     io(fd, 0, b, std::min<size_t>(size_t(st.st_size), sizeof b), false);
++    if (wt_vhdx::is_vhdx(fd))
++        return std::make_unique<Vhdx>(fd, wt_vhdx::open(fd), false, owns_fd);
+     if (memcmp(b, "QFI\xfb", 4)) {
+         refuse_foreign_container(fd, u64(st.st_size));
+         return std::make_unique<ReadDisk>(fd, owns_fd, st.st_size, st.st_size, 0, 0, 0);
+@@ -1073,6 +1109,8 @@ std::unique_ptr<Disk> open_writable_disk(int fd) {
+     io(fd, 0, magic, sizeof magic, false);
+     if (!memcmp(magic, "QFI\xfb", 4))
+         return std::make_unique<Qcow>(fd, Qcow::Existing{});
++    if (wt_vhdx::is_vhdx(fd))
++        return std::make_unique<Vhdx>(fd, wt_vhdx::open(fd), true);
+     refuse_foreign_container(fd, u64(st.st_size));
+     if (st.st_size % 512)
+         throw std::runtime_error("invalid disk file");
+diff --git a/src/disk.hpp b/src/disk.hpp
+index 8b15a59..1f7408a 100644
+--- a/src/disk.hpp
++++ b/src/disk.hpp
+@@ -1,6 +1,7 @@
+ #pragma once
+ #include <array>
+ #include <cstdint>
++#include <functional>
+ #include <memory>
+ #include <string>
+ 
+@@ -34,7 +35,10 @@ struct Layout {
+     uint32_t sector = 512; // logical sector size: 512, or 4096 (4Kn, e.g. UFS)
+ };
+ void range(uint64_t off, uint64_t len, uint64_t size);
+-std::unique_ptr<Disk> create_disk(int fd, uint64_t bytes, const std::string &format);
++// `format`: raw, qcow2, or vhdx: one with all its blocks written (see vhdx.hpp), which takes a while and
++// calls `progress`. Only a VHDX records `sector`.
++std::unique_ptr<Disk> create_disk(int fd, uint64_t bytes, const std::string &format, uint32_t sector = 512,
++                                  const std::function<void(uint64_t done, uint64_t total)> &progress = {});
+ // A block device a build repartitions whole: claimed exclusively; its size and
+ // logical sector size are the disk's. Bytes the build does not write keep their
+ // old contents, as on any disk formatted in place: GPT, FAT and NTFS
+diff --git a/src/main.cpp b/src/main.cpp
+index 555c6f9..6022878 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -931,8 +931,8 @@ static Options options(int argc, char **argv, int start) {
+             throw std::runtime_error("unknown option " + k);
+     }
+     if (o.mib < 512 || o.mib > 262144 ||
+-        (o.format != "raw" && o.format != "qcow2" && o.format != "wim" && o.format != "esd" &&
+-         o.format != "iso"))
++        (o.format != "raw" && o.format != "qcow2" && o.format != "vhdx" && o.format != "wim" &&
++         o.format != "esd" && o.format != "iso"))
+         throw std::runtime_error("invalid disk format or size");
+     if (o.sector != 512 && o.sector != 4096)
+         throw std::runtime_error("sector size must be 512 or 4096");
+@@ -4504,7 +4504,11 @@ static Json::Value build_disk(Wim &w, const Options &o, Json::Value origin = Jso
+     std::set<std::string> efi_transports;
+     uint64_t disk_bytes = 0;
+     {
+-        auto disk = dst.device ? create_device_disk(dst.fd) : create_disk(dst.fd, uint64_t(o.mib) << 20, o.format);
++        auto disk = dst.device ? create_device_disk(dst.fd) : create_disk(dst.fd, uint64_t(o.mib) << 20, o.format, o.sector,
++                                            [](uint64_t done, uint64_t total) {
++                                                checked();
++                                                phase("allocate", done, total);
++                                            });
+         disk_bytes = disk->size;
+         if (dst.device) {
+             if (o.format_given && o.format != "raw")
+@@ -5219,7 +5223,7 @@ static int usage(bool requested = false) {
+            "  inspect SOURCE                        list the images of a source\n"
+            "  plan SOURCE [OPTIONS]                 check a build without writing it\n"
+            "  build SOURCE --output FILE [OPTIONS]  write a disk\n"
+-           "      OPTIONS: --index N  --size-mib N  --format raw|qcow2|wim|esd|iso  --data-only\n"
++           "      OPTIONS: --index N  --size-mib N  --format raw|qcow2|vhdx|wim|esd|iso  --data-only\n"
+            "               --sector-size 512|4096 (4096: GPT, FAT and NTFS for a 4Kn device, e.g. UFS)\n"
+            "               --overwrite-device: FILE is a block device, repartitioned whole in place; its\n"
+            "               size and sector size are used (raw), and it must not be in use\n"
+@@ -5375,6 +5379,7 @@ static int usage(bool requested = false) {
+            "                                        the installation\"): Setup state back to install.wim's,\n"
+            "                                        so the next boot runs specialize again\n"
+            "  Reads and set-* take a raw or a standalone QCOW2 v2/v3 disk (wintool builds v3),\n"
++           "  a VHDX with all its blocks allocated in order (as wintool builds it),\n"
+            "  or a block device (opened exclusively: refused while mounted); 512- or 4096-byte sectors;\n"
+            "  set-* edits the disk in place.\n"
+            "\n"
+diff --git a/src/uup.cpp b/src/uup.cpp
+index bda81f4..5cc6ee0 100644
+--- a/src/uup.cpp
++++ b/src/uup.cpp
+@@ -3454,9 +3454,9 @@ struct ComposeOptions {
+                     output = v;
+                 else if (k == "--format") {
+                     format = lowercase(v);
+-                    require(format == "qcow2" || format == "raw" || format == "wim" || format == "esd" ||
++                    require(format == "qcow2" || format == "raw" || format == "vhdx" || format == "wim" || format == "esd" ||
+                                 format == "iso",
+-                            "expected --format qcow2, raw, wim, esd, or iso");
++                            "expected --format qcow2, raw, vhdx, wim, esd, or iso");
+                 } else if (k == "--language")
+                     language = lowercase(v);
+                 else if (k == "--edition")
+diff --git a/src/vhdx.cpp b/src/vhdx.cpp
+new file mode 100644
+index 0000000..a672630
+--- /dev/null
++++ b/src/vhdx.cpp
+@@ -0,0 +1,371 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#include "vhdx.hpp"
++#include <algorithm>
++#include <array>
++#include <cerrno>
++#include <cstring>
++#include <fcntl.h>
++#include <linux/magic.h>
++#include <stdexcept>
++#include <string>
++#include <sys/ioctl.h>
++#include <sys/random.h>
++#include <sys/stat.h>
++#include <sys/vfs.h>
++#include <system_error>
++#include <unistd.h>
++#include <vector>
++
++#ifndef F2FS_SUPER_MAGIC
++#define F2FS_SUPER_MAGIC 0xF2F52010
++#endif
++#define WT_F2FS_SET_PIN_FILE _IOW(0xf5, 13, uint32_t)
++
++namespace wt_vhdx {
++namespace {
++using u64 = uint64_t;
++using Guid = std::array<uint8_t, 16>;
++constexpr u64 KiB = 1024, MiB = 1024 * KiB;
++constexpr u64 region_bytes = 64 * KiB, header_bytes = 4 * KiB;
++constexpr u64 headers[] = {64 * KiB, 128 * KiB}, regions[] = {192 * KiB, 256 * KiB};
++constexpr u64 log_offset = MiB, metadata_offset = 2 * MiB, bat_offset = 3 * MiB;
++constexpr u64 block_present = 6;
++constexpr uint32_t new_block = uint32_t(32 * MiB);
++constexpr Guid bat_region{0x66, 0x77, 0xc2, 0x2d, 0x23, 0xf6, 0x00, 0x42, 0x9d, 0x64, 0x11, 0x5e, 0x9b, 0xfd, 0x4a, 0x08};
++constexpr Guid metadata_region{0x06, 0xa2, 0x7c, 0x8b, 0x90, 0x47, 0x9a, 0x4b, 0xb8, 0xfe, 0x57, 0x5f, 0x05, 0x0f, 0x88, 0x6e};
++constexpr Guid file_parameters{0x37, 0x67, 0xa1, 0xca, 0x36, 0xfa, 0x43, 0x4d, 0xb3, 0xb6, 0x33, 0xf0, 0xaa, 0x44, 0xe7, 0x6b};
++constexpr Guid disk_size{0x24, 0x42, 0xa5, 0x2f, 0x1b, 0xcd, 0x76, 0x48, 0xb2, 0x11, 0x5d, 0xbe, 0xd8, 0x3b, 0xf4, 0xb8};
++constexpr Guid disk_id{0xab, 0x12, 0xca, 0xbe, 0xe6, 0xb2, 0x23, 0x45, 0x93, 0xef, 0xc3, 0x09, 0xe0, 0x00, 0xc7, 0x46};
++constexpr Guid logical_sector{0x1d, 0xbf, 0x41, 0x81, 0x6f, 0xa9, 0x09, 0x47, 0xba, 0x47, 0xf2, 0x33, 0xa8, 0xfa, 0xab, 0x5f};
++constexpr Guid physical_sector{0xc7, 0x48, 0xa3, 0xcd, 0x5d, 0x44, 0x71, 0x44, 0x9c, 0xc9, 0xe9, 0x88, 0x52, 0x51, 0xc5, 0x56};
++
++[[noreturn]] void bad(const std::string &what) {
++    throw std::runtime_error("unsupported VHDX: " + what);
++}
++[[noreturn]] void sysfail(const char *what) {
++    throw std::system_error(errno, std::generic_category(), what);
++}
++u64 get(const uint8_t *p, int bytes) {
++    u64 v = 0;
++    for (int i = bytes; i--;)
++        v = v << 8 | p[i];
++    return v;
++}
++void put(uint8_t *p, u64 v, int bytes) {
++    for (int i = 0; i < bytes; i++)
++        p[i] = uint8_t(v >> 8 * i);
++}
++uint32_t crc32c(const std::vector<uint8_t> &data) {
++    static const auto table = [] {
++        std::array<uint32_t, 256> t{};
++        for (uint32_t i = 0; i < 256; i++) {
++            uint32_t c = i;
++            for (int b = 0; b < 8; b++)
++                c = c >> 1 ^ (c & 1 ? 0x82f63b78U : 0);
++            t[i] = c;
++        }
++        return t;
++    }();
++    uint32_t c = ~0U;
++    for (auto b : data)
++        c = c >> 8 ^ table[uint8_t(c ^ b)];
++    return ~c;
++}
++void seal(std::vector<uint8_t> &data) {
++    put(&data[4], 0, 4);
++    put(&data[4], crc32c(data), 4);
++}
++bool sealed(std::vector<uint8_t> data) {
++    const auto sum = get(&data[4], 4);
++    put(&data[4], 0, 4);
++    return crc32c(data) == sum;
++}
++void transfer(int fd, u64 off, uint8_t *p, size_t n, bool write) {
++    while (n) {
++        const ssize_t z = write ? pwrite(fd, p, n, off_t(off)) : pread(fd, p, n, off_t(off));
++        if (z < 0 && errno == EINTR)
++            continue;
++        if (z < 0)
++            sysfail(write ? "write VHDX" : "read VHDX");
++        if (!z)
++            bad("the file is cut short");
++        p += z, off += u64(z), n -= size_t(z);
++    }
++}
++std::vector<uint8_t> load(int fd, u64 off, u64 n) {
++    std::vector<uint8_t> data(n);
++    transfer(fd, off, data.data(), n, false);
++    return data;
++}
++Guid new_guid() {
++    Guid g{};
++    if (getrandom(g.data(), g.size(), 0) != ssize_t(g.size()))
++        sysfail("random GUID");
++    g[7] = uint8_t((g[7] & 0x0f) | 0x40);
++    g[8] = uint8_t((g[8] & 0x3f) | 0x80);
++    return g;
++}
++u64 round_up(u64 v, u64 unit) {
++    return (v + unit - 1) / unit * unit;
++}
++// A bitmap entry follows every `chunk` blocks in the table; a disk without a parent leaves it empty.
++u64 chunk_blocks(uint32_t sector, u64 block) {
++    return (u64(1) << 23) * sector / block;
++}
++} // namespace
++
++bool is_vhdx(int fd) {
++    uint8_t id[8];
++    return pread(fd, id, sizeof id, 0) == ssize_t(sizeof id) && !memcmp(id, "vhdxfile", 8);
++}
++
++namespace {
++struct Places {
++    u64 size_item = 0, block = 0, bat = 0, bat_len = 0, blocks = 0;
++    bool before = false; // everything but the blocks comes before them
++};
++void allocate(int fd, u64 from, u64 to, const Progress &progress) {
++    // f2fs cleans up to get the free sections of a pinned file, and asks to try again when that was not enough.
++    constexpr u64 step = 1024 * MiB;
++    for (u64 off = from; off < to; off += step) {
++        if (progress)
++            progress(0, to - from);
++        int tries = 0;
++        while (fallocate(fd, 0, off_t(off), off_t(std::min(step, to - off)))) {
++            if (errno == EOPNOTSUPP)
++                break;
++            if ((errno != EINTR && errno != EAGAIN) || ++tries == 100)
++                sysfail("allocate VHDX");
++        }
++    }
++    std::vector<uint8_t> zero(4 * MiB);
++    for (u64 off = from; off < to; off += zero.size()) {
++        if (progress && (off - from) % (64 * MiB) == 0)
++            progress(off - from, to - from);
++        transfer(fd, off, zero.data(), size_t(std::min<u64>(zero.size(), to - off)), true);
++    }
++}
++Extent read_places(int fd, Places &places) {
++    struct stat st{};
++    if (fstat(fd, &st))
++        sysfail("stat VHDX");
++    const u64 file = u64(st.st_size);
++    if (!is_vhdx(fd) || file < 4 * MiB)
++        bad("no file identifier");
++
++    std::vector<uint8_t> head;
++    for (const u64 at : headers) {
++        auto h = load(fd, at, header_bytes);
++        if (memcmp(h.data(), "head", 4) || !sealed(h) || get(&h[66], 2) != 1)
++            continue;
++        if (head.empty() || get(&h[8], 8) > get(&head[8], 8))
++            head = std::move(h);
++    }
++    if (head.empty())
++        bad("no valid header");
++    if (std::any_of(&head[48], &head[64], [](uint8_t b) { return b != 0; }))
++        bad("it was not closed properly and has a log to replay; attach it in Windows once");
++
++    u64 bat = 0, bat_len = 0, meta = 0, meta_len = 0;
++    for (const u64 at : regions) {
++        const auto r = load(fd, at, region_bytes);
++        const auto count = get(&r[8], 4);
++        if (memcmp(r.data(), "regi", 4) || !sealed(r) || !count || count > 2047)
++            continue;
++        for (u64 i = 0; i < count; i++) {
++            const uint8_t *e = &r[16 + i * 32];
++            const u64 off = get(e + 16, 8), len = get(e + 24, 4);
++            if (off < MiB || off % MiB || !len || len % MiB || off > file || len > file - off)
++                bad("a region outside the file");
++            if (!memcmp(e, bat_region.data(), 16))
++                bat = off, bat_len = len;
++            else if (!memcmp(e, metadata_region.data(), 16))
++                meta = off, meta_len = len;
++            else if (get(e + 28, 4) & 1)
++                bad("an unknown region");
++        }
++        break;
++    }
++    if (!bat || !meta)
++        bad("no valid region table");
++
++    Extent x;
++    u64 block = 0;
++    const auto t = load(fd, meta, region_bytes);
++    const auto items = get(&t[10], 2);
++    if (memcmp(t.data(), "metadata", 8) || !items || items > 2047)
++        bad("no metadata");
++    x.sector = 0;
++    for (u64 i = 0; i < items; i++) {
++        const uint8_t *e = &t[32 + i * 32];
++        const u64 off = get(e + 16, 4), len = get(e + 20, 4);
++        const bool params = !memcmp(e, file_parameters.data(), 16), size = !memcmp(e, disk_size.data(), 16),
++                   sector = !memcmp(e, logical_sector.data(), 16);
++        if (!params && !size && !sector) {
++            if (memcmp(e, disk_id.data(), 16) && memcmp(e, physical_sector.data(), 16) && get(e + 24, 4) & 4)
++                bad("unknown metadata");
++            continue;
++        }
++        const u64 want = sector ? 4 : 8;
++        if (off < region_bytes || len < want || off > meta_len || len > meta_len - off)
++            bad("metadata outside its region");
++        const auto v = load(fd, meta + off, want);
++        if (size) {
++            x.size = get(v.data(), 8);
++            places.size_item = meta + off;
++        } else if (sector) {
++            x.sector = uint32_t(get(v.data(), 4));
++        } else {
++            block = get(v.data(), 4);
++            if (get(&v[4], 4) & 2)
++                bad("a differencing disk");
++        }
++    }
++    if ((x.sector != 512 && x.sector != 4096) || !x.size || x.size % x.sector || x.size > (u64(64) << 40) ||
++        block < MiB || block > 256 * MiB || block & (block - 1))
++        bad("invalid geometry");
++
++    const u64 blocks = (x.size - 1) / block + 1, chunk = chunk_blocks(x.sector, block);
++    const u64 entries = blocks + (blocks - 1) / chunk;
++    if (entries > bat_len / 8)
++        bad("the block table is too short");
++    const auto table = load(fd, bat, entries * 8);
++    for (u64 i = 0; i < blocks; i++) {
++        const u64 e = get(&table[(i + i / chunk) * 8], 8);
++        if ((e & 7) != block_present)
++            bad("not all of its blocks are allocated; convert it to a fixed one first");
++        const u64 at = e >> 20 << 20;
++        if (!i)
++            x.base = at;
++        if (at != x.base + i * block)
++            bad("its blocks are not in order; convert it to a fixed one first");
++    }
++    const auto apart = [&](u64 off, u64 len) { return off + len <= x.base || off >= x.base + blocks * block; };
++    const u64 log = get(&head[72], 8);
++    if (x.base < MiB || x.base > file || blocks * block > file - x.base || !apart(bat, bat_len) ||
++        !apart(meta, meta_len) || !apart(log, get(&head[68], 4)))
++        bad("blocks outside their place");
++    places.block = block, places.bat = bat, places.bat_len = bat_len, places.blocks = blocks;
++    places.before = bat < x.base && meta < x.base && log < x.base;
++    return x;
++}
++} // namespace
++
++Extent open(int fd) {
++    Places places;
++    return read_places(fd, places);
++}
++
++Extent grow(int fd, u64 bytes, const Progress &progress) {
++    Places p;
++    Extent x = read_places(fd, p);
++    if (bytes % MiB || bytes <= x.size)
++        throw std::invalid_argument("a VHDX only grows, to a whole number of MiB");
++    const u64 blocks = (bytes - 1) / p.block + 1, chunk = chunk_blocks(x.sector, p.block);
++    const u64 end = x.base + p.blocks * p.block, to = x.base + blocks * p.block;
++    if (blocks + (blocks - 1) / chunk > p.bat_len / 8)
++        bad("its block table has no room for this size");
++    if (!p.before)
++        bad("its blocks are not at the end of the file");
++    // What an attempt that was given up left behind the last block is written again.
++    if (to > end)
++        allocate(fd, end, to, progress);
++    for (u64 i = p.blocks; i < blocks; i++) {
++        uint8_t entry[8];
++        put(entry, (x.base + i * p.block) | block_present, 8);
++        transfer(fd, p.bat + (i + i / chunk) * 8, entry, 8, true);
++    }
++    if (fsync(fd))
++        sysfail("sync VHDX");
++    uint8_t size[8];
++    put(size, bytes, 8);
++    transfer(fd, p.size_item, size, 8, true); // from here on it is the larger disk
++    if (fsync(fd))
++        sysfail("sync VHDX");
++    if (progress)
++        progress(to - end, to - end);
++    x.size = bytes;
++    return x;
++}
++
++Extent create(int fd, u64 bytes, uint32_t sector, const Progress &progress) {
++    if ((sector != 512 && sector != 4096) || !bytes || bytes % MiB)
++        throw std::invalid_argument("a VHDX is a whole number of MiB with 512- or 4096-byte sectors");
++    const u64 blocks = (bytes - 1) / new_block + 1, chunk = chunk_blocks(sector, new_block);
++    const u64 entries = blocks + (blocks - 1) / chunk, bat_len = round_up(entries * 8, MiB);
++    const Extent x{bat_offset + bat_len, bytes, sector};
++    const u64 total = x.base + blocks * new_block;
++
++    struct statfs fs{};
++    if (fstatfs(fd, &fs))
++        sysfail("stat file system");
++    if (uint32_t(fs.f_type) == uint32_t(F2FS_SUPER_MAGIC)) {
++        uint32_t pin = 1;
++        if (ioctl(fd, WT_F2FS_SET_PIN_FILE, &pin))
++            sysfail("pin VHDX");
++    }
++    allocate(fd, 0, total, progress);
++
++    std::vector<uint8_t> table(entries * 8);
++    for (u64 i = 0; i < blocks; i++)
++        put(&table[(i + i / chunk) * 8], (x.base + i * new_block) | block_present, 8);
++    transfer(fd, bat_offset, table.data(), table.size(), true);
++
++    std::vector<uint8_t> meta(region_bytes + 40);
++    memcpy(meta.data(), "metadata", 8);
++    u64 count = 0, at = region_bytes;
++    const auto item = [&](const Guid &id, u64 len, u64 flags) {
++        uint8_t *e = &meta[32 + count++ * 32];
++        memcpy(e, id.data(), 16);
++        put(e + 16, at, 4), put(e + 20, len, 4), put(e + 24, flags, 4);
++        uint8_t *v = &meta[at];
++        at += len;
++        return v;
++    };
++    uint8_t *v = item(file_parameters, 8, 4); // 4: required, 2: of the virtual disk
++    put(v, new_block, 4), put(v + 4, 1, 4);   // 1: the blocks stay allocated
++    put(item(disk_size, 8, 6), bytes, 8);
++    memcpy(item(disk_id, 16, 6), new_guid().data(), 16);
++    put(item(logical_sector, 4, 6), sector, 4);
++    put(item(physical_sector, 4, 6), 4096, 4);
++    put(&meta[10], count, 2);
++    transfer(fd, metadata_offset, meta.data(), meta.size(), true);
++
++    std::vector<uint8_t> r(region_bytes);
++    memcpy(r.data(), "regi", 4);
++    put(&r[8], 2, 4);
++    const auto region = [&](size_t i, const Guid &id, u64 off, u64 len) {
++        uint8_t *e = &r[16 + i * 32];
++        memcpy(e, id.data(), 16);
++        put(e + 16, off, 8), put(e + 24, len, 4), put(e + 28, 1, 4);
++    };
++    region(0, bat_region, bat_offset, bat_len);
++    region(1, metadata_region, metadata_offset, MiB);
++    seal(r);
++    for (const u64 off : regions)
++        transfer(fd, off, r.data(), r.size(), true);
++
++    const Guid file_id = new_guid(), data_id = new_guid();
++    for (u64 i = 0; i < 2; i++) {
++        std::vector<uint8_t> h(header_bytes);
++        memcpy(h.data(), "head", 4);
++        put(&h[8], i + 1, 8);
++        memcpy(&h[16], file_id.data(), 16), memcpy(&h[32], data_id.data(), 16); // no log: its GUID stays zero
++        put(&h[66], 1, 2);
++        put(&h[68], MiB, 4), put(&h[72], log_offset, 8);
++        seal(h);
++        transfer(fd, headers[i], h.data(), h.size(), true);
++    }
++    // "vhdxfile" and the creator's name in UTF-16
++    std::vector<uint8_t> id(8 + 2 * 7);
++    memcpy(id.data(), "vhdxfile", 8);
++    for (int i = 0; i < 7; i++)
++        id[size_t(8 + 2 * i)] = uint8_t("wintool"[i]);
++    transfer(fd, 0, id.data(), id.size(), true);
++    if (fsync(fd))
++        sysfail("sync VHDX");
++    if (progress)
++        progress(total, total);
++    return x;
++}
++} // namespace wt_vhdx
+diff --git a/src/vhdx.hpp b/src/vhdx.hpp
+new file mode 100644
+index 0000000..3b120a5
+--- /dev/null
++++ b/src/vhdx.hpp
+@@ -0,0 +1,25 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++#include <cstdint>
++#include <functional>
++
++// VHDX files whose blocks are all present, in order and without a gap. What such a file holds is a raw
++// disk that starts at `base`, so it is read and written in place like one and never grows. Drivers that
++// know a file only by the blocks it had when they opened it, as winvdisks.sys does, need exactly that.
++namespace wt_vhdx {
++struct Extent {
++    uint64_t base = 0, size = 0;
++    uint32_t sector = 512;
++};
++using Progress = std::function<void(uint64_t done, uint64_t total)>; // may throw to give up
++
++bool is_vhdx(int fd);
++// Throws unless the file is a consistent VHDX of this kind with no log to replay.
++Extent open(int fd);
++// Makes the empty regular file such a VHDX of `bytes`, all zero. Every byte is written: a file system may
++// report space that was only reserved as unwritten, and it cannot be used without the file system. On f2fs
++// the file is pinned before it gets its blocks, so that cleaning never moves them.
++Extent create(int fd, uint64_t bytes, uint32_t sector, const Progress &progress);
++// Adds written zeros at the end of the disk. Until the last step the file is the disk it was.
++Extent grow(int fd, uint64_t bytes, const Progress &progress);
++}
+diff --git a/tests/vhdx_test.cpp b/tests/vhdx_test.cpp
+new file mode 100644
+index 0000000..fa8949e
+--- /dev/null
++++ b/tests/vhdx_test.cpp
+@@ -0,0 +1,100 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// A new VHDX opens as the disk it was made for, and one that cannot be written in place is refused.
++#include "../src/disk.hpp"
++#include "../src/vhdx.hpp"
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <stdexcept>
++#include <string>
++#include <sys/stat.h>
++#include <unistd.h>
++#include <vector>
++
++static void check(bool ok, const char *what) {
++    if (!ok) {
++        std::fprintf(stderr, "vhdx_test: %s\n", what);
++        std::exit(1);
++    }
++}
++static int temporary() {
++    char name[] = "/tmp/wt-vhdx-XXXXXX";
++    const int fd = mkstemp(name);
++    check(fd >= 0, "temporary file");
++    unlink(name);
++    return fd;
++}
++static bool refused(int fd) {
++    try {
++        (void)wt_vhdx::open(fd);
++        return false;
++    } catch (const std::runtime_error &) {
++        return true;
++    }
++}
++static void poke(int fd, uint64_t at, uint8_t value) {
++    check(pwrite(fd, &value, 1, off_t(at)) == 1, "change the file");
++}
++
++int main() {
++    constexpr uint64_t MiB = 1 << 20;
++    for (const uint32_t sector : {512u, 4096u}) {
++        const int fd = temporary();
++        uint64_t last = 0;
++        const auto made = wt_vhdx::create(fd, 65 * MiB, sector, [&](uint64_t done, uint64_t total) {
++            check(done >= last && done <= total, "progress goes forward");
++            last = done;
++        });
++        const auto seen = wt_vhdx::open(fd);
++        check(seen.base == made.base && seen.size == 65 * MiB && seen.sector == sector, "opens as it was made");
++        struct stat st{};
++        check(!fstat(fd, &st) && uint64_t(st.st_size) == made.base + 96 * MiB, "holds whole blocks");
++        check(uint64_t(st.st_blocks) * 512 >= 96 * MiB, "every block is allocated");
++
++        {
++            auto disk = open_writable_disk(fd);
++            check(disk->size == 65 * MiB && disk->logical_sector == sector, "is a disk of that size");
++            const std::vector<uint8_t> data(8192, 0xa5);
++            disk->write(32 * MiB - 4096, data.data(), data.size()); // across two blocks
++            disk->sync();
++            std::vector<uint8_t> back(8192);
++            open_disk(fd)->read(32 * MiB - 4096, back.data(), back.size());
++            check(back == data, "reads what was written");
++            uint8_t raw = 0;
++            check(pread(fd, &raw, 1, off_t(made.base + 32 * MiB)) == 1 && raw == 0xa5, "at its place in the file");
++            bool outside = false;
++            try {
++                disk->write(65 * MiB - 1, data.data(), 2);
++            } catch (const std::out_of_range &) {
++                outside = true;
++            }
++            check(outside, "nothing is written after its end");
++        }
++        check(wt_vhdx::open(fd).base == made.base, "writing leaves the container alone");
++
++        constexpr uint64_t bat = 3 * MiB;
++        poke(fd, bat, 2); // the first block reads as zeros and has no place
++        check(refused(fd), "a missing block is refused");
++        poke(fd, bat, 6);
++        check(!refused(fd), "and is fine again");
++        uint8_t place = 0;
++        check(pread(fd, &place, 1, bat + 8 + 2) == 1, "read the table");
++        poke(fd, bat + 8 + 2, uint8_t(place + 0x10)); // the second block one MiB further
++        check(refused(fd), "a gap is refused");
++        poke(fd, bat + 8 + 2, place);
++        const auto larger = wt_vhdx::grow(fd, 200 * MiB, {});
++        check(larger.base == made.base && larger.size == 200 * MiB && wt_vhdx::open(fd).size == larger.size, "grows");
++        {
++            auto disk = open_disk(fd);
++            uint8_t old = 0, fresh = 1;
++            disk->read(32 * MiB, &old, 1);
++            disk->read(200 * MiB - 1, &fresh, 1);
++            check(old == 0xa5 && fresh == 0, "keeps what it held and adds zeros");
++        }
++        poke(fd, 64 * 1024 + 48, 1); // a log, in both headers: the checksum no longer fits either
++        poke(fd, 128 * 1024 + 48, 1);
++        check(refused(fd), "damaged headers are refused");
++        close(fd);
++    }
++    std::puts("vhdx_test: ok");
++}
