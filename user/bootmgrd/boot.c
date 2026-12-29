@@ -55,7 +55,7 @@ static void bootmgrd_reset_clear(const char*path){
 	}
 }
 
-static bool bootmgrd_efi_create(int fd,aux_efi_domain_request*domain){
+static bool bootmgrd_efi_create(int fd,aux_efi_domain_request*domain,bool allow_fallback,int*error){
 	static const struct{
 		const char*name;
 		aux_efi_execution_level execution;
@@ -64,6 +64,7 @@ static bool bootmgrd_efi_create(int fd,aux_efi_domain_request*domain){
 		{"native",AUX_EFI_EXECUTION_NATIVE,BOOTMGRD_EFI_LOADER_ORDER},
 		{"default",AUX_EFI_EXECUTION_AUTO,BOOTMGRD_EFI_RESERVE_ORDER},
 	};
+	int last=EIO;
 	for(size_t i=0;i<sizeof(kinds)/sizeof(*kinds);i++){
 		*domain=(aux_efi_domain_request){
 			.execution=kinds[i].execution,
@@ -73,9 +74,11 @@ static bool bootmgrd_efi_create(int fd,aux_efi_domain_request*domain){
 			fprintf(stderr,"bootmgrd: created %s EFI runtime\n",kinds[i].name);
 			return true;
 		}
-		fprintf(stderr,"bootmgrd: create a %s EFI runtime: %s\n",kinds[i].name,strerror(errno));
+		last=errno?:EIO;
+		fprintf(stderr,"bootmgrd: create a %s EFI runtime: %s\n",kinds[i].name,strerror(last));
 	}
-	fprintf(stderr,"bootmgrd: using runtime %u\n",BOOTMGRD_EFI_RUNTIME);
+	if(error)*error=last;
+	if(allow_fallback)fprintf(stderr,"bootmgrd: using runtime %u\n",BOOTMGRD_EFI_RUNTIME);
 	return false;
 }
 
@@ -121,15 +124,31 @@ static int bootmgrd_boot_efi_run(const bootmenu_entry*entry,int32_t*exit_code,ui
 	request->debug_yield=bootmgrd_windows_debug_yield(request->path);
 	request->memory_map_limit=BOOTMGRD_EFI_MAP_LIMIT;
 	for(;;){
+		int create_err=0;
+		bool has_image=entry->image[0]!='\0';
 		if((r=bootmgrd_reset_begin(request->path,BOOTMGRD_EFI_RESET_LIMIT))<0){
 			saved=-r;r=-1;break;
 		}
-		owned=bootmgrd_efi_create(fd,&domain);
+		owned=bootmgrd_efi_create(fd,&domain,!has_image,&create_err);
+		if(has_image){
+			if(!owned){
+				fprintf(stderr,"bootmgrd: refusing to start %s without a dedicated EFI runtime: %s\n",
+					entry->image,strerror(create_err?:EIO));
+				saved=create_err?:EIO;
+				r=-1;
+				break;
+			}
+			if((r=bootmgrd_tell_image(fd,entry->image,domain.info.id,domain.info.generation))<0){
+				bootmgrd_efi_destroy(fd,&domain);
+				saved=-r;
+				r=-1;
+				break;
+			}
+		}
 		request->id=owned?domain.info.id:BOOTMGRD_EFI_RUNTIME;
 		request->generation=owned?domain.info.generation:0;
 		request->reset_requested=0;
 		request->reset_data_size=0;
-		if(owned)bootmgrd_tell_image(fd,entry->image,domain.info.id,domain.info.generation);
 		r=aux_efi_run(fd,request);
 		saved=errno;
 		if(owned&&!(r==0&&request->reset_requested))bootmgrd_efi_destroy(fd,&domain);
@@ -168,6 +187,22 @@ int bootmgrd_boot_efi_test(const bootmenu_entry*entry,int32_t*exit_code,uint64_t
 	return bootmgrd_boot_efi_run(entry,exit_code,status,true);
 }
 
+int bootmgrd_item_efi_entry_at(const char*vhdmap_dir,const boot_item*item,bootmenu_entry*efi){
+	if(!vhdmap_dir||!item||!efi||item->mode!=BOOT_ITEM_EFI){
+		errno=EINVAL;
+		return -1;
+	}
+	if(item->extra.efi.firmware_volume_guid[0]||item->extra.efi.options[0]){
+		errno=EOPNOTSUPP;
+		return -1;
+	}
+	memset(efi,0,sizeof(*efi));
+	efi->action=BOOTMENU_ACTION_EFI;
+	strlcpy(efi->path,item->extra.efi.path,sizeof(efi->path));
+	bootmenu_follow_partition(efi->path,sizeof(efi->path));
+	return bootmenu_path_image_at(vhdmap_dir,efi->path,efi->image,sizeof(efi->image));
+}
+
 int bootmgrd_boot_entry(const bootmenu_entry*entry,int32_t*exit_code,uint64_t*status){
 	boot_item_list list={0};
 	boot_item*item=NULL;
@@ -195,13 +230,8 @@ int bootmgrd_boot_entry(const bootmenu_entry*entry,int32_t*exit_code,uint64_t*st
 		if(bootmgrd_item_linux_config(item,config)<0)goto done;
 		result=linux_boot_run(config,NULL,0);
 	}else if(item->mode==BOOT_ITEM_EFI){
-		if(item->extra.efi.firmware_volume_guid[0]||item->extra.efi.options[0]){
-			errno=EOPNOTSUPP;goto done;
-		}
 		if(!(efi=calloc(1,sizeof(*efi))))goto done;
-		efi->action=BOOTMENU_ACTION_EFI;
-		strlcpy(efi->path,item->extra.efi.path,sizeof(efi->path));
-		bootmenu_follow_partition(efi->path,sizeof(efi->path));
+		if(bootmgrd_item_efi_entry_at(BOOTMENU_VHDMAP_DIR,item,efi)<0)goto done;
 		result=bootmgrd_boot_efi(efi,exit_code,status);
 	}else errno=EOPNOTSUPP;
 done:

@@ -129,6 +129,11 @@ int bootmgrd_firmware_test(void){
 		strlcpy(no_runtime_entry.path,"/efi/globals.efi",sizeof(no_runtime_entry.path));
 		check(!bootmgrd_boot_efi(&no_runtime_entry,NULL,NULL),
 			"an EFI item uses the default runtime without firmware variables");
+		strlcpy(no_runtime_entry.image,"/auxos/disks/copy.vhdx",sizeof(no_runtime_entry.image));
+		errno=0;
+		check(bootmgrd_boot_efi(&no_runtime_entry,NULL,NULL)<0&&errno!=0,
+			"a disk-image EFI item refuses to run without a dedicated runtime");
+		no_runtime_entry.image[0]=0;
 		puts("firmware variables: unsupported runtime passed");
 		puts("firmware variables: no-runtime EFI boot passed");
 		goto denied;

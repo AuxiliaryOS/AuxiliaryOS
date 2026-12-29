@@ -198,29 +198,101 @@ static int bootmenu_add_volume(
 	return 0;
 }
 
-/* The image file a mapped disk (dm-N, vdiskNN) was made from, as vhdmap recorded it. */
-static void bootmenu_volume_source(bootmenu_volume*volume,const char*disk){
-	char path[sizeof(BOOTMENU_VHDMAP_DIR)+BOOTMENU_DEVICE_MAX+1U],*data=NULL;
-	size_t length=0;
-	/* of the vdisks only those are looked at that the record is of */
-	if(strncmp(disk,"dm-",3)&&strncmp(disk,"vdisk",5))return;
-	snprintf(path,sizeof(path),"%s/%s",BOOTMENU_VHDMAP_DIR,disk);
-	if(bootmenu_read_file(path,&data,&length)<0)return;
+int bootmenu_vhdmap_parse(const char*data,char*image,size_t image_size,char*source,size_t source_size){
+	if(image&&image_size)image[0]=0;
+	if(source&&source_size)source[0]=0;
+	if(!data){errno=EINVAL;return -1;}
 	size_t line=strcspn(data,"\n");
 	/* "DEVICE PATH"; only one that is there in full can be compared */
 	const char*file=memchr(data,' ',line);
+	if(!file||file==data||file+1U>=data+line){errno=EINVAL;return -1;}
+	file++;
 	const size_t root=sizeof(BOOTMENU_ANDROID_DATA)-1U;
-	if(file++){
-		size_t rest=line-(size_t)(file-data);
-		if(rest>root&&!memcmp(file,BOOTMENU_ANDROID_DATA "/",root+1U)&&rest-root<sizeof(volume->image)){
-			memcpy(volume->image,file+root,rest-root);
-			volume->image[rest-root]=0;
-		}
+	size_t rest=line-(size_t)(file-data);
+	if(rest>root&&!memcmp(file,BOOTMENU_ANDROID_DATA "/",root+1U)){
+		size_t image_len=rest-root;
+		if(!image||image_len>=image_size){errno=ENAMETOOLONG;return -1;}
+		memcpy(image,file+root,image_len);
+		image[image_len]=0;
 	}
-	if(line>=sizeof(volume->source))line=sizeof(volume->source)-1U;
-	memcpy(volume->source,data,line);
-	volume->source[line]=0;
+	if(source&&source_size){
+		size_t copy=line<source_size?line:source_size-1U;
+		memcpy(source,data,copy);
+		source[copy]=0;
+	}
+	return 0;
+}
+
+/* The image file a mapped disk (dm-N, vdiskNN) was made from, as vhdmap recorded it; -1 when unrepresentable. */
+static int bootmenu_volume_source(bootmenu_volume*volume,const char*disk){
+	char path[sizeof(BOOTMENU_VHDMAP_DIR)+BOOTMENU_DEVICE_MAX+1U],*data=NULL;
+	size_t length=0;
+	int r=0;
+	/* of the vdisks only those are looked at that the record is of */
+	if(strncmp(disk,"dm-",3)&&strncmp(disk,"vdisk",5))return 0;
+	snprintf(path,sizeof(path),"%s/%s",BOOTMENU_VHDMAP_DIR,disk);
+	if(bootmenu_read_file(path,&data,&length)<0)return 0;
+	r=bootmenu_vhdmap_parse(data,volume->image,sizeof(volume->image),volume->source,sizeof(volume->source));
 	free(data);
+	return r;
+}
+
+static bool bootmenu_dm_disk_name(const char*name,char*disk,size_t size){
+	size_t i=3U;
+	if(strncmp(name,"dm-",3)||name[i]<'0'||name[i]>'9')return false;
+	while(name[i]>='0'&&name[i]<='9')i++;
+	if(name[i]=='p'){
+		size_t p=i+1U;
+		if(name[p]<'1'||name[p]>'9')return false;
+		while(name[p]>='0'&&name[p]<='9')p++;
+		if(name[p])return false;
+	}else if(name[i])return false;
+	if(i>=size)return false;
+	memcpy(disk,name,i);
+	disk[i]=0;
+	return true;
+}
+
+int bootmenu_path_image_at(const char*vhdmap_dir,const char*path,char*image,size_t image_size){
+	static const char tag[]="[block:kernel:";
+	char dev[BOOTMENU_DEVICE_MAX],disk[BOOTMENU_DEVICE_MAX];
+	char record[256],*data=NULL;
+	const char*at;
+	size_t length=0,dev_len;
+	int r;
+	if(!vhdmap_dir||!path||!image||!image_size){errno=EINVAL;return -1;}
+	image[0]=0;
+	if(!(at=strstr(path,tag)))return 0;
+	at+=sizeof(tag)-1U;
+	dev_len=strcspn(at,"]");
+	if(at[dev_len]!=']'||!dev_len)return 0;
+	if(dev_len>=sizeof(dev)){
+		if(!strncmp(at,"dm-",3)||!strncmp(at,"vdisk",5)){errno=EINVAL;return -1;}
+		return 0;
+	}
+	memcpy(dev,at,dev_len);
+	dev[dev_len]=0;
+	if(!strncmp(dev,"vdisk",5)){
+		char vdisk[8];
+		if(!bootmenu_vdisk_name(dev,vdisk)){errno=EINVAL;return -1;}
+		strlcpy(disk,vdisk,sizeof(disk));
+	}else if(!strncmp(dev,"dm-",3)){
+		if(!bootmenu_dm_disk_name(dev,disk,sizeof(disk))){errno=EINVAL;return -1;}
+	}else{
+		return 0;
+	}
+	if((size_t)snprintf(record,sizeof(record),"%s/%s",vhdmap_dir,disk)>=sizeof(record)){
+		errno=ENAMETOOLONG;
+		return -1;
+	}
+	if(bootmenu_read_file(record,&data,&length)<0)return -1;
+	r=bootmenu_vhdmap_parse(data,image,image_size,NULL,0);
+	free(data);
+	return r;
+}
+
+int bootmenu_path_image(const char*path,char*image,size_t image_size){
+	return bootmenu_path_image_at(BOOTMENU_VHDMAP_DIR,path,image,image_size);
 }
 
 bool bootmenu_partition_name(char*name,size_t size,const char*disk,unsigned number){
@@ -242,7 +314,10 @@ static int bootmenu_add_partition(
 	devices->covered[found]=true;
 	if(!bootmenu_device_is_fat(name))return 0;
 	if(bootmenu_add_volume(set,name,label,role)<0)return -1;
-	bootmenu_volume_source(&set->volumes[set->count-1],disk);
+	if(bootmenu_volume_source(&set->volumes[set->count-1],disk)<0){
+		set->count--;
+		return 0;
+	}
 	if(guid)bootmenu_guid_text(guid,set->volumes[set->count-1].partuuid);
 	return 0;
 }
@@ -479,6 +554,7 @@ int bootmenu_scan_volumes(bootmenu_volume**volumes,size_t*count){
 	for(size_t index=0;index<devices.count;index++){
 		if(devices.covered[index]||!bootmenu_device_is_fat(devices.names[index]))continue;
 		if(bootmenu_add_volume(&set,devices.names[index],NULL,BOOTMENU_VOLUME_OTHER)<0)goto fail;
+		if(bootmenu_volume_source(&set.volumes[set.count-1],devices.names[index])<0)set.count--;
 	}
 	free(devices.names);
 	free(devices.covered);

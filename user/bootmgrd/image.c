@@ -12,8 +12,9 @@
  * copied or renamed image still has the old one, so C: would be another file.
  *
  * It is a volatile variable of the runtime that the loader runs in, so nothing
- * is written to flash and no other start has it. Without certainty about the
- * partition there is none, and the driver uses its registry as before.
+ * is written to flash and no other start has it. If the variable cannot be
+ * set for an image entry, that launch must abort rather than let the guest
+ * driver fall back to a stale registry path.
  */
 
 #define IMAGE_VARIABLES_PATH "/kernel/efi/variables"
@@ -67,9 +68,14 @@ static bool image_path_valid(const char*path){
 	return true;
 }
 
+static bool image_guid_nonzero(const uint8_t guid[16]){
+	for(unsigned i=0;i<16U;i++)if(guid[i])return true;
+	return false;
+}
+
 size_t bootmgrd_image_encode(const uint8_t guid[16],const char*path,uint8_t*out,size_t size){
 	size_t length=strlen(path),total=IMAGE_VARIABLE_HEADER+length;
-	if(!image_path_valid(path)||total>size)return 0;
+	if(!image_guid_nonzero(guid)||!image_path_valid(path)||total>size)return 0;
 	memcpy(out,"ABIM",4);
 	image_put(out+4,IMAGE_VARIABLE_VERSION,2);
 	image_put(out+6,IMAGE_VARIABLE_HEADER,2);
@@ -171,21 +177,45 @@ int bootmgrd_image_set(int bus,uint64_t id,uint64_t generation,const void*data,s
 	else if(ipcbus_call_method_writer(bus,IMAGE_VARIABLES_PATH,"Set",&writer,&result)<0)r=-(errno?:EIO);
 	else r=result.status<0?result.status:0;
 	ipcbus_result_release(bus,&result);
+	if(!r){
+		int64_t attributes=0;
+		size_t got=0;
+		ipcbus_writer_reset(&writer);
+		ipcbus_write_map_begin(&writer);
+		ipcbus_write_key(&writer,"Id");ipcbus_write_int(&writer,(int64_t)id);
+		ipcbus_write_key(&writer,"Generation");ipcbus_write_int(&writer,(int64_t)generation);
+		ipcbus_write_key(&writer,"Name");ipcbus_write_string(&writer,IMAGE_VARIABLE_NAME);
+		ipcbus_write_key(&writer,"Guid");ipcbus_write_blob(&writer,image_variable_guid,sizeof(image_variable_guid));
+		ipcbus_write_map_end(&writer);
+		if(writer.error)r=-writer.error;
+		else if(ipcbus_call_method_writer(bus,IMAGE_VARIABLES_PATH,"Get",&writer,&result)<0)r=-(errno?:EIO);
+		else if(result.status<0)r=result.status;
+		else{
+			const void*value=ipcbus_view_blob(ipcbus_view_get(result.value,"Data"),&got);
+			if(!value||got!=size||memcmp(value,data,size)||
+				!ipcbus_view_int(ipcbus_view_get(result.value,"Attributes"),&attributes)||
+				attributes!=IMAGE_VARIABLE_ATTRIBUTES)
+				r=-EIO;
+		}
+		ipcbus_result_release(bus,&result);
+	}
 	ipcbus_writer_fini(&writer);
 	return r;
 }
 
-void bootmgrd_tell_image(int bus,const char*image,uint64_t id,uint64_t generation){
+int bootmgrd_tell_image(int bus,const char*image,uint64_t id,uint64_t generation){
 	uint8_t data[IMAGE_VARIABLE_HEADER+BOOTMENU_IMAGE_MAX],guid[16];
 	char source[BOOTMENU_DEVICE_MAX];
 	bool device=false;
 	size_t size=0;
 	int r=-ENODEV;
-	if(!image[0])return;
-	if(image_mount_source(source,sizeof(source),&device)&&(device||!strcmp(source,IMAGE_USERDATA)))
+	if(!image||!image[0])return 0;
+	if(!image_path_valid(image))r=-EINVAL;
+	else if(image_mount_source(source,sizeof(source),&device)&&(device||!strcmp(source,IMAGE_USERDATA)))
 		r=image_find_partition(bus,source,device,guid);
 	if(!r&&!(size=bootmgrd_image_encode(guid,image,data,sizeof(data))))r=-EINVAL;
 	if(!r)r=bootmgrd_image_set(bus,id,generation,data,size);
 	if(r)fprintf(stderr,"bootmgrd: the next OS is not told that it starts from %s: %s\n",image,strerror(-r));
 	else fprintf(stderr,"bootmgrd: told the next OS that it starts from %s\n",image);
+	return r;
 }

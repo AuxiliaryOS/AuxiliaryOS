@@ -1412,6 +1412,8 @@ static void test_boot_image(void){
 	check(size==36U+length&&!memcmp(data,"ABIM\1\0\44\0",8)&&data[8]==size&&!data[9]&&!data[10]&&!data[11]&&
 		!memcmp(data+12,"\0\0\0\0",4)&&!memcmp(data+16,partition,16)&&data[32]==length&&!data[33]&&!data[34]&&!data[35]&&
 		!memcmp(data+36,path,length),"the image a loader starts from is described as winvdisks reads it");
+	static const uint8_t zero_guid[16]={0};
+	check(!bootmgrd_image_encode(zero_guid,path,data,sizeof(data)),"an all-zero partition GUID is refused");
 	check(!bootmgrd_image_encode(partition,path,data,size-1U),"a path that does not fit is not cut");
 	for(size_t i=0;i<sizeof(bad)/sizeof(*bad);i++)if(bootmgrd_image_encode(partition,bad[i],data,sizeof(data)))refused=false;
 	check(refused,"a path that is not absolute and plain is refused");
@@ -1476,6 +1478,88 @@ static void test_boot_image(void){
 		(void)aux_efi_destroy(bus,&(aux_efi_domain_request){.id=domain.info.id,.generation=domain.info.generation});
 	}
 	if(bus>=0)(void)ipcbus_destroy(bus);
+	check(bootmgrd_tell_image(-1,"",1,1)==0,"an empty image path does not require a variable");
+	check(bootmgrd_tell_image(-1,"auxos/a.vhdx",1,1)==-EINVAL,"telling an invalid image path fails with EINVAL");
+	{
+		static bootmenu_entry image_entry={.action=BOOTMENU_ACTION_EFI};
+		static const char*const fail_images[]={"relative.vhdx","/auxos/disks/copy.vhdx"};
+		strlcpy(image_entry.path,"/efi/shutdown.efi",sizeof(image_entry.path));
+		for(size_t i=0;i<sizeof(fail_images)/sizeof(*fail_images);i++){
+			int output[2]={-1,-1},saved=-1;
+			char log[512]={0};
+			ssize_t length=0;
+			int result=0,error=0;
+			strlcpy(image_entry.image,fail_images[i],sizeof(image_entry.image));
+			if(pipe(output)==0&&(saved=dup(STDERR_FILENO))>=0){
+				if(dup2(output[1],STDERR_FILENO)>=0){
+					close(output[1]);output[1]=-1;
+					errno=0;
+					result=bootmgrd_boot_efi_test(&image_entry,NULL,NULL);
+					error=errno;
+					fflush(stderr);
+					(void)dup2(saved,STDERR_FILENO);
+				}
+				close(saved);saved=-1;
+				length=read(output[0],log,sizeof(log)-1);
+			}
+			if(output[1]>=0)close(output[1]);
+			if(output[0]>=0)close(output[0]);
+			if(length>0)log[length]=0;
+			check(result<0&&(i?error!=0:error==EINVAL)&&
+				strstr(log,"the next OS is not told")&&!strstr(log,"shutting down domain"),
+				i?"a disk-image EFI boot aborts before running when AuxBootImage cannot be set":
+				"a disk-image EFI boot aborts before running when its image path is invalid");
+		}
+	}
+	{
+		char dir[]="/run/bootmgrd-vhdmap-XXXXXX";
+		bool made=mkdtemp(dir)!=NULL;
+		check(made,"create a temporary vhdmap folder for saved boot-item resolution");
+		if(made){
+			static boot_item item;
+			static bootmenu_entry efi;
+			char file[128],oversize[BOOTMENU_IMAGE_MAX+64U];
+			FILE*fp;
+			snprintf(file,sizeof(file),"%s/dm-1",dir);
+			if((fp=fopen(file,"w"))){fputs("sda10 /android-data/auxos/disks/copy.vhdx\n",fp);fclose(fp);}
+			snprintf(file,sizeof(file),"%s/vdisk00",dir);
+			if((fp=fopen(file,"w"))){fputs("sda10 /android-data/auxos/disks/vcopy.vhdx\n",fp);fclose(fp);}
+			snprintf(file,sizeof(file),"%s/dm-2",dir);
+			memset(oversize,'a',BOOTMENU_IMAGE_MAX);
+			oversize[BOOTMENU_IMAGE_MAX]=0;
+			if((fp=fopen(file,"w"))){fprintf(fp,"sda10 /android-data/%s\n",oversize);fclose(fp);}
+			memset(&item,0,sizeof(item));
+			item.mode=BOOT_ITEM_EFI;
+			strlcpy(item.extra.efi.path,"fat://[block:kernel:dm-1p1]/EFI/Microsoft/Boot/bootmgfw.efi",
+				sizeof(item.extra.efi.path));
+			check(bootmgrd_item_efi_entry_at(dir,&item,&efi)==0&&
+				!strcmp(efi.image,"/auxos/disks/copy.vhdx"),
+				"a saved EFI boot-item on dm-N resolves its backing disk image");
+			strlcpy(item.extra.efi.path,"fat://[block:kernel:vdisk00p1]/EFI/Microsoft/Boot/bootmgfw.efi",
+				sizeof(item.extra.efi.path));
+			check(bootmgrd_item_efi_entry_at(dir,&item,&efi)==0&&
+				!strcmp(efi.image,"/auxos/disks/vcopy.vhdx"),
+				"a saved EFI boot-item on vdisk resolves its backing disk image");
+			strlcpy(item.extra.efi.path,"fat://[block:kernel:dm-2p1]/EFI/Microsoft/Boot/bootmgfw.efi",
+				sizeof(item.extra.efi.path));
+			errno=0;
+			check(bootmgrd_item_efi_entry_at(dir,&item,&efi)<0&&errno==ENAMETOOLONG,
+				"a saved EFI boot-item rejects an oversize backing image path");
+			strlcpy(item.extra.efi.path,"fat://[block:kernel:dm-9p1]/EFI/Microsoft/Boot/bootmgfw.efi",
+				sizeof(item.extra.efi.path));
+			errno=0;
+			check(bootmgrd_item_efi_entry_at(dir,&item,&efi)<0&&errno==ENOENT,
+				"a saved EFI boot-item on an unrecorded dm-N refuses to launch without image info");
+			strlcpy(item.extra.efi.path,"fat://[block:kernel:sda1]/EFI/Microsoft/Boot/bootmgfw.efi",
+				sizeof(item.extra.efi.path));
+			check(bootmgrd_item_efi_entry_at(dir,&item,&efi)==0&&!efi.image[0],
+				"a saved EFI boot-item on a physical partition keeps an empty image");
+			snprintf(file,sizeof(file),"%s/dm-1",dir);unlink(file);
+			snprintf(file,sizeof(file),"%s/vdisk00",dir);unlink(file);
+			snprintf(file,sizeof(file),"%s/dm-2",dir);unlink(file);
+			rmdir(dir);
+		}
+	}
 }
 
 static void test_malformed_runtime(void){

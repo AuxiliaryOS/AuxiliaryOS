@@ -53,8 +53,8 @@ extern const bootmgrd_ops bootmgrd_default_ops;
 extern int bootmgrd_boot_efi(const bootmenu_entry*entry,int32_t*exit_code,uint64_t*status);
 /* Exercise runner return handling without changing production reset semantics. */
 extern int bootmgrd_boot_efi_test(const bootmenu_entry*entry,int32_t*exit_code,uint64_t*status);
-/* Leave the image that an entry starts from to the next OS, in the runtime that the entry runs in. */
-extern void bootmgrd_tell_image(int bus,const char*image,uint64_t id,uint64_t generation);
+/* Leave the image that an entry starts from to the next OS, in the runtime that the entry runs in; 0 or -errno. */
+extern int bootmgrd_tell_image(int bus,const char*image,uint64_t id,uint64_t generation);
 /* What it is told: the bytes used of out, or 0 for a path that is not absolute and plain or does not fit. */
 extern size_t bootmgrd_image_encode(const uint8_t guid[16],const char*path,uint8_t*out,size_t size);
 /* How many partitions of physical disks source is, as the name of a device or a label, and the GUID of the last. */
@@ -74,6 +74,7 @@ extern bool bootmgrd_windows_bcd_path(const char*loader,char*path,size_t size);
 /* Whether AuxOS must let go of the USB debug port before this loader runs. */
 extern bool bootmgrd_windows_debug_yield(const char*loader);
 extern int bootmgrd_boot_entry(const bootmenu_entry*entry,int32_t*exit_code,uint64_t*status);
+extern int bootmgrd_item_efi_entry_at(const char*vhdmap_dir,const boot_item*item,bootmenu_entry*efi);
 extern int bootmgrd_efi_variables(int bus,ipcbus_writer*writer);
 /* Keep only what the boot menu needs from the kernel's variable database. */
 extern int bootmgrd_efi_filter_variables(ipcbus_view source,ipcbus_writer*writer);

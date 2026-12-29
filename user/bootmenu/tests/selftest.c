@@ -498,6 +498,77 @@ static void test_wire_rejects_truncation(void){
 	bootmenu_list_clear(&copy);
 }
 
+static void test_vhdmap_image_limits(void){
+	char image[BOOTMENU_IMAGE_MAX],source[BOOTMENU_TEXT_MAX];
+	char oversize[BOOTMENU_IMAGE_MAX+64U];
+	size_t prefix;
+	check(bootmenu_vhdmap_parse("sda10 /android-data/auxos/disks/win11.vhdx\n",
+		image,sizeof(image),source,sizeof(source))==0&&
+		!strcmp(image,"/auxos/disks/win11.vhdx"),
+		"vhdmap parses an Android-data disk image path");
+	prefix=(size_t)snprintf(oversize,sizeof(oversize),"sda10 /android-data/");
+	memset(oversize+prefix,'x',BOOTMENU_IMAGE_MAX);
+	oversize[prefix+BOOTMENU_IMAGE_MAX]=0;
+	errno=0;
+	check(bootmenu_vhdmap_parse(oversize,image,sizeof(image),source,sizeof(source))<0&&
+		errno==ENAMETOOLONG&&!image[0],
+		"vhdmap refuses a disk image path that does not fit in BOOTMENU_IMAGE_MAX");
+	errno=0;
+	check(bootmenu_vhdmap_parse("malformed-without-space\n",image,sizeof(image),NULL,0)<0&&
+		errno==EINVAL,"vhdmap refuses a malformed record without a path");
+}
+
+static void test_wire_rejects_oversize_image(void){
+	bootmenu_list copy={0};
+	ipcbus_writer writer={0};
+	ipcbus_view value;
+	char oversize[BOOTMENU_IMAGE_MAX+2U];
+	oversize[0]='/';
+	memset(oversize+1,'a',BOOTMENU_IMAGE_MAX-1U);
+	oversize[BOOTMENU_IMAGE_MAX]=0;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"generation");ipcbus_write_int(&writer,1);
+	ipcbus_write_key(&writer,"entries");ipcbus_write_array_begin(&writer);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"id");ipcbus_write_string(&writer,"img-over");
+	ipcbus_write_key(&writer,"parent");ipcbus_write_string(&writer,"");
+	ipcbus_write_key(&writer,"title");ipcbus_write_string(&writer,"Windows");
+	ipcbus_write_key(&writer,"detail");ipcbus_write_string(&writer,"");
+	ipcbus_write_key(&writer,"backend");ipcbus_write_string(&writer,"UEFI");
+	ipcbus_write_key(&writer,"badge");ipcbus_write_string(&writer,"");
+	ipcbus_write_key(&writer,"icon");ipcbus_write_string(&writer,"");
+	ipcbus_write_key(&writer,"version");ipcbus_write_string(&writer,"");
+	ipcbus_write_key(&writer,"image");ipcbus_write_string(&writer,oversize);
+	ipcbus_write_key(&writer,"bad");ipcbus_write_bool(&writer,false);
+	ipcbus_write_key(&writer,"action");ipcbus_write_int(&writer,BOOTMENU_ACTION_EFI);
+	ipcbus_write_map_end(&writer);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"id");ipcbus_write_string(&writer,"plain-efi");
+	ipcbus_write_key(&writer,"parent");ipcbus_write_string(&writer,"");
+	ipcbus_write_key(&writer,"title");ipcbus_write_string(&writer,"Plain");
+	ipcbus_write_key(&writer,"detail");ipcbus_write_string(&writer,"");
+	ipcbus_write_key(&writer,"backend");ipcbus_write_string(&writer,"UEFI");
+	ipcbus_write_key(&writer,"badge");ipcbus_write_string(&writer,"");
+	ipcbus_write_key(&writer,"icon");ipcbus_write_string(&writer,"");
+	ipcbus_write_key(&writer,"version");ipcbus_write_string(&writer,"");
+	ipcbus_write_key(&writer,"image");ipcbus_write_string(&writer,"");
+	ipcbus_write_key(&writer,"bad");ipcbus_write_bool(&writer,false);
+	ipcbus_write_key(&writer,"action");ipcbus_write_int(&writer,BOOTMENU_ACTION_EFI);
+	ipcbus_write_map_end(&writer);
+	ipcbus_write_array_end(&writer);
+	ipcbus_write_key(&writer,"order");ipcbus_write_string(&writer,"");
+	ipcbus_write_key(&writer,"hidden");ipcbus_write_string(&writer,"");
+	ipcbus_write_key(&writer,"next_id");ipcbus_write_string(&writer,"");
+	ipcbus_write_map_end(&writer);
+	value=ipcbus_view_root(writer.buf,writer.len,NULL);
+	check(bootmenu_wire_read(value,NULL,&copy)==0&&copy.count==1&&
+		!strcmp(copy.entries[0].id,"plain-efi")&&!copy.entries[0].image[0],
+		"wire drops an entry whose image path would be truncated instead of clearing it");
+	ipcbus_writer_fini(&writer);
+	bootmenu_list_clear(&copy);
+}
+
 static void test_wire_rejects_duplicate_ids(void){
 	bootmenu_list list={0},copy={0};
 	bootmenu_entry *entry;
@@ -909,6 +980,8 @@ int main(void){
 	test_wire_policy();
 	test_wire_bounds();
 	test_wire_rejects_truncation();
+	test_vhdmap_image_limits();
+	test_wire_rejects_oversize_image();
 	test_wire_rejects_duplicate_ids();
 	test_wire_preserves_missing_boot_number();
 	test_view_selection();

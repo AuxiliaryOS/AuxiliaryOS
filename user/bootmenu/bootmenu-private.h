@@ -239,6 +239,11 @@ extern bool bootmenu_partition_name(char*name,size_t size,const char*disk,unsign
 extern bool bootmenu_partition_was(const char*name,size_t size,const char*old,size_t length);
 /* Has a saved fat://[block:kernel:NAME]/... with such an old name use the present one, if only one partition is meant. */
 extern void bootmenu_follow_partition(char*path,size_t size);
+/* Parse a vhdmap record; returns -1 (ENAMETOOLONG) when an Android-data image path does not fit in image_size. */
+extern int bootmenu_vhdmap_parse(const char*data,char*image,size_t image_size,char*source,size_t source_size);
+/* Resolve the disk image backing a fat://[block:kernel:dm-N*|vdisk*] EFI path; 0 with empty image for non-mapped disks. */
+extern int bootmenu_path_image_at(const char*vhdmap_dir,const char*path,char*image,size_t image_size);
+extern int bootmenu_path_image(const char*path,char*image,size_t image_size);
 extern int bootmenu_guid_parse(const char*text,uint8_t guid[16]);
 extern void bootmenu_guid_text(const uint8_t guid[16],char text[37]);
 extern int bootmenu_scan_volumes(bootmenu_volume**volumes,size_t*count);

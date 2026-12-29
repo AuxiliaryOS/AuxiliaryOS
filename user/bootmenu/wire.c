@@ -100,9 +100,13 @@ int bootmenu_wire_read(ipcbus_view value,uint64_t*generation,bootmenu_list*list)
 			free(parsed);
 			continue;
 		}
-		/* Only there for some, and an entry is as good without them. */
+		/* Only there for some, and an entry is as good without partuuid; a malformed or truncated image is refused. */
 		if(bootmenu_wire_copy(item,"partuuid",parsed->partuuid,sizeof(parsed->partuuid))<0)parsed->partuuid[0]=0;
-		if(bootmenu_wire_copy(item,"image",parsed->image,sizeof(parsed->image))<0)parsed->image[0]=0;
+		if(ipcbus_view_type(ipcbus_view_get(item,"image"))!=IPCBUS_TYPE_INVALID&&
+			bootmenu_wire_copy(item,"image",parsed->image,sizeof(parsed->image))<0){
+			free(parsed);
+			continue;
+		}
 		if(!parsed->id[0]){free(parsed);continue;}
 		if(ipcbus_view_bool(ipcbus_view_get(item,"boot_number_valid"),&flag)&&flag){
 			if(!ipcbus_view_int(ipcbus_view_get(item,"boot_number"),&number)||
