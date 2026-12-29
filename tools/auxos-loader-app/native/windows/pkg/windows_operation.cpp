@@ -3,6 +3,7 @@
 #include "vm/components.h"
 #include "common/host_path_mapper.h"
 #include "host/in_use.h"
+#include "host/partitions.h"
 #include "pkg/disk_write_guard.h"
 #include "pkg/vhdx.hpp"
 #include "pkg/winvdisks.h"
@@ -99,7 +100,15 @@ struct ProcessOutcome {
     std::string worker_error;
     std::string worker_error_code;
     std::string worker_failed_phase;
+    Json::Value details;
 };
+
+// See last_wintool_error().
+struct WintoolError {
+    std::string text, code;
+    Json::Value details;
+};
+thread_local WintoolError last_error;
 
 // The password policy of the local accounts, as "net accounts" sets it: value F of the account domain. MaxPasswordAge
 // is there at 0x18, a negative count of 100 ns; the smallest number stands for never. A Windows that has not started
@@ -201,6 +210,7 @@ void process_stdout_line(
         if (obj["error"].isString()) outcome.worker_error = obj["error"].asString();
         if (obj["error_code"].isString()) outcome.worker_error_code = obj["error_code"].asString();
         if (obj["failed_phase"].isString()) outcome.worker_failed_phase = obj["failed_phase"].asString();
+        if (obj["details"].isObject()) outcome.details = obj["details"];
         return;
     }
     if (obj["cached_files"].isUInt64()) {
@@ -273,6 +283,39 @@ void check_locked_disk(int lock_fd, const std::vector<std::string>& paths) {
         throw ServiceError(ErrorCode::conflict, "Disk file is in use: " + user);
 }
 
+// With WINTOOL_JSON_ERRORS the last line on stderr is the error as the workers write it. Its text takes its place, for
+// all that looks for words in there.
+void read_error(ProcessOutcome& outcome) {
+    last_error = {};
+    if (outcome.exit_code == 0) return;
+    auto& text = outcome.stderr_text;
+    const auto end = text.find_last_not_of("\r\n");
+    const auto from = end == std::string::npos ? 0 : text.rfind('\n', end) + 1; // npos + 1 is the start
+    Json::Value error;
+    if (end != std::string::npos && text[from] == '{' && parse_json_object(text.substr(from, end - from + 1), error) &&
+        error["phase"].asString() == "error" && error["error"].isString()) {
+        text.replace(from, std::string::npos, error["error"].asString() + "\n");
+        if (error["error_code"].isString()) outcome.worker_error_code = error["error_code"].asString();
+        if (error["details"].isObject()) outcome.details = error["details"];
+        last_error.text = error["error"].asString();
+    } else {
+        last_error.text = outcome.worker_error;
+    }
+    last_error.code = outcome.worker_error_code;
+    last_error.details = outcome.details;
+}
+
+// A Windows on partitions of its own takes both of them in place of a disk.
+std::vector<std::string> physical_arguments(const std::vector<std::string>& args) {
+    std::vector<std::string> all;
+    for (const auto& arg : args) {
+        const auto physical = arg.starts_with("/dev/block/") ? physical_windows(arg) : std::nullopt;
+        if (physical) all.insert(all.end(), {"--esp", physical->esp, "--windows", physical->windows});
+        else all.push_back(arg);
+    }
+    return all;
+}
+
 ProcessOutcome run_wintool(
     const std::string& tool,
     const std::vector<std::string>& args,
@@ -284,9 +327,9 @@ ProcessOutcome run_wintool(
     if (before_wintool) (*before_wintool)();
     if (lock_fd >= 0) check_locked_disk(lock_fd, args);
     std::vector<char*> argv;
-    argv.reserve(args.size() + 2);
+    argv.reserve(args.size() + 8);
     std::string tool_copy = tool;
-    std::vector<std::string> arg_copies = args;
+    auto arg_copies = physical_arguments(args);
     argv.push_back(tool_copy.data());
     for (auto& a : arg_copies) argv.push_back(a.data());
     argv.push_back(nullptr);
@@ -404,6 +447,7 @@ ProcessOutcome run_wintool(
         if (line_buf.back() == '\r') line_buf.pop_back();
         process_stdout_line(line_buf, stream_progress, control, outcome, progress_state);
     }
+    read_error(outcome);
     return outcome;
 }
 
@@ -583,6 +627,16 @@ TaskCompletion wintool_failure(
         return TaskCompletion::failure(ErrorCode::conflict, err, std::move(err_result));
     }
     return TaskCompletion::failure(map_error_code(outcome), err);
+}
+
+Json::Value wintool_error_for(const std::string& message) {
+    // trim_error() puts the phase in front of the text and cuts it off at the end.
+    const auto start = last_error.text.substr(0, 200);
+    if (start.empty() || last_error.code.empty() || message.find(start) == std::string::npos) return {};
+    Json::Value error(Json::objectValue);
+    error["code"] = last_error.code;
+    error["details"] = last_error.details.isObject() ? last_error.details : Json::Value(Json::objectValue);
+    return error;
 }
 
 std::string optimized_sdcard_path(const std::string& path, bool optimize) {
@@ -1538,6 +1592,8 @@ bool contains_ci(const std::string& haystack, const std::string& needle) {
 }
 
 } // namespace
+
+Json::Value last_wintool_error(const std::string& message) { return wintool_error_for(message); }
 
 WindowsOperationService::WindowsOperationService(WindowsOperationContext context)
     : context_(std::move(context)) {}
@@ -3433,7 +3489,7 @@ TaskCompletion WindowsOperationService::execute(
         const std::string partition = request.get("partition", "windows").asString();
         const std::string dir_path = request.get("path", "\\").asString();
         const std::string query = request["query"].isString() ? request["query"].asString() : std::string();
-        if (partition.rfind("part:", 0) == 0) {
+        if (partition.rfind("part:", 0) == 0 || !readable_here(binding.path)) {
             if (!available()) return TaskCompletion::failure(ErrorCode::unavailable, "wintool binary is not installed");
             std::string unix_dir = dir_path;
             for (char& c : unix_dir) if (c == '\\') c = '/';
@@ -3502,7 +3558,7 @@ TaskCompletion WindowsOperationService::execute(
         const std::string file_path = request["path"].asString();
         const std::string out_path = request["outputPath"].asString();
         const std::string io_out_path = opt_path(out_path);
-        if (partition.rfind("part:", 0) == 0) {
+        if (partition.rfind("part:", 0) == 0 || binding.path.starts_with("/dev/") || !readable_here(binding.path)) {
             constexpr uint64_t kExtractFreeReserve = 256u << 20;
             const auto query_free = [&](const std::string& probe_path) -> std::optional<uint64_t> {
                 if (context_.host_free_bytes) return context_.host_free_bytes(probe_path);
@@ -4160,6 +4216,11 @@ void WindowsOperationService::verify_directory_exists(
         throw ServiceError(ErrorCode::unavailable, "wintool binary is not installed");
     }
     const auto tool = resolved_tool();
+    auto words = physical_arguments({tool, "fs", "ls", physical_path, partition, root_path});
+    if (root_path != "/") words.push_back("--no-symlinks");
+    std::vector<char*> argv;
+    for (auto& word : words) argv.push_back(word.data());
+    argv.push_back(nullptr);
     int err_pipe[2]{-1, -1};
     if (::pipe2(err_pipe, O_CLOEXEC) != 0) {
         throw ServiceError(ErrorCode::internal, "Failed to create pipe for directory verification");
@@ -4179,12 +4240,7 @@ void WindowsOperationService::verify_directory_exists(
         }
         ::dup2(err_pipe[1], STDERR_FILENO);
         ::close(err_pipe[1]);
-        const char* argv[] = {
-            tool.c_str(), "fs", "ls", physical_path.c_str(), partition.c_str(), root_path.c_str(),
-            root_path != "/" ? "--no-symlinks" : nullptr,
-            nullptr
-        };
-        ::execv(tool.c_str(), const_cast<char* const*>(argv));
+        ::execv(tool.c_str(), argv.data());
         _exit(127);
     }
     ::close(err_pipe[1]);
@@ -4255,6 +4311,10 @@ std::optional<uint64_t> WindowsOperationService::query_partition_free_bytes(
     const std::string& partition) const {
     if (!available() || partition.empty() || partition == "all") return std::nullopt;
     const auto tool = resolved_tool();
+    auto words = physical_arguments({tool, "fs", "df", physical_path, partition});
+    std::vector<char*> argv;
+    for (auto& word : words) argv.push_back(word.data());
+    argv.push_back(nullptr);
     int out_pipe[2]{-1, -1};
     if (::pipe2(out_pipe, O_CLOEXEC) != 0) return std::nullopt;
     const pid_t pid = ::fork();
@@ -4272,10 +4332,7 @@ std::optional<uint64_t> WindowsOperationService::query_partition_free_bytes(
             ::dup2(devnull, STDERR_FILENO);
             ::close(devnull);
         }
-        const char* argv[] = {
-            tool.c_str(), "fs", "df", physical_path.c_str(), partition.c_str(), nullptr
-        };
-        ::execv(tool.c_str(), const_cast<char* const*>(argv));
+        ::execv(tool.c_str(), argv.data());
         _exit(127);
     }
     ::close(out_pipe[1]);

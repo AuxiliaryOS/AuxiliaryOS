@@ -30,7 +30,8 @@ extern "C" JNIEXPORT void JNICALL Java_cn_classfun_auxos_launcher_windows_root_W
 }
 
 extern "C" JNIEXPORT jbyteArray JNICALL Java_cn_classfun_auxos_launcher_windows_root_WindowsDisks_request(
-    JNIEnv* env, jclass, jbyteArray request) {
+    JNIEnv* env, jclass, jbyteArray request, jint opened) {
+    droidvm::Fd file(opened);
     droidvm::WindowsDisks* to;
     {
         const std::lock_guard guard(lock);
@@ -40,7 +41,7 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_cn_classfun_auxos_launcher_windows_
         env->ThrowNew(env->FindClass("java/lang/IllegalStateException"), "not open");
         return nullptr;
     }
-    const auto answer = to->request(bytes(env, request));
+    const auto answer = to->request(bytes(env, request), std::move(file));
     const auto array = env->NewByteArray(jsize(answer.size()));
     if (array) env->SetByteArrayRegion(array, 0, jsize(answer.size()), reinterpret_cast<const jbyte*>(answer.data()));
     return array;

@@ -17,11 +17,9 @@
     <string name="disk_partmgr_flags_hint">الأعلام (مفصولة بفواصل: esp,boot,hidden)</string>
     <string name="disk_partmgr_format">تهيئة القسم</string>
     <string name="disk_partmgr_label_hint">تسمية القسم (اختياري)</string>
-    <string name="disk_partmgr_min_shrink_err">الحجم المستهدف أقل من الحد الأدنى (%1$d MiB)</string>
     <string name="disk_partmgr_note_ntfs_chkdsk">تم تعليم قسم NTFS للفحص. قبل تغيير حجمه مرة أخرى، شغّل chkdsk C: /f في Windows ثم أعد تشغيله؛ فقد لا يجري الفحص تلقائيًا.</string>
     <string name="disk_partmgr_preview_title">مراجعة التغييرات المعلقة</string>
     <string name="disk_partmgr_resize">تغيير الحجم</string>
-    <string name="disk_partmgr_size_mib_hint">الحجم (MiB، الأدنى %1$d - الأقصى %2$d)</string>
     <string name="disk_partmgr_title">مدير أقسام القرص</string>
     <string name="disk_partmgr_type_keep">الإبقاء على النوع الحالي</string>
     <string name="edit_vm_tpm_enabled">TPM 2.0 محاكى</string>
@@ -45,6 +43,12 @@
     <string name="preop_change_tweaks">تعديلات النظام</string>
     <string name="preop_change_winop">إعدادات Windows</string>
     <string name="preop_snap_confirm_title">تأكيد تعديل القرص</string>
+    <string name="saf_export_channel_name">تصدير ملفات القرص غير المتصل</string>
+    <string name="saf_export_stop_all">إيقاف الكل</string>
+    <string name="saf_write_incomplete_message">تعذرت كتابة %1$s كاملاً إلى صورة القرص، والملف الموجود فيها غير مكتمل. احفظه مرة أخرى.</string>
+    <string name="saf_writeback_channel_name">تنبيهات حفظ ملفات القرص</string>
+    <string name="saf_writeback_failed_message">تعذرت كتابة %1$s إلى صورة القرص. تم حفظ نسخة محلية في: %2$s</string>
+    <string name="saf_writeback_failed_title">تعذر حفظ ملف القرص</string>
     <string name="task_cancel_failed">فشل إرسال طلب الإلغاء: %s</string>
     <string name="text_input_item_range">النطاق: %1$s - %2$s</string>
     <string name="uup_cache_build_detail_fmt">الإصدار %1$s، %2$s\nالملفات: %3$d (%4$s)\nيستخدمه هذا الإصدار فقط: %5$s\n\nيمكن إنشاؤه دون تنزيل:\n%6$s</string>

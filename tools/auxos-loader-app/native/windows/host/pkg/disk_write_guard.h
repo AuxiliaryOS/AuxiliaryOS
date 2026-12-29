@@ -9,6 +9,8 @@ enum class DiskGuardMode { read_only, write };
 struct DiskGuardOptions {
     bool optimize_sdcard = false;
     bool allow_hibernated_or_dirty = false; // wintool looks at that itself
+    bool refuse_open_journal = false; // as well
+    std::string conflict_message; // for others that want the disk meanwhile
 };
 struct DiskWriteLease {
     std::string logical_path, physical_path;

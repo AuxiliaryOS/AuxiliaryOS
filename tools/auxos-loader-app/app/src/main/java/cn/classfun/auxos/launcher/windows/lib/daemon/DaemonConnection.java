@@ -136,6 +136,12 @@ public final class DaemonConnection {
     /** Not on the main thread: it waits for the service, and for its answer. */
     @NonNull
     public JSONObject request(@NonNull JSONObject request) throws IOException, JSONException {
+        return request(request, null);
+    }
+
+    /** `file` is for the operation that the request starts. */
+    @NonNull
+    public JSONObject request(@NonNull JSONObject request, @Nullable ParcelFileDescriptor file) throws IOException, JSONException {
         connect();
         IWindowsDisks to;
         synchronized (lock) {
@@ -153,7 +159,8 @@ public final class DaemonConnection {
             to = service;
         }
         if (to == null) throw new IOException(DaemonMessages.notConnected(context));
-        try (var answer = to.request(request.toString().getBytes(StandardCharsets.UTF_8));
+        var json = request.toString().getBytes(StandardCharsets.UTF_8);
+        try (var answer = file == null ? to.request(json) : to.requestWithFile(json, file);
              var in = new ParcelFileDescriptor.AutoCloseInputStream(answer)) {
             var out = new ByteArrayOutputStream();
             FileUtils.copyStream(in, out);

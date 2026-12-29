@@ -1,6 +1,55 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
+    <string name="wintool_usb_unsupported">這台裝置不支援 USB 掛載</string>
+    <string name="wintool_usb_busy">已經有一個磁碟在透過 USB 掛載</string>
+    <string name="wintool_usb_refused">USB 設定失敗：%1$s</string>
+    <string name="wintool_block_device">核心無法提供虛擬磁碟裝置：%1$s</string>
+    <string name="saf_export_ongoing_text">%1$s</string>
+    <string name="saf_export_ongoing_title">已匯出 %1$d 個磁碟到檔案管理</string>
+    <string name="wintool_fs_unchecked">請先重新啟動 Android，讓它檢查一遍檔案系統</string>
+    <string name="wintool_fs_unsettled">檔案系統已縮小，但還沒有整理好。請不要重新啟動，先再試一次。</string>
+    <string name="wintool_ntfs_check">Windows 需要先檢查這個分割區：在 Windows 裡執行 chkdsk /f 並重新啟動</string>
+    <string name="wintool_ntfs_open">Windows 沒有完全關機</string>
+    <string name="wintool_image_damaged">映像檔案已損壞</string>
+    <string name="wintool_image_sparse">不支援 Android 的 sparse 映像</string>
+    <string name="wintool_image_large">映像（%1$s）比分割區（%2$s）大</string>
+    <string name="wintool_backup_space">儲存位置需要 %1$s，只有 %2$s 可用</string>
+    <string name="wintool_file_unusable">這個位置無法使用，請選擇其他位置</string>
+    <string name="wintool_partition_protected">這個分割區屬於裝置系統，不能修改</string>
+    <string name="wintool_partition_changed">分割區已經變化，請重新開啟頁面</string>
+    <string name="wintool_partition_room">空間不足，最多 %1$s</string>
+    <string name="wintool_fs_fixed">%1$s 檔案系統不支援這樣調整大小</string>
+    <string name="wintool_fs_full">檔案系統裡的資料放不下</string>
+    <string name="wintool_fs_busy">檔案系統忙碌中，請稍後重試</string>
+    <string name="wintool_fs_refused">檔案系統拒絕了新的大小：%1$s</string>
+    <string name="wintool_userdata_grow">%1$s 只能在沒有掛載時放大，而 Android 執行期間一直在使用 userdata。</string>
+    <string name="wintool_userdata_fixed">%1$s 不能在 Android 使用時縮小</string>
+    <string name="wintool_userdata_full">可用空間只有 %1$s，其中 %2$s 必須保留</string>
+    <string name="wintool_tool_failed">%1$s 執行失敗</string>
+    <string name="wintool_argument">內部錯誤：參數 %1$s = %2$s</string>
+    <string name="wintool_file_unreadable">無法讀取 %1$s：%2$s</string>
+    <string name="wintool_disk_format">不支援 %1$s 格式的磁碟</string>
+    <string name="wintool_disk_no_table">磁碟沒有 GPT 分割表</string>
+    <string name="wintool_disk_damaged">磁碟已損壞：%1$s（%2$s）</string>
+    <string name="wintool_disk_layout">分割區配置不符：需要 %1$s，實際是 %2$s</string>
+    <string name="wintool_partition_not_found">沒有分割區 %1$s，共 %2$s 個分割區</string>
+    <string name="wintool_resize_range">容量 %1$s 超出範圍：%2$s 到 %3$s</string>
+    <string name="wintool_disk_in_use">正在使用中：%1$s</string>
+    <string name="wintool_disk_full">空間不足</string>
+    <string name="wintool_output_exists">檔案已存在</string>
+    <string name="wintool_network">無法連線 %1$s：%2$s</string>
+    <string name="wintool_service_busy">伺服器忙碌，請稍後重試</string>
+    <string name="wintool_service_failed">伺服器傳回錯誤 %1$s（%2$s）</string>
+    <string name="wintool_download_failed">下載失敗：%1$s（%2$s）</string>
+    <string name="wintool_cache_busy">更新快取正在使用中</string>
+    <string name="wintool_update_not_found">找不到版本 %1$s（%2$s）</string>
+    <string name="wintool_no_apps">版本 %1$s 不含預先安裝的應用程式</string>
+    <string name="wintool_app_unknown">沒有應用程式 %1$s</string>
+    <string name="wintool_app_failed">應用程式 %1$s 安裝失敗：%2$s</string>
+    <string name="wintool_driver_not_found">沒有驅動程式 %1$s</string>
+    <string name="wintool_driver_arch">驅動程式 %1$s 適用於 %3$s，需要 %2$s</string>
+    <string name="wintool_driver_invalid">驅動程式 %1$s 無法使用：%2$s</string>
     <string name="remoteapp_windows_home_hint">Windows 家用版不支援</string>
     <string name="remoteapp_session_mutex_hint">與桌面主控台共用一個工作階段</string>
     <string name="windows_tweaks_intro">目前設定</string>

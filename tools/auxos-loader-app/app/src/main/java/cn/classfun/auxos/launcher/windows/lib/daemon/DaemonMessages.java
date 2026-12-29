@@ -6,6 +6,11 @@ import android.content.Context;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import org.json.JSONObject;
+
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.regex.Pattern;
 
 import cn.classfun.auxos.launcher.R;
@@ -18,6 +23,20 @@ public final class DaemonMessages {
     @NonNull
     static String notConnected(@NonNull Context context) {
         return context.getString(R.string.windows_disks_not_connected);
+    }
+
+    /** By its message: what an error is about, so that the screens can go on passing the message around. */
+    private static final Map<String, JSONObject> KNOWN = Collections.synchronizedMap(new LinkedHashMap<>() {
+        @Override
+        protected boolean removeEldestEntry(Entry<String, JSONObject> eldest) {
+            return size() > 32;
+        }
+    });
+
+    /** `result` is that of a task that failed with `message`. */
+    static void remember(@Nullable String message, @Nullable JSONObject result) {
+        var error = result == null ? null : result.optJSONObject("why");
+        if (error != null && message != null) KNOWN.put(message.trim(), error);
     }
 
     /** What there is of the two. The screens have texts of their own for the codes they know. */
@@ -35,6 +54,9 @@ public final class DaemonMessages {
     @Nullable
     public static String explain(@NonNull Context context, @Nullable String message) {
         if (message == null) return null;
+        var error = KNOWN.get(message.trim());
+        var known = error == null ? null : WintoolErrors.text(context, error);
+        if (known != null) return known + "\n\n" + message.trim();
         var m = REFUSED.matcher(message.trim());
         if (!m.matches()) return message;
         var what = field(context, m.group(2));

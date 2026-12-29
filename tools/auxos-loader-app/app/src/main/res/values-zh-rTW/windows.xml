@@ -17,11 +17,9 @@
     <string name="disk_partmgr_flags_hint">旗標（逗號分隔：esp,boot,hidden）</string>
     <string name="disk_partmgr_format">格式化分割區</string>
     <string name="disk_partmgr_label_hint">分割區標籤（可選）</string>
-    <string name="disk_partmgr_min_shrink_err">目標大小低於最小可縮小下限（%1$d MiB）</string>
     <string name="disk_partmgr_note_ntfs_chkdsk">此 NTFS 分割區已標記為待檢查。再次調整大小前，請在 Windows 中執行 chkdsk C: /f 並重新啟動 Windows；系統不一定會自動檢查。</string>
     <string name="disk_partmgr_preview_title">預覽待套用變更</string>
     <string name="disk_partmgr_resize">調整大小</string>
-    <string name="disk_partmgr_size_mib_hint">大小（MiB，最小 %1$d - 最大 %2$d）</string>
     <string name="disk_partmgr_title">磁碟分割區管理員</string>
     <string name="disk_partmgr_type_keep">保持目前類型</string>
     <string name="edit_vm_tpm_enabled">模擬 TPM 2.0</string>
@@ -44,6 +42,12 @@
     <string name="preop_change_tweaks">系統調整</string>
     <string name="preop_change_winop">Windows 設定</string>
     <string name="preop_snap_confirm_title">確認修改磁碟</string>
+    <string name="saf_export_channel_name">離線磁碟檔案匯出</string>
+    <string name="saf_export_stop_all">全部停止</string>
+    <string name="saf_write_incomplete_message">%1$s 未能完整寫入磁碟映像，映像中的檔案不完整，請重新儲存。</string>
+    <string name="saf_writeback_channel_name">磁碟檔案寫回提醒</string>
+    <string name="saf_writeback_failed_message">無法將 %1$s 寫回磁碟映像，已為您保留副本至：%2$s</string>
+    <string name="saf_writeback_failed_title">磁碟檔案寫回失敗</string>
     <string name="task_cancel_failed">傳送取消請求失敗：%s</string>
     <string name="text_input_item_range">範圍：%1$s - %2$s</string>
     <string name="uup_cache_build_detail_fmt">版本 %1$s，%2$s\n檔案：%3$d 個（%4$s）\n僅此版本使用：%5$s\n\n不必下載即可建立：\n%6$s</string>

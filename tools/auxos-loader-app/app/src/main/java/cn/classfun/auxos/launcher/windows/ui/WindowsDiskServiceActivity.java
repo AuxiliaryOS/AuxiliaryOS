@@ -972,6 +972,8 @@ public final class WindowsDiskServiceActivity extends SwipeableTabActivity {
         btnPartitionManager.setOnClickListener(v -> {
             if (selectedDiskId == null || selectedDiskId.isEmpty())
                 Toast.makeText(this, R.string.windows_service_select_disk_first, Toast.LENGTH_SHORT).show();
+            else if (physical())
+                startActivity(new Intent(this, cn.classfun.auxos.launcher.windows.PhysicalDisksActivity.class));
             else
                 partitionsLauncher.launch(DiskPartitionsActivity.createIntent(this, java.util.UUID.fromString(selectedDiskId)));
         });
@@ -1179,7 +1181,15 @@ public final class WindowsDiskServiceActivity extends SwipeableTabActivity {
             .show();
     }
 
+    /** Whether it is on a partition of the device, which AuxOS starts without further ado. */
+    private boolean physical() {
+        for (DiskConfig d : disks) if (d.physical && d.getId().toString().equals(selectedDiskId)) return true;
+        return false;
+    }
+
     private void updateTargetDiskRow() {
+        btnWinvdisks.setVisibility(physical() ? View.GONE : View.VISIBLE);
+        btnVerifyDisk.setVisibility(physical() ? View.GONE : View.VISIBLE); // it looks at the form of an image
         if (selectedDiskId == null || selectedDiskId.isEmpty()) {
             rowTargetDisk.setSubtitle(getString(R.string.windows_tools_select_disk_hint));
             collapsingToolbar.setTitle(getString(R.string.windows_service_title));
@@ -1208,7 +1218,7 @@ public final class WindowsDiskServiceActivity extends SwipeableTabActivity {
             List<DiskConfig> loaded = new ArrayList<>();
             try {
                 DiskStore store = new DiskStore();
-                store.load(this);
+                store.load(this, selectedDiskId);
                 for (int i = 0; i < store.size(); i++) {
                     loaded.add(store.get(i));
                 }
@@ -1883,6 +1893,7 @@ public final class WindowsDiskServiceActivity extends SwipeableTabActivity {
     private void renderPartitionTable(@Nullable WindowsOperationClient.PartitionTable pt) {
         if (tvPartitionsSummary == null || boxPartitionsList == null) return;
         boxPartitionsList.removeAllViews();
+        tvPartitionsSummary.setVisibility(physical() ? View.GONE : View.VISIBLE);
         if (pt == null || pt.partitions.isEmpty()) {
             tvPartitionsSummary.setText(getString(R.string.windows_service_partitions_empty));
             return;

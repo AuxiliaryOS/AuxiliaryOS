@@ -1,6 +1,55 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
+    <string name="wintool_usb_unsupported">This device cannot be a USB disk</string>
+    <string name="wintool_usb_busy">Another disk is lent over USB already</string>
+    <string name="wintool_usb_refused">USB: %1$s</string>
+    <string name="wintool_block_device">The kernel cannot make a disk of it: %1$s</string>
+    <string name="saf_export_ongoing_text">%1$s</string>
+    <string name="saf_export_ongoing_title">Files of %1$d disks are open to other apps</string>
+    <string name="wintool_fs_unchecked">Restart Android first, so that it checks the file system</string>
+    <string name="wintool_fs_unsettled">The file system was made smaller but is not in order. Do not restart; try again first.</string>
+    <string name="wintool_ntfs_check">Windows has to check this volume first: run chkdsk /f in Windows and restart it</string>
+    <string name="wintool_ntfs_open">Windows was not shut down completely</string>
+    <string name="wintool_image_damaged">The image file is damaged</string>
+    <string name="wintool_image_sparse">Sparse images of Android are not supported</string>
+    <string name="wintool_image_large">The image (%1$s) is larger than the partition (%2$s)</string>
+    <string name="wintool_backup_space">%1$s are needed there, %2$s are free</string>
+    <string name="wintool_file_unusable">This place cannot be used, choose another one</string>
+    <string name="wintool_partition_protected">This partition belongs to the device and cannot be changed</string>
+    <string name="wintool_partition_changed">The partition is no longer where it was</string>
+    <string name="wintool_partition_room">Too little room, at most %1$s</string>
+    <string name="wintool_fs_fixed">The size of %1$s cannot be changed</string>
+    <string name="wintool_fs_full">What is in the file system does not fit</string>
+    <string name="wintool_fs_busy">The file system is busy, try again later</string>
+    <string name="wintool_fs_refused">The file system refused the new size: %1$s</string>
+    <string name="wintool_userdata_grow">%1$s can only grow while nothing uses it, and Android uses userdata as long as it runs.</string>
+    <string name="wintool_userdata_fixed">%1$s cannot shrink while Android uses it</string>
+    <string name="wintool_userdata_full">Only %1$s are free, %2$s of them have to stay</string>
+    <string name="wintool_tool_failed">%1$s failed</string>
+    <string name="wintool_argument">Internal error: argument %1$s = %2$s</string>
+    <string name="wintool_file_unreadable">Cannot read %1$s: %2$s</string>
+    <string name="wintool_disk_format">Disk format %1$s is not supported</string>
+    <string name="wintool_disk_no_table">The disk has no GPT partition table</string>
+    <string name="wintool_disk_damaged">The disk is damaged: %1$s (%2$s)</string>
+    <string name="wintool_disk_layout">The partitions do not fit: %1$s expected, %2$s found</string>
+    <string name="wintool_partition_not_found">No partition %1$s, there are %2$s</string>
+    <string name="wintool_resize_range">%1$s is out of range: %2$s to %3$s</string>
+    <string name="wintool_disk_in_use">In use: %1$s</string>
+    <string name="wintool_disk_full">Not enough space</string>
+    <string name="wintool_output_exists">The file exists already</string>
+    <string name="wintool_network">Cannot reach %1$s: %2$s</string>
+    <string name="wintool_service_busy">The server is busy</string>
+    <string name="wintool_service_failed">The server answered with error %1$s (%2$s)</string>
+    <string name="wintool_download_failed">Download failed: %1$s (%2$s)</string>
+    <string name="wintool_cache_busy">The update cache is in use</string>
+    <string name="wintool_update_not_found">No update %1$s for %2$s</string>
+    <string name="wintool_no_apps">Version %1$s has no preinstalled apps</string>
+    <string name="wintool_app_unknown">No app %1$s</string>
+    <string name="wintool_app_failed">App %1$s was not installed: %2$s</string>
+    <string name="wintool_driver_not_found">No driver %1$s</string>
+    <string name="wintool_driver_arch">Driver %1$s is for %3$s, %2$s is needed</string>
+    <string name="wintool_driver_invalid">Driver %1$s cannot be used: %2$s</string>
     <string name="remoteapp_windows_home_hint">Not in Windows Home</string>
     <string name="remoteapp_session_mutex_hint">Shares one session with the console</string>
     <string name="windows_tweaks_intro">Current settings</string>

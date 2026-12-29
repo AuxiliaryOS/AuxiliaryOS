@@ -41,9 +41,9 @@ bool ConfigurationService::is_disk(const std::string& path) const {
     }
 }
 
-std::shared_ptr<config::DiskFileLeases::Lease> ConfigurationService::lease(const std::string& path, bool write) {
+std::shared_ptr<config::DiskFileLeases::Lease> ConfigurationService::lease(const std::string& path, bool write, const std::string& conflict_message) {
     allowed_.check_existing(path);
-    auto lease = leases_.acquire({{path, write}});
+    auto lease = leases_.acquire({{path, write}}, conflict_message);
     allowed_.check_opened(path, lease->read_fd(path));
     if (write)
         if (const auto user = image_in_use(lease->read_fd(path)); !user.empty())

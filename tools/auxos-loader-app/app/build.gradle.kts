@@ -346,6 +346,8 @@ android {
             useLegacyPackaging = true
             // else it is stripped, and is no longer the file of WINTOOL_SHA256
             keepDebugSymbols += "**/libwintool.so"
+            // the file system tools: static programs, stripped already
+            keepDebugSymbols += listOf("mke2fs", "e2fsck", "resize2fs", "mkfs.f2fs", "fsck.f2fs", "mkfs.exfat").map { "**/lib$it.so" }
         }
     }
     androidResources {

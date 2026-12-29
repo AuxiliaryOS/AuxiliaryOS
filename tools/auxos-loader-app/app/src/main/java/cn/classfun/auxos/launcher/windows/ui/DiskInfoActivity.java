@@ -42,11 +42,14 @@ import java.util.function.Consumer;
 import cn.classfun.auxos.launcher.R;
 import cn.classfun.auxos.launcher.ui.PageActivity;
 import cn.classfun.auxos.launcher.ui.Ui;
+import cn.classfun.auxos.launcher.windows.ExportDialog;
+import cn.classfun.auxos.launcher.windows.UsbExportDialog;
 import cn.classfun.auxos.launcher.windows.disk.DiskFormat;
 import cn.classfun.auxos.launcher.windows.lib.daemon.DaemonConnection;
 import cn.classfun.auxos.launcher.windows.lib.daemon.WindowsOperationClient;
 import cn.classfun.auxos.launcher.windows.lib.store.disk.DiskConfig;
 import cn.classfun.auxos.launcher.windows.lib.store.disk.DiskStore;
+import cn.classfun.auxos.launcher.windows.lib.store.disk.UsbExport;
 
 /** A disk: what it is, its snapshots, and what can be done with it. */
 public final class DiskInfoActivity extends PageActivity {
@@ -101,6 +104,12 @@ public final class DiskInfoActivity extends PageActivity {
     private List<DiskConfig> disks = List.of();
     @Nullable
     private DiskConfig disk;
+    /** What is lent over USB. */
+    @Nullable
+    private UsbExport usb;
+    /** Of its files to other apps. */
+    @Nullable
+    private String export;
     @Nullable
     private Node root;
     private Tab tab = Tab.INFO;
@@ -141,7 +150,8 @@ public final class DiskInfoActivity extends PageActivity {
             var all = new ArrayList<DiskConfig>();
             DiskConfig own = null;
             Node tree = null;
-            String error = null, answer = "";
+            String error = null, answer = "", lent = null;
+            UsbExport lentUsb = null;
             try {
                 store.load(this);
                 for (int i = 0; i < store.size(); i++) {
@@ -149,6 +159,9 @@ public final class DiskInfoActivity extends PageActivity {
                     if (store.get(i).getId().equals(id)) own = store.get(i);
                     answer += store.get(i).getFullPath() + store.get(i).diskSize + store.get(i).allocated;
                 }
+                lent = ExportDialog.exportOf(this, id.toString());
+                lentUsb = UsbExport.status();
+                answer += lent + lentUsb;
                 if (own != null && own.getFormat() == DiskFormat.VHDX) {
                     var nodes = WindowsOperationClient.runBlocking(operation("disk-layers", id), null);
                     tree = tree(nodes);
@@ -161,6 +174,8 @@ public final class DiskInfoActivity extends PageActivity {
             var first = tree;
             var why = error;
             var said = answer;
+            var exported = lent;
+            var overUsb = lentUsb;
             runOnUiThread(() -> {
                 if (gone() || mine != asked || busy) return;
                 if (found == null && why == null) {
@@ -172,6 +187,8 @@ public final class DiskInfoActivity extends PageActivity {
                 shown = said;
                 disks = all;
                 disk = found;
+                export = exported;
+                usb = overUsb;
                 root = first;
                 show();
             });
@@ -478,6 +495,12 @@ public final class DiskInfoActivity extends PageActivity {
 
         var actions = new ArrayList<Choice>();
         actions.add(new Choice("Windows 磁盘设置", () -> startActivity(WindowsDiskServiceActivity.createIntent(this, id))));
+        actions.add(export == null
+            ? new Choice("导出到文件管理", () -> ExportDialog.start(this, ui, id.toString(), disk.getName(), this::load))
+            : new Choice("停止导出", () -> ExportDialog.stop(this, export, this::load)));
+        var usbDialog = new UsbExportDialog(this, ui, this::load);
+        actions.add(usb != null && usb.id().equals(id.toString()) ? new Choice("断开 USB 挂载", usbDialog::stop)
+            : new Choice("USB 挂载", () -> usbDialog.image(id.toString(), disk.getName())));
         actions.add(new Choice("分区管理", () -> startActivity(DiskPartitionsActivity.createIntent(this, id))));
         if (vhdx && !disk.differencing) actions.add(new Choice("调整容量", () -> resize(disk)));
         if (vhdx) actions.add(new Choice("创建快照", () -> snapshot(disk)));

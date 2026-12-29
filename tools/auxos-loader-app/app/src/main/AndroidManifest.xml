@@ -3,6 +3,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
 
     <application
         android:name=".LauncherApp"
@@ -92,6 +95,31 @@
             android:exported="false"
             android:theme="@style/Theme.AuxOSLauncher"
             android:windowSoftInputMode="adjustNothing" />
+        <!-- the files of the disks that the user lends to other apps -->
+        <provider
+            android:name=".windows.lib.provider.DiskDocumentsProvider"
+            android:authorities="${applicationId}.documents"
+            android:exported="true"
+            android:grantUriPermissions="true"
+            android:permission="android.permission.MANAGE_DOCUMENTS">
+            <intent-filter>
+                <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
+            </intent-filter>
+        </provider>
+
+        <receiver
+            android:name=".windows.lib.provider.SafExportStopReceiver"
+            android:exported="false" />
+
+        <!-- as long as a computer has a disk of this device over USB -->
+        <service
+            android:name=".windows.UsbExportService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Lends a disk of this device to a computer over USB until the user ends it" />
+        </service>
     </application>
 
 </manifest>

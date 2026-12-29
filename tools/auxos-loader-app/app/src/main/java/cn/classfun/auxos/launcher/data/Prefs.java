@@ -70,6 +70,21 @@ public final class Prefs {
         store.edit().putString("cmdline", cmdline).apply();
     }
 
+    /** See BootDefault; null: AuxOS itself (the default). */
+    @Nullable
+    public String bootDefault() {
+        return store.getString("boot_default", null);
+    }
+
+    public void setBootDefault(@Nullable String chosen) {
+        store.edit().putString("boot_default", chosen).apply();
+    }
+
+    /** `listener` has to be kept by somebody. */
+    public void listen(@NonNull SharedPreferences.OnSharedPreferenceChangeListener listener) {
+        store.registerOnSharedPreferenceChangeListener(listener);
+    }
+
     /** The built-in AuxOS version last unpacked (see ImageStore). */
     @Nullable
     String builtinUnpacked() {

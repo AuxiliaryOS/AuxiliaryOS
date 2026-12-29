@@ -50,6 +50,9 @@ struct DiskPartitionTable {
     std::vector<DiskPartitionInfo> partitions;
 };
 
+// Whether the functions below can read it. They cannot when not all blocks of a VHDX are there; wintool can.
+bool readable_here(const std::string& image_path);
+
 // Read-only directory listing inside a raw or QCOW2 v2/v3 Windows disk image
 // (including backing-file overlay chains).
 // Supports GPT ESP (FAT32) and Windows NTFS partitions without external dependencies.

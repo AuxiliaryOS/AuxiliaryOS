@@ -20,11 +20,9 @@
     <string name="disk_partmgr_flags_hint">Flags (comma-separated: esp,boot,hidden)</string>
     <string name="disk_partmgr_format">Format partition</string>
     <string name="disk_partmgr_label_hint">Partition label (optional)</string>
-    <string name="disk_partmgr_min_shrink_err">Target size is below minimum shrinkable size (%1$d MiB)</string>
     <string name="disk_partmgr_note_ntfs_chkdsk">The NTFS partition is marked for a check. Before resizing it again, run chkdsk C: /f in Windows and restart Windows; it may not do this by itself.</string>
     <string name="disk_partmgr_preview_title">Review queued changes</string>
     <string name="disk_partmgr_resize">Resize partition</string>
-    <string name="disk_partmgr_size_mib_hint">Size (MiB, min %1$d - max %2$d)</string>
     <string name="disk_partmgr_title">Partition Manager</string>
     <string name="disk_partmgr_type_keep">Keep current type</string>
     <string name="edit_vm_tpm_enabled">Emulated TPM 2.0</string>
@@ -48,6 +46,12 @@
     <string name="preop_change_tweaks">system tweaks</string>
     <string name="preop_change_winop">Windows settings</string>
     <string name="preop_snap_confirm_title">Confirm Disk Modification</string>
+    <string name="saf_export_channel_name">Offline disk file exports</string>
+    <string name="saf_export_stop_all">Stop all</string>
+    <string name="saf_write_incomplete_message">Not all of %1$s could be written to the disk image: the file there is incomplete. Save it again.</string>
+    <string name="saf_writeback_channel_name">Disk file writeback alerts</string>
+    <string name="saf_writeback_failed_message">Could not write %1$s back to the disk image. Your copy was saved to %2$s.</string>
+    <string name="saf_writeback_failed_title">Disk file save failed</string>
     <string name="task_cancel_failed">Failed to send cancel request: %s</string>
     <string name="text_input_item_range">Range: %1$s - %2$s</string>
     <string name="uup_cache_build_detail_fmt">Build %1$s, %2$s\nFiles: %3$d (%4$s)\nOnly used by this build: %5$s\n\nCan be created without downloading:\n%6$s</string>

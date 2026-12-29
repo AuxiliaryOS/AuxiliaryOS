@@ -42,6 +42,10 @@ private:
     std::function<void()> check_;
 };
 
+// What wintool said last on this thread when it failed: {code, details}, for the failure with that `message`. Null if
+// that came from something else, or wintool had no code for it.
+Json::Value last_wintool_error(const std::string& message);
+
 // Runs offline Windows image inspection, creation (ISO/WIM/ESD -> raw/qcow2),
 // UUP catalog query, and offline servicing (drivers, certificates, BCD, unattend,
 // reset-specialize) through the packaged `wintool` binary.

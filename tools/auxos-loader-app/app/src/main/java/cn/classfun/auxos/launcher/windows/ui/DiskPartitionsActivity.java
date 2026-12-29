@@ -187,7 +187,7 @@ public final class DiskPartitionsActivity extends PageActivity implements Partit
         boolean waiting = !segment.isGap && part.optBoolean("pending");
         var known = info;
         var row = ui.entry(busy || waiting || known == null ? null : () -> {
-            if (segment.isGap) PartitionDialogs.showCreateDialog(this, id, known, segment, sector, queue, this::applied);
+            if (segment.isGap) PartitionDialogs.showGap(this, id, known, segment, sector, queue, this::applied);
             else PartitionDialogs.showPartitionActions(this, id, known, segment, sector, queue, this::applied);
         });
         row.setMinimumHeight(ui.dp(60));

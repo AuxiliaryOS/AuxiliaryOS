@@ -23,11 +23,13 @@ import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 
+import cn.classfun.auxos.launcher.data.BootDefault;
 import cn.classfun.auxos.launcher.data.ImageKind;
 import cn.classfun.auxos.launcher.data.ImageStore;
 import cn.classfun.auxos.launcher.data.Prefs;
 import cn.classfun.auxos.launcher.data.StoredImage;
 import cn.classfun.auxos.launcher.kexec.BootRunner;
+import cn.classfun.auxos.launcher.windows.lib.store.disk.UsbExport;
 import cn.classfun.auxos.launcher.root.Root;
 
 /** The launcher's state and what changes it. For the main thread. */
@@ -232,7 +234,7 @@ public final class LauncherViewModel extends AndroidViewModel {
     public void startBoot() {
         if (run != null) return;
         // one line for the kernel, whatever the text box held
-        var cmdline = String.join(" ", Cmdline.tokens(now.cmdline));
+        var cmdline = BootDefault.addTo(String.join(" ", Cmdline.tokens(now.cmdline)), prefs.bootDefault());
         var problem = Cmdline.error(cmdline);
         if (problem != null) {
             now.message = "命令行无效：" + problem;
@@ -247,6 +249,7 @@ public final class LauncherViewModel extends AndroidViewModel {
         new Thread(() -> {
             String error = null;
             try {
+                if (UsbExport.status() != null) UsbExport.stop(); // the computer's writes have to be on the storage
                 var plan = plan(kernel, initramfs, adbKeys, cmdline, keepDisplay);
                 new BootRunner(getApplication(), plan, listener(current), () -> current.cancelled).run();
             } catch (BootRunner.Cancelled e) {

@@ -59,10 +59,13 @@ public abstract class PageActivity extends AppCompatActivity {
         return intent.putExtra(EXTRA_DISK_ID, id.toString());
     }
 
-    /** Empty, but for the title. */
-    protected void clear(@NonNull String title) {
+    /** Empty, but for the title; its row is there for more. */
+    @NonNull
+    protected LinearLayout clear(@NonNull String title) {
         page.removeAllViews();
-        page.addView(ui.header(title, () -> getOnBackPressedDispatcher().onBackPressed()));
+        var header = ui.header(title, () -> getOnBackPressedDispatcher().onBackPressed());
+        page.addView(header);
+        return header;
     }
 
     protected void add(@NonNull View view) {

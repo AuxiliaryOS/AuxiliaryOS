@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "pkg/windows_disk_fs.h"
 #include "common/host_path_mapper.h"
+#include "host/partitions.h"
 #include "pkg/vhdx.hpp"
 #include "services/context.h"
 
@@ -1129,15 +1130,34 @@ uint64_t stream_ntfs_file(
     return real_size;
 }
 
+// A Windows on partitions of the device has a device for each of the two, and no table to look for in them.
+std::string volume_path(const std::string& image_path, const std::string& partition) {
+    const auto physical = image_path.starts_with("/dev/block/") ? physical_windows(image_path) : std::nullopt;
+    return !physical ? image_path : partition == "esp" ? physical->esp : physical->windows;
+}
+std::vector<PartitionSlice> volumes_of(const VirtualDisk& disk, const std::string& image_path, const std::string& partition) {
+    if (!image_path.starts_with("/dev/block/")) return parse_gpt(disk);
+    return {{0, disk.size(), partition == "esp", partition != "esp"}};
+}
+
 } // namespace
+
+bool readable_here(const std::string& image_path) {
+    try {
+        const VirtualDisk disk(image_path);
+        return true;
+    } catch (const std::exception&) {
+        return false;
+    }
+}
 
 DiskFsListing list_windows_disk_directory(
     const std::string& image_path,
     const std::string& partition,
     const std::string& raw_dir_path,
     const std::string& query) {
-    VirtualDisk disk(image_path);
-    auto parts = parse_gpt(disk);
+    VirtualDisk disk(volume_path(image_path, partition));
+    auto parts = volumes_of(disk, image_path, partition);
     if (parts.empty()) {
         throw std::runtime_error("No GPT partitions found in disk image");
     }
@@ -1188,8 +1208,8 @@ DiskFsFilePreview read_windows_disk_file_preview(
     const std::string& partition,
     const std::string& raw_file_path,
     size_t max_bytes) {
-    VirtualDisk disk(image_path);
-    auto parts = parse_gpt(disk);
+    VirtualDisk disk(volume_path(image_path, partition));
+    auto parts = volumes_of(disk, image_path, partition);
     if (parts.empty()) throw std::runtime_error("No GPT partitions found in disk image");
     const auto path_parts = split_win_path(raw_file_path);
 
@@ -1244,8 +1264,8 @@ uint64_t extract_windows_disk_file(
     const std::string& partition,
     const std::string& raw_file_path,
     const std::string& host_dest_path) {
-    VirtualDisk disk(image_path);
-    auto parts = parse_gpt(disk);
+    VirtualDisk disk(volume_path(image_path, partition));
+    auto parts = volumes_of(disk, image_path, partition);
     if (parts.empty()) throw std::runtime_error("No GPT partitions found in disk image");
     const auto path_parts = split_win_path(raw_file_path);
 

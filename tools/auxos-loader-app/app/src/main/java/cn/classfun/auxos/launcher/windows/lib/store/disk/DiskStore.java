@@ -33,7 +33,12 @@ public final class DiskStore {
     }
 
     public void load(@NonNull Context ignored) throws IOException, JSONException {
-        var answer = call(new JSONObject().put("command", "disk_list"));
+        load(ignored, null);
+    }
+
+    /** `with`: a Windows partition by its GUID, which goes on the list too. */
+    public void load(@NonNull Context ignored, @Nullable String with) throws IOException, JSONException {
+        var answer = call(new JSONObject().put("command", "disk_list").put("with", with));
         disks.clear();
         var rows = answer.optJSONArray("disks");
         if (rows == null) rows = new JSONArray();
@@ -41,13 +46,18 @@ public final class DiskStore {
         freeBytes = answer.optLong("free_bytes", -1);
     }
 
-    /** The partitions of the device's own storage, in the order they lie on it. */
+    /** The units of the device's own storage. */
     @NonNull
-    public static List<Partition> partitions() throws IOException, JSONException {
-        var rows = call(new JSONObject().put("command", "partition_list")).getJSONArray("partitions");
-        var partitions = new ArrayList<Partition>();
-        for (int i = 0; i < rows.length(); i++) partitions.add(new Partition(rows.getJSONObject(i)));
-        return partitions;
+    public static List<PhysicalDisk> physicalDisks() throws IOException, JSONException {
+        var rows = call(new JSONObject().put("command", "physical_disk_list")).getJSONArray("disks");
+        var units = new ArrayList<PhysicalDisk>();
+        for (int i = 0; i < rows.length(); i++) units.add(PhysicalDisk.of(rows.getJSONObject(i)));
+        return units;
+    }
+
+    /** See partition_edit.h for the actions. */
+    public static void editPartition(@NonNull JSONObject operation) throws IOException, JSONException, InterruptedException {
+        WindowsOperationClient.runBlocking(operation, null);
     }
 
     /** What the downloaded updates take. */

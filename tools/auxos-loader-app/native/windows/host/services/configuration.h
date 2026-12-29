@@ -26,6 +26,7 @@ public:
 
     // `file` keeps the list; the disks right in `folder` are always on it. None is outside of `allowed`.
     ConfigurationService(std::string file, std::string folder, const AllowedPaths& allowed);
+    const ConfigurationService* disks() const { return this; }
     ConfigurationSnapshot snapshot(const CallContext& caller);
     // Its ID, new or the one it had.
     std::string add_disk(const std::string& path);
@@ -35,7 +36,7 @@ public:
     void erase_file(const std::string& path);
     std::string disk_path(const std::string& id);
     // For an operation; one that writes is refused while anything else works with the disk.
-    std::shared_ptr<config::DiskFileLeases::Lease> lease(const std::string& path, bool write);
+    std::shared_ptr<config::DiskFileLeases::Lease> lease(const std::string& path, bool write, const std::string& conflict_message = {});
 
 private:
     Json::Value load() const;

@@ -13,6 +13,7 @@ struct droidvm_process_limit { int resource; rlim_t soft, hard; };
 struct droidvm_process_user { uid_t uid; const gid_t* groups; size_t group_count; }; // The main group has the uid's number.
 struct droidvm_process_options {
     char* const* argv;
+    const char* program; // NULL: argv[0]. For programs that go by the name they are called.
     char* const* envp; // NULL inherits the parent's environment, as the JNI did.
     const char* directory;
     const int* preserve_fds;

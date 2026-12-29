@@ -6,6 +6,8 @@
 #include "common/wire.h"
 #include "host/service.h"
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <unistd.h>
 
 int main(int argc, char** argv) {
@@ -16,6 +18,10 @@ int main(int argc, char** argv) {
     droidvm::WindowsDisks disks({argv[1], argv[2], argv[2], argv[3], argv[4]});
     bool good = true;
     for (int i = 5; i < argc; ++i) {
+        if (std::strncmp(argv[i], "wait:", 5) == 0) { // what an earlier request started stays that long
+            sleep(unsigned(std::atoi(argv[i] + 5)));
+            continue;
+        }
         std::string answer;
         try {
             Json::Value request = droidvm::wire::parse(argv[i]);

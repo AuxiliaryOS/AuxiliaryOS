@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "partitions.h"
 #include "common/fd.h"
+#include "gpt.h"
+#include "partition_edit.h"
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -8,9 +10,12 @@
 #include <fcntl.h>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <set>
+#include <sstream>
 #include <string>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/sysmacros.h>
 #include <unistd.h>
 #include <vector>
@@ -161,6 +166,11 @@ std::string line_of(const fs::path& file) {
     return line;
 }
 
+std::string trimmed(std::string text) {
+    text.erase(text.find_last_not_of(" \t") + 1);
+    return text.erase(0, std::min(text.find_first_not_of(" \t"), text.size()));
+}
+
 uint64_t number_of(const fs::path& file) {
     const auto line = line_of(file);
     return std::strtoull(line.c_str(), nullptr, 10);
@@ -179,7 +189,26 @@ std::set<std::string> used_devices() {
 }
 }
 
-Json::Value list_partitions() {
+namespace {
+// Of what is mounted on `where`: the partition itself does not say when all of it is encrypted.
+std::string mounted_type(const std::string& where) {
+    std::ifstream mounts("/proc/self/mountinfo");
+    std::string found;
+    for (std::string line; std::getline(mounts, line);) {
+        // ID PARENT MAJOR:MINOR ROOT WHERE OPTIONS ... - TYPE SOURCE OPTIONS
+        std::istringstream words(line);
+        std::string word, at;
+        for (int i = 0; i < 5; ++i) words >> at;
+        while (words >> word && word != "-") {}
+        if (at == where && words >> word) found = word;
+    }
+    return found;
+}
+}
+
+std::string file_system_type(int fd) { return look(fd).type; }
+
+Json::Value list_disks() {
     Json::Value rows(Json::arrayValue);
     struct stat st{};
     const auto userdata = !stat("/dev/block/by-name/userdata", &st) && S_ISBLK(st.st_mode)
@@ -195,6 +224,11 @@ Json::Value list_partitions() {
     for (const auto& disk : disks) {
         std::vector<Json::Value> parts;
         uint64_t data_end = 0;
+        // The kernel keeps the names that it read when the device started.
+        std::optional<Gpt> table;
+        if (const Fd file(open(("/dev/block/" + disk.filename().string()).c_str(), O_RDONLY | O_CLOEXEC)); file.get() >= 0) try {
+            table.emplace(file.get(), uint32_t(number_of(disk / "queue/logical_block_size")), number_of(disk / "size") * 512);
+        } catch (const std::exception&) {} // it can be looked at all the same
         for (const auto& entry : fs::directory_iterator(disk, error)) {
             if (!fs::exists(entry.path() / "partition", error)) continue;
             Json::Value row(Json::objectValue);
@@ -204,9 +238,20 @@ Json::Value list_partitions() {
             for (std::string line; std::getline(about, line);)
                 if (line.starts_with("PARTNAME=")) row["name"] = line.substr(9);
             if (!row.isMember("name")) row["name"] = "";
+            const auto number = number_of(entry.path() / "partition");
+            uint64_t room = 0;
+            if (table) try {
+                const auto& known = table->at(int(number));
+                row["name"] = known.name;
+                row["guid"] = Gpt::text(known.id);
+                row["esp"] = known.type == Gpt::efi_system;
+                room = table->room_at(start + size);
+            } catch (const std::exception&) {}
             row["device"] = device;
-            row["disk"] = disk.filename().string();
-            row["number"] = Json::UInt64(number_of(entry.path() / "partition"));
+            row["number"] = Json::UInt64(number);
+            row["max_size"] = Json::UInt64(size + room);
+            row["min_size"] = 0;
+            if (!row.isMember("guid")) row["guid"] = "", row["esp"] = false;
             row["start"] = Json::UInt64(start);
             row["size"] = Json::UInt64(size);
             bool held = used.contains(id);
@@ -217,15 +262,54 @@ Json::Value list_partitions() {
             row["type"] = found.type;
             row["label"] = found.label;
             row["uuid"] = found.uuid;
-            if (!userdata.empty() && id == userdata) data_end = start + size;
+            row["userdata"] = !userdata.empty() && id == userdata;
+            if (row["userdata"].asBool()) {
+                data_end = start + size;
+                if (found.type.empty()) row["type"] = mounted_type("/data");
+                struct statvfs space{};
+                if (!statvfs("/data", &space)) {
+                    const auto free = uint64_t(space.f_bavail) * space.f_frsize;
+                    row["min_size"] = Json::UInt64(free > userdata_reserve ? size - std::min(size, free - userdata_reserve) : size);
+                }
+            }
             parts.push_back(std::move(row));
         }
         std::sort(parts.begin(), parts.end(), [](const auto& a, const auto& b) { return a["start"].asUInt64() < b["start"].asUInt64(); });
+        if (parts.empty()) continue;
+        Json::Value unit(Json::objectValue);
+        unit["name"] = disk.filename().string();
+        unit["vendor"] = trimmed(line_of(disk / "device/vendor"));
+        unit["model"] = trimmed(line_of(disk / "device/model"));
+        // .../HOST:CHANNEL:TARGET:LUN
+        const auto address = fs::read_symlink(disk / "device", error).filename().string();
+        const auto colon = address.rfind(':');
+        unit["lun"] = std::count(address.begin(), address.end(), ':') == 3 ? std::atoi(address.c_str() + colon + 1) : -1;
+        unit["size"] = Json::UInt64(number_of(disk / "size") * 512);
+        unit["sector"] = Json::UInt64(number_of(disk / "queue/logical_block_size"));
+        unit["table"] = table ? "gpt" : "";
         for (auto& row : parts) {
             row["after_userdata"] = data_end && row["start"].asUInt64() >= data_end;
-            rows.append(std::move(row));
+            unit["partitions"].append(std::move(row));
         }
+        rows.append(std::move(unit));
     }
     return rows;
+}
+
+std::optional<PhysicalWindows> physical_windows(const std::string& wanted) {
+    if (wanted.empty()) return std::nullopt;
+    for (const auto& disk : list_disks()) for (const auto& part : disk["partitions"]) {
+        if (part["guid"] != wanted && part["device"] != wanted) continue;
+        if (part["type"] != "ntfs" || part["mounted"].asBool() || !part["after_userdata"].asBool()) return std::nullopt;
+        PhysicalWindows found{part["device"].asString(), {}, part["name"].asString(), part["size"].asUInt64()};
+        const auto start = part["start"].asUInt64();
+        uint64_t best = ~0ull;
+        for (const auto& other : disk["partitions"]) {
+            const auto at = other["start"].asUInt64(), apart = at < start ? start - at : at - start;
+            if (other["esp"].asBool() && other["after_userdata"].asBool() && apart < best) best = apart, found.esp = other["device"].asString();
+        }
+        return found.esp.empty() ? std::nullopt : std::optional(found);
+    }
+    return std::nullopt;
 }
 }

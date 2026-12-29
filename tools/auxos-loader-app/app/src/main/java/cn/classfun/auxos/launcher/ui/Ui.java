@@ -19,9 +19,13 @@ import android.widget.TextView;
 import androidx.annotation.DrawableRes;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.appcompat.widget.PopupMenu;
 import androidx.core.view.ViewCompat;
 
 import com.google.android.material.materialswitch.MaterialSwitch;
+
+import java.util.List;
+import java.util.function.IntConsumer;
 
 import cn.classfun.auxos.launcher.R;
 
@@ -338,7 +342,7 @@ public final class Ui {
     }
 
     @NonNull
-    public View header(@NonNull String title, @NonNull Runnable back) {
+    public LinearLayout header(@NonNull String title, @NonNull Runnable back) {
         var row = row(4);
         row.setMinimumHeight(dp(56));
         var button = iconButton(R.drawable.ic_line_back, "返回", TEXT, back);
@@ -347,6 +351,28 @@ public final class Ui {
         row.addView(oneLine(title(title, 20), TextUtils.TruncateAt.MIDDLE), wide());
         row.setLayoutParams(fill());
         return row;
+    }
+
+    /** Shows what is chosen; a tap lists what there is. */
+    @NonNull
+    public View dropdown(@NonNull List<String> choices, int chosen, @NonNull IntConsumer pick) {
+        var box = row(6);
+        pad(box, 16, 0, 12, 0);
+        box.setMinimumHeight(dp(44));
+        box.addView(medium(text(choices.get(chosen), ACCENT, 15)));
+        var arrow = icon(R.drawable.ic_line_chevron, ACCENT, 16);
+        arrow.setRotation(90);
+        box.addView(arrow);
+        clickable(box, shape(tint(ACCENT), 0, 12), 12, () -> {
+            var menu = new PopupMenu(context, box, Gravity.END);
+            for (int i = 0; i < choices.size(); i++) menu.getMenu().add(0, i, i, choices.get(i));
+            menu.setOnMenuItemClickListener(item -> {
+                pick.accept(item.getItemId());
+                return true;
+            });
+            menu.show();
+        });
+        return box;
     }
 
     @NonNull

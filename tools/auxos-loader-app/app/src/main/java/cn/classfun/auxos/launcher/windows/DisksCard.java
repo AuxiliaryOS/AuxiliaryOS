@@ -5,6 +5,7 @@ import static cn.classfun.auxos.launcher.windows.lib.utils.ThreadUtils.runOnPool
 
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.TextUtils;
@@ -22,6 +23,8 @@ import java.util.List;
 
 import cn.classfun.auxos.launcher.R;
 import cn.classfun.auxos.launcher.UiState;
+import cn.classfun.auxos.launcher.data.BootDefault;
+import cn.classfun.auxos.launcher.data.Prefs;
 import cn.classfun.auxos.launcher.ui.Ui;
 import cn.classfun.auxos.launcher.windows.lib.daemon.DaemonMessages;
 import cn.classfun.auxos.launcher.windows.lib.store.disk.DiskConfig;
@@ -46,11 +49,18 @@ public final class DisksCard {
     private int asked;
     /** What the list was drawn from. */
     private String shown = "";
+    private final Prefs prefs;
+    private final SharedPreferences.OnSharedPreferenceChangeListener changed;
 
     public DisksCard(@NonNull Ui ui) {
         this.ui = ui;
         context = ui.context;
         card = ui.card();
+        prefs = new Prefs(context);
+        changed = (store, key) -> {
+            if ("boot_default".equals(key)) show();
+        };
+        prefs.listen(changed);
         show();
     }
 
@@ -89,6 +99,9 @@ public final class DisksCard {
                 shown = said.toString();
                 failed = why;
                 disks = found;
+                var chosen = prefs.bootDefault();
+                if (why == null && chosen != null && chosen.startsWith("file:")
+                    && found.stream().noneMatch(disk -> chosen.equals(startOf(disk)))) prefs.setBootDefault(null); // it is gone
                 free = store.freeBytes;
                 show();
             });
@@ -137,8 +150,17 @@ public final class DisksCard {
         text.addView(Ui.mono(ui.text(Formatter.formatFileSize(context, disk.diskSize) + (disk.differencing ? " · 基于快照" : "")
             + " · " + disk.getFullPath(), Ui.MUTED, 12)));
         row.addView(text, Ui.wide());
+        var start = startOf(disk);
+        if (start != null) PhysicalDisksCard.addDefault(ui, prefs, row, start);
         row.addView(ui.iconButton(R.drawable.ic_line_trash, "移除 " + disk.getName(), Ui.MUTED, () -> askRemove(disk)));
         return row;
+    }
+
+    /** What AuxOS starts for it; null for one that it does not look for. */
+    @Nullable
+    private static String startOf(@NonNull DiskConfig disk) {
+        var path = disk.getFullPath();
+        return path.startsWith(WindowsDisksService.DISKS + "/") && path.endsWith(".vhdx") ? BootDefault.file(path) : null;
     }
 
     /** What is in the service's folder is on the list for as long as it is there, so only others can just leave it. */

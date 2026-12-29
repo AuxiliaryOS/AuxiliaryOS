@@ -177,7 +177,7 @@ int droidvm_process_spawn_gated(const struct droidvm_process_options* options, s
             }
 #endif
         }
-        execve(options->argv[0], options->argv, options->envp ? options->envp : environ);
+        execve(options->program ? options->program : options->argv[0], options->argv, options->envp ? options->envp : environ);
         child_error(report[1], DROIDVM_EXEC_IMAGE, errno);
     }
     result->pid = pid;

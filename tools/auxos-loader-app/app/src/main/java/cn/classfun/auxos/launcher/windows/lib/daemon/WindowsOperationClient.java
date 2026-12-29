@@ -102,6 +102,7 @@ public final class WindowsOperationClient {
             message = error == null ? null
                 : DaemonMessages.translate(errorCode, rawMessage);
             result = task.optJSONObject("result");
+            DaemonMessages.remember(message, result);
         }
 
         public boolean hasFileProgress() {

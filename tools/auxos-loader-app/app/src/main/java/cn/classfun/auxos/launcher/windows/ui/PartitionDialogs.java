@@ -3,11 +3,12 @@ package cn.classfun.auxos.launcher.windows.ui;
 
 import static cn.classfun.auxos.launcher.windows.lib.utils.ThreadUtils.runOnPool;
 
+import android.app.Activity;
 import android.content.Context;
+import android.content.DialogInterface;
 import android.graphics.Color;
 import android.os.Handler;
 import android.os.Looper;
-import android.text.InputType;
 import android.widget.ArrayAdapter;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -30,6 +31,9 @@ import java.util.List;
 import java.util.Locale;
 
 import cn.classfun.auxos.launcher.R;
+import cn.classfun.auxos.launcher.ui.SizeField;
+import cn.classfun.auxos.launcher.ui.Ui;
+import cn.classfun.auxos.launcher.windows.PartitionTemplates;
 import cn.classfun.auxos.launcher.windows.lib.daemon.WindowsOperationClient;
 import cn.classfun.auxos.launcher.windows.disk.PreOpSnapshotHelper;
 
@@ -42,6 +46,7 @@ final class PartitionDialogs {
         void busy(boolean now);
     }
 
+    private static final long MIB = 1L << 20;
     private static final String[] FORMAT_FS_OPTIONS = {"ntfs", "fat32", "ext4", "exfat", "f2fs", "btrfs", "swap"};
     private static final String[] TYPE_OPTIONS = {"basic", "esp", "linux", "swap", "recovery"};
 
@@ -162,16 +167,15 @@ final class PartitionDialogs {
         @NonNull List<QueuedStep> queue,
         @NonNull Runnable onChanged
     ) {
-        long maxMib = Math.max(1L, gap.sizeBytes / (1024L * 1024L));
         LinearLayout form = new LinearLayout(ctx);
         form.setOrientation(LinearLayout.VERTICAL);
         int pad = Math.round(16 * ctx.getResources().getDisplayMetrics().density);
         form.setPadding(pad, pad / 2, pad, 0);
 
-        EditText etSize = new EditText(ctx);
-        etSize.setInputType(InputType.TYPE_CLASS_NUMBER);
-        etSize.setText(String.valueOf(maxMib));
-        form.addView(etSize);
+        long align = Math.max(1L, MIB / sectorSize), first = (gap.startLba + align - 1) / align * align;
+        long most = (gap.endLba + 1 - first) / align * align * sectorSize;
+        SizeField size = new SizeField(new Ui(ctx, false), "大小", most, Math.min(MIB, most), most);
+        form.addView(size.view());
 
         Spinner spType = new Spinner(ctx);
         spType.setAdapter(new ArrayAdapter<>(ctx, android.R.layout.simple_spinner_dropdown_item, TYPE_OPTIONS));
@@ -185,35 +189,27 @@ final class PartitionDialogs {
 
         EditText etLabel = new EditText(ctx);
         etLabel.setHint(R.string.disk_partmgr_label_hint);
+        etLabel.setText(PartitionTemplates.free("data", names(info, queue)));
         form.addView(etLabel);
 
-        new MaterialAlertDialogBuilder(ctx)
+        var dialog = new MaterialAlertDialogBuilder(ctx)
             .setTitle(R.string.disk_partmgr_create)
-            .setMessage(ctx.getString(R.string.disk_partmgr_size_mib_hint, 1L, maxMib))
             .setView(form)
             .setPositiveButton(android.R.string.ok, (d, w) -> {
-                long reqMib = maxMib;
-                try { reqMib = Long.parseLong(etSize.getText().toString().trim()); } catch (Exception ignored) {}
-                if (reqMib < 1 || reqMib > maxMib) {
-                    Toast.makeText(ctx, ctx.getString(R.string.disk_partmgr_size_mib_hint, 1L, maxMib),
-                        Toast.LENGTH_SHORT).show();
-                    showManagerDialog(ctx, diskId, info, queue, onChanged);
-                    return;
-                }
-                long sizeLba = Math.min(gap.endLba - gap.startLba + 1, (reqMib * 1024L * 1024L) / sectorSize);
+                long sizeLba = size.bytes() / MIB * MIB / sectorSize;
                 String type = TYPE_OPTIONS[spType.getSelectedItemPosition()];
                 String fs = fsOptions.get(spFs.getSelectedItemPosition());
                 String label = etLabel.getText().toString().trim();
                 try {
                     JSONObject step = new JSONObject()
                         .put("op", "part-create")
-                        .put("startLba", gap.startLba)
+                        .put("startLba", first)
                         .put("sizeLba", sizeLba)
                         .put("type", type)
                         .put("fs", fs);
                     if (!label.isEmpty()) step.put("label", label);
-                    String sum = String.format(Locale.US, "%s: %d MiB %s (%s)",
-                        ctx.getString(R.string.disk_partmgr_create), reqMib, fs.toUpperCase(Locale.ROOT), type);
+                    String sum = String.format(Locale.US, "%s: %s %s (%s)",
+                        ctx.getString(R.string.disk_partmgr_create), formatBytes(sizeLba * sectorSize), fs.toUpperCase(Locale.ROOT), type);
                     queue.add(new QueuedStep(step, sum));
                 } catch (Exception ignored) {}
                 showManagerDialog(ctx, diskId, info, queue, onChanged);
@@ -222,6 +218,49 @@ final class PartitionDialogs {
             // Also reached by the back key and by a tap beside the dialog.
             .setOnCancelListener(d -> showManagerDialog(ctx, diskId, info, queue, onChanged))
             .show();
+        var go = dialog.getButton(DialogInterface.BUTTON_POSITIVE);
+        size.listen(() -> go.setEnabled(size.good()));
+    }
+
+    /** Asks what to make of a gap: the partitions of a system, or one as the user wants it. */
+    static void showGap(
+        @NonNull Activity activity,
+        @NonNull String diskId,
+        @NonNull JSONObject info,
+        @NonNull Segment gap,
+        long sectorSize,
+        @NonNull List<QueuedStep> queue,
+        @NonNull Runnable onChanged
+    ) {
+        long align = Math.max(1L, MIB / sectorSize), first = (gap.startLba + align - 1) / align * align;
+        long most = (gap.endLba + 1 - first) / align * align * sectorSize;
+        List<String> systems = new ArrayList<>(formatOptions(info));
+        systems.retainAll(List.of("ext4", "f2fs", "btrfs"));
+        if (systems.isEmpty()) systems.add("none");
+        new PartitionTemplates(activity, new Ui(activity, false), most, sectorSize, names(info, queue), systems, made -> {
+            long at = first;
+            try {
+                for (var one : made) {
+                    long sectors = one.size() / sectorSize;
+                    queue.add(new QueuedStep(new JSONObject().put("op", "part-create").put("startLba", at).put("sizeLba", sectors)
+                        .put("type", one.type()).put("fs", one.fs()).put("label", one.name()),
+                        activity.getString(R.string.disk_partmgr_create) + ": " + one.name() + " " + formatBytes(one.size())
+                            + (one.fs().equals("none") ? "" : " " + one.fs().toUpperCase(Locale.ROOT))));
+                    at += sectors;
+                }
+            } catch (JSONException e) {
+                throw new IllegalStateException(e);
+            }
+            showManagerDialog(activity, diskId, info, queue, onChanged);
+        }).show(() -> showCreateDialog(activity, diskId, info, gap, sectorSize, queue, onChanged));
+    }
+
+    /** Of the partitions that will be there. */
+    @NonNull
+    private static List<String> names(@NonNull JSONObject info, @NonNull List<QueuedStep> queue) {
+        List<String> names = new ArrayList<>();
+        for (Segment one : buildSegments(plannedLayout(info, queue))) if (!one.isGap) names.add(one.obj.optString("name"));
+        return names;
     }
 
     static void showPartitionActions(
@@ -287,43 +326,26 @@ final class PartitionDialogs {
         long maxMib = Math.max(curMib,
             PartitionPlan.maxSizeBytes(plannedLayout(info, queue), seg.startLba) / (1024L * 1024L));
 
-        EditText et = new EditText(ctx);
-        et.setInputType(InputType.TYPE_CLASS_NUMBER);
-        et.setText(String.valueOf(curMib));
         int pad = Math.round(16 * ctx.getResources().getDisplayMetrics().density);
         LinearLayout box = new LinearLayout(ctx);
         box.setPadding(pad, pad / 2, pad, 0);
-        box.addView(et, new LinearLayout.LayoutParams(
+        SizeField size = new SizeField(new Ui(ctx, false), "大小", curMib * MIB, minMib * MIB, maxMib * MIB);
+        box.addView(size.view(), new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
-        new MaterialAlertDialogBuilder(ctx)
+        var dialog = new MaterialAlertDialogBuilder(ctx)
             .setTitle(R.string.disk_partmgr_resize)
-            // Not a hint: the field starts filled, so a hint would never show.
-            .setMessage(ctx.getString(R.string.disk_partmgr_size_mib_hint, minMib, maxMib))
             .setView(box)
             .setPositiveButton(android.R.string.ok, (d, w) -> {
-                long targetMib = curMib;
-                try { targetMib = Long.parseLong(et.getText().toString().trim()); } catch (Exception ignored) {}
-                if (targetMib < minMib) {
-                    Toast.makeText(ctx, ctx.getString(R.string.disk_partmgr_min_shrink_err, minMib),
-                        Toast.LENGTH_LONG).show();
-                    showManagerDialog(ctx, diskId, info, queue, onChanged);
-                    return;
-                }
-                if (targetMib > maxMib) {
-                    Toast.makeText(ctx, ctx.getString(R.string.disk_partmgr_size_mib_hint, minMib, maxMib),
-                        Toast.LENGTH_LONG).show();
-                    showManagerDialog(ctx, diskId, info, queue, onChanged);
-                    return;
-                }
+                long targetMib = size.bytes() / MIB;
                 try {
                     long sizeLba = (targetMib * 1024L * 1024L) / sectorSize;
                     JSONObject step = new JSONObject()
                         .put("op", "part-resize")
                         .put("partition", partIdx)
                         .put("sizeLba", sizeLba);
-                    queue.add(new QueuedStep(step, String.format(Locale.US, "%s #%d -> %d MiB",
-                        ctx.getString(R.string.disk_partmgr_resize), partIdx, targetMib)));
+                    queue.add(new QueuedStep(step, String.format(Locale.US, "%s #%d -> %s",
+                        ctx.getString(R.string.disk_partmgr_resize), partIdx, formatBytes(targetMib * MIB))));
                 } catch (Exception ignored) {}
                 showManagerDialog(ctx, diskId, info, queue, onChanged);
             })
@@ -331,6 +353,9 @@ final class PartitionDialogs {
             // Also reached by the back key and by a tap beside the dialog.
             .setOnCancelListener(d -> showManagerDialog(ctx, diskId, info, queue, onChanged))
             .show();
+        var go = dialog.getButton(DialogInterface.BUTTON_POSITIVE);
+        go.setEnabled(false);
+        size.listen(() -> go.setEnabled(size.good() && size.bytes() / MIB != curMib));
     }
 
     private static void showFormatDialog(

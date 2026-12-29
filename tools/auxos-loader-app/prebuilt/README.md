@@ -13,9 +13,12 @@ prebuilt/assets/
   windows-drivers/                   the signed drivers for Windows disks
 prebuilt/jniLibs/arm64-v8a/
   libwintool.so                      wintool, which makes and changes those disks
+  libmke2fs.so ...                   the file system tools that native/fs-tools/build.sh makes: mke2fs,
+                                     e2fsck, resize2fs, mkfs.f2fs, fsck.f2fs, mkfs.exfat. The app uses
+                                     these for partitions and disks, never the ones of Android
 ```
 
-The last two are described in `native/windows/README.md`; without them the app still
+The drivers and wintool are described in `native/windows/README.md`; without all these the app still
 builds and boots AuxOS.
 
 The app unpacks `builtin/kernel.zst` to its own storage on first start (and

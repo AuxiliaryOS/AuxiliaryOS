@@ -15,6 +15,7 @@ import android.system.OsConstants;
 import android.util.Log;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import com.topjohnwu.superuser.ipc.RootService;
 
@@ -41,6 +42,10 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
 import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.zip.ZipFile;
 
 import cn.classfun.auxos.launcher.BuildConfig;
 
@@ -62,6 +67,10 @@ public final class WindowsDisksService extends RootService {
     /** More of them, when the APK was built with auxos.windowsDrivers: a manifest.json and all files in one. */
     private static final String MORE = "windows-drivers-extra";
     private static final long IDLE_CHECK_MS = 30_000;
+    /** What works with the drivers in the APK. */
+    private static final Set<String> WITH_DRIVERS = Set.of("list-builtin-drivers", "install-builtin-drivers", "inspect-driver-signatures",
+        "winvdisks-status", "winvdisks-setup", "uup-build", "build-disk", "deploy-sipolicy");
+    private FutureTask<Void> unpacked;
     /** Why it did not start; null when it did. */
     private String failure;
 
@@ -75,16 +84,40 @@ public final class WindowsDisksService extends RootService {
             rootFolder(DISKS);
             rootFolder(WORK);
             var drivers = Paths.get(WORK, "drivers");
-            unpackDrivers(drivers, info);
             WindowsDisks.open(
                 tool.getPath().getBytes(UTF_8),
                 WORK.getBytes(UTF_8),
                 new File(info.dataDir).getPath().getBytes(UTF_8),
                 drivers.toString().getBytes(UTF_8),
                 DISKS.getBytes(UTF_8));
+            // The app's main thread waits for this method, and these are hundreds of MiB.
+            unpacked = new FutureTask<>(() -> {
+                unpackDrivers(drivers, info);
+                return null;
+            });
+            new Thread(unpacked, "drivers").start();
         } catch (IOException e) {
             Log.e(TAG, "cannot start", e);
             failure = String.valueOf(e.getMessage());
+        }
+    }
+
+    /** What is wrong with the drivers, for an operation that uses them; it waits until they are there. */
+    @Nullable
+    private String driversFailure(@NonNull byte[] json) {
+        try {
+            var operation = new JSONObject(new String(json, UTF_8)).optJSONObject("operation");
+            if (operation == null || !WITH_DRIVERS.contains(operation.optString("action"))) return null;
+            unpacked.get();
+            return null;
+        } catch (JSONException e) {
+            return null; // the engine says what it thinks of it
+        } catch (ExecutionException e) {
+            Log.e(TAG, "no drivers", e);
+            return String.valueOf(e.getCause() == null ? e.getMessage() : e.getCause().getMessage());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return String.valueOf(e.getMessage());
         }
     }
 
@@ -120,11 +153,22 @@ public final class WindowsDisksService extends RootService {
         return new IWindowsDisks.Stub() {
             @Override
             public ParcelFileDescriptor request(byte[] json) {
+                check();
+                var why = failure == null ? driversFailure(json) : failure;
+                return pipe(why == null ? WindowsDisks.request(json) : failed(why));
+            }
+
+            @Override
+            public ParcelFileDescriptor requestWithFile(byte[] json, ParcelFileDescriptor file) {
+                check();
+                return pipe(failure == null ? WindowsDisks.request(json, file) : failed(failure));
+            }
+
+            private void check() {
                 var caller = Binder.getCallingUid();
                 if (caller != getApplicationInfo().uid)
                     throw new SecurityException("uid " + caller + " may not use the disks");
                 if (Process.myUid() != 0) throw new SecurityException("not root");
-                return pipe(failure == null ? WindowsDisks.request(json) : failed(failure));
             }
         };
     }
@@ -145,10 +189,23 @@ public final class WindowsDisksService extends RootService {
         }
     }
 
-    /** From the signed APK, once for each that gets installed. Only root can change the folder after that. */
+    /** Of the drivers in the APK: another app with the same ones has no need to unpack them again. */
+    @NonNull
+    private static byte[] driversId(@NonNull File apk) throws IOException {
+        var id = new StringBuilder();
+        try (var zip = new ZipFile(apk)) {
+            for (var entries = zip.entries(); entries.hasMoreElements(); ) {
+                var entry = entries.nextElement();
+                if (entry.getName().startsWith("assets/" + DRIVERS))
+                    id.append(entry.getName()).append(' ').append(entry.getSize()).append(' ').append(entry.getCrc()).append('\n');
+            }
+        }
+        return id.toString().getBytes(UTF_8);
+    }
+
+    /** From the signed APK. Only root can change the folder after that. */
     private void unpackDrivers(@NonNull Path to, @NonNull ApplicationInfo info) throws IOException {
-        var apk = new File(info.sourceDir);
-        var id = (apk.getPath() + " " + apk.lastModified() + " " + apk.length()).getBytes(UTF_8);
+        var id = driversId(new File(info.sourceDir));
         var done = to.resolve(".from");
         if (Files.isRegularFile(done, LinkOption.NOFOLLOW_LINKS) && Arrays.equals(Files.readAllBytes(done), id)) return;
         remove(to);
