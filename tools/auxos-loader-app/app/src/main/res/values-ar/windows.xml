@@ -482,10 +482,9 @@
     <string name="windows_driver_install_builtin_cert">استيراد شهادات التوقيع الاختباري للتعريفات</string>
     <string name="windows_driver_install_builtin_done">تم حقن %1$d من التعريفات المدمجة</string>
     <string name="windows_driver_install_builtin_root_devices">تسجيل أجهزة الجذر (PVMPOWER / Thermal)</string>
-    <string name="windows_driver_install_builtin_select_none">يرجى تحديد تعريف مدمج واحد على الأقل</string>
     <string name="windows_driver_install_builtin_testsigning">تفعيل وضع الاختبار في BCD (testsigning)</string>
     <string name="windows_driver_no_removable">لا توجد برامج تشغيل OEM تابعة لجهات خارجية قابلة للإزالة</string>
-    <string name="windows_driver_remove_confirm">إزالة %1$d من برامج تشغيل OEM المحددة؟\n%2$s</string>
+    <string name="windows_driver_remove_confirm">إزالة %1$d من برامج تشغيل OEM المحددة؟</string>
     <string name="windows_driver_remove_count">إزالة (%1$d)</string>
     <string name="windows_driver_remove_selected">إزالة</string>
     <string name="windows_driver_root_added">تم تسجيل جهاز الجذر %1$s</string>

@@ -135,3 +135,39 @@ int append_adb_keys(struct akl *a, struct blob *initrd, const char *path)
 	free(keys.data);
 	return 0;
 }
+
+/*
+ * What AuxOS takes over from Android for this start, as a document of its
+ * confd: /etc/confd/handover.json, which confd reads as defaults when it
+ * starts. It only lives in the initramfs. NULL adds nothing.
+ */
+int append_settings(struct akl *a, struct blob *initrd, const char *settings)
+{
+	size_t len = settings ? strlen(settings) : 0;
+	size_t at, size;
+	char *buf;
+
+	if (!len)
+		return 0;
+	if (len > AKL_SETTINGS_MAX) {
+		err(a, "the settings for AuxOS are too long");
+		return -E2BIG;
+	}
+	at = ALIGN_UP(initrd->len, 4);
+	size = at + cpio_entry(NULL, 1, "etc", 040755, NULL, 0) +
+	       cpio_entry(NULL, 2, "etc/confd", 040755, NULL, 0) +
+	       cpio_entry(NULL, 3, "etc/confd/handover.json", 0100644, NULL, len) +
+	       cpio_entry(NULL, 0, "TRAILER!!!", 0, NULL, 0);
+	buf = realloc(initrd->data, size);
+	if (!buf)
+		return -ENOMEM;
+	memset(buf + initrd->len, 0, at - initrd->len);
+	at += cpio_entry(buf + at, 1, "etc", 040755, NULL, 0);
+	at += cpio_entry(buf + at, 2, "etc/confd", 040755, NULL, 0);
+	at += cpio_entry(buf + at, 3, "etc/confd/handover.json", 0100644, settings, len);
+	at += cpio_entry(buf + at, 0, "TRAILER!!!", 0, NULL, 0);
+	info(a, "settings: %zu bytes for confd", len);
+	initrd->data = buf;
+	initrd->len = at;
+	return 0;
+}

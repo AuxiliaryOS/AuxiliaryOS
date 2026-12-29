@@ -59,9 +59,9 @@ public final class WindowsDisksService extends RootService {
     /** For everything of AuxOS on userdata. Android does not encrypt it separately. */
     private static final String AUXOS = "/data/auxos";
     /** Where all disks are, and AuxOS looks for them. */
-    public static final String DISKS = AUXOS + "/disks";
+    public static final String DISKS = "/data/auxos/disks";
     /** What the service keeps for itself. Not in the app's storage: there the app could put links in its way. */
-    private static final String WORK = AUXOS + "/app";
+    private static final String WORK = "/data/auxos/app";
     /** The folder of the drivers in the APK, as wintool's manifest.json describes them. */
     private static final String DRIVERS = "windows-drivers";
     /** More of them, when the APK was built with auxos.windowsDrivers: a manifest.json and all files in one. */
@@ -130,7 +130,7 @@ public final class WindowsDisksService extends RootService {
             var hash = new StringBuilder();
             for (var b : in.getMessageDigest().digest()) hash.append(String.format(Locale.ROOT, "%02x", b));
             if (!BuildConfig.WINTOOL_SHA256.contentEquals(hash))
-                throw new IOException("wintool is not the one this app was built with: " + hash);
+                throw new IOException(String.format(Locale.ROOT, "wintool is not the one this app was built with: %s", hash));
         } catch (NoSuchAlgorithmException e) {
             throw new IOException(e);
         }
@@ -167,7 +167,7 @@ public final class WindowsDisksService extends RootService {
             private void check() {
                 var caller = Binder.getCallingUid();
                 if (caller != getApplicationInfo().uid)
-                    throw new SecurityException("uid " + caller + " may not use the disks");
+                    throw new SecurityException(String.format(Locale.ROOT, "uid %d may not use the disks", caller));
                 if (Process.myUid() != 0) throw new SecurityException("not root");
             }
         };
@@ -183,7 +183,7 @@ public final class WindowsDisksService extends RootService {
             }
             var stat = Os.lstat(path);
             if (!OsConstants.S_ISDIR(stat.st_mode) || stat.st_uid != 0 || (stat.st_mode & 022) != 0)
-                throw new IOException(path + " is not a folder that only root can change");
+                throw new IOException(String.format(Locale.ROOT, "%s is not a folder that only root can change", path));
         } catch (ErrnoException e) {
             throw new IOException(path, e);
         }
@@ -196,7 +196,7 @@ public final class WindowsDisksService extends RootService {
         try (var zip = new ZipFile(apk)) {
             for (var entries = zip.entries(); entries.hasMoreElements(); ) {
                 var entry = entries.nextElement();
-                if (entry.getName().startsWith("assets/" + DRIVERS))
+                if (entry.getName().startsWith("assets/windows-drivers"))
                     id.append(entry.getName()).append(' ').append(entry.getSize()).append(' ').append(entry.getCrc()).append('\n');
             }
         }
@@ -213,13 +213,13 @@ public final class WindowsDisksService extends RootService {
         var more = getAssets().list(MORE);
         if (more != null && more.length > 0) try {
             var folder = Files.createDirectory(to.resolve("extra"));
-            try (var tar = new DataInputStream(new XZInputStream(getAssets().open(MORE + "/files.tar.xz")))) {
+            try (var tar = new DataInputStream(new XZInputStream(getAssets().open("windows-drivers-extra/files.tar.xz")))) {
                 untar(tar, folder);
             }
             var manifest = Files.exists(to.resolve("manifest.json"))
                 ? new JSONObject(new String(Files.readAllBytes(to.resolve("manifest.json")), UTF_8)) : new JSONObject();
             JSONObject added;
-            try (var in = getAssets().open(MORE + "/manifest.json")) {
+            try (var in = getAssets().open("windows-drivers-extra/manifest.json")) {
                 added = new JSONObject(new String(in.readAllBytes(), UTF_8));
             }
             for (var key : new String[]{"drivers", "certs"}) {
@@ -228,7 +228,7 @@ public final class WindowsDisksService extends RootService {
                 var list = added.getJSONArray(key);
                 for (var i = 0; i < list.length(); i++) {
                     var item = list.getJSONObject(i);
-                    item.put("path", "extra/" + item.getString("path"));
+                    item.put("path", String.format(Locale.ROOT, "extra/%s", item.getString("path")));
                     // The same driver is there once, from the pack. What the app knows of it besides stays.
                     JSONObject same = null;
                     for (var k = 0; k < all.length() && item.has("id"); k++)
@@ -255,7 +255,7 @@ public final class WindowsDisksService extends RootService {
         for (tar.readFully(header); header[0] != 0; tar.readFully(header)) {
             var name = new String(header, 0, 100, UTF_8).split("\0", 2)[0];
             var file = folder.resolve(name).normalize();
-            if (header[156] != '0' || !file.startsWith(folder) || file.equals(folder)) throw new IOException("bad entry " + name);
+            if (header[156] != '0' || !file.startsWith(folder) || file.equals(folder)) throw new IOException(String.format(Locale.ROOT, "bad entry %s", name));
             var size = Long.parseLong(new String(header, 124, 11, UTF_8), 8);
             Files.createDirectories(file.getParent());
             try (var out = new FileOutputStream(file.toFile())) {
@@ -284,7 +284,7 @@ public final class WindowsDisksService extends RootService {
         var names = getAssets().list(asset);
         if (names != null && names.length > 0) {
             Files.createDirectory(to);
-            for (var name : names) unpack(asset + "/" + name, to.resolve(name));
+            for (var name : names) unpack(String.join("/", asset, name), to.resolve(name));
         } else if (!asset.equals(DRIVERS)) {
             try (var in = getAssets().open(asset)) {
                 copy(in, to);

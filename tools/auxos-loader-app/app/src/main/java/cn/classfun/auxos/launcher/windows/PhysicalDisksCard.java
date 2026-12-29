@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package cn.classfun.auxos.launcher.windows;
 
+import static cn.classfun.auxos.launcher.LauncherApp.dots;
+import static cn.classfun.auxos.launcher.LauncherApp.str;
 import static cn.classfun.auxos.launcher.windows.lib.utils.ThreadUtils.runOnPool;
 
 import android.content.Context;
@@ -55,7 +57,7 @@ public final class PhysicalDisksCard {
             if ("boot_default".equals(key) && shown != null && !shown.isEmpty()) show(null);
         };
         prefs.listen(changed);
-        show("未授权");
+        show(str(R.string.c_not_granted));
     }
 
     @NonNull
@@ -67,7 +69,7 @@ public final class PhysicalDisksCard {
         if (now == root) return;
         root = now;
         if (now == UiState.Root.GRANTED) load();
-        else if (shown == null) show(now == UiState.Root.ASKING ? "正在读取…" : "未授权");
+        else if (shown == null) show(str(now == UiState.Root.ASKING ? R.string.c_reading : R.string.c_not_granted));
     }
 
     public void load() {
@@ -91,7 +93,7 @@ public final class PhysicalDisksCard {
                     if (partitions.equals(shown) && known.equals(starts)) return; // drawing it again would swallow a tap
                     starts = known;
                     shown = partitions;
-                    show(partitions.isEmpty() ? "没有 Windows 分区" : null);
+                    show(partitions.isEmpty() ? str(R.string.phys_none) : null);
                 });
             } catch (Exception e) {
                 main.post(() -> {
@@ -104,14 +106,14 @@ public final class PhysicalDisksCard {
 
     private void show(@Nullable String note) {
         card.removeAllViews();
-        card.addView(ui.label("物理磁盘管理"));
+        card.addView(ui.label(str(R.string.phys_title)));
         if (note != null) card.addView(ui.note(note));
         else if (shown != null) for (var partition : shown) {
             if (card.getChildCount() > 1) card.addView(ui.divider());
             card.addView(row(partition));
         }
         card.addView(ui.divider());
-        card.addView(ui.link("全部分区", null, () -> context.startActivity(new Intent(context, PhysicalDisksActivity.class))));
+        card.addView(ui.link(str(R.string.phys_all), null, () -> context.startActivity(new Intent(context, PhysicalDisksActivity.class))));
     }
 
     /** It opens the page of the partition. */
@@ -123,10 +125,10 @@ public final class PhysicalDisksCard {
         var text = ui.column(2);
         ui.pad(text, 0, 8, 0, 8);
         text.addView(Ui.oneLine(ui.text(partition.title(), Ui.TEXT, 15), TextUtils.TruncateAt.MIDDLE));
-        text.addView(Ui.mono(ui.text(partition.typeName() + " · " + Formatter.formatFileSize(context, partition.size())
-            + " · 起始 " + Formatter.formatFileSize(context, partition.start()) + " · 分区 " + partition.number(), Ui.MUTED, 12)));
+        text.addView(Ui.mono(ui.text(dots(partition.typeName(), Formatter.formatFileSize(context, partition.size()),
+            str(R.string.c_starts_at_what, Formatter.formatFileSize(context, partition.start())), str(R.string.c_partition, partition.number())), Ui.MUTED, 12)));
         row.addView(text, Ui.wide());
-        if (partition.mounted()) row.addView(ui.pill("使用中", Ui.ORANGE));
+        if (partition.mounted()) row.addView(ui.pill(str(R.string.c_in_use), Ui.ORANGE));
         var start = starts.get(partition.device());
         if (start != null) addDefault(ui, prefs, row, start);
         row.addView(ui.icon(R.drawable.ic_line_chevron, Ui.MUTED, 18));
@@ -136,8 +138,9 @@ public final class PhysicalDisksCard {
     /** Whether AuxOS starts `start` by itself, and the button to choose that. Choosing it again takes it back. */
     static void addDefault(@NonNull Ui ui, @NonNull Prefs prefs, @NonNull LinearLayout row, @NonNull String start) {
         boolean chosen = start.equals(prefs.bootDefault());
-        if (chosen) row.addView(ui.pill("默认启动", Ui.ACCENT));
-        row.addView(ui.iconButton(R.drawable.ic_line_star, chosen ? "取消默认启动" : "设为默认启动", chosen ? Ui.ACCENT : Ui.MUTED,
+        if (chosen) row.addView(ui.pill(str(R.string.default_entry), Ui.ACCENT));
+        row.addView(ui.iconButton(chosen ? R.drawable.ic_line_default_on : R.drawable.ic_line_default,
+            str(chosen ? R.string.default_unset : R.string.default_set), chosen ? Ui.ACCENT : Ui.MUTED,
             () -> prefs.setBootDefault(chosen ? null : start)));
     }
 }

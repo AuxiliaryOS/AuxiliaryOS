@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -37,7 +38,7 @@ public record PhysicalDisk(@NonNull String block, @NonNull String model, int lun
             end = Math.max(end, part.start() + part.size());
         }
         if (size - end > ROOM) parts.add(Partition.room(end, size - end, other));
-        return new PhysicalDisk(row.getString("name"), (row.getString("vendor") + " " + row.getString("model")).trim(), row.getInt("lun"), size,
+        return new PhysicalDisk(row.getString("name"), String.join(" ", row.getString("vendor"), row.getString("model")).trim(), row.getInt("lun"), size,
             row.getLong("sector"), row.getString("table"), parts);
     }
 
@@ -49,7 +50,21 @@ public record PhysicalDisk(@NonNull String block, @NonNull String model, int lun
 
     @NonNull
     public String unit() {
-        return lun < 0 ? block : "LUN " + lun;
+        return lun < 0 ? block : String.format(Locale.ROOT, "LUN %d", lun);
+    }
+
+    /** The partition that lies behind all others. */
+    @Nullable
+    public Partition last() {
+        Partition last = null;
+        for (var one : parts) if (!one.unused()) last = one;
+        return last;
+    }
+
+    /** As the service takes it. */
+    @NonNull
+    public String device() {
+        return String.format(Locale.ROOT, "/dev/block/%s", block);
     }
 
     /** Where what starts the system on `part` is: the closest such partition behind Android's data. */

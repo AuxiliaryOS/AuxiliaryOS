@@ -27,6 +27,10 @@
     <string name="wintool_userdata_grow">安卓无法把 %1$s 的 userdata 放大到这个大小：紧接在 userdata 后面的空闲空间不足，或安卓自带的工具不支持这个大小。</string>
     <string name="wintool_userdata_fixed">%1$s 不能在安卓使用时缩小</string>
     <string name="wintool_userdata_full">可用空间只有 %1$s，其中 %2$s 必须保留</string>
+    <string name="windows_driver_next_start">下次启动时，Windows 会为 %1$d 个设备重新选择驱动，通常会换成较新的</string>
+    <string name="windows_driver_already_there">所选驱动中有 %1$d 个原本就在里面</string>
+    <string name="windows_driver_devices_unknown">没能确定哪些设备会换用新驱动</string>
+    <string name="windows_driver_in_windows">Windows 启动时就要用到这些驱动。已经在用旧版的设备，请进入 Windows 后再安装一次：</string>
     <string name="wintool_userdata_restart">userdata 已缩小，但内核仍在使用旧的分区大小。请先重启安卓，再继续操作。</string>
     <string name="wintool_tool_failed">%1$s 执行失败</string>
     <string name="wintool_argument">内部错误：参数 %1$s = %2$s</string>

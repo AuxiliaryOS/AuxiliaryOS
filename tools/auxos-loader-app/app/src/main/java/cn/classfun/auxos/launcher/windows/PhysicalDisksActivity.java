@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package cn.classfun.auxos.launcher.windows;
 
+import static cn.classfun.auxos.launcher.LauncherApp.dots;
+import static cn.classfun.auxos.launcher.LauncherApp.str;
 import static cn.classfun.auxos.launcher.windows.lib.utils.ThreadUtils.runOnPool;
 
 import android.os.Bundle;
-import android.text.TextUtils;
 import android.text.format.Formatter;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.FrameLayout;
-import android.widget.LinearLayout;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -27,7 +27,6 @@ import cn.classfun.auxos.launcher.windows.lib.store.disk.PhysicalDisk;
 
 /** All partitions of the device's own storage, one unit of it at a time, as DiskPartitionsActivity shows those of an image. */
 public final class PhysicalDisksActivity extends PageActivity {
-    private static final String TITLE = "物理磁盘";
     @Nullable
     private List<PhysicalDisk> disks;
     private int chosen;
@@ -37,7 +36,7 @@ public final class PhysicalDisksActivity extends PageActivity {
     @Override
     protected void onCreate(@Nullable Bundle saved) {
         super.onCreate(saved);
-        clear(TITLE);
+        clear(str(R.string.phys_page));
         add(progress(null, -1));
     }
 
@@ -61,7 +60,7 @@ public final class PhysicalDisksActivity extends PageActivity {
             } catch (Exception e) {
                 runOnUiThread(() -> {
                     if (gone()) return;
-                    clear(TITLE);
+                    clear(str(R.string.phys_page));
                     fail(e.getMessage());
                 });
             }
@@ -70,7 +69,7 @@ public final class PhysicalDisksActivity extends PageActivity {
 
     private void show(@NonNull List<PhysicalDisk> disks) {
         if (disks.isEmpty()) {
-            clear(TITLE);
+            clear(str(R.string.phys_page));
             return;
         }
         chosen = Math.min(chosen, disks.size() - 1);
@@ -84,18 +83,10 @@ public final class PhysicalDisksActivity extends PageActivity {
         int before = disk.before(), first = unfolded ? 0 : before;
         var shown = disk.parts().subList(first, disk.parts().size());
 
-        var map = ui.card();
-        ui.pad(map, 16, 4, 16, 16);
-        map.addView(ui.label((disk.table().isEmpty() ? "" : disk.table().toUpperCase(Locale.ROOT) + " · ")
-            + Formatter.formatFileSize(this, disk.size()) + " · " + disk.sector() + " B 扇区"));
-        var bar = ui.row(2);
-        bar.setBackground(ui.shape(Ui.LINE2, 0, 8));
-        bar.setClipToOutline(true);
-        for (var part : disk.parts()) bar.addView(piece(color(part)), share(part.size(), disk.size()));
-        var at = new LinearLayout.LayoutParams(Ui.MATCH, ui.dp(28));
-        at.topMargin = ui.dp(6);
-        map.addView(bar, at);
-        add(map);
+        var pieces = new ArrayList<PartitionViews.Piece>();
+        for (var part : disk.parts()) pieces.add(new PartitionViews.Piece(color(part), part.size()));
+        add(PartitionViews.map(ui, dots(disk.table().toUpperCase(Locale.ROOT), Formatter.formatFileSize(this, disk.size()), str(R.string.c_sectors, disk.sector())),
+            pieces, disk.size()));
 
         var list = ui.card();
         if (before > 0) list.addView(fold(before, disks));
@@ -106,31 +97,8 @@ public final class PhysicalDisksActivity extends PageActivity {
         add(list);
     }
 
-    @NonNull
-    private View piece(int color) {
-        var piece = new View(this);
-        piece.setBackgroundColor(color);
-        return piece;
-    }
-
-    @NonNull
-    private static LinearLayout.LayoutParams share(long size, long all) {
-        return new LinearLayout.LayoutParams(0, Ui.MATCH, Math.max(0.006f, (float) size / all));
-    }
-
-    /** For what is not known: neighbours differ. */
-    private static final int[] OTHERS = {0xFFAB47BC, 0xFF26A69A, 0xFFEC407A, 0xFF7E57C2, 0xFFFFCA28, 0xFF29B6F6, 0xFF9CCC65, 0xFFFF7043};
-
-    static int color(@NonNull Partition part) {
-        return part.unused() ? 0xFFBDBDBD : switch (part.type()) {
-            case "ntfs" -> 0xFF1976D2;
-            case "vfat" -> 0xFFF57C00;
-            case "ext2", "ext3", "ext4" -> 0xFF388E3C;
-            case "swap" -> 0xFF7B1FA2;
-            case "f2fs", "btrfs", "exfat" -> 0xFF00796B;
-            case "bitlocker" -> 0xFFC62828;
-            default -> OTHERS[part.number() % OTHERS.length];
-        };
+    private static int color(@NonNull Partition part) {
+        return PartitionViews.color(part.type(), part.number(), part.unused());
     }
 
     @NonNull
@@ -138,21 +106,9 @@ public final class PhysicalDisksActivity extends PageActivity {
         boolean room = part.unused();
         Runnable open = !room ? () -> startActivity(PartitionInfoActivity.createIntent(this, part))
             : part.other() ? () -> new PartitionActions(this, ui, this::load).create(disk, part) : null;
-        var row = ui.entry(open);
-        row.setMinimumHeight(ui.dp(60));
-        var dot = new View(this);
-        dot.setBackground(ui.shape(color(part), 0, 7));
-        row.addView(dot, ui.size(14, 14));
-        var text = ui.column(2);
-        ui.pad(text, 0, 10, 0, 10);
-        text.addView(Ui.oneLine(room ? ui.text(part.title(), Ui.MUTED, 15) : ui.text("#" + part.number() + "  " + part.title(), Ui.TEXT, 15),
-            TextUtils.TruncateAt.MIDDLE));
-        text.addView(Ui.mono(ui.text((room ? "" : part.typeName() + " · ") + "起始 " + Formatter.formatFileSize(this, part.start()), Ui.MUTED, 12)));
-        row.addView(text, Ui.wide());
-        if (part.mounted()) row.addView(ui.pill("使用中", Ui.ORANGE));
-        row.addView(Ui.mono(ui.text(Formatter.formatFileSize(this, part.size()), Ui.SUB, 13)));
-        if (open != null) row.addView(ui.icon(room ? R.drawable.ic_line_plus : R.drawable.ic_line_chevron, Ui.MUTED, 18));
-        return row;
+        return PartitionViews.row(ui, color(part), room ? part.title() : part.numbered(),
+            dots(room ? "" : part.typeName(), str(R.string.c_starts_at_what, Formatter.formatFileSize(this, part.start()))),
+            Formatter.formatFileSize(this, part.size()), part.mounted(), room, open);
     }
 
     /** Shows or hides the partitions in front of Android's data. */
@@ -160,7 +116,7 @@ public final class PhysicalDisksActivity extends PageActivity {
     private View fold(int count, @NonNull List<PhysicalDisk> disks) {
         var row = new FrameLayout(this);
         row.setMinimumHeight(ui.dp(44));
-        row.addView(ui.text((unfolded ? "折叠 " : "已折叠 ") + count + " 个分区", Ui.MUTED, 13),
+        row.addView(ui.text(str(unfolded ? R.string.phys_fold : R.string.phys_folded, count), Ui.MUTED, 13),
             new FrameLayout.LayoutParams(Ui.WRAP, Ui.WRAP, Gravity.CENTER));
         var arrow = ui.icon(R.drawable.ic_line_chevron, Ui.MUTED, 18);
         arrow.setRotation(unfolded ? -90 : 90);

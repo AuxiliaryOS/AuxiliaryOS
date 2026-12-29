@@ -7,6 +7,8 @@ import android.content.SharedPreferences;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import java.util.Locale;
+
 /** What the user chose, kept between runs. */
 public final class Prefs {
     /** The default AuxOS command line; the loader appends the bootloader's keys. */
@@ -14,8 +16,7 @@ public final class Prefs {
         "loglevel=6 panic=30 qcom_scm.download_mode=mini usb_gadget_functions=adb display_no_firmware_fb";
     /** The default of older versions: kept unchanged, it follows the new one. */
     private static final String OLD_DEFAULT_CMDLINE =
-        "loglevel=6 panic=0 bootlogo=0 qcom_scm.download_mode=mini "
-            + "usb_gadget_functions=adb qcom_ufs.readonly=1 display_no_firmware_fb";
+        "loglevel=6 panic=0 bootlogo=0 qcom_scm.download_mode=mini usb_gadget_functions=adb qcom_ufs.readonly=1 display_no_firmware_fb";
 
     private final SharedPreferences store;
 
@@ -58,6 +59,15 @@ public final class Prefs {
 
     public void setKeepDisplay(boolean on) {
         store.edit().putBoolean("keep_display", on).apply();
+    }
+
+    /** Whether the server is asked for a newer app each time the app is opened (the default). */
+    public boolean autoUpdate() {
+        return store.getBoolean("auto_update", true);
+    }
+
+    public void setAutoUpdate(boolean on) {
+        store.edit().putBoolean("auto_update", on).apply();
     }
 
     @NonNull
@@ -105,11 +115,16 @@ public final class Prefs {
     }
 
     void setImportedDigest(@NonNull String path, @NonNull String digest) {
-        store.edit().putString("asset_digest:" + path, digest).apply();
+        store.edit().putString(digestKey(path), digest).apply();
     }
 
     @Nullable
     String importedDigest(@NonNull String path) {
-        return store.getString("asset_digest:" + path, null);
+        return store.getString(digestKey(path), null);
+    }
+
+    @NonNull
+    private static String digestKey(@NonNull String path) {
+        return String.format(Locale.ROOT, "asset_digest:%s", path);
     }
 }

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0
 package cn.classfun.auxos.launcher;
 
+import static cn.classfun.auxos.launcher.LauncherApp.str;
+
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
@@ -20,9 +22,9 @@ record BootImageSelection(@Nullable File kernel, @Nullable File initramfs, @Null
         @NonNull BiFunction<ImageKind, String, File> find
     ) {
         var kernel = kernelName == null ? builtinKernel : find.apply(ImageKind.KERNEL, kernelName);
-        if (kernel == null) return new BootImageSelection(null, null, "找不到内核镜像");
+        if (kernel == null) return new BootImageSelection(null, null, str(R.string.kernel_missing));
         var initramfs = initramfsName == null ? null : find.apply(ImageKind.INITRAMFS, initramfsName);
-        if (initramfsName != null && initramfs == null) return new BootImageSelection(null, null, "找不到 initramfs 镜像");
+        if (initramfsName != null && initramfs == null) return new BootImageSelection(null, null, str(R.string.initramfs_missing));
         return new BootImageSelection(kernel, initramfs, null);
     }
 }

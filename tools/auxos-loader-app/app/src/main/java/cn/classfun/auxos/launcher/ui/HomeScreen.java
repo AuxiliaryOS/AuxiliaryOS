@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0
 package cn.classfun.auxos.launcher.ui;
 
+import static cn.classfun.auxos.launcher.LauncherApp.str;
+
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
@@ -70,7 +72,7 @@ public final class HomeScreen implements Screen {
 
     @NonNull
     private View settings() {
-        return ui.iconButton(R.drawable.ic_line_settings, "设置", Ui.ICON, vm::openSettings);
+        return ui.iconButton(R.drawable.ic_line_settings, str(R.string.settings), Ui.ICON, vm::openSettings);
     }
 
     @NonNull
@@ -104,7 +106,7 @@ public final class HomeScreen implements Screen {
             side.addView(root(ui, vm, s), Ui.fill());
             var top = ui.row(0);
             top.setMinimumHeight(ui.dp(48));
-            top.addView(ui.title("启动配置", 20), Ui.wide());
+            top.addView(ui.title(str(R.string.home_boot_setup), 20), Ui.wide());
             top.addView(settings());
             content.addView(top, Ui.fill());
             content.addView(pair(images(s), options(s)), Ui.fill());
@@ -122,10 +124,15 @@ public final class HomeScreen implements Screen {
             content.addView(images(s), Ui.fill());
             content.addView(options(s), Ui.fill());
         }
-        var boot = ui.filled("启动 AuxOS", s.canBoot(), host::confirmBoot);
+        if (s.update != null) {
+            var card = ui.card();
+            card.addView(ui.link(str(R.string.update_there), s.update.version(), host::showUpdate));
+            content.addView(card, width == Width.LAND ? 1 : 0, Ui.fill()); // below its title
+        }
+        var boot = ui.filled(str(R.string.home_start), s.canBoot(), host::confirmBoot);
         boot.setTextSize(width.tablet() ? 20 : 18);
         boot.setMinHeight(ui.dp(width.tablet() ? 72 : 60));
-        side.addView(ui.outlined("安装系统", Ui.TEXT, true, vm::openSetup));
+        side.addView(ui.outlined(str(R.string.home_install), Ui.TEXT, true, vm::openSetup));
         side.addView(boot);
     }
 
@@ -145,16 +152,16 @@ public final class HomeScreen implements Screen {
         var row = ui.row(10);
         row.setLayoutParams(Ui.fill());
         row.addView(ui.icon(R.drawable.ic_line_lock, Ui.ICON, 20));
-        row.addView(Ui.medium(ui.text("Root 权限", Ui.TEXT, ui.body)), Ui.wide());
+        row.addView(Ui.medium(ui.text(str(R.string.home_root), Ui.TEXT, ui.body)), Ui.wide());
         row.addView(switch (s.root) {
-            case NONE -> ui.pill("未授权", Ui.ORANGE);
-            case ASKING -> ui.pill("授权中", Ui.ORANGE);
-            case GRANTED -> ui.pill("已授权", Ui.GREEN);
-            case DENIED -> ui.pill("被拒绝", Ui.RED);
+            case NONE -> ui.pill(str(R.string.c_not_granted), Ui.ORANGE);
+            case ASKING -> ui.pill(str(R.string.root_asking), Ui.ORANGE);
+            case GRANTED -> ui.pill(str(R.string.root_granted), Ui.GREEN);
+            case DENIED -> ui.pill(str(R.string.root_denied), Ui.RED);
         });
         card.addView(row);
         if (s.root == UiState.Root.NONE || s.root == UiState.Root.DENIED) {
-            var ask = ui.outlined(s.root == UiState.Root.NONE ? "申请 Root" : "重试", Ui.ACCENT, true, vm::requestRoot);
+            var ask = ui.outlined(str(s.root == UiState.Root.NONE ? R.string.root_ask : R.string.c_retry), Ui.ACCENT, true, vm::requestRoot);
             ((LinearLayout.LayoutParams) ask.getLayoutParams()).topMargin = ui.dp(10);
             card.addView(ask);
         }
@@ -173,23 +180,23 @@ public final class HomeScreen implements Screen {
     @NonNull
     private View images(@NonNull UiState s) {
         var card = ui.card();
-        card.addView(ui.label("启动镜像"));
-        card.addView(image("内核", s.kernelName(), true, "更换", host::chooseKernel));
+        card.addView(ui.label(str(R.string.home_boot_images)));
+        card.addView(image(str(R.string.kernel), s.kernelName(), true, str(R.string.c_change), host::chooseKernel));
         card.addView(ui.divider());
         card.addView(s.initramfs == null
-            ? image("initramfs", "未添加", false, "添加", () -> host.pickImage(ImageKind.INITRAMFS, true))
-            : image("initramfs", s.initramfs, true, "移除", () -> vm.setInitramfs(null)));
+            ? image("initramfs", str(R.string.not_added), false, str(R.string.c_add), () -> host.pickImage(ImageKind.INITRAMFS, true))
+            : image("initramfs", s.initramfs, true, str(R.string.c_remove), () -> vm.setInitramfs(null)));
         return card;
     }
 
     @NonNull
     private View options(@NonNull UiState s) {
         var card = ui.card();
-        card.addView(ui.label("启动选项"));
-        card.addView(ui.toggle("保持显示", s.keepDisplay, vm::toggleKeepDisplay));
+        card.addView(ui.label(str(R.string.home_boot_options)));
+        card.addView(ui.toggle(str(R.string.keep_display), s.keepDisplay, vm::toggleKeepDisplay));
         card.addView(ui.divider());
         // the tablet edits the command line as a section of the settings
-        card.addView(ui.link("内核命令行", null, () -> vm.openCmdline(width.tablet())));
+        card.addView(ui.link(str(R.string.cmdline_title), null, () -> vm.openCmdline(width.tablet())));
         return card;
     }
 }

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0
 package cn.classfun.auxos.launcher.ui;
 
+import static cn.classfun.auxos.launcher.LauncherApp.dots;
+import static cn.classfun.auxos.launcher.LauncherApp.str;
+
 import android.annotation.SuppressLint;
 import android.content.Context;
 import android.graphics.Canvas;
@@ -18,15 +21,17 @@ import com.google.android.material.progressindicator.LinearProgressIndicator;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 import cn.classfun.auxos.launcher.LauncherViewModel;
+import cn.classfun.auxos.launcher.R;
 import cn.classfun.auxos.launcher.UiState;
 import cn.classfun.auxos.launcher.kexec.BootRunner;
 
 /** The boot while it runs: its steps, how far it is, and the log. */
 public final class BootScreen implements Screen {
-    private static final String[] TITLES = {
-        "检查 Root 与内核版本", "载入内核模块", "载入镜像", "生成设备树", "准备跳转", "跳转到 AuxOS"};
+    private static final int[] TITLES = {R.string.boot_step_check, R.string.boot_step_module, R.string.boot_step_image,
+        R.string.boot_step_tree, R.string.boot_step_prepare, R.string.boot_step_jump};
 
     enum Mark {WAITING, ACTIVE, DONE, FAILED}
 
@@ -114,7 +119,7 @@ public final class BootScreen implements Screen {
         log = new LogBox(ui);
         buttons = ui.column(0);
         var rows = new ArrayList<View>();
-        for (var name : TITLES) rows.add(step(name));
+        for (var name : TITLES) rows.add(step(str(name)));
         if (width == Width.LAND) {
             page = ui.row(0);
             var side = ui.column(20);
@@ -130,7 +135,7 @@ public final class BootScreen implements Screen {
             page.addView(side, new LinearLayout.LayoutParams(ui.dp(460), Ui.MATCH));
             var right = ui.column(12);
             ui.pad(right, 32, 28, 32, 32);
-            right.addView(ui.label("日志"));
+            right.addView(ui.label(str(R.string.set_logs)));
             right.addView(log.view, Ui.tall());
             page.addView(right, new LinearLayout.LayoutParams(0, Ui.MATCH, 1));
             return;
@@ -182,9 +187,9 @@ public final class BootScreen implements Screen {
         var boot = s.boot;
         if (boot == null) return;
         boolean failed = boot.error != null;
-        title.setText(failed ? "启动失败" : "正在启动 AuxOS");
-        detail.setText(failed ? boot.error : boot.step >= BootRunner.STEP_JUMP ? "正在跳转 · " + s.kernelName()
-            : "第 " + (boot.step + 1) + " / " + BootRunner.STEPS + " 步 · " + s.kernelName());
+        title.setText(str(failed ? R.string.boot_failed : R.string.boot_starting));
+        detail.setText(failed ? boot.error : dots(boot.step >= BootRunner.STEP_JUMP ? str(R.string.boot_jumping)
+            : str(R.string.boot_step, boot.step + 1, BootRunner.STEPS), s.kernelName()));
         detail.setTextColor(failed ? Ui.RED : Ui.MUTED);
         progress.setIndicatorColor(failed ? Ui.RED : Ui.ACCENT);
         progress.setProgressCompat(boot.step == BootRunner.STEP_JUMP ? BootRunner.STEPS : boot.step, true);
@@ -195,11 +200,11 @@ public final class BootScreen implements Screen {
             names.get(i).setTypeface(here ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
         }
         if (shown < boot.logs.size()) {
-            while (shown < boot.logs.size()) log.append(boot.logs.get(shown++) + "\n");
+            while (shown < boot.logs.size()) log.append(String.format(Locale.ROOT, "%s\n", boot.logs.get(shown++)));
             log.toEnd();
         }
         buttons.removeAllViews();
         // armed: the jump is all that is left
-        buttons.addView(ui.outlined(failed ? "返回" : "取消", Ui.TEXT, failed || boot.step < BootRunner.STEP_ARM, vm::leaveBoot));
+        buttons.addView(ui.outlined(str(failed ? R.string.c_back : R.string.c_cancel), Ui.TEXT, failed || boot.step < BootRunner.STEP_ARM, vm::leaveBoot));
     }
 }

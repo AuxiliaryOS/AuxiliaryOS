@@ -46,25 +46,25 @@ public final class UsbExportService extends Service {
     public void onCreate() {
         super.onCreate();
         getSystemService(NotificationManager.class)
-            .createNotificationChannel(new NotificationChannel(CHANNEL, "USB 挂载", NotificationManager.IMPORTANCE_LOW));
+            .createNotificationChannel(new NotificationChannel(CHANNEL, getString(R.string.usb_title), NotificationManager.IMPORTANCE_LOW));
     }
 
     @Override
     public int onStartCommand(@Nullable Intent intent, int flags, int startId) {
-        show("USB 挂载", null);
+        show(getString(R.string.usb_title), null);
         boolean stop = intent != null && STOP.equals(intent.getAction());
         runOnPool(() -> {
             try {
                 if (stop) UsbExport.stop();
                 var now = UsbExport.status();
                 if (now != null) {
-                    show("正在通过 USB 挂载 " + now.title(), now.readOnly() ? "只读" : "可读写");
+                    show(getString(R.string.usb_shown, now.title()), getString(now.readOnly() ? R.string.c_read_only : R.string.usb_writable));
                     return;
                 }
             } catch (Exception e) {
                 Log.w(TAG, "no answer", e);
                 if (stop) {
-                    show("无法断开 USB 挂载", String.valueOf(e.getMessage()));
+                    show(getString(R.string.usb_stop_failed), String.valueOf(e.getMessage()));
                     return;
                 }
             }
@@ -83,7 +83,7 @@ public final class UsbExportService extends Service {
             .setContentText(text)
             .setOngoing(true)
             .setContentIntent(open)
-            .addAction(0, "断开", stop)
+            .addAction(0, getString(R.string.usb_stop), stop)
             .build();
         ServiceCompat.startForeground(this, ID, notification,
             Build.VERSION.SDK_INT >= 34 ? ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE : 0);

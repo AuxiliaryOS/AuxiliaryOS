@@ -252,30 +252,28 @@ androidComponents {
     }
 }
 
-/*
- * YYYY.MM.DD.r<12-char SHA> of the commit being built, by its commit date so
- * a rebuild of one commit keeps its version; null without git or a checkout.
- */
-fun gitVersion(): String? = try {
+/** What `git log` says of the commit being built; null without git or a checkout. */
+fun ofCommit(format: String): String? = try {
     val git = providers.exec {
         workingDir = rootDir
-        commandLine("git", "log", "-1", "--date=format:%Y.%m.%d", "--format=%cd %H")
+        commandLine("git", "log", "-1", "--date=format:%Y.%m.%d", "--abbrev=12", "--format=$format")
         isIgnoreExitValue = true
     }
-    val fields = git.standardOutput.asText.get().trim().split(" ")
-    if (git.result.get().exitValue == 0 && fields.size == 2 && fields[1].length >= 12)
-        "${fields[0]}.r${fields[1].take(12)}"
-    else
-        null
+    git.standardOutput.asText.get().trim().takeIf { git.result.get().exitValue == 0 && it.isNotEmpty() }
 } catch (e: Exception) {
     null
 }
 
-// git first, then the AKL_VERSION Gradle property or environment variable, then the default.
-val aklVersion: String = gitVersion()
-    ?: providers.gradleProperty("AKL_VERSION").orNull
-    ?: providers.environmentVariable("AKL_VERSION").orNull
-    ?: "0.1.0-dev"
+/** git first, then the Gradle property or environment variable `name`, for a build outside a checkout. */
+fun ofBuild(format: String, name: String): String? = ofCommit(format)
+    ?: providers.gradleProperty(name).orNull
+    ?: providers.environmentVariable(name).orNull
+
+// YYYY.MM.DD.r<12-char SHA>, by the commit's date, so a rebuild of one commit keeps its version.
+val aklVersion: String = ofBuild("%cd.r%h", "AKL_VERSION") ?: "0.1.0-dev"
+
+// The minutes since 1970 at the commit: a later commit is a newer version, for Android and for the update check.
+val aklVersionCode: Int = ofBuild("%ct", "AKL_VERSION_TIME")?.toLongOrNull()?.let { (it / 60).toInt() } ?: 1
 
 /** Of prebuilt/jniLibs/arm64-v8a/libwintool.so, which packaging must then leave as it is. */
 fun wintoolHash(): String = providers.fileContents(
@@ -297,7 +295,7 @@ android {
         // GKI kernels, which the kexec module targets, start with Android 12.
         minSdk = 31
         targetSdk = 37
-        versionCode = 1
+        versionCode = aklVersionCode
         versionName = aklVersion
 
         ndk {

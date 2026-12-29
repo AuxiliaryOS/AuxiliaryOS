@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package cn.classfun.auxos.launcher.windows.ui;
 
+import static cn.classfun.auxos.launcher.LauncherApp.DOT;
+import static cn.classfun.auxos.launcher.LauncherApp.dots;
+import static cn.classfun.auxos.launcher.LauncherApp.str;
 import static cn.classfun.auxos.launcher.windows.lib.utils.ThreadUtils.runOnPool;
 
 import android.content.Context;
 import android.content.Intent;
 import android.os.Bundle;
 import android.view.View;
-import android.widget.LinearLayout;
 
 import androidx.activity.OnBackPressedCallback;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
@@ -26,17 +30,25 @@ import java.util.UUID;
 import cn.classfun.auxos.launcher.R;
 import cn.classfun.auxos.launcher.ui.PageActivity;
 import cn.classfun.auxos.launcher.ui.Ui;
+import cn.classfun.auxos.launcher.windows.PartitionViews;
 import cn.classfun.auxos.launcher.windows.lib.daemon.WindowsOperationClient;
 import cn.classfun.auxos.launcher.windows.ui.PartitionDialogs.QueuedStep;
 import cn.classfun.auxos.launcher.windows.ui.PartitionDialogs.Segment;
 
 /** The partitions of a disk. Changes wait in a queue until they are applied together. */
 public final class DiskPartitionsActivity extends PageActivity implements PartitionDialogs.Page {
+    private static final String STEPS = "steps", SUMMARIES = "summaries";
     private final List<QueuedStep> queue = new ArrayList<>();
+    private final ActivityResultLauncher<Intent> page = registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
+        var step = ImagePartitionActivity.stepOf(result.getData());
+        if (step == null) return;
+        queue.add(step);
+        show();
+    });
     private String id;
     @Nullable
     private JSONObject info;
-    private boolean busy;
+    private boolean busy, applying;
 
     @NonNull
     public static Intent createIntent(@NonNull Context context, @NonNull UUID id) {
@@ -47,6 +59,7 @@ public final class DiskPartitionsActivity extends PageActivity implements Partit
     protected void onCreate(@Nullable Bundle saved) {
         super.onCreate(saved);
         id = String.valueOf(diskId());
+        if (saved != null) restore(saved);
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
             public void handleOnBackPressed() {
@@ -54,6 +67,32 @@ public final class DiskPartitionsActivity extends PageActivity implements Partit
             }
         });
         if (!gone()) load();
+    }
+
+    /** The system may end this page while that of a partition is open, whose answer counts on what waits here. */
+    @Override
+    protected void onSaveInstanceState(@NonNull Bundle out) {
+        super.onSaveInstanceState(out);
+        if (applying) return; // these may be done by then: the disk itself tells what came of them
+        var steps = new ArrayList<String>();
+        var summaries = new ArrayList<String>();
+        for (var one : queue) {
+            steps.add(one.op.toString());
+            summaries.add(one.summary);
+        }
+        out.putStringArrayList(STEPS, steps);
+        out.putStringArrayList(SUMMARIES, summaries);
+    }
+
+    private void restore(@NonNull Bundle saved) {
+        var steps = saved.getStringArrayList(STEPS);
+        var summaries = saved.getStringArrayList(SUMMARIES);
+        if (steps == null || summaries == null) return;
+        try {
+            for (int i = 0; i < steps.size(); i++) queue.add(new QueuedStep(new JSONObject(steps.get(i)), summaries.get(i)));
+        } catch (JSONException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private void load() {
@@ -83,7 +122,12 @@ public final class DiskPartitionsActivity extends PageActivity implements Partit
     }
 
     @Override
-    public void busy(boolean now) {
+    public void applying(boolean now) {
+        applying = now;
+        busy(now);
+    }
+
+    private void busy(boolean now) {
         busy = now;
         show();
     }
@@ -104,67 +148,55 @@ public final class DiskPartitionsActivity extends PageActivity implements Partit
         var steps = new ArrayList<String>();
         for (var step : queue) steps.add(step.summary);
         new MaterialAlertDialogBuilder(this)
-            .setTitle("放弃更改")
+            .setTitle(R.string.parts_discard)
             .setMessage(String.join("\n", steps))
-            .setPositiveButton("放弃", (dialog, which) -> finish())
+            .setPositiveButton(R.string.parts_discard_go, (dialog, which) -> finish())
             .setNegativeButton(android.R.string.cancel, null)
             .show();
     }
 
     private void show() {
-        clear("分区管理");
+        clear(str(R.string.disk_partitions));
         if (busy) add(progress(null, -1));
         if (info == null) return;
         var plan = PartitionDialogs.plannedLayout(info, queue); // what the queued steps lead to
         var segments = PartitionDialogs.buildSegments(plan);
         long total = Math.max(1, info.optLong("virtualSize"));
-        long sector = Math.max(512, info.optLong("sectorSize", 512));
+        long sector = PartitionDialogs.sector(info);
 
-        var map = ui.card();
-        ui.pad(map, 16, 4, 16, 16);
-        map.addView(ui.label(plan.optString("tableType", "none").toUpperCase(Locale.ROOT) + " · " + PartitionDialogs.formatBytes(total)
-            + " · " + sector + " B 扇区"));
-        var bar = ui.row(2);
-        bar.setBackground(ui.shape(Ui.LINE2, 0, 8));
-        bar.setClipToOutline(true);
-        for (var segment : segments) {
-            var part = new View(this);
-            part.setBackgroundColor(color(segment));
-            bar.addView(part, new LinearLayout.LayoutParams(0, Ui.MATCH, Math.max(0.02f, (float) segment.sizeBytes / total)));
-        }
-        var at = new LinearLayout.LayoutParams(Ui.MATCH, ui.dp(28));
-        at.topMargin = ui.dp(6);
-        map.addView(bar, at);
-        add(map);
+        var pieces = new ArrayList<PartitionViews.Piece>();
+        for (var segment : segments) pieces.add(new PartitionViews.Piece(color(segment), segment.sizeBytes));
+        add(PartitionViews.map(ui, dots(plan.optString("tableType", "none").toUpperCase(Locale.ROOT), PartitionDialogs.formatBytes(total),
+            str(R.string.c_sectors, sector)), pieces, total));
 
         if (!segments.isEmpty()) {
             var list = ui.card();
-            for (int i = 0; i < segments.size(); i++) {
-                if (i > 0) list.addView(ui.divider());
-                list.addView(row(segments.get(i), sector));
+            for (var segment : segments) {
+                if (list.getChildCount() > 0) list.addView(ui.divider());
+                list.addView(row(plan, segment));
             }
             add(list);
         }
         if (!queue.isEmpty()) {
             var waiting = ui.card();
-            waiting.addView(ui.label("待应用"));
+            waiting.addView(ui.label(str(R.string.parts_waiting)));
             for (int i = 0; i < queue.size(); i++) {
-                var step = ui.text((i + 1) + ". " + queue.get(i).summary, Ui.TEXT, 14);
+                var step = ui.text(String.format(Locale.ROOT, "%d. %s", i + 1, queue.get(i).summary), Ui.TEXT, 14);
                 ui.pad(step, 0, 6, 0, 6);
                 waiting.addView(step);
             }
             add(waiting);
             var buttons = ui.row(10);
-            buttons.addView(ui.outlined("清空", Ui.TEXT, !busy, () -> {
+            buttons.addView(ui.outlined(str(R.string.parts_clear), Ui.TEXT, !busy, () -> {
                 queue.clear();
                 show();
             }), Ui.wide());
-            buttons.addView(ui.filled("应用", !busy, () -> PartitionDialogs.showPreviewAndApply(this, id, queue, this::applied)), Ui.wide());
+            buttons.addView(ui.filled(str(R.string.parts_apply), !busy, () -> PartitionDialogs.showPreviewAndApply(this, id, queue, this::applied)), Ui.wide());
             add(buttons);
         }
         var tables = ui.row(10);
         for (var scheme : new String[]{"gpt", "mbr"}) {
-            var title = "初始化 " + scheme.toUpperCase(Locale.ROOT);
+            var title = str(R.string.parts_new_table, scheme.toUpperCase(Locale.ROOT));
             tables.addView(ui.outlined(title, Ui.RED, !busy, () -> {
                 try {
                     queue.add(new QueuedStep(new JSONObject().put("op", "init-table").put("scheme", scheme), title));
@@ -178,52 +210,38 @@ public final class DiskPartitionsActivity extends PageActivity implements Partit
     }
 
     private static int color(@NonNull Segment segment) {
-        return PartitionDialogs.colorForFs(segment.isGap ? "" : segment.obj.optString("fsType"), segment.isGap);
+        return PartitionViews.color(segment.obj.optString("fsType").toLowerCase(Locale.ROOT), segment.obj.optInt("index", 1), segment.isGap);
     }
 
+    /** `plan`: what the queue leads to. What it makes itself can be changed once it is there. */
     @NonNull
-    private View row(@NonNull Segment segment, long sector) {
+    private View row(@NonNull JSONObject plan, @NonNull Segment segment) {
         var part = segment.obj;
-        boolean waiting = !segment.isGap && part.optBoolean("pending");
-        var known = info;
-        var row = ui.entry(busy || waiting || known == null ? null : () -> {
-            if (segment.isGap) PartitionDialogs.showGap(this, id, known, segment, sector, queue, this::applied);
-            else PartitionDialogs.showPartitionActions(this, id, known, segment, sector, queue, this::applied);
-        });
-        row.setMinimumHeight(ui.dp(60));
-        var dot = new View(this);
-        dot.setBackground(ui.shape(color(segment), 0, 7));
-        row.addView(dot, ui.size(14, 14));
-        var text = ui.column(2);
-        ui.pad(text, 0, 10, 0, 10);
-        var fs = part.optString("fsType", "unknown");
-        boolean msr = part.optString("typeGuid").equalsIgnoreCase("e3c9e316-0b5c-4db8-817d-f92df00215ae");
-        var type = msr ? "MSR" : fs.equals("none") || fs.equals("unknown") ? "未知" : fs.toUpperCase(Locale.ROOT);
+        var system = PartitionDialogs.system(part);
         var name = part.optString("name");
-        text.addView(segment.isGap ? ui.text("未分配", Ui.MUTED, 15)
-            : ui.text("#" + part.optInt("index", 1) + "  " + (name.isEmpty() ? type : name), Ui.TEXT, 15));
-        text.addView(Ui.mono(ui.text(details(segment, type), Ui.MUTED, 12)));
-        row.addView(text, Ui.wide());
-        row.addView(Ui.mono(ui.text(PartitionDialogs.formatBytes(segment.sizeBytes), Ui.SUB, 13)));
-        if (!waiting) row.addView(ui.icon(segment.isGap ? R.drawable.ic_line_plus : R.drawable.ic_line_chevron, Ui.MUTED, 18));
-        return row;
+        Runnable open = busy || !segment.isGap && part.optBoolean("pending") ? null
+            : segment.isGap ? () -> PartitionDialogs.showGap(this, ui, plan, segment, queue)
+            : () -> page.launch(ImagePartitionActivity.createIntent(this, plan, segment));
+        return PartitionViews.row(ui, color(segment),
+            segment.isGap ? str(R.string.c_unallocated) : String.format(Locale.ROOT, "#%d  %s", part.optInt("index", 1), name.isEmpty() ? system : name),
+            details(segment, system),PartitionDialogs.formatBytes(segment.sizeBytes), false, segment.isGap, open);
     }
 
     @NonNull
-    private static String details(@NonNull Segment segment, @NonNull String type) {
+    private static String details(@NonNull Segment segment, @NonNull String system) {
         var details = new ArrayList<String>();
         var part = segment.obj;
         if (!segment.isGap) {
-            details.add(type);
+            details.add(system);
             var flags = part.optJSONArray("flags");
-            for (int i = 0; flags != null && i < flags.length(); i++) details.add(flags.optString(i).toUpperCase(Locale.ROOT));
+            for (int i = 0; flags != null && i < flags.length(); i++) if (!flags.optString(i).isEmpty()) details.add(flags.optString(i).toUpperCase(Locale.ROOT));
             if (part.optBoolean("isBitLocker")) details.add("BITLOCKER");
             long used = part.optLong("usedBytes", -1);
-            if (used >= 0) details.add("已用 " + PartitionDialogs.formatBytes(used));
-            if (!part.optBoolean("aligned", true)) details.add("未对齐");
-            if (part.optBoolean("pending") || part.optBoolean("reformatted")) details.add("未写入");
+            if (used >= 0) details.add(str(R.string.parts_used, PartitionDialogs.formatBytes(used)));
+            if (!part.optBoolean("aligned", true)) details.add(str(R.string.parts_unaligned));
+            if (part.optBoolean("pending") || part.optBoolean("reformatted")) details.add(str(R.string.parts_unwritten));
         }
-        details.add("LBA " + segment.startLba + "–" + segment.endLba);
-        return String.join(" · ", details);
+        details.add(String.format(Locale.ROOT, "LBA %s", str(R.string.c_range, segment.startLba, segment.endLba)));
+        return String.join(DOT, details);
     }
 }

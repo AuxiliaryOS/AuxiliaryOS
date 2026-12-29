@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0
 package cn.classfun.auxos.launcher;
 
+import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.net.Uri;
 import android.os.Bundle;
 import android.provider.OpenableColumns;
 import android.widget.FrameLayout;
@@ -122,6 +124,7 @@ public final class MainActivity extends AppCompatActivity implements Screen.Host
         }
         var message = vm.takeMessage();
         if (message != null) Snackbar.make(root, message, 5000).show();
+        if (vm.takeUpdateFound()) showUpdate();
     }
 
     @Override
@@ -155,17 +158,17 @@ public final class MainActivity extends AppCompatActivity implements Screen.Host
         if (state == null || !state.canBoot()) return;
         var page = ui.column(6);
         ui.pad(page, 24, 12, 24, 0);
-        var warning = ui.text("Android 会立即停止，未保存的数据将丢失", Ui.ORANGE, 14);
+        var warning = ui.text(getString(R.string.start_warning), Ui.ORANGE, 14);
         ui.pad(warning, 0, 0, 0, 10);
         page.addView(warning);
-        addRow(page, "内核", state.kernelName());
-        addRow(page, "initramfs", state.initramfs == null ? "未添加" : state.initramfs);
-        addRow(page, "带入 adb 授权", state.adbKeys ? "开" : "关");
-        addRow(page, "保持显示", state.keepDisplay ? "开" : "关");
+        addRow(page, getString(R.string.kernel), state.kernelName());
+        addRow(page, "initramfs", state.initramfs == null ? getString(R.string.not_added) : state.initramfs);
+        addRow(page, getString(R.string.hand_adb_over), getString(state.adbKeys ? R.string.c_on : R.string.c_off));
+        addRow(page, getString(R.string.keep_display), getString(state.keepDisplay ? R.string.c_on : R.string.c_off));
         new MaterialAlertDialogBuilder(this)
-            .setTitle("启动 AuxOS？")
+            .setTitle(R.string.start_ask)
             .setView(page)
-            .setPositiveButton("启动", (dialog, which) -> vm.startBoot())
+            .setPositiveButton(R.string.start_go, (dialog, which) -> vm.startBoot())
             .setNegativeButton(android.R.string.cancel, null)
             .show();
     }
@@ -184,11 +187,32 @@ public final class MainActivity extends AppCompatActivity implements Screen.Host
         var text = vm.readLastLog();
         if (text.isEmpty()) return;
         var send = new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text);
-        startActivity(Intent.createChooser(send, "导出日志"));
+        startActivity(Intent.createChooser(send, getString(R.string.set_export_log)));
     }
 
     @Override
     public void openTools() {
         startActivity(new Intent(this, DiskToolsActivity.class));
+    }
+
+    @Override
+    public void showUpdate() {
+        var state = vm.state().getValue();
+        if (state == null || state.update == null) return;
+        var update = state.update;
+        var text = getString(R.string.update_versions, BuildConfig.VERSION_NAME, update.version());
+        if (!update.changelog().isEmpty()) text = String.join("\n\n", text, update.changelog());
+        var dialog = new MaterialAlertDialogBuilder(this).setTitle(R.string.update_there).setMessage(text).setNegativeButton(R.string.update_later, null);
+        if (!update.download().isEmpty()) dialog.setPositiveButton(R.string.update_download, (d, which) -> open(update.download()));
+        if (!update.page().isEmpty()) dialog.setNeutralButton(R.string.update_page, (d, which) -> open(update.page()));
+        dialog.show();
+    }
+
+    private void open(@NonNull String link) {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(link)));
+        } catch (ActivityNotFoundException e) {
+            Snackbar.make(root, getString(R.string.link_no_app, link), 5000).show();
+        }
     }
 }

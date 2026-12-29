@@ -14,20 +14,22 @@ i=0; while [ $i -lt 28 ]; do dd if=/dev/urandom of=data/f$i bs=1M count=100 2>/d
 i=0; while [ $i -lt 24 ]; do rm data/f$i; i=$((i+2)); done; sync; (cd data && md5sum f* > ../sums); df -k data | tail -1
 G=1073741824
 e "grow userdata" "{\"action\":\"partition-resize\",\"device\":\"${L}p2\",\"size\":6442450944}"
-e "rename userdata" "{\"action\":\"partition-rename\",\"device\":\"${L}p2\",\"name\":\"x\"}"
+e "rename userdata" "{\"action\":\"partition-edit\",\"device\":\"${L}p2\",\"name\":\"x\"}"
 e "delete front" "{\"action\":\"partition-delete\",\"device\":\"${L}p1\"}"
 e "userdata far too small" "{\"action\":\"partition-resize\",\"device\":\"${L}p2\",\"size\":2147483648}"
 e "shrink userdata to 4.2G" "{\"action\":\"partition-resize\",\"device\":\"${L}p2\",\"size\":4508876800}"
 blockdev --getsize64 ${L}p2; (cd data && md5sum -c ../sums | grep -vc OK); echo "writes after"; dd if=/dev/zero of=data/new bs=1M count=200 2>&1 | tail -1; sync
 s=4584374272
 for f in ext4 f2fs exfat fat32; do
- e "create $f" "{\"action\":\"partition-create\",\"disk\":\"$L\",\"start\":$s,\"size\":$G,\"name\":\"名字 $f\",\"fs\":\"$f\",\"label\":\"VOL\"}"
+ e "create $f" "{\"action\":\"partition-create\",\"disk\":\"$L\",\"start\":$s,\"size\":$G,\"name\":\"\\u540d\\u5b57 $f\",\"fs\":\"$f\",\"label\":\"VOL\"}"
  P=${L}p3; mkdir -p m; t=$f; [ $f = fat32 ] && t=vfat; mount -t $t $P m && dd if=/dev/urandom of=m/a bs=1M count=300 2>/dev/null; a=$(md5sum m/a | cut -c1-32); df -k m | tail -1
  e "delete while mounted" "{\"action\":\"partition-delete\",\"device\":\"$P\"}"; umount -D m
  e "grow" "{\"action\":\"partition-resize\",\"device\":\"$P\",\"size\":2147483648}"; mount -t $t $P m; df -k m | tail -1; [ "$(md5sum m/a | cut -c1-32)" = $a ] && echo same || echo DIFFERENT; umount -D m
  e "shrink" "{\"action\":\"partition-resize\",\"device\":\"$P\",\"size\":751828992}"; mount -t $t $P m; df -k m | tail -1; [ "$(md5sum m/a | cut -c1-32)" = $a ] && echo same || echo DIFFERENT; umount -D m
  e "shrink below" "{\"action\":\"partition-resize\",\"device\":\"$P\",\"size\":107374182}"
- e "rename" "{\"action\":\"partition-rename\",\"device\":\"$P\",\"name\":\"新名字\"}"; e "too large" "{\"action\":\"partition-resize\",\"device\":\"$P\",\"size\":9663676416}"
+ e "rename" "{\"action\":\"partition-edit\",\"device\":\"$P\",\"name\":\"\\u65b0\\u540d\\u5b57\"}"
+ e "type and flags" "{\"action\":\"partition-edit\",\"device\":\"$P\",\"type\":\"swap\",\"flags\":[\"hidden\",\"readonly\"]}"; e "unknown flag" "{\"action\":\"partition-edit\",\"device\":\"$P\",\"flags\":[\"x\"]}"
+ e "back" "{\"action\":\"partition-edit\",\"device\":\"$P\",\"type\":\"linux\",\"flags\":[]}"; e "too large" "{\"action\":\"partition-resize\",\"device\":\"$P\",\"size\":9663676416}"
  e "format again" "{\"action\":\"partition-format\",\"device\":\"$P\",\"fs\":\"ext4\"}"; e "delete" "{\"action\":\"partition-delete\",\"device\":\"$P\"}"
 done
 f=ntfs; P=${L}p3; e "create ntfs" "{\"action\":\"partition-create\",\"disk\":\"$L\",\"start\":$s,\"size\":$G,\"name\":\"win\",\"fs\":\"ntfs\",\"label\":\"Windows\"}"

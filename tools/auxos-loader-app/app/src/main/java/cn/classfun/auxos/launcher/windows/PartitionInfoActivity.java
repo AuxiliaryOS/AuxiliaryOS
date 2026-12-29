@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package cn.classfun.auxos.launcher.windows;
 
+import static cn.classfun.auxos.launcher.LauncherApp.dots;
+import static cn.classfun.auxos.launcher.LauncherApp.str;
 import static cn.classfun.auxos.launcher.windows.lib.utils.ThreadUtils.runOnPool;
 
 import android.content.Context;
@@ -19,7 +21,6 @@ import java.util.List;
 import java.util.UUID;
 
 import cn.classfun.auxos.launcher.R;
-import cn.classfun.auxos.launcher.ui.PageActivity;
 import cn.classfun.auxos.launcher.ui.Ui;
 import cn.classfun.auxos.launcher.windows.lib.store.disk.DiskStore;
 import cn.classfun.auxos.launcher.windows.lib.store.disk.Partition;
@@ -29,7 +30,7 @@ import cn.classfun.auxos.launcher.windows.ui.ReinstallWindowsActivity;
 import cn.classfun.auxos.launcher.windows.ui.WindowsDiskServiceActivity;
 
 /** A partition of the device's own storage. */
-public final class PartitionInfoActivity extends PageActivity {
+public final class PartitionInfoActivity extends PartitionPage {
     private static final String EXTRA_DEVICE = "device";
     /** What an installation that was interrupted leaves has no file system, and is about this large at least. */
     private static final long INSTALLABLE = 16L << 30;
@@ -87,71 +88,57 @@ public final class PartitionInfoActivity extends PageActivity {
     }
 
     private void show(@NonNull PhysicalDisk disk, @NonNull Partition partition) {
-        clear(partition.title());
-        var head = ui.card();
-        ui.pad(head, 16, 16, 16, 16);
-        var row = ui.row(16);
-        row.addView(ui.icon(R.drawable.ic_line_disk, Ui.ACCENT, 44));
-        var text = ui.column(2);
-        text.addView(ui.title(Formatter.formatFileSize(this, partition.size()) + " · " + partition.typeName(), 18));
-        text.addView(Ui.mono(ui.text(partition.device(), Ui.MUTED, 13)));
-        row.addView(text, Ui.wide());
-        if (partition.mounted()) row.addView(ui.pill("使用中", Ui.ORANGE));
-        head.addView(row, Ui.fill());
-        add(head);
         // Its files are open to other apps: that has to end before anything else changes it.
         boolean free = partition.free(), idle = export == null, known = !partition.guid().isEmpty();
         var pairs = new ArrayList<View>();
         if (free && partition.type().equals("ntfs") && disk.esp(partition) != null && !partition.guid().isEmpty())
         {
-            pairs.add(ui.outlined("Windows 磁盘设置", Ui.ACCENT, true, () ->
+            pairs.add(ui.outlined(str(R.string.windows_settings), Ui.ACCENT, true, () ->
                 startActivity(WindowsDiskServiceActivity.createIntent(this, UUID.fromString(partition.guid())))));
-            pairs.add(ui.outlined("重新安装 Windows", Ui.RED, idle, () -> startActivity(ReinstallWindowsActivity.createIntent(this, partition))));
+            pairs.add(ui.outlined(str(R.string.windows_reinstall), Ui.RED, idle, () -> startActivity(ReinstallWindowsActivity.createIntent(this, partition))));
             pairs.add(export == null
-                ? ui.outlined("导出到文件管理", Ui.ACCENT, true, () -> ExportDialog.start(this, ui, partition.guid(), partition.title(), true, this::load))
-                : ui.outlined("停止导出", Ui.ACCENT, true, () -> ExportDialog.stop(this, export, this::load)));
+                ? ui.outlined(str(R.string.export_title), Ui.ACCENT, true, () -> ExportDialog.start(this, ui, partition.guid(), partition.title(), true, this::load))
+                : ui.outlined(str(R.string.export_stop), Ui.ACCENT, true, () -> ExportDialog.stop(this, export, this::load)));
         }
         else if (free && known && FILES.contains(partition.type()))
             pairs.add(idle
-                ? ui.outlined("导出到文件管理", Ui.ACCENT, true, () -> ExportDialog.start(this, ui, partition.guid(), partition.title(), false, this::load))
-                : ui.outlined("停止导出", Ui.ACCENT, true, () -> ExportDialog.stop(this, export, this::load)));
+                ? ui.outlined(str(R.string.export_title), Ui.ACCENT, true, () -> ExportDialog.start(this, ui, partition.guid(), partition.title(), false, this::load))
+                : ui.outlined(str(R.string.export_stop), Ui.ACCENT, true, () -> ExportDialog.stop(this, export, this::load)));
         else if (free && partition.type().isEmpty() && partition.size() >= INSTALLABLE && disk.esp(partition) != null && !partition.guid().isEmpty())
-            pairs.add(ui.outlined("重新安装 Windows", Ui.RED, true, () -> startActivity(ReinstallWindowsActivity.createIntent(this, partition))));
-        if (free || partition.userdata()) pairs.add(ui.outlined("调整大小", Ui.ACCENT, idle, () -> actions.resize(partition)));
+            pairs.add(ui.outlined(str(R.string.windows_reinstall), Ui.RED, true, () -> startActivity(ReinstallWindowsActivity.createIntent(this, partition))));
+        if (free && !partition.reserved() || partition.userdata()) pairs.add(ui.outlined(str(R.string.part_resize), Ui.ACCENT, idle, () -> actions.resize(partition)));
         if (free) {
-            pairs.add(ui.outlined("重命名", Ui.ACCENT, idle, () -> actions.rename(disk, partition)));
-            pairs.add(ui.outlined("格式化", Ui.RED, idle, () -> actions.format(partition)));
-            pairs.add(ui.outlined("删除分区", Ui.RED, idle, () -> actions.delete(partition)));
+            if (!partition.reserved() && partition.equals(disk.last()) && partition.most() >= partition.size() + (1 << 20)) // there is room behind it
+                pairs.add(ui.outlined(str(R.string.disk_partmgr_expand), Ui.ACCENT, idle, () -> actions.expand(partition)));
+            pairs.add(ui.outlined(str(R.string.disk_partmgr_edit), Ui.ACCENT, idle, () -> actions.edit(disk, partition)));
+            if (!partition.reserved()) pairs.add(ui.outlined(str(R.string.part_format), Ui.RED, idle, () -> actions.format(partition)));
+            pairs.add(ui.outlined(str(R.string.part_delete), Ui.RED, idle, () -> actions.delete(partition)));
         }
+        int destroy = !free ? 0 : partition.reserved() ? 1 : 2; // how many of them do that: they stay last
         if (usb != null && usb.partitions().contains(partition.device()))
-            pairs.add(ui.outlined("断开 USB 挂载", Ui.ACCENT, true, () -> new UsbExportDialog(this, ui, this::load).stop()));
-        else if (free) pairs.add(pairs.size() - 2, ui.outlined("USB 挂载", Ui.ACCENT, idle, () -> new UsbExportDialog(this, ui, this::load).partitions(disk, partition)));
-        int copies = free ? pairs.size() - 2 : pairs.size(); // the two that destroy stay last
-        pairs.add(copies, ui.outlined("备份", Ui.ACCENT, true, () -> actions.askBackup(partition, name -> {
-            shown = partition;
-            saved.launch(name);
-        })));
-        pairs.add(copies + 1, ui.outlined("还原", Ui.RED, idle && !partition.mounted(), () -> {
-            shown = partition;
-            opened.launch(new String[]{"*/*"});
-        }));
-        for (int i = 0; i < pairs.size(); i += 2) {
-            var pair = ui.row(10);
-            pair.addView(pairs.get(i), Ui.wide());
-            if (i + 1 < pairs.size()) pair.addView(pairs.get(i + 1), Ui.wide());
-            add(pair);
+            pairs.add(pairs.size() - destroy, ui.outlined(str(R.string.usb_disconnect), Ui.ACCENT, true, () -> new UsbExportDialog(this, ui, this::load).stop()));
+        else if (free) pairs.add(pairs.size() - destroy, ui.outlined(str(R.string.usb_title), Ui.ACCENT, idle, () -> new UsbExportDialog(this, ui, this::load).partitions(disk, partition)));
+        if (!partition.userdata()) { // no place holds a copy of it, and its encrypted files would be of no use elsewhere
+            int copies = pairs.size() - destroy;
+            pairs.add(copies, ui.outlined(str(R.string.part_backup), Ui.ACCENT, true, () -> actions.askBackup(partition, name -> {
+                shown = partition;
+                saved.launch(name);
+            })));
+            pairs.add(copies + 1, ui.outlined(str(R.string.part_restore), Ui.RED, idle && !partition.mounted(), () -> {
+                shown = partition;
+                opened.launch(new String[]{"*/*"});
+            }));
         }
-        var card = ui.card();
-        card.addView(ui.label("基本信息"));
+        var flags = new ArrayList<String>();
+        for (var flag : partition.flags()) flags.add(Partition.flagName(flag));
         String[][] rows = {
-            {"分区名", partition.name()}, {"卷标", partition.label()}, {"文件系统", partition.typeName()}, {"UUID", partition.uuid()},
-            {"分区号", String.valueOf(partition.number())}, {"大小", Formatter.formatFileSize(this, partition.size())},
-            {"起始位置", Formatter.formatFileSize(this, partition.start())}, {"所在磁盘", disk.storage() + (disk.model().isEmpty() ? "" : " · " + disk.unit())}};
-        for (var one : rows) {
-            if (one[1].isEmpty()) continue;
-            if (card.getChildCount() > 1) card.addView(ui.divider());
-            card.addView(ui.info(one[0], one[1]));
-        }
-        add(card);
+            {str(R.string.c_kind), Partition.kindName(partition.kind())}, {str(R.string.parts_flags), String.join(str(R.string.c_list_separator), flags)},
+            {str(R.string.c_partition_name), partition.name()}, {str(R.string.c_label), partition.label()},
+            {str(R.string.c_file_system), partition.typeName()}, {"UUID", partition.uuid()},
+            {str(R.string.phys_number), String.valueOf(partition.number())}, {str(R.string.c_size), Formatter.formatFileSize(this, partition.size())},
+            {str(R.string.c_starts_at), Formatter.formatFileSize(this, partition.start())},
+            {str(R.string.parts_guid), partition.guid()},
+            {str(R.string.phys_disk), dots(disk.storage(), disk.model().isEmpty() ? "" : disk.unit())}};
+        show(partition.title(), dots(Formatter.formatFileSize(this, partition.size()), partition.typeName()), partition.device(), partition.mounted(), pairs, rows);
     }
 }

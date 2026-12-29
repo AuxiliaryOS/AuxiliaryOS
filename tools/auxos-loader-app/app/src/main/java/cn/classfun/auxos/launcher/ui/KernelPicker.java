@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0
 package cn.classfun.auxos.launcher.ui;
 
+import static cn.classfun.auxos.launcher.LauncherApp.str;
+
 import android.app.Dialog;
 import android.graphics.Color;
 import android.text.TextUtils;
@@ -39,12 +41,12 @@ public final class KernelPicker {
         var scroll = new ScrollView(ui.context);
         scroll.addView(list);
         if (ui.large) {
-            dialog = new MaterialAlertDialogBuilder(ui.context).setTitle("选择内核").setView(scroll)
-                .setPositiveButton("完成", null).create();
+            dialog = new MaterialAlertDialogBuilder(ui.context).setTitle(R.string.pick_kernel).setView(scroll)
+                .setPositiveButton(R.string.c_done, null).create();
         } else {
             var page = ui.column(0);
             ui.pad(page, 0, 20, 0, 8);
-            var title = ui.title("选择内核", 18);
+            var title = ui.title(str(R.string.pick_kernel), 18);
             ui.pad(title, 24, 0, 24, 8);
             page.addView(title);
             page.addView(scroll, Ui.fill());
@@ -56,12 +58,12 @@ public final class KernelPicker {
 
     public void bind(@NonNull UiState s) {
         list.removeAllViews();
-        list.addView(option(s, "内置 AuxOS", null), Ui.fill());
+        list.addView(option(s, str(R.string.builtin_auxos), null), Ui.fill());
         for (var image : s.kernels) list.addView(option(s, image.name(), image.name()), Ui.fill());
         var row = ui.row(12);
         ui.pad(row, 14, 14, 14, 14);
         row.addView(ui.icon(R.drawable.ic_line_file, Ui.ICON, 22));
-        row.addView(Ui.medium(ui.text("从文件选择…", Ui.TEXT, ui.body)), Ui.wide());
+        row.addView(Ui.medium(ui.text(str(R.string.pick_from_file), Ui.TEXT, ui.body)), Ui.wide());
         ui.clickable(row, ui.shape(Color.TRANSPARENT, Ui.OUTLINE, 14), 14, () -> host.pickImage(ImageKind.KERNEL, true));
         list.addView(row, Ui.fill());
     }

@@ -69,7 +69,7 @@ public final class UupCacheDialog {
             });
         }
         var title = ctx.getString(R.string.uup_cache_title_fmt, formatSize(status.optLong("total_bytes")));
-        if (busy) title += "\n" + ctx.getString(R.string.uup_cache_status_busy);
+        if (busy) title = String.join("\n", title, ctx.getString(R.string.uup_cache_status_busy));
         var builder = new MaterialAlertDialogBuilder(ctx)
             .setTitle(title)
             .setPositiveButton(android.R.string.ok, null);

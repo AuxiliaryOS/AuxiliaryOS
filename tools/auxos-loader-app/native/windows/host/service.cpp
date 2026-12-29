@@ -17,6 +17,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <map>
+#include <set>
+#include <strings.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <unistd.h>
@@ -27,6 +30,15 @@ const CallContext app{"app", true, true, true};
 
 void log_line(const char* level, const std::string& text) {
     __android_log_write(std::strcmp(level, "INFO") ? ANDROID_LOG_WARN : ANDROID_LOG_INFO, "WindowsDisks", text.c_str());
+}
+// The disk that the snapshot `name` was made of: the one whose name it begins with. Empty when that is not among `disks`.
+std::string owner_of(const std::string& name, const std::set<std::string>& disks) {
+    std::string owner;
+    const std::filesystem::path file(name);
+    const auto stem = file.stem().string(); // the disk, a dot, and what the snapshot is called
+    if (strcasecmp(file.extension().c_str(), ".avhdx")) return owner;
+    for (const auto& disk : disks) if (disk.size() > owner.size() && stem.size() > disk.size() + 1 && stem.starts_with(disk + ".")) owner = disk;
+    return owner;
 }
 TaskLimits limits() {
     TaskLimits l;
@@ -256,6 +268,13 @@ Json::Value WindowsDisks::execute(const Json::Value& request, Fd file) {
     } else if (command == "disk_list") {
         auto& rows = result["disks"] = Json::Value(Json::arrayValue);
         const auto now = disks_.snapshot(app).disks;
+        std::map<std::string, std::set<std::string>> stems; // of the disks in a folder
+        std::set<std::string> counted;
+        for (const auto& row : now->document["disks"]) {
+            const auto path = std::filesystem::path(row["folder"].asString()) / row["name"].asString();
+            counted.insert(path.string()); // a disk that others stand on has a line of its own
+            if (!strcasecmp(path.extension().c_str(), ".vhdx")) stems[path.parent_path().string()].insert(path.stem().string());
+        }
         for (Json::Value row : now->document["disks"]) {
             const auto path = std::filesystem::path(row["folder"].asString()) / row["name"].asString();
             struct stat st{};
@@ -267,6 +286,29 @@ Json::Value WindowsDisks::execute(const Json::Value& request, Fd file) {
             if (const auto vhdx = file.get() < 0 ? std::nullopt : vhdx_summary(file.get())) {
                 row["disk_size"] = Json::UInt64(vhdx->size);
                 row["differencing"] = vhdx->differencing;
+                // Its snapshots count with it, also those that others stand on, and those only with it.
+                const auto folder = path.parent_path();
+                const auto& known = stems[folder.string()];
+                uint64_t together = uint64_t(st.st_blocks) * 512;
+                std::error_code none;
+                for (std::filesystem::directory_iterator it(HostPathMapper::io_path(folder.string()), none), end; !none && it != end; it.increment(none)) {
+                    struct stat its{};
+                    if (owner_of(it->path().filename().string(), known) == path.stem().string() && !lstat(it->path().c_str(), &its) && S_ISREG(its.st_mode))
+                        together += uint64_t(its.st_blocks) * 512;
+                }
+                // One whose disk is gone counts with the first that stands on it.
+                auto parent = vhdx->parent;
+                for (int depth = 0; depth < 64 && !parent.empty(); ++depth) {
+                    const auto below = folder / parent;
+                    const bool left = owner_of(parent, known).empty();
+                    parent.clear();
+                    const Fd layer(open(HostPathMapper::io_path(below.string()).c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
+                    struct stat its{};
+                    if (layer.get() < 0 || fstat(layer.get(), &its)) break;
+                    if (left && counted.insert(below.string()).second) together += uint64_t(its.st_blocks) * 512;
+                    if (const auto next = vhdx_summary(layer.get())) parent = next->parent;
+                }
+                row["allocated"] = Json::UInt64(together);
             }
             rows.append(row);
         }

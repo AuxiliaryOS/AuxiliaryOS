@@ -27,6 +27,10 @@
     <string name="wintool_userdata_grow">Android 無法把 %1$s 的 userdata 放大到這個大小：緊接在 userdata 後面的可用空間不足，或 Android 內建的工具不支援這個大小。</string>
     <string name="wintool_userdata_fixed">%1$s 不能在 Android 使用時縮小</string>
     <string name="wintool_userdata_full">可用空間只有 %1$s，其中 %2$s 必須保留</string>
+    <string name="windows_driver_next_start">下次啟動時，Windows 會為 %1$d 個裝置重新選擇驅動，通常會換成較新的</string>
+    <string name="windows_driver_already_there">所選驅動中有 %1$d 個原本就在裡面</string>
+    <string name="windows_driver_devices_unknown">沒能確定哪些裝置會換用新驅動</string>
+    <string name="windows_driver_in_windows">Windows 啟動時就要用到這些驅動。已經在用舊版的裝置，請進入 Windows 後再安裝一次：</string>
     <string name="wintool_userdata_restart">userdata 已縮小，但核心仍在使用舊的分割區大小。請先重新啟動 Android，再繼續操作。</string>
     <string name="wintool_tool_failed">%1$s 執行失敗</string>
     <string name="wintool_argument">內部錯誤：參數 %1$s = %2$s</string>

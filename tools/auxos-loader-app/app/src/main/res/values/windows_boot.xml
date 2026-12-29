@@ -27,6 +27,10 @@
     <string name="wintool_userdata_grow">Android cannot make its %1$s data that large: there is too little free room right behind userdata, or its own tool cannot handle this size.</string>
     <string name="wintool_userdata_fixed">%1$s cannot shrink while Android uses it</string>
     <string name="wintool_userdata_full">Only %1$s are free, %2$s of them have to stay</string>
+    <string name="windows_driver_next_start">Windows chooses the driver of %1$d device(s) again when it starts next, usually the newer one</string>
+    <string name="windows_driver_already_there">%1$d of the chosen drivers were there already</string>
+    <string name="windows_driver_devices_unknown">Which devices take the new drivers could not be found out</string>
+    <string name="windows_driver_in_windows">Windows needs these drivers to start. To change them on a device that uses an older one, install them again in Windows:</string>
     <string name="wintool_userdata_restart">userdata is smaller now, but the kernel still uses the old partition size. Restart Android before you go on.</string>
     <string name="wintool_tool_failed">%1$s failed</string>
     <string name="wintool_argument">Internal error: argument %1$s = %2$s</string>

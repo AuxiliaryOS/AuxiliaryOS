@@ -81,6 +81,8 @@ final class PartitionPlan {
                         p.remove("usedBytes");
                         p.remove("minShrinkBytes");
                         p.remove("isBitLocker");
+                        p.remove("isDirty");
+                        p.remove("isHibernated");
                     }
                     break;
                 case "part-expand":
@@ -96,8 +98,16 @@ final class PartitionPlan {
                         if (end > p.getLong("endLba")) place(p, start, end - start + 1, sector);
                     }
                     break;
+                case "part-edit":
+                    for (JSONObject p : parts) {
+                        if (p.optInt("index") != index) continue;
+                        if (step.has("label")) p.put("name", step.getString("label"));
+                        if (step.has("type")) p.put("typeGuid", step.getString("type"));
+                        if (step.has("flags")) p.put("flags", new JSONArray(List.of(step.getString("flags").split(","))));
+                    }
+                    break;
                 default:
-                    break; // Editing keeps the layout.
+                    break;
             }
         }
 

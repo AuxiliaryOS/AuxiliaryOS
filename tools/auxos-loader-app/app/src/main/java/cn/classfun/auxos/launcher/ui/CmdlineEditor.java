@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0
 package cn.classfun.auxos.launcher.ui;
 
+import static cn.classfun.auxos.launcher.LauncherApp.str;
+
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
@@ -12,6 +14,8 @@ import androidx.annotation.NonNull;
 
 import com.google.android.material.chip.Chip;
 import com.google.android.material.chip.ChipGroup;
+
+import java.util.Locale;
 
 import cn.classfun.auxos.launcher.Cmdline;
 import cn.classfun.auxos.launcher.LauncherViewModel;
@@ -39,7 +43,7 @@ final class CmdlineEditor implements Screen {
         input.setGravity(Gravity.TOP | Gravity.START);
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
-        input.setContentDescription("命令行");
+        input.setContentDescription(str(R.string.cmdline_field));
         ui.pad(input, 14, 12, 14, 12);
         input.addTextChangedListener(new SimpleTextWatcher() {
             @Override
@@ -56,7 +60,7 @@ final class CmdlineEditor implements Screen {
         page.addView(below, Ui.fill());
         var card = ui.card();
         ui.pad(card, 16, 4, 16, 12);
-        card.addView(ui.label("常用参数"));
+        card.addView(ui.label(str(R.string.cmdline_common)));
         presets = new ChipGroup(ui.context);
         for (var preset : Cmdline.PRESETS) {
             var chip = new Chip(ui.context, null, com.google.android.material.R.attr.chipStyle);
@@ -89,12 +93,12 @@ final class CmdlineEditor implements Screen {
         var problem = Cmdline.error(s.cmdline);
         input.setBackground(ui.shape(Ui.LOG, problem == null ? Ui.LINE2 : Ui.RED, 14));
         error.setText(problem);
-        length.setText(s.cmdline.length() + " / " + Cmdline.MAX);
+        length.setText(String.format(Locale.ROOT, "%d / %d", s.cmdline.length(), Cmdline.MAX));
         var tokens = Cmdline.tokens(s.cmdline);
         for (int i = 0; i < presets.getChildCount(); i++)
             ((Chip) presets.getChildAt(i)).setChecked(tokens.contains(Cmdline.PRESETS.get(i)));
         buttons.removeAllViews();
-        buttons.addView(ui.outlined("恢复默认", Ui.TEXT, true, vm::resetCmdline), Ui.wide());
-        buttons.addView(ui.filled("保存", problem == null, vm::saveCmdline), Ui.wide());
+        buttons.addView(ui.outlined(str(R.string.cmdline_reset), Ui.TEXT, true, vm::resetCmdline), Ui.wide());
+        buttons.addView(ui.filled(str(R.string.c_save), problem == null, vm::saveCmdline), Ui.wide());
     }
 }

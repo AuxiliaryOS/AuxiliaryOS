@@ -161,7 +161,7 @@ public final class SetupPlan {
         var wanted = language.toLowerCase(Locale.ROOT);
         if (wanted.startsWith("zh")) wanted = wanted.contains("hant") || wanted.endsWith("tw") || wanted.endsWith("hk") || wanted.endsWith("mo") ? "zh-tw" : "zh-cn";
         int at = LANGUAGES.indexOf(wanted);
-        for (int i = 0; at < 0 && i < LANGUAGES.size(); i++) if (LANGUAGES.get(i).startsWith(wanted.split("-")[0] + "-")) at = i;
+        for (int i = 0; at < 0 && i < LANGUAGES.size(); i++) if (LANGUAGES.get(i).split("-")[0].equals(wanted.split("-")[0])) at = i;
         return at < 0 ? LANGUAGES.indexOf("en-us") : at;
     }
 
@@ -214,7 +214,7 @@ public final class SetupPlan {
             case "28000" -> "Windows 11 26H1";
             default -> null;
         };
-        return release != null ? release : preview ? "Windows 11 预览版" : title;
+        return release != null ? release : preview ? LauncherApp.str(R.string.setup_preview) : title;
     }
 
     /** "26200.10251" as something to compare. */

@@ -128,4 +128,18 @@ final class WindowsDriverClasses {
         String v = value.trim().toLowerCase(Locale.ROOT);
         return "yes".equals(v) || "true".equals(v) || "on".equals(v) || "1".equals(v);
     }
+
+    /** As numbers, part by part: 1.0.10.0 is newer than 1.0.9.5. What is no number counts as 0. */
+    static int compareVersions(@NonNull String a, @NonNull String b) {
+        String[] x = a.split("\\."), y = b.split("\\.");
+        for (int i = 0; i < Math.max(x.length, y.length); i++) {
+            int order = Long.compare(number(x, i), number(y, i));
+            if (order != 0) return order;
+        }
+        return 0;
+    }
+
+    private static long number(@NonNull String[] parts, int at) {
+        return at < parts.length && parts[at].matches("\\d{1,9}") ? Long.parseLong(parts[at]) : 0;
+    }
 }

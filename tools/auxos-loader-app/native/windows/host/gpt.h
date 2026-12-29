@@ -14,9 +14,13 @@ public:
         int number;
         Guid type, id;
         uint64_t start, size; // in bytes
+        uint64_t attributes;
         std::string name;
     };
-    static const Guid basic_data, linux_data, efi_system, microsoft_reserved, microsoft_recovery;
+    static const Guid basic_data, linux_data, linux_swap, efi_system, microsoft_reserved, microsoft_recovery;
+    // The attributes that have a name here, as wintool calls them: boot, readonly, hidden.
+    static std::vector<std::string> flags(uint64_t attributes);
+    static uint64_t flag(const std::string& name); // 0 for one that is not known
     static std::string text(const Guid& id); // as people write it, in small letters
 
     // Throws std::runtime_error unless both copies of the table are complete and say the same. With `main` or `spare` only
@@ -31,6 +35,7 @@ public:
 
     void rename(int number, const std::string& name);
     void set_type(int number, const Guid& type);
+    void set_attributes(int number, uint64_t attributes);
     void resize(int number, uint64_t size);
     void remove(int number);
     int add(uint64_t start, uint64_t size, const Guid& type, const std::string& name);

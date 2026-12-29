@@ -211,8 +211,8 @@ public final class WindowsImageBuildActivity extends AppCompatActivity {
         bootDisk = intent.getBooleanExtra(EXTRA_BOOT_DISK, false);
         if (bootDisk) collapsing.setTitle(getString(R.string.windows_boot_create_title));
         if (onPartitions()) {
-            collapsing.setTitle("重新安装 Windows");
-            rowOutput.setText("安装位置");
+            collapsing.setTitle(getString(R.string.windows_reinstall));
+            rowOutput.setText(getString(R.string.reinstall_place));
         }
         rowSource.setSubtitle(nonEmpty(intent.getStringExtra(EXTRA_SOURCE_SUMMARY)));
         rowEdition.setSubtitle(nonEmpty(intent.getStringExtra(EXTRA_EDITION_SUMMARY)));
@@ -274,8 +274,8 @@ public final class WindowsImageBuildActivity extends AppCompatActivity {
             return;
         }
         new MaterialAlertDialogBuilder(this)
-            .setTitle(onPartitions() ? "取消安装？" : getString(R.string.windows_build_cancel_title))
-            .setMessage(onPartitions() ? "已经写入分区的内容不会恢复原样。" : getString(R.string.windows_build_cancel_confirm))
+            .setTitle(onPartitions() ? R.string.setup_cancel_ask : R.string.windows_build_cancel_title)
+            .setMessage(onPartitions() ? R.string.setup_cancel_partition : R.string.windows_build_cancel_confirm)
             .setPositiveButton(R.string.windows_build_cancel_action, (d, w) -> cancelRunningTask())
             .setNegativeButton(android.R.string.cancel, null)
             .show();
@@ -605,7 +605,7 @@ public final class WindowsImageBuildActivity extends AppCompatActivity {
             progressBuild.setProgress(1000);
             tvPercent.setText("100%");
             String msg = !onPartitions() ? terminal.resultMessage() : terminal.result != null && terminal.result.optString("fallbackBoot").equals("kept")
-                ? "Windows 已安装。EFI 系统分区的默认启动项仍是另一个系统。" : "Windows 已安装";
+                ? getString(R.string.setup_installed_other) : getString(R.string.setup_installed);
             String detail = msg.isEmpty() ? getString(R.string.windows_tools_done) : msg;
             tvDetail.setText(detail);
             btnRetry.setVisibility(GONE);
@@ -618,7 +618,7 @@ public final class WindowsImageBuildActivity extends AppCompatActivity {
             chipState.setText(R.string.windows_build_state_cancelled);
             tvPhase.setText(R.string.windows_tools_cancelled);
             progressBuild.setIndeterminate(false);
-            tvDetail.setText(getString(R.string.windows_tools_cancelled) + touched(terminal));
+            tvDetail.setText(fmt("%s%s", getString(R.string.windows_tools_cancelled), touched(terminal)));
             btnRetry.setVisibility(VISIBLE);
             appendLog(getString(R.string.windows_tools_cancelled));
         } else {
@@ -638,7 +638,7 @@ public final class WindowsImageBuildActivity extends AppCompatActivity {
                     : (terminal.errorCode != null ? terminal.errorCode : "ERROR");
             }
             if (err == null || err.isEmpty()) err = "ERROR";
-            err = cn.classfun.auxos.launcher.windows.lib.daemon.DaemonMessages.explain(this, err) + touched(terminal);
+            err = fmt("%s%s", cn.classfun.auxos.launcher.windows.lib.daemon.DaemonMessages.explain(this, err), touched(terminal));
             chipState.setText(R.string.windows_build_state_failed);
             tvPhase.setText(R.string.windows_build_state_failed);
             progressBuild.setIndeterminate(false);
@@ -650,12 +650,12 @@ public final class WindowsImageBuildActivity extends AppCompatActivity {
 
     /** What became of the partitions of an installation that did not come to its end. */
     @NonNull
-    private static String touched(@Nullable WindowsOperationClient.Status terminal) {
+    private String touched(@Nullable WindowsOperationClient.Status terminal) {
         String state = terminal == null || terminal.result == null ? "" : terminal.result.optString("touched");
         return switch (state) {
-            case "none" -> "\n\n原来的分区没有被改动。";
-            case "windows" -> "\n\nWindows 分区已被清空，EFI 系统分区没有改动。";
-            case "both" -> "\n\nWindows 分区和 EFI 系统分区都已被改动。";
+            case "none" -> fmt("\n\n%s", getString(R.string.setup_untouched));
+            case "windows" -> fmt("\n\n%s", getString(R.string.setup_touched_windows));
+            case "both" -> fmt("\n\n%s", getString(R.string.setup_touched_both));
             default -> "";
         };
     }

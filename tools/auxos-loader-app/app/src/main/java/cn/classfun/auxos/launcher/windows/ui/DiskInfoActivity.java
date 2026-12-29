@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package cn.classfun.auxos.launcher.windows.ui;
 
+import static cn.classfun.auxos.launcher.LauncherApp.dots;
+import static cn.classfun.auxos.launcher.LauncherApp.str;
 import static cn.classfun.auxos.launcher.windows.lib.utils.ThreadUtils.runOnPool;
 
 import android.content.Context;
@@ -56,7 +58,6 @@ import cn.classfun.auxos.launcher.windows.lib.store.disk.UsbExport;
 public final class DiskInfoActivity extends PageActivity {
     private static final int MOST_INDENTED = 6;
     private static final String SNAPSHOT = ".avhdx";
-    private static final String DERIVE = "创建差分磁盘";
 
     /** One file of a disk and its snapshots, and those that stand on it. */
     private static final class Node {
@@ -89,11 +90,11 @@ public final class DiskInfoActivity extends PageActivity {
     }
 
     private enum Tab {
-        INFO("信息"), SNAPSHOTS("快照"), LAYERS("层级");
+        INFO(R.string.disk_info), SNAPSHOTS(R.string.disk_snapshots), LAYERS(R.string.disk_layers);
 
-        final String title;
+        final int title;
 
-        Tab(String title) {
+        Tab(int title) {
             this.title = title;
         }
     }
@@ -304,7 +305,7 @@ public final class DiskInfoActivity extends PageActivity {
                 var name = String.valueOf(input.getText()).trim();
                 // As the service checks it: what neither Windows nor Linux has a use for in a file name.
                 if (name.isEmpty() || name.startsWith(".") || name.endsWith(".") || name.matches("(?s).*[/\\\\:*?\"<>|\\p{Cntrl}].*"))
-                    fail("名称无效：" + name);
+                    fail(str(R.string.disk_name_bad, name));
                 else then.accept(name);
             })
             .setNegativeButton(android.R.string.cancel, null)
@@ -322,7 +323,7 @@ public final class DiskInfoActivity extends PageActivity {
     }
 
     private void snapshot(@NonNull DiskConfig of) {
-        askName("创建快照", "名称", timestamp(), name -> run(operation("disk-snapshot", of.getId(), "name", name)));
+        askName(str(R.string.disk_snapshot), str(R.string.c_name), timestamp(), name -> run(operation("disk-snapshot", of.getId(), "name", name)));
     }
 
     @NonNull
@@ -340,21 +341,21 @@ public final class DiskInfoActivity extends PageActivity {
      * goes on on top of it next to the new one.
      */
     private void derive(@NonNull DiskConfig from) {
-        askName(DERIVE, "磁盘名称", "", name -> {
+        askName(str(R.string.disk_derive), str(R.string.disk_name), "", name -> {
             var base = timestamp();
             var stem = from.getName().substring(0, from.getName().lastIndexOf('.'));
-            run(operation("disk-snapshot", from.getId(), "name", base), done -> derive(from.getId(), stem + "." + base + SNAPSHOT, name));
+            run(operation("disk-snapshot", from.getId(), "name", base), done -> derive(from.getId(), String.format(Locale.ROOT, "%s.%s%s", stem, base, SNAPSHOT), name));
         });
     }
 
     private void revert(@NonNull DiskConfig disk, @NonNull Node snapshot) {
-        confirm("还原到此快照", disk.getName() + " → " + label(snapshot) + "\n\n磁盘在上一个快照之后的改动会丢失，无法恢复。", () ->
+        confirm(str(R.string.disk_revert), String.join("\n\n", str(R.string.part_from_to, disk.getName(), label(snapshot)), str(R.string.disk_revert_lost)), () ->
             run(operation("disk-revert", id, "snapshot", snapshot.name), done -> settle(id.toString())));
     }
 
     private void drop(@NonNull Node snapshot) {
         var user = snapshot.children.size() == 1 ? diskAbove(snapshot.children.get(0)) : null;
-        confirm("删除快照", label(snapshot), () -> {
+        confirm(str(R.string.disk_snapshot_delete), label(snapshot), () -> {
             if (user != null) run(operation("disk-merge", user.getId(), "snapshot", snapshot.name));
             else run(operation("disk-drop-snapshot", id, "snapshot", snapshot.name));
         });
@@ -402,7 +403,8 @@ public final class DiskInfoActivity extends PageActivity {
         var name = node.name.substring(0, node.name.length() - SNAPSHOT.length());
         int cut = 0;
         for (var one : disks) {
-            var stem = one.getName().substring(0, Math.max(0, one.getName().lastIndexOf('.'))) + ".";
+            var stem = one.getName().substring(0, one.getName().lastIndexOf('.') + 1); // with its dot
+            if (stem.isEmpty()) continue;
             if (name.startsWith(stem) && name.length() > stem.length()) cut = Math.max(cut, stem.length());
         }
         return name.substring(cut);
@@ -416,17 +418,18 @@ public final class DiskInfoActivity extends PageActivity {
         if (node.disk) {
             var config = configOf(node);
             if (config == null) return choices;
-            choices.add(new Choice(DERIVE, () -> derive(config)));
-            if (!node.current) choices.add(new Choice("打开此磁盘", () -> startActivity(createIntent(this, config.getId()))));
+            choices.add(new Choice(str(R.string.disk_derive), () -> derive(config)));
+            if (!node.current) choices.add(new Choice(str(R.string.disk_open), () -> startActivity(createIntent(this, config.getId()))));
             return choices;
         }
-        choices.add(new Choice(DERIVE, () -> askName(DERIVE, "磁盘名称", "", name -> derive(id, node.name, name))));
+        choices.add(new Choice(str(R.string.disk_derive), () ->
+            askName(str(R.string.disk_derive), str(R.string.disk_name), "", name -> derive(id, node.name, name))));
         if (tab == Tab.LAYERS) return choices;
-        choices.add(new Choice("从此快照创建快照", () -> askName("从此快照创建快照", "名称", timestamp(), name ->
+        choices.add(new Choice(str(R.string.disk_snapshot_from), () -> askName(str(R.string.disk_snapshot_from), str(R.string.c_name), timestamp(), name ->
             run(operation("disk-snapshot", id, "snapshot", node.name, "name", name)))));
-        choices.add(new Choice("还原到此快照", () -> revert(own, node)));
+        choices.add(new Choice(str(R.string.disk_revert), () -> revert(own, node)));
         if (node.children.isEmpty() || (node.children.size() == 1 && diskAbove(node.children.get(0)) != null))
-            choices.add(new Choice("删除快照", () -> drop(node)));
+            choices.add(new Choice(str(R.string.disk_snapshot_delete), () -> drop(node)));
         return choices;
     }
 
@@ -474,7 +477,7 @@ public final class DiskInfoActivity extends PageActivity {
     @NonNull
     private View tabButton(@NonNull Tab which) {
         boolean here = which == tab;
-        var button = Ui.medium(ui.text(which.title, here ? Ui.ACCENT : Ui.MUTED, 15));
+        var button = Ui.medium(ui.text(str(which.title), here ? Ui.ACCENT : Ui.MUTED, 15));
         button.setGravity(Gravity.CENTER);
         button.setMinHeight(ui.dp(44));
         ui.pad(button, 18, 0, 18, 0);
@@ -498,49 +501,49 @@ public final class DiskInfoActivity extends PageActivity {
         var row = ui.row(16);
         row.addView(ui.icon(R.drawable.ic_line_disk, Ui.ACCENT, 44));
         var text = ui.column(2);
-        text.addView(ui.title(size(disk.diskSize) + " · " + format, 18));
+        text.addView(ui.title(dots(size(disk.diskSize), format), 18));
         text.addView(Ui.mono(ui.text(disk.getFullPath(), Ui.MUTED, 13)));
         row.addView(text, Ui.wide());
         head.addView(row, Ui.fill());
         add(head);
 
         var actions = new ArrayList<Choice>();
-        actions.add(new Choice("Windows 磁盘设置", () -> startActivity(WindowsDiskServiceActivity.createIntent(this, id))));
+        actions.add(new Choice(str(R.string.windows_settings), () -> startActivity(WindowsDiskServiceActivity.createIntent(this, id))));
         actions.add(export == null
-            ? new Choice("导出到文件管理", () -> ExportDialog.disk(this, ui, id.toString(), disk.getName(), this::load))
-            : new Choice("停止导出", () -> ExportDialog.stop(this, export, this::load)));
+            ? new Choice(str(R.string.export_title), () -> ExportDialog.disk(this, ui, id.toString(), disk.getName(), this::load))
+            : new Choice(str(R.string.export_stop), () -> ExportDialog.stop(this, export, this::load)));
         var usbDialog = new UsbExportDialog(this, ui, this::load);
-        actions.add(usb != null && usb.id().equals(id.toString()) ? new Choice("断开 USB 挂载", usbDialog::stop)
-            : new Choice("USB 挂载", () -> usbDialog.image(id.toString(), disk.getName())));
-        actions.add(new Choice("分区管理", () -> startActivity(DiskPartitionsActivity.createIntent(this, id))));
-        if (vhdx && !disk.differencing) actions.add(new Choice("调整容量", () -> resize(disk)));
-        if (vhdx) actions.add(new Choice("创建快照", () -> snapshot(disk)));
+        actions.add(usb != null && usb.id().equals(id.toString()) ? new Choice(str(R.string.usb_disconnect), usbDialog::stop)
+            : new Choice(str(R.string.usb_title), () -> usbDialog.image(id.toString(), disk.getName())));
+        actions.add(new Choice(str(R.string.disk_partitions), () -> startActivity(DiskPartitionsActivity.createIntent(this, id))));
+        if (vhdx && !disk.differencing) actions.add(new Choice(str(R.string.disk_resize), () -> resize(disk)));
+        if (vhdx) actions.add(new Choice(str(R.string.disk_snapshot), () -> snapshot(disk)));
         LinearLayout pair = null;
         for (var action : actions) {
             if (pair == null) add(pair = ui.row(10));
             pair.addView(ui.outlined(action.title, Ui.ACCENT, !busy, action.action), Ui.wide());
             if (pair.getChildCount() == 2) pair = null;
         }
-        var delete = ui.outlined("删除磁盘", Ui.RED, !busy, () ->
-            confirm("删除磁盘", disk.getFullPath() + "\n\n磁盘里的所有文件都会丢失，无法恢复。", () -> run(operation("disk-delete", id))));
+        var delete = ui.outlined(str(R.string.disk_delete), Ui.RED, !busy, () ->
+            confirm(str(R.string.disk_delete), String.join("\n\n", disk.getFullPath(), str(R.string.c_files_of_disk_lost)), () -> run(operation("disk-delete", id))));
         if (pair == null) add(delete);
         else pair.addView(delete, Ui.wide());
 
         var card = ui.card();
-        card.addView(ui.label("基本信息"));
-        card.addView(ui.info("格式", format));
+        card.addView(ui.label(str(R.string.c_basics)));
+        card.addView(ui.info(str(R.string.c_format), format));
         card.addView(ui.divider());
-        card.addView(ui.info("虚拟大小", size(disk.diskSize)));
+        card.addView(ui.info(str(R.string.disk_virtual_size), size(disk.diskSize)));
         card.addView(ui.divider());
-        card.addView(ui.info("实际大小", size(disk.allocated)));
+        card.addView(ui.info(str(R.string.disk_real_size), size(disk.allocated)));
         var path = root == null ? List.<Node>of() : root.path();
         if (!path.isEmpty()) {
             card.addView(ui.divider());
-            card.addView(ui.info("快照", String.valueOf(path.size() - 1)));
+            card.addView(ui.info(str(R.string.disk_snapshots), String.valueOf(path.size() - 1)));
         }
         if (path.size() > 1) {
             card.addView(ui.divider());
-            card.addView(ui.info("基础镜像", label(path.get(path.size() - 2))));
+            card.addView(ui.info(str(R.string.disk_base), label(path.get(path.size() - 2))));
         }
         add(card);
     }
@@ -557,7 +560,7 @@ public final class DiskInfoActivity extends PageActivity {
 
     private void showSnapshots(@NonNull DiskConfig disk) {
         if (root == null) { showNoLayers(); return; }
-        var card = listCard("快照", "创建快照", () -> snapshot(disk));
+        var card = listCard(str(R.string.disk_snapshots), str(R.string.disk_snapshot), () -> snapshot(disk));
         var path = root.path();
         var stem = disk.getName().substring(0, disk.getName().lastIndexOf('.') + 1);
         for (var layer : snapshots(stem, root, path)) addLayer(card, layer, 0, new HashSet<>(path));
@@ -566,7 +569,7 @@ public final class DiskInfoActivity extends PageActivity {
 
     private void showLayers(@NonNull DiskConfig disk) {
         if (root == null) { showNoLayers(); return; }
-        var card = listCard("层级", DERIVE, () -> derive(disk));
+        var card = listCard(str(R.string.disk_layers), str(R.string.disk_derive), () -> derive(disk));
         for (var layer : layers(root)) addLayer(card, layer, 0, new HashSet<>(root.path()));
         add(card);
     }
@@ -584,9 +587,9 @@ public final class DiskInfoActivity extends PageActivity {
         boolean closed = collapsed.contains(node.name), base = tab == Tab.LAYERS && !node.disk;
         var row = row(node, base ? node.name.substring(0, node.name.length() - SNAPSHOT.length()) : label(node),
             node.disk ? R.drawable.ic_line_disk : base ? R.drawable.ic_line_lock : R.drawable.ic_line_snapshot, own.contains(node),
-            closed ? " · +" + layer.count() : "", node.current ? "当前" : base ? "基础镜像" : null);
+            closed ? String.format(Locale.ROOT, "+%d", layer.count()) : "", node.current ? str(R.string.disk_current) : base ? str(R.string.disk_base) : null);
         ui.pad(row, Math.min(depth, MOST_INDENTED) * 20, 0, 0, 0);
-        var fold = ui.iconButton(R.drawable.ic_line_chevron, closed ? "展开" : "折叠", Ui.MUTED, () -> {
+        var fold = ui.iconButton(R.drawable.ic_line_chevron, str(closed ? R.string.c_unfold : R.string.c_fold), Ui.MUTED, () -> {
             if (!collapsed.remove(node.name)) collapsed.add(node.name);
             show();
         });
@@ -619,8 +622,8 @@ public final class DiskInfoActivity extends PageActivity {
         var text = ui.column(2);
         ui.pad(text, 12, 8, 8, 8);
         text.addView(Ui.oneLine(ui.text(title, Ui.TEXT, 15), TextUtils.TruncateAt.MIDDLE));
-        text.addView(ui.text(DateUtils.formatDateTime(this, node.modified, DateUtils.FORMAT_SHOW_DATE | DateUtils.FORMAT_SHOW_TIME)
-            + " · " + size(node.allocated) + more, Ui.MUTED, 12));
+        text.addView(ui.text(dots(DateUtils.formatDateTime(this, node.modified, DateUtils.FORMAT_SHOW_DATE | DateUtils.FORMAT_SHOW_TIME),
+            size(node.allocated), more), Ui.MUTED, 12));
         row.addView(text, Ui.wide());
         if (mark != null) row.addView(ui.pill(mark, node.disk || own ? Ui.ACCENT : Ui.MUTED));
         return row;

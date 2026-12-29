@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package cn.classfun.auxos.launcher.windows.lib.provider;
 
+import static cn.classfun.auxos.launcher.windows.lib.utils.StringUtils.pathJoin;
+
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -142,9 +144,19 @@ public final class DiskDocumentsProvider extends DocumentsProvider {
         }
     }
 
+    @NonNull
+    private static String authority(@NonNull Context ctx) {
+        return String.format(Locale.ROOT, "%s.documents", ctx.getPackageName());
+    }
+
+    /** For the app that asked: it shows what went wrong. */
+    @NonNull
+    private static FileNotFoundException refused(@NonNull String what, @Nullable String why) {
+        return new FileNotFoundException(String.format(Locale.ROOT, "%s: %s", what, why));
+    }
+
     public static void notifyRootsChanged(@NonNull Context ctx) {
-        String authority = ctx.getPackageName() + ".documents";
-        Uri rootsUri = DocumentsContract.buildRootsUri(authority);
+        Uri rootsUri = DocumentsContract.buildRootsUri(authority(ctx));
         ctx.getContentResolver().notifyChange(rootsUri, null);
     }
 
@@ -341,8 +353,8 @@ public final class DiskDocumentsProvider extends DocumentsProvider {
             row.add(Root.COLUMN_FLAGS, flags);
             row.add(Root.COLUMN_ICON, R.drawable.ic_documents_disk);
             row.add(Root.COLUMN_TITLE, exp.displayName);
-            row.add(Root.COLUMN_SUMMARY, ("files".equals(exp.partition) ? "" : exp.partition.toUpperCase(Locale.ROOT) + " ") + exp.rootPath
-                + (exp.readOnly ? " (RO)" : " (RW)"));
+            row.add(Root.COLUMN_SUMMARY, String.format(Locale.ROOT, "%s %s (%s)", "files".equals(exp.partition) ? "" : exp.partition.toUpperCase(Locale.ROOT),
+                exp.rootPath, exp.readOnly ? "RO" : "RW").trim());
             row.add(Root.COLUMN_DOCUMENT_ID, rootDocId);
             row.add(Root.COLUMN_MIME_TYPES, "*/*");
             if (exp.availableBytes != null && exp.availableBytes >= 0L) {
@@ -371,7 +383,7 @@ public final class DiskDocumentsProvider extends DocumentsProvider {
             ResolvedPartPath parentTarget = resolvePartPath(new ParsedDoc(parsed.export, parentRel));
             JSONObject matched = findChildEntry(parsed.export, parentTarget, name);
             if (matched == null) {
-                throw new FileNotFoundException("Document not found: " + parsed.relPath);
+                throw refused("Document not found", parsed.relPath);
             }
             isDir = matched.optBoolean("isDir",
                 matched.optBoolean("is_dir", matched.optBoolean("directory", false)));
@@ -411,7 +423,7 @@ public final class DiskDocumentsProvider extends DocumentsProvider {
             for (String partName : new String[]{"windows", "esp"}) {
                 MatrixCursor.RowBuilder row = result.newRow();
                 row.add(Document.COLUMN_DOCUMENT_ID,
-                    makeDocId(parsed.export.exportId, parsed.export.generation, "/" + partName));
+                    makeDocId(parsed.export.exportId, parsed.export.generation, pathJoin("/", partName)));
                 row.add(Document.COLUMN_DISPLAY_NAME, partName);
                 row.add(Document.COLUMN_MIME_TYPE, Document.MIME_TYPE_DIR);
                 row.add(Document.COLUMN_LAST_MODIFIED, null);
@@ -432,7 +444,7 @@ public final class DiskDocumentsProvider extends DocumentsProvider {
                     boolean isDir = e.optBoolean("isDir",
                         e.optBoolean("is_dir", e.optBoolean("directory", false)));
                     long size = parseSize(e.opt("size"));
-                    String childPath = parsed.relPath.equals("/") ? ("/" + name) : (parsed.relPath + "/" + name);
+                    String childPath = pathJoin(parsed.relPath, name);
                     int flags = 0;
                     if (!parsed.export.readOnly) {
                         flags = isDir
@@ -451,7 +463,7 @@ public final class DiskDocumentsProvider extends DocumentsProvider {
                 }
             }
         } catch (Exception e) {
-            throw new FileNotFoundException("Failed to list disk directory: " + e.getMessage());
+            throw refused("Failed to list disk directory", e.getMessage());
         }
         return result;
     }
@@ -478,7 +490,7 @@ public final class DiskDocumentsProvider extends DocumentsProvider {
             }
             if ("/".equals(parent.relPath)) return true;
             return child.relPath.equals(parent.relPath)
-                || child.relPath.startsWith(parent.relPath + "/");
+                || child.relPath.startsWith(pathJoin(parent.relPath, ""));
         } catch (FileNotFoundException e) {
             return false;
         }
@@ -518,7 +530,7 @@ public final class DiskDocumentsProvider extends DocumentsProvider {
                     long fileSize;
                     if (entry == null) {
                         if (!isWrite) {
-                            throw new FileNotFoundException("Document not found: " + parsed.relPath);
+                            throw refused("Document not found", parsed.relPath);
                         }
                         truncateGuestFile(parsed.export, target, 0L);
                         invalidateDirCache(parsed.export.diskId, target.partition, parentDirPath);
@@ -540,7 +552,7 @@ public final class DiskDocumentsProvider extends DocumentsProvider {
                 } catch (FileNotFoundException e) {
                     throw e;
                 } catch (Exception proxyEx) {
-                    throw new FileNotFoundException("Failed to open disk file: " + proxyEx.getMessage());
+                    throw refused("Failed to open disk file", proxyEx.getMessage());
                 }
             }
         }
@@ -596,7 +608,7 @@ public final class DiskDocumentsProvider extends DocumentsProvider {
                     if (initialHash != null) {
                         String afterHash = sha256Hex(finalTmp);
                         if (initialHash.equals(afterHash)) {
-                            Log.d(TAG, "SAF writeback skipped (unchanged) for " + target.partition + ":" + target.path);
+                            Log.d(TAG, String.format(Locale.ROOT, "SAF writeback skipped (unchanged) for %s:%s", target.partition, target.path));
                             return;
                         }
                     }
@@ -611,7 +623,7 @@ public final class DiskDocumentsProvider extends DocumentsProvider {
                     WindowsOperationClient.runBlocking(putOp, null);
                     invalidateDirCache(parsed.export.diskId, target.partition, parentDirPath);
                 } catch (Exception ex) {
-                    Log.w(TAG, "SAF writeback failed for " + target.partition + ":" + target.path, ex);
+                    Log.w(TAG, String.format(Locale.ROOT, "SAF writeback failed for %s:%s", target.partition, target.path), ex);
                     String savedLocation = preserveFailedWritebackToDownloadsOrFiles(ctx, finalTmp, target.path);
                     if (savedLocation != null) {
                         preserved = true;
@@ -630,7 +642,7 @@ public final class DiskDocumentsProvider extends DocumentsProvider {
                 //noinspection ResultOfMethodCallIgnored
                 tmp.delete();
             }
-            throw new FileNotFoundException("Failed to open disk file: " + e.getMessage());
+            throw refused("Failed to open disk file", e.getMessage());
         }
     }
 
@@ -665,7 +677,7 @@ public final class DiskDocumentsProvider extends DocumentsProvider {
                     }
                 }
                 String finalName = disambiguateName(displayName, existingLower, isDir);
-                String childPath = parent.relPath.equals("/") ? ("/" + finalName) : (parent.relPath + "/" + finalName);
+                String childPath = pathJoin(parent.relPath, finalName);
                 ResolvedPartPath target = resolvePartPath(new ParsedDoc(parent.export, childPath));
                 JSONObject op = new JSONObject();
                 op.put("action", isDir ? "disk-fs-mkdir" : "disk-fs-write");
@@ -686,12 +698,11 @@ public final class DiskDocumentsProvider extends DocumentsProvider {
                     if (!isAlreadyExistsError(ex)) throw ex;
                 }
             }
-            throw new FileNotFoundException("Failed to create document: "
-                + (lastError != null ? lastError.getMessage() : "name collision"));
+            throw refused("Failed to create document", lastError != null ? lastError.getMessage() : "name collision");
         } catch (FileNotFoundException e) {
             throw e;
         } catch (Exception e) {
-            throw new FileNotFoundException("Failed to create document: " + e.getMessage());
+            throw refused("Failed to create document", e.getMessage());
         } finally {
             if (emptyTmp != null) emptyTmp.delete();
         }
@@ -716,7 +727,7 @@ public final class DiskDocumentsProvider extends DocumentsProvider {
             invalidateDirCache(parsed.export.diskId, target.partition, parentDirPath);
             invalidateDirCache(parsed.export.diskId, target.partition, target.path);
         } catch (Exception e) {
-            throw new FileNotFoundException("Failed to delete document: " + e.getMessage());
+            throw refused("Failed to delete document", e.getMessage());
         }
     }
 
@@ -729,7 +740,7 @@ public final class DiskDocumentsProvider extends DocumentsProvider {
             throw new FileNotFoundException("Invalid displayName");
         int slash = parsed.relPath.lastIndexOf('/');
         String parentDir = slash <= 0 ? "/" : parsed.relPath.substring(0, slash);
-        String newPath = parentDir.equals("/") ? ("/" + displayName) : (parentDir + "/" + displayName);
+        String newPath = pathJoin(parentDir, displayName);
         ResolvedPartPath src = resolvePartPath(parsed);
         ResolvedPartPath dst = resolvePartPath(new ParsedDoc(parsed.export, newPath));
         int srcSlash = src.path.lastIndexOf('/');
@@ -747,7 +758,7 @@ public final class DiskDocumentsProvider extends DocumentsProvider {
             invalidateDirCache(parsed.export.diskId, src.partition, src.path);
             return makeDocId(parsed.export.exportId, parsed.export.generation, newPath);
         } catch (Exception e) {
-            throw new FileNotFoundException("Failed to rename document: " + e.getMessage());
+            throw refused("Failed to rename document", e.getMessage());
         }
     }
 
@@ -770,11 +781,11 @@ public final class DiskDocumentsProvider extends DocumentsProvider {
             throw new SecurityException("Cannot move exported root");
         }
         if (dstParent.relPath.equals(srcDoc.relPath)
-            || dstParent.relPath.startsWith(srcDoc.relPath + "/")) {
+            || dstParent.relPath.startsWith(pathJoin(srcDoc.relPath, ""))) {
             throw new FileNotFoundException("Cannot move a directory into itself");
         }
         String leaf = srcDoc.relPath.substring(srcDoc.relPath.lastIndexOf('/') + 1);
-        String newRelPath = dstParent.relPath.equals("/") ? ("/" + leaf) : (dstParent.relPath + "/" + leaf);
+        String newRelPath = pathJoin(dstParent.relPath, leaf);
         ResolvedPartPath src = resolvePartPath(srcDoc);
         ResolvedPartPath dst = resolvePartPath(new ParsedDoc(srcDoc.export, newRelPath));
         if (!src.partition.equals(dst.partition)) {
@@ -798,7 +809,7 @@ public final class DiskDocumentsProvider extends DocumentsProvider {
             invalidateDirCache(srcDoc.export.diskId, src.partition, src.path);
             return makeDocId(srcDoc.export.exportId, srcDoc.export.generation, newRelPath);
         } catch (Exception e) {
-            throw new FileNotFoundException("Failed to move document: " + e.getMessage());
+            throw refused("Failed to move document", e.getMessage());
         }
     }
 
@@ -828,7 +839,7 @@ public final class DiskDocumentsProvider extends DocumentsProvider {
     }
 
     private static String dirCacheKey(@NonNull String diskId, @NonNull String partition, @NonNull String path) {
-        return diskId + "\0" + partition + "\0" + normalizeRelPath(path);
+        return String.join("\0", diskId, partition, normalizeRelPath(path));
     }
 
     /** After a change on the disk: forgets the folder and makes open lists read it again. */
@@ -841,7 +852,7 @@ public final class DiskDocumentsProvider extends DocumentsProvider {
     /** What every list of files on a disk watches, whichever export shows it. */
     @NonNull
     private static Uri contentsUri(@NonNull Context ctx, @NonNull String diskId) {
-        return new Uri.Builder().scheme(ContentResolver.SCHEME_CONTENT).authority(ctx.getPackageName() + ".documents")
+        return new Uri.Builder().scheme(ContentResolver.SCHEME_CONTENT).authority(authority(ctx))
             .appendPath("contents").appendPath(diskId).build();
     }
 
@@ -1031,7 +1042,7 @@ public final class DiskDocumentsProvider extends DocumentsProvider {
                 dirtyLen = 0;
                 dirtyStart = -1L;
             } catch (Exception ex) {
-                Log.w(TAG, "Chunked SAF pwrite failed at offset " + dirtyStart, ex);
+                Log.w(TAG, String.format(Locale.ROOT, "Chunked SAF pwrite failed at offset %d", dirtyStart), ex);
                 throw new ErrnoException("onWrite", OsConstants.EIO);
             } finally {
                 if (slice != null) {
@@ -1070,7 +1081,7 @@ public final class DiskDocumentsProvider extends DocumentsProvider {
                 cachedChunk = buf;
                 cachedLen = total;
             } catch (Exception ex) {
-                Log.w(TAG, "Chunked SAF read failed at offset " + offset, ex);
+                Log.w(TAG, String.format(Locale.ROOT, "Chunked SAF read failed at offset %d", offset), ex);
                 throw new ErrnoException("onRead", OsConstants.EIO);
             } finally {
                 if (slice != null) {
@@ -1188,7 +1199,7 @@ public final class DiskDocumentsProvider extends DocumentsProvider {
             }
             return null;
         } catch (Exception e) {
-            throw new FileNotFoundException("Failed to inspect disk entry: " + e.getMessage());
+            throw refused("Failed to inspect disk entry", e.getMessage());
         }
     }
 
@@ -1211,12 +1222,12 @@ public final class DiskDocumentsProvider extends DocumentsProvider {
             }
         }
         for (int n = 1; n <= 9999; n++) {
-            String candidate = base + " (" + n + ")" + ext;
+            String candidate = String.format(Locale.ROOT, "%s (%d)%s", base, n, ext);
             if (!existingLower.contains(candidate.toLowerCase(Locale.ROOT))) {
                 return candidate;
             }
         }
-        return base + " (" + System.currentTimeMillis() + ")" + ext;
+        return String.format(Locale.ROOT, "%s (%d)%s", base, System.currentTimeMillis(), ext);
     }
 
     static final long WRITE_CACHE_SAFETY_MARGIN_BYTES = 16L * 1024L * 1024L;
@@ -1300,7 +1311,7 @@ public final class DiskDocumentsProvider extends DocumentsProvider {
         String baseName = slash >= 0 ? targetPath.substring(slash + 1) : targetPath;
         String safeName = baseName.replaceAll("[^A-Za-z0-9._-]", "_");
         if (safeName.isEmpty()) safeName = "file.bin";
-        return "failed_" + System.currentTimeMillis() + "_" + safeName;
+        return String.format(Locale.ROOT, "failed_%d_%s", System.currentTimeMillis(), safeName);
     }
 
     @Nullable
@@ -1317,7 +1328,7 @@ public final class DiskDocumentsProvider extends DocumentsProvider {
                 ContentValues values = new ContentValues();
                 values.put(MediaStore.Downloads.DISPLAY_NAME, fileName);
                 values.put(MediaStore.Downloads.MIME_TYPE, guessMimeType(fileName));
-                values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/DroidVM");
+                values.put(MediaStore.Downloads.RELATIVE_PATH, pathJoin(Environment.DIRECTORY_DOWNLOADS, "AuxOS"));
                 values.put(MediaStore.Downloads.IS_PENDING, 1);
                 Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
                 if (uri != null) {
@@ -1339,10 +1350,10 @@ public final class DiskDocumentsProvider extends DocumentsProvider {
                     resolver.update(uri, done, null, null);
                     //noinspection ResultOfMethodCallIgnored
                     tmpFile.delete();
-                    return "Download/DroidVM/" + fileName;
+                    return pathJoin("Download/AuxOS", fileName);
                 }
             } catch (Exception ex) {
-                Log.w(TAG, "Failed saving SAF writeback copy to Download/DroidVM; falling back to files/", ex);
+                Log.w(TAG, "Failed saving SAF writeback copy to Download/AuxOS; falling back to files/", ex);
             }
         }
         File saved = preserveFailedWriteback(ctx.getFilesDir(), tmpFile, targetPath);
@@ -1459,7 +1470,7 @@ public final class DiskDocumentsProvider extends DocumentsProvider {
             if (exp.exportId.equals(exportId) && exp.generation == gen) {
                 // Enforce strict root boundary (prevent path escape outside configured rootPath).
                 if (!exp.rootPath.equals("/") && !relPath.equals(exp.rootPath)
-                    && !relPath.startsWith(exp.rootPath + "/")) {
+                    && !relPath.startsWith(pathJoin(exp.rootPath, ""))) {
                     throw new FileNotFoundException("Path outside exported root");
                 }
                 return new ParsedDoc(exp, relPath);
@@ -1477,7 +1488,7 @@ public final class DiskDocumentsProvider extends DocumentsProvider {
     }
 
     private static String makeDocId(@NonNull String exportId, long gen, @NonNull String relPath) {
-        return exportId + ":" + gen + ":" + normalizeRelPath(relPath);
+        return String.format(Locale.ROOT, "%s:%d:%s", exportId, gen, normalizeRelPath(relPath));
     }
 
     private static String normalizeRelPath(@Nullable String p) {
@@ -1493,7 +1504,7 @@ public final class DiskDocumentsProvider extends DocumentsProvider {
                 stack.add(s);
             }
         }
-        return "/" + String.join("/", stack);
+        return pathJoin("/", String.join("/", stack));
     }
 
     private static String guessMimeType(@NonNull String name) {

@@ -30,6 +30,7 @@ import cn.classfun.auxos.launcher.data.ImageKind;
 import cn.classfun.auxos.launcher.data.ImageStore;
 import cn.classfun.auxos.launcher.data.Prefs;
 import cn.classfun.auxos.launcher.data.StoredImage;
+import cn.classfun.auxos.launcher.data.UpdateCheck;
 import cn.classfun.auxos.launcher.kexec.BootRunner;
 import cn.classfun.auxos.launcher.windows.lib.provider.DiskDocumentsProvider;
 import cn.classfun.auxos.launcher.windows.lib.store.disk.DiskStore;
@@ -50,7 +51,7 @@ public final class LauncherViewModel extends AndroidViewModel {
 
         @NonNull
         synchronized String text() {
-            return String.join("\n", log) + "\n";
+            return String.format(Locale.ROOT, "%s\n", String.join("\n", log));
         }
     }
 
@@ -64,6 +65,8 @@ public final class LauncherViewModel extends AndroidViewModel {
     private Run run;
     @Nullable
     private SetupInstall install;
+    /** The user waits for the answer about a newer app. */
+    private boolean updateAsked;
 
     public LauncherViewModel(@NonNull Application app) {
         super(app);
@@ -78,6 +81,7 @@ public final class LauncherViewModel extends AndroidViewModel {
         now.keepDisplay = prefs.keepDisplay();
         now.adbKeys = prefs.adbKeys();
         now.cmdline = prefs.cmdline();
+        now.autoUpdate = prefs.autoUpdate();
         now.builtinVersion = store.builtinVersion;
         now.moduleKmis = store.moduleKmis;
         refreshImages();
@@ -87,7 +91,7 @@ public final class LauncherViewModel extends AndroidViewModel {
             try {
                 ready = store.unpackBuiltin();
             } catch (IOException | RuntimeException e) {
-                failed = "内置 AuxOS 解压失败：" + e.getMessage();
+                failed = LauncherApp.str(R.string.unpack_failed, e.getMessage());
             }
             boolean unpacked = ready;
             String message = failed;
@@ -98,6 +102,7 @@ public final class LauncherViewModel extends AndroidViewModel {
             });
         });
         requestRoot(); // once each time the app is opened; the card can ask again
+        if (now.autoUpdate) askUpdate(false);
     }
 
     @NonNull
@@ -137,6 +142,49 @@ public final class LauncherViewModel extends AndroidViewModel {
                 changed();
             });
         });
+    }
+
+    /** `asked`: by the user, who then is told the answer whatever it is, also that of a question under way. */
+    public void askUpdate(boolean asked) {
+        updateAsked |= asked;
+        if (now.updateAsking) return;
+        now.updateAsking = true;
+        changed();
+        runOnPool(() -> {
+            UpdateCheck.Release found = null;
+            String failed = null;
+            try {
+                found = UpdateCheck.ask();
+            } catch (IOException | JSONException | RuntimeException e) {
+                failed = LauncherApp.str(R.string.update_failed, e.getMessage() == null ? e.toString() : e.getMessage());
+            }
+            var release = found;
+            String problem = failed;
+            main.post(() -> {
+                // who went on to another page finds it at home and in the settings
+                boolean tell = updateAsked && now.page == UiState.Page.SETTINGS;
+                updateAsked = false;
+                now.updateAsking = false;
+                if (problem == null) now.update = release;
+                if (tell && problem != null) now.message = problem;
+                else if (tell && release == null) now.message = LauncherApp.str(R.string.update_newest);
+                else if (tell) now.updateFound = true;
+                changed();
+            });
+        });
+    }
+
+    /** Whether an answer waits for the user, once. */
+    boolean takeUpdateFound() {
+        boolean found = now.updateFound;
+        now.updateFound = false;
+        return found;
+    }
+
+    public void toggleAutoUpdate() {
+        now.autoUpdate = !now.autoUpdate;
+        prefs.setAutoUpdate(now.autoUpdate);
+        changed();
     }
 
     // ---- navigation
@@ -276,7 +324,7 @@ public final class LauncherViewModel extends AndroidViewModel {
             try {
                 name = store.add(kind, uri);
             } catch (IOException | RuntimeException e) {
-                failed = "导入失败：" + e.getMessage();
+                failed = LauncherApp.str(R.string.import_failed, e.getMessage());
             }
             String added = name, message = failed;
             main.post(() -> {
@@ -301,7 +349,7 @@ public final class LauncherViewModel extends AndroidViewModel {
         var cmdline = BootDefault.addTo(String.join(" ", Cmdline.tokens(now.cmdline)), prefs.bootDefault());
         var problem = Cmdline.error(cmdline);
         if (problem != null) {
-            now.message = "命令行无效：" + problem;
+            now.message = LauncherApp.str(R.string.cmdline_invalid, problem);
             changed();
             return;
         }
@@ -342,15 +390,15 @@ public final class LauncherViewModel extends AndroidViewModel {
                 else if (part.name().equals("metadata")) metadata.add(part.guid());
             }
             if (userdata == null) continue;
-            if (metadata.size() > 1) throw new IOException("默认启动项是虚拟磁盘，但 userdata 所在的磁盘上有 " + metadata.size() + " 个 metadata 分区，无法确定密钥在哪一个里");
+            if (metadata.size() > 1) throw new IOException(LauncherApp.str(R.string.boot_many_metadata, metadata.size()));
             if (metadata.isEmpty()) break;
-            if (userdata.isEmpty() || metadata.get(0).isEmpty()) throw new IOException("默认启动项是虚拟磁盘，但读不到 userdata 和 metadata 分区在分区表里的标识");
+            if (userdata.isEmpty() || metadata.get(0).isEmpty()) throw new IOException(LauncherApp.str(R.string.boot_no_ids));
             var text = BootDefault.addKeys(cmdline, userdata, metadata.get(0));
             var problem = Cmdline.error(text);
-            if (problem != null) throw new IOException("命令行无效：" + problem);
+            if (problem != null) throw new IOException(LauncherApp.str(R.string.cmdline_invalid, problem));
             return text;
         }
-        throw new IOException("默认启动项是虚拟磁盘。AuxOS 要用 metadata 分区里的密钥打开安卓系统内的用户数据，但在 userdata 所在的磁盘上找不到这个分区");
+        throw new IOException(LauncherApp.str(R.string.boot_no_metadata));
     }
 
     @NonNull

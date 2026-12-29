@@ -50,6 +50,12 @@
             android:theme="@style/Theme.AuxOSLauncher" />
 
         <activity
+            android:name=".windows.ui.ImagePartitionActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize"
+            android:exported="false"
+            android:theme="@style/Theme.AuxOSLauncher" />
+
+        <activity
             android:name=".windows.ui.DiskPartitionsActivity"
             android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize"
             android:exported="false"

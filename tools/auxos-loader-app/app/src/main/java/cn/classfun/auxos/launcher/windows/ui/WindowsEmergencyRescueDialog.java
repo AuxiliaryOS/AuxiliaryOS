@@ -2,6 +2,7 @@
 package cn.classfun.auxos.launcher.windows.ui;
 
 
+import static cn.classfun.auxos.launcher.windows.lib.utils.StringUtils.pathJoin;
 import static cn.classfun.auxos.launcher.windows.lib.utils.ThreadUtils.runOnPool;
 
 import android.content.Context;
@@ -370,6 +371,17 @@ final class WindowsEmergencyRescueDialog {
         });
     }
 
+    @NonNull
+    private static String serviceKey(@NonNull String controlSet, @NonNull String service) {
+        return String.format(Locale.ROOT, "HKLM\\SYSTEM\\%s\\Services\\%s", controlSet, service);
+    }
+
+    /** Where the start value is kept that a driver had before. */
+    @NonNull
+    private static String startPrefKey(@NonNull String diskId, @NonNull String service) {
+        return String.join(":", diskId, service);
+    }
+
     private static boolean disableServiceIfPresent(
         @NonNull Context ctx,
         @NonNull String diskId,
@@ -377,7 +389,8 @@ final class WindowsEmergencyRescueDialog {
         @NonNull StringBuilder log
     ) {
         String cs = resolveControlSet(diskId);
-        String key = "HKLM\\SYSTEM\\" + cs + "\\Services\\" + serviceName;
+        String key = serviceKey(cs, serviceName), shown = String.format(Locale.ROOT, "Services\\%s", serviceName);
+        String shownStart = String.format(Locale.ROOT, "%s Start=4", shown);
         try {
             WindowsOperationClient.runBlocking(new JSONObject()
                 .put("action", "reg-list")
@@ -386,10 +399,10 @@ final class WindowsEmergencyRescueDialog {
         } catch (Exception e) {
             String msg = String.valueOf(e.getMessage()).toLowerCase(Locale.US);
             if (msg.contains("not found") || msg.contains("no such") || msg.contains("enoent")) {
-                log.append(ctx.getString(R.string.windows_rescue_step_skipped, "Services\\" + serviceName)).append('\n');
+                log.append(ctx.getString(R.string.windows_rescue_step_skipped, shown)).append('\n');
                 return true;
             }
-            log.append(ctx.getString(R.string.windows_rescue_step_failed, "Services\\" + serviceName,
+            log.append(ctx.getString(R.string.windows_rescue_step_failed, shown,
                 String.valueOf(e.getMessage()))).append('\n');
             return false;
         }
@@ -401,10 +414,10 @@ final class WindowsEmergencyRescueDialog {
                 .put("name", "Start")
                 .put("valueType", "REG_DWORD")
                 .put("data", "4"), null);
-            log.append(ctx.getString(R.string.windows_rescue_step_ok, "Services\\" + serviceName + " Start=4")).append('\n');
+            log.append(ctx.getString(R.string.windows_rescue_step_ok, shownStart)).append('\n');
             return true;
         } catch (Exception e) {
-            log.append(ctx.getString(R.string.windows_rescue_step_failed, "Services\\" + serviceName + " Start=4",
+            log.append(ctx.getString(R.string.windows_rescue_step_failed, shownStart,
                 String.valueOf(e.getMessage()))).append('\n');
             return false;
         }
@@ -439,7 +452,7 @@ final class WindowsEmergencyRescueDialog {
             boolean ok = false;
             try {
                 String cs = resolveControlSet(diskId);
-                String crashKey = "HKLM\\SYSTEM\\" + cs + "\\Control\\CrashControl";
+                String crashKey = String.format(Locale.ROOT, "HKLM\\SYSTEM\\%s\\Control\\CrashControl", cs);
                 WindowsOperationClient.runBlocking(new JSONObject()
                     .put("action", "set-registry")
                     .put("diskId", diskId)
@@ -447,7 +460,7 @@ final class WindowsEmergencyRescueDialog {
                     .put("name", "AutoReboot")
                     .put("valueType", "REG_DWORD")
                     .put("data", "0"), null);
-                log.append(ctx.getString(R.string.windows_rescue_step_ok, crashKey + "\\AutoReboot=0")).append('\n');
+                log.append(ctx.getString(R.string.windows_rescue_step_ok, String.format(Locale.ROOT, "%s\\AutoReboot=0", crashKey))).append('\n');
 
                 WindowsOperationClient.runBlocking(new JSONObject()
                     .put("action", "set-registry")
@@ -456,7 +469,7 @@ final class WindowsEmergencyRescueDialog {
                     .put("name", "CrashDumpEnabled")
                     .put("valueType", "REG_DWORD")
                     .put("data", "3"), null);
-                log.append(ctx.getString(R.string.windows_rescue_step_ok, crashKey + "\\CrashDumpEnabled=3")).append('\n');
+                log.append(ctx.getString(R.string.windows_rescue_step_ok, String.format(Locale.ROOT, "%s\\CrashDumpEnabled=3", crashKey))).append('\n');
 
                 WindowsOperationClient.runBlocking(new JSONObject()
                     .put("action", "bcd-set")
@@ -501,7 +514,7 @@ final class WindowsEmergencyRescueDialog {
         @NonNull ThirdPartyIndex idx,
         @Nullable AtomicBoolean cancelled
     ) throws Exception {
-        String servicesRoot = "HKLM\\SYSTEM\\" + cs + "\\Services";
+        String servicesRoot = String.format(Locale.ROOT, "HKLM\\SYSTEM\\%s\\Services", cs);
         JSONObject res = WindowsOperationClient.runBlocking(new JSONObject()
             .put("action", "reg-list")
             .put("diskId", diskId)
@@ -527,7 +540,7 @@ final class WindowsEmergencyRescueDialog {
                     JSONObject sres = WindowsOperationClient.runBlocking(new JSONObject()
                         .put("action", "reg-list")
                         .put("diskId", diskId)
-                        .put("key", servicesRoot + "\\" + svc), null);
+                        .put("key", serviceKey(cs, svc)), null);
                     vals = findRegistryValues(sres);
                 } catch (Exception e) {
                     continue;
@@ -543,7 +556,7 @@ final class WindowsEmergencyRescueDialog {
                     else if ("ImagePath".equalsIgnoreCase(vn)) imagePath = v.optString("data", v.optString("value", ""));
                 }
             }
-            int prevStart = prefs.getInt(diskId + ":" + svc, -1);
+            int prevStart = prefs.getInt(startPrefKey(diskId, svc), -1);
             boolean isBootOrSysDriver = (typeVal == 1 || typeVal == 2) && (startVal == 0 || startVal == 1);
             if (!isBootOrSysDriver && prevStart < 0) continue;
             // Strict 3rd-party filter: NEVER list Microsoft inbox drivers (#19).
@@ -577,7 +590,7 @@ final class WindowsEmergencyRescueDialog {
                 List<String> labels = new ArrayList<>();
                 String criticalTag = ctx.getString(R.string.windows_rescue_boot_critical_tag);
                 for (DriverServiceEntry e : entries) {
-                    String startTag = e.startVal == 0 ? "Boot" : (e.startVal == 1 ? "System" : ("Start=" + e.startVal));
+                    String startTag = e.startVal == 0 ? "Boot" : (e.startVal == 1 ? "System" : String.format(Locale.ROOT, "Start=%d", e.startVal));
                     StringBuilder sb = new StringBuilder(e.name);
                     if (e.bootCritical) sb.append(' ').append(criticalTag);
                     sb.append(" [").append(startTag);
@@ -621,7 +634,7 @@ final class WindowsEmergencyRescueDialog {
     ) {
         StringBuilder msg = new StringBuilder(ctx.getString(
             R.string.windows_rescue_driver_confirm_msg,
-            "SYSTEM\\" + controlSet + "\\Services\\" + entry.name,
+            String.format(Locale.ROOT, "SYSTEM\\%s\\Services\\%s", controlSet, entry.name),
             entry.startVal >= 0 ? String.valueOf(entry.startVal) : "?"));
         if (entry.bootCritical) {
             msg.append("\n\n").append(ctx.getString(R.string.windows_rescue_boot_critical_warning, entry.name));
@@ -635,12 +648,12 @@ final class WindowsEmergencyRescueDialog {
                     ctx.getString(R.string.windows_rescue_driver_restore_btn, entry.prevStart),
                     (d, w) -> PreOpSnapshotHelper.confirmWithOptionalSnapshot(
                         ctx, diskId,
-                        new PreOpSnapshotHelper.PromptSpec(entry.name, msg.toString(), "rescue-drv-" + entry.name),
+                        new PreOpSnapshotHelper.PromptSpec(entry.name, msg.toString(), String.format(Locale.ROOT, "rescue-drv-%s", entry.name)),
                         snap -> setDriverServiceStart(ctx, diskId, controlSet, entry, entry.prevStart, snap, onDone)))
                 .setNeutralButton(R.string.windows_rescue_driver_disable_btn, (d, w) ->
                     PreOpSnapshotHelper.confirmWithOptionalSnapshot(
                         ctx, diskId,
-                        new PreOpSnapshotHelper.PromptSpec(entry.name, msg.toString(), "rescue-drv-" + entry.name),
+                        new PreOpSnapshotHelper.PromptSpec(entry.name, msg.toString(), String.format(Locale.ROOT, "rescue-drv-%s", entry.name)),
                         snap -> setDriverServiceStart(ctx, diskId, controlSet, entry, 4, snap, onDone)))
                 .setNegativeButton(android.R.string.cancel, null)
                 .show();
@@ -649,7 +662,7 @@ final class WindowsEmergencyRescueDialog {
         PreOpSnapshotHelper.confirmWithOptionalSnapshot(
             ctx,
             diskId,
-            new PreOpSnapshotHelper.PromptSpec(entry.name, msg.toString(), "rescue-drv-" + entry.name),
+            new PreOpSnapshotHelper.PromptSpec(entry.name, msg.toString(), String.format(Locale.ROOT, "rescue-drv-%s", entry.name)),
             snap -> setDriverServiceStart(ctx, diskId, controlSet, entry, 4, snap, onDone)
         );
     }
@@ -669,7 +682,7 @@ final class WindowsEmergencyRescueDialog {
         Toast.makeText(ctx, R.string.windows_rescue_running, Toast.LENGTH_SHORT).show();
         runOnPool(() -> {
             SharedPreferences prefs = ctx.getSharedPreferences(PREFS_RESCUE, Context.MODE_PRIVATE);
-            String prefKey = diskId + ":" + serviceName;
+            String prefKey = startPrefKey(diskId, serviceName);
             boolean wrotePrev = false;
             if (targetStart == 4 && previousStart >= 0 && previousStart != 4) {
                 prefs.edit().putInt(prefKey, previousStart).commit();
@@ -679,7 +692,7 @@ final class WindowsEmergencyRescueDialog {
                 WindowsOperationClient.runBlocking(new JSONObject()
                     .put("action", "set-registry")
                     .put("diskId", diskId)
-                    .put("key", "HKLM\\SYSTEM\\" + controlSet + "\\Services\\" + serviceName)
+                    .put("key", serviceKey(controlSet, serviceName))
                     .put("name", "Start")
                     .put("valueType", "REG_DWORD")
                     .put("data", String.valueOf(targetStart)), null);
@@ -862,13 +875,13 @@ final class WindowsEmergencyRescueDialog {
             .put("path", guestPath)
             .put("outputPath", out.getAbsolutePath()), null);
         if (!out.isFile() || out.length() == 0) {
-            throw new IllegalStateException("Extracted file is missing or empty: " + guestPath);
+            throw new IllegalStateException(String.format(Locale.ROOT, "Extracted file is missing or empty: %s", guestPath));
         }
         if (maxBytes > 0 && out.length() > maxBytes) {
             long sz = out.length();
             //noinspection ResultOfMethodCallIgnored
             out.delete();
-            throw new IllegalStateException("Skipped " + guestPath + " (" + sz + " bytes exceeds limit " + maxBytes + ")");
+            throw new IllegalStateException(String.format(Locale.ROOT, "Skipped %s (%d bytes exceeds limit %d)", guestPath, sz, maxBytes));
         }
         zos.putNextEntry(new ZipEntry(zipName));
         try (FileInputStream fis = new FileInputStream(out)) {
@@ -912,10 +925,10 @@ final class WindowsEmergencyRescueDialog {
             File sharedDir = new File(ctx.getCacheDir(), "shared");
             //noinspection ResultOfMethodCallIgnored
             sharedDir.mkdirs();
-            File tmpDir = new File(sharedDir, "bsod_tmp_" + System.currentTimeMillis());
+            File tmpDir = new File(sharedDir, String.format(Locale.ROOT, "bsod_tmp_%d", System.currentTimeMillis()));
             //noinspection ResultOfMethodCallIgnored
             tmpDir.mkdirs();
-            File zipFile = new File(sharedDir, "droidvm-bsod-diag-" + System.currentTimeMillis() + ".zip");
+            File zipFile = new File(sharedDir, String.format(Locale.ROOT, "auxos-bsod-diag-%d.zip", System.currentTimeMillis()));
             StringBuilder errors = new StringBuilder();
             try {
                 try (ZipOutputStream zos = new ZipOutputStream(new FileOutputStream(zipFile))) {
@@ -956,8 +969,8 @@ final class WindowsEmergencyRescueDialog {
                                     continue;
                                 }
                                 try {
-                                    extractToZip(zos, tmpDir, diskId, "/Windows/Minidump/" + name,
-                                        "Minidump/" + name, MAX_MINIDUMP_BYTES);
+                                    extractToZip(zos, tmpDir, diskId, pathJoin("/Windows/Minidump", name),
+                                        pathJoin("Minidump", name), MAX_MINIDUMP_BYTES);
                                 } catch (Exception e) {
                                     errors.append("Minidump/").append(name).append(": ").append(e.getMessage()).append('\n');
                                 }
@@ -977,8 +990,8 @@ final class WindowsEmergencyRescueDialog {
                     // 4) Windows Panther setup logs & INF/setupapi.dev.log (#19)
                     for (String logName : new String[]{"setupact.log", "setuperr.log"}) {
                         try {
-                            extractToZip(zos, tmpDir, diskId, "/Windows/Panther/" + logName,
-                                "Panther/" + logName, 16L << 20);
+                            extractToZip(zos, tmpDir, diskId, pathJoin("/Windows/Panther", logName),
+                                pathJoin("Panther", logName), 16L << 20);
                         } catch (Exception e) {
                             errors.append("Panther/").append(logName).append(": ").append(e.getMessage()).append('\n');
                         }
@@ -1031,7 +1044,7 @@ final class WindowsEmergencyRescueDialog {
                 }
                 main.post(() -> {
                     try {
-                        var uri = FileProvider.getUriForFile(ctx, ctx.getPackageName() + ".fileprovider", zipFile);
+                        var uri = FileProvider.getUriForFile(ctx, String.format(Locale.ROOT, "%s.fileprovider", ctx.getPackageName()), zipFile);
                         var share = new Intent(Intent.ACTION_SEND)
                             .setType("application/zip")
                             .putExtra(Intent.EXTRA_STREAM, uri)
@@ -1126,7 +1139,7 @@ final class WindowsEmergencyRescueDialog {
         @NonNull String path,
         @NonNull StringBuilder log
     ) {
-        String label = partition + ":" + path;
+        String label = String.join(":", partition, path);
         try {
             JSONObject op = new JSONObject()
                 .put("action", "disk-fs-delete")

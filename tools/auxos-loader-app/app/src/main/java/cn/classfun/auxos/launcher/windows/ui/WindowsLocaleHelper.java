@@ -455,6 +455,7 @@ public final class WindowsLocaleHelper {
                 return context.getString(R.string.windows_op_phase_set_unattend);
             case "add_certificate":
                 return context.getString(R.string.windows_op_phase_add_certificate);
+            case "install_builtin_drivers":
             case "add_builtin_drivers":
                 return context.getString(R.string.windows_op_phase_add_builtin_drivers);
             case "add_root_device":
@@ -486,7 +487,7 @@ public final class WindowsLocaleHelper {
             case "disk_fs_clear_dirty":
                 return context.getString(R.string.windows_op_phase_disk_fs_write);
             default:
-                return raw;
+                return context.getString(R.string.windows_tools_running); // its name is for programs
         }
     }
 

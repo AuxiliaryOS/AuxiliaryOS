@@ -25,6 +25,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -72,7 +73,7 @@ public final class ImageStore {
 
     @NonNull
     private static String modulePath(@NonNull String kmi) {
-        return "modules/" + kmi + "/kexec-into-auxos.ko";
+        return String.format(Locale.ROOT, "modules/%s/kexec-into-auxos.ko", kmi);
     }
 
     @Nullable
@@ -166,7 +167,7 @@ public final class ImageStore {
                 for (int n; (n = from.read(buffer)) >= 0; ) out.write(buffer, 0, n);
                 out.getFD().sync();
             }
-            if (!draft.renameTo(to)) throw new IOException("cannot place " + to);
+            if (!draft.renameTo(to)) throw new IOException(String.format(Locale.ROOT, "cannot place %s", to));
         } finally {
             draft.delete();
         }
@@ -187,7 +188,8 @@ public final class ImageStore {
         if (builtinVersion == null) return false;
         String version;
         try {
-            version = builtinVersion + "@" + context.getPackageManager().getPackageInfo(context.getPackageName(), 0).lastUpdateTime;
+            var installed = context.getPackageManager().getPackageInfo(context.getPackageName(), 0).lastUpdateTime;
+            version = String.format(Locale.ROOT, "%s@%d", builtinVersion, installed);
         } catch (PackageManager.NameNotFoundException e) {
             throw new IOException(e);
         }
@@ -200,7 +202,7 @@ public final class ImageStore {
             try (var in = context.getAssets().open(modulePath(kmi))) {
                 place(in, module(kmi));
             }
-            if (verified(module(kmi)) == null) throw new IOException("module digest mismatch for " + kmi);
+            if (verified(module(kmi)) == null) throw new IOException(String.format(Locale.ROOT, "module digest mismatch for %s", kmi));
         }
         prefs.setBuiltinUnpacked(version);
         return true;
@@ -208,7 +210,7 @@ public final class ImageStore {
 
     @NonNull
     private File folder(@NonNull ImageKind kind) {
-        var folder = new File(files, "images/" + kind.dir);
+        var folder = new File(new File(files, "images"), kind.dir);
         folder.mkdirs();
         return folder;
     }
@@ -244,11 +246,11 @@ public final class ImageStore {
         var name = unused(kind, plain(shown == null ? kind.dir : shown));
         var file = new File(folder(kind), name);
         try (var in = resolver.openInputStream(uri)) {
-            if (in == null) throw new IOException("cannot open " + uri);
+            if (in == null) throw new IOException(String.format(Locale.ROOT, "cannot open %s", uri));
             place(in, file);
         }
         var path = relative(file);
-        if (path == null) throw new IOException("cannot place " + file);
+        if (path == null) throw new IOException(String.format(Locale.ROOT, "cannot place %s", file));
         prefs.setImportedDigest(path, sha256(file));
         return name;
     }
@@ -266,7 +268,7 @@ public final class ImageStore {
         int dot = name.lastIndexOf('.');
         if (dot <= 0) dot = name.length();
         var unused = name;
-        for (int i = 2; new File(folder, unused).exists(); i++) unused = name.substring(0, dot) + "-" + i + name.substring(dot);
+        for (int i = 2; new File(folder, unused).exists(); i++) unused = String.format(Locale.ROOT, "%s-%d%s", name.substring(0, dot), i, name.substring(dot));
         return unused;
     }
 }

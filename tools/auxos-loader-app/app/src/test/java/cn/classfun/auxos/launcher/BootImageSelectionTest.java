@@ -16,14 +16,14 @@ public class BootImageSelectionTest {
         var kernel = new File("/images/kernel");
         var selection = BootImageSelection.of("kernel", "initramfs", new File("/builtin/kernel"),
             (kind, name) -> kind == ImageKind.KERNEL && name.equals("kernel") ? kernel : null);
-        assertEquals("找不到 initramfs 镜像", selection.missing());
+        assertEquals(LauncherApp.str(R.string.initramfs_missing), selection.missing());
         assertNull(selection.kernel());
     }
 
     @Test
     public void missingSelectedKernelIsReported() {
         var selection = BootImageSelection.of("kernel", null, new File("/builtin/kernel"), (kind, name) -> null);
-        assertEquals("找不到内核镜像", selection.missing());
+        assertEquals(LauncherApp.str(R.string.kernel_missing), selection.missing());
     }
 
     @Test

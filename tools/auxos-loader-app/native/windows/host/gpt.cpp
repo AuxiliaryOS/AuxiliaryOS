@@ -7,6 +7,7 @@
 #include <sys/random.h>
 #include <system_error>
 #include <unistd.h>
+#include <utility>
 
 namespace droidvm {
 namespace {
@@ -86,10 +87,24 @@ std::vector<uint16_t> to_wide(const std::string& text) {
 
 const Gpt::Guid Gpt::basic_data{0xA2, 0xA0, 0xD0, 0xEB, 0xE5, 0xB9, 0x33, 0x44, 0x87, 0xC0, 0x68, 0xB6, 0xB7, 0x26, 0x99, 0xC7};
 const Gpt::Guid Gpt::linux_data{0xAF, 0x3D, 0xC6, 0x0F, 0x83, 0x84, 0x72, 0x47, 0x8E, 0x79, 0x3D, 0x69, 0xD8, 0x47, 0x7D, 0xE4};
+const Gpt::Guid Gpt::linux_swap{0x6D, 0xFD, 0x57, 0x06, 0xAB, 0xA4, 0xC4, 0x43, 0x84, 0xE5, 0x09, 0x33, 0xC8, 0x4B, 0x4F, 0x4F};
 const Gpt::Guid Gpt::efi_system{0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11, 0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B};
 
 const Gpt::Guid Gpt::microsoft_reserved{0x16, 0xE3, 0xC9, 0xE3, 0x5C, 0x0B, 0xB8, 0x4D, 0x81, 0x7D, 0xF9, 0x2D, 0xF0, 0x02, 0x15, 0xAE};
 const Gpt::Guid Gpt::microsoft_recovery{0xA4, 0xBB, 0x94, 0xDE, 0xD1, 0x06, 0x40, 0x4D, 0xA1, 0x6A, 0xBF, 0xD5, 0x01, 0x79, 0xD6, 0xAC};
+
+static constexpr std::pair<const char*, uint64_t> known_flags[] = {{"boot", 1ull << 2}, {"readonly", 1ull << 60}, {"hidden", 1ull << 62}};
+
+std::vector<std::string> Gpt::flags(uint64_t attributes) {
+    std::vector<std::string> names;
+    for (const auto& [name, bit] : known_flags) if (attributes & bit) names.emplace_back(name);
+    return names;
+}
+
+uint64_t Gpt::flag(const std::string& wanted) {
+    for (const auto& [name, bit] : known_flags) if (wanted == name) return bit;
+    return 0;
+}
 
 std::string Gpt::text(const Guid& id) {
     std::string text;
@@ -148,7 +163,8 @@ void Gpt::load() {
         std::copy_n(e + 16, 16, part.id.begin());
         const auto from = get(e + 32, 8), to = get(e + 40, 8);
         if (from > to || from * sector_ < first_ || to >= end_ / sector_) throw std::runtime_error("A partition lies outside of the disk");
-        part.number = int(i + 1), part.start = from * sector_, part.size = (to - from + 1) * sector_, part.name = from_wide(e + 56, 36);
+        part.number = int(i + 1), part.start = from * sector_, part.size = (to - from + 1) * sector_;
+        part.attributes = get(e + 48, 8), part.name = from_wide(e + 56, 36);
         found_.push_back(std::move(part));
     }
     std::sort(found_.begin(), found_.end(), [](const auto& a, const auto& b) { return a.start < b.start; });
@@ -195,6 +211,11 @@ void Gpt::rename(int number, const std::string& name) {
 
 void Gpt::set_type(int number, const Guid& type) {
     std::copy(type.begin(), type.end(), entry(number));
+    load();
+}
+
+void Gpt::set_attributes(int number, uint64_t attributes) {
+    put(entry(number) + 48, attributes, 8);
     load();
 }
 

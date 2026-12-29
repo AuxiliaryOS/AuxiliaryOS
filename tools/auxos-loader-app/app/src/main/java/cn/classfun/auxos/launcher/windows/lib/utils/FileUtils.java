@@ -12,6 +12,7 @@ import com.topjohnwu.superuser.ShellUtils;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.Locale;
 
 public final class FileUtils {
     private static final int MAX_NAME_LENGTH = 200;
@@ -31,7 +32,7 @@ public final class FileUtils {
 
     /** Also for files that the app itself may not see. */
     public static boolean shellCheckExists(@NonNull String path) {
-        return Shell.cmd("[ -e " + ShellUtils.escapedString(path) + " ]").exec().isSuccess();
+        return Shell.cmd(String.format(Locale.ROOT, "[ -e %s ]", ShellUtils.escapedString(path))).exec().isSuccess();
     }
 
     public static boolean checkFileName(@Nullable String name) {

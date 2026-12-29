@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package cn.classfun.auxos.launcher.windows;
 
+import static cn.classfun.auxos.launcher.LauncherApp.dots;
+import static cn.classfun.auxos.launcher.LauncherApp.str;
 import static cn.classfun.auxos.launcher.windows.lib.utils.ThreadUtils.runOnPool;
 
 import android.Manifest;
@@ -27,6 +29,7 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
 
+import cn.classfun.auxos.launcher.R;
 import cn.classfun.auxos.launcher.ui.PageActivity;
 import cn.classfun.auxos.launcher.ui.Ui;
 import cn.classfun.auxos.launcher.windows.lib.daemon.DaemonMessages;
@@ -38,12 +41,17 @@ import cn.classfun.auxos.launcher.windows.lib.provider.DiskDocumentsProvider.Exp
 public final class ExportDialog {
     private static final String ESP = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b";
     private static final List<String> PARTS = List.of("windows", "esp", "all");
-    private static final List<String> PART_NAMES = List.of("Windows 分区", "EFI 系统分区", "两个分区");
     private static final List<String> FILE = List.of("files"), FILE_NAME = List.of("");
     /** What wintool reads and writes. */
     private static final Set<String> READABLE = Set.of("ntfs", "fat", "fat12", "fat16", "fat32", "exfat", "ext2", "ext3", "ext4");
 
     private ExportDialog() {
+    }
+
+    /** Of PARTS. */
+    @NonNull
+    private static List<String> partNames() {
+        return List.of(str(R.string.export_windows), str(R.string.type_esp), str(R.string.export_both));
     }
 
     /** Null when it is not lent. Not for the main thread. */
@@ -60,7 +68,7 @@ public final class ExportDialog {
     /** `windows`: there are two partitions to choose from, else the one with this ID is all. */
     public static void start(@NonNull PageActivity activity, @NonNull Ui ui, @NonNull String diskId, @NonNull String name, boolean windows,
                              @NonNull Runnable done) {
-        ask(activity, ui, diskId, name, windows ? PARTS : FILE, windows ? PART_NAMES : FILE_NAME, done);
+        ask(activity, ui, diskId, name, windows ? PARTS : FILE, windows ? partNames() : FILE_NAME, done);
     }
 
     /** Of a virtual disk: whatever has a file system in it, with or without Windows. */
@@ -79,7 +87,7 @@ public final class ExportDialog {
             boolean both = windows != null && esp != null;
             if (both) {
                 parts.addAll(PARTS);
-                names.addAll(PART_NAMES);
+                names.addAll(partNames());
             }
             for (int i = 0; found != null && i < found.length(); i++) {
                 var one = found.getJSONObject(i);
@@ -87,14 +95,14 @@ public final class ExportDialog {
                 if (!READABLE.contains(fs) || both && (one == windows || one == esp)) continue;
                 int number = one.optInt("index", i + 1);
                 var title = one.optString("name");
-                parts.add("part:" + number);
-                names.add("分区 " + number + " · " + fs.toUpperCase(Locale.ROOT) + (title.isEmpty() ? "" : " · " + title));
+                parts.add(String.format(Locale.ROOT, "part:%d", number));
+                names.add(dots(str(R.string.c_partition, number), fs.toUpperCase(Locale.ROOT), title));
             }
         }, () -> {
             if (!parts.isEmpty()) ask(activity, ui, diskId, name, parts, names, done);
             else new MaterialAlertDialogBuilder(activity)
-                .setTitle("导出到文件管理")
-                .setMessage("磁盘里没有 NTFS、FAT、exFAT 或 ext4 文件系统。")
+                .setTitle(R.string.export_title)
+                .setMessage(R.string.export_nothing)
                 .setPositiveButton(android.R.string.ok, null)
                 .show();
         });
@@ -105,7 +113,7 @@ public final class ExportDialog {
         var form = ui.column(10);
         ui.pad(form, 24, 12, 24, 0);
         var layout = new TextInputLayout(activity, null, com.google.android.material.R.attr.textInputOutlinedExposedDropdownMenuStyle);
-        layout.setHint("内容");
+        layout.setHint(str(R.string.export_what));
         var part = new MaterialAutoCompleteTextView(layout.getContext());
         part.setInputType(InputType.TYPE_NULL);
         part.setAdapter(new ArrayAdapter<>(activity, android.R.layout.simple_list_item_1, names));
@@ -113,18 +121,18 @@ public final class ExportDialog {
         layout.addView(part);
         if (parts != FILE) form.addView(layout, Ui.fill());
         var only = new MaterialSwitch(activity);
-        only.setText("只读");
+        only.setText(R.string.c_read_only);
         only.setTextColor(Ui.TEXT);
         only.setTextSize(15);
         only.setChecked(true);
         only.setMinHeight(ui.dp(48));
         form.addView(only, Ui.fill());
         new MaterialAlertDialogBuilder(activity)
-            .setTitle("导出到文件管理")
+            .setTitle(R.string.export_title)
             .setView(form)
-            .setPositiveButton("导出", (dialog, which) -> {
+            .setPositiveButton(R.string.export_go, (dialog, which) -> {
                 if (Build.VERSION.SDK_INT >= 33) activity.requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 0);
-                var spec = new ExportSpec("saf-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12), 0, diskId, name,
+                var spec = new ExportSpec(String.format(Locale.ROOT, "saf-%s", UUID.randomUUID().toString().replace("-", "").substring(0, 12)), 0, diskId, name,
                     parts.get(Math.max(0, names.indexOf(part.getText().toString()))), "/", only.isChecked());
                 run(activity, () -> DiskDocumentsProvider.addExport(activity, spec), () -> {
                     done.run();
@@ -137,7 +145,7 @@ public final class ExportDialog {
 
     /** In the file manager of the system, if there is one. */
     private static void open(@NonNull PageActivity activity, @NonNull String export) {
-        var root = DocumentsContract.buildRootUri(activity.getPackageName() + ".documents", export);
+        var root = DocumentsContract.buildRootUri(String.format(Locale.ROOT, "%s.documents", activity.getPackageName()), export);
         for (var files : new String[]{"com.google.android.documentsui", "com.android.documentsui"}) try {
             activity.startActivity(new Intent(Intent.ACTION_VIEW)
                 .setPackage(files)
@@ -166,7 +174,7 @@ public final class ExportDialog {
                 if (activity.isFinishing() || activity.isDestroyed()) return;
                 if (why == null) done.run();
                 else new MaterialAlertDialogBuilder(activity)
-                    .setTitle("操作失败")
+                    .setTitle(R.string.c_failed)
                     .setMessage(DaemonMessages.explain(activity, why))
                     .setPositiveButton(android.R.string.ok, null)
                     .show();

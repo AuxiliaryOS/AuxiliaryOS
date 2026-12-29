@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0
 package cn.classfun.auxos.launcher.kexec;
 
+import static cn.classfun.auxos.launcher.LauncherApp.str;
+
 import android.content.Context;
 import android.os.RemoteException;
 
@@ -9,9 +11,12 @@ import androidx.annotation.Nullable;
 
 import java.io.File;
 import java.util.List;
+import java.util.Locale;
 import java.util.function.BooleanSupplier;
 
+import cn.classfun.auxos.launcher.R;
 import cn.classfun.auxos.launcher.data.DeviceInfo;
+import cn.classfun.auxos.launcher.data.Handover;
 import cn.classfun.auxos.launcher.root.ILoader;
 import cn.classfun.auxos.launcher.root.ILogSink;
 import cn.classfun.auxos.launcher.root.LoaderService;
@@ -37,35 +42,41 @@ public final class BootRunner {
 
     private static final String MODULE_NAME = "kexec_into_auxos";
     /** present while the module is loaded; it is reached over netlink, not a device */
-    private static final String MODULE_DIR = "/sys/module/" + MODULE_NAME;
+    private static final String MODULE_DIR = "/sys/module/kexec_into_auxos";
     /** the module's default trigger: the reboot command that jumps */
     private static final String TRIGGER = "kexec-into-auxos";
     /**
      * A framework reboot, as the power menu's: PowerManager.reboot() runs ShutdownThread (shutdown broadcast,
      * radios and storage off), then init stops services and calls reboot(2) with the trigger.
      */
-    private static final String JUMP = "svc power reboot " + TRIGGER;
+    private static final String JUMP = "svc power reboot kexec-into-auxos";
     /** a platform camera reserve pool: 0 frees what it holds */
-    private static final String RESERVE_POOL = "/sys/kernel/reserve_pool/enable";
+    private static final String RESERVE_POOL = """
+        if [ -w /sys/kernel/reserve_pool/enable ]; then echo 0 > /sys/kernel/reserve_pool/enable; fi""";
     /** a platform reclaim pool: efficiency 0 stops refills, cleanup frees it */
-    private static final String MI_RECLAIM = "/sys/kernel/mi_reclaim/info";
+    private static final String MI_RECLAIM = """
+        if [ -w /sys/kernel/mi_reclaim/info ]; then \
+        echo 'efficiency 0' > /sys/kernel/mi_reclaim/info; echo cleanup > /sys/kernel/mi_reclaim/info; fi""";
     /** the pids of every process holding a Gunyah VM open (a VMM such as qcrosvm) */
-    private static final String FIND_VMS = "vms=; for p in /proc/[0-9]*; do "
-        + "if ls -l $p/fd 2>/dev/null | grep -q anon_inode:gunyah-vm && "
-        + "tr '\\0' ' ' < $p/cmdline 2>/dev/null | grep -qE '(^|/)qcrosvm( |$)'; then "
-        + "vms=\"$vms ${p#/proc/}\"; fi; done";
+    private static final String FIND_VMS = """
+        vms=; for p in /proc/[0-9]*; do \
+        if ls -l $p/fd 2>/dev/null | grep -q anon_inode:gunyah-vm && \
+        tr '\\0' ' ' < $p/cmdline 2>/dev/null | grep -qE '(^|/)qcrosvm( |$)'; then \
+        vms="$vms ${p#/proc/}"; fi; done""";
     /** up to 10 s for those processes to exit: their VM is stopped and reclaimed on the way out */
-    private static final String WAIT_VMS = "for i in $(seq 100); do left=; for v in $vms; do "
-        + "if [ -d /proc/$v ]; then left=1; fi; done; if [ -z \"$left\" ]; then break; fi; sleep 0.1; done";
-    private static final String TRACEFS = "/sys/kernel/tracing";
+    private static final String WAIT_VMS = """
+        for i in $(seq 100); do left=; for v in $vms; do \
+        if [ -d /proc/$v ]; then left=1; fi; done; if [ -z "$left" ]; then break; fi; sleep 0.1; done""";
     /** every tracing instance removed (or, if one is still open, shrunk), the top ring buffer shrunk */
-    private static final String DROP_TRACE = "for i in " + TRACEFS + "/instances/*; do if [ -d \"$i\" ]; then "
-        + "rmdir \"$i\" 2>/dev/null || echo 1 > \"$i/buffer_size_kb\"; fi; done; "
-        + "if [ -w " + TRACEFS + "/buffer_size_kb ]; then echo 1 > " + TRACEFS + "/buffer_size_kb; fi";
+    private static final String DROP_TRACE = """
+        for i in /sys/kernel/tracing/instances/*; do if [ -d "$i" ]; then \
+        rmdir "$i" 2>/dev/null || echo 1 > "$i/buffer_size_kb"; fi; done; \
+        if [ -w /sys/kernel/tracing/buffer_size_kb ]; then echo 1 > /sys/kernel/tracing/buffer_size_kb; fi""";
     /** every PCI function bound to a driver, bridges and storage aside, unbound */
-    private static final String UNBIND_PCI = "for d in /sys/bus/pci/devices/*; do "
-        + "class=$(cat $d/class); case $class in 0x0604*|0x01*) continue;; esac; "
-        + "if [ -e $d/driver ]; then echo ${d##*/} > $d/driver/unbind; fi; done";
+    private static final String UNBIND_PCI = """
+        for d in /sys/bus/pci/devices/*; do \
+        class=$(cat $d/class); case $class in 0x0604*|0x01*) continue;; esac; \
+        if [ -e $d/driver ]; then echo ${d##*/} > $d/driver/unbind; fi; done""";
 
     /**
      * @param adbKeys whether Android's authorized adb hosts are handed over to AuxOS
@@ -123,17 +134,17 @@ public final class BootRunner {
     public void run() throws Failed, Cancelled, RemoteException, InterruptedException {
         listener.step(STEP_CHECK);
         var id = Root.sh("id -u");
-        if (!id.ok() || id.out().isEmpty() || !id.out().get(0).trim().equals("0")) throw new Failed("没有 root 权限");
+        if (!id.ok() || id.out().isEmpty() || !id.out().get(0).trim().equals("0")) throw new Failed(str(R.string.boot_no_root));
         listener.log("$ id -u: 0");
-        listener.log("kernel " + plan.device.kernelRelease());
+        listener.log(String.format(Locale.ROOT, "kernel %s", plan.device.kernelRelease()));
         var kmi = plan.device.kmi();
-        if (kmi == null) throw new Failed("不是 GKI 内核：" + plan.device.kernelRelease());
-        if (plan.module == null || !plan.module.isFile()) throw new Failed("没有适用于 " + kmi + " 的内核模块");
-        if (!plan.kernel.isFile()) throw new Failed("找不到内核镜像");
+        if (kmi == null) throw new Failed(str(R.string.boot_not_gki, plan.device.kernelRelease()));
+        if (plan.module == null || !plan.module.isFile()) throw new Failed(str(R.string.boot_no_module, kmi));
+        if (!plan.kernel.isFile()) throw new Failed(str(R.string.kernel_missing));
         if (!validDigest(plan.kernelSha256) || (plan.initramfs != null && !validDigest(plan.initramfsSha256))
             || plan.moduleSrcversion == null || plan.moduleSrcversion.trim().isEmpty())
             throw new Failed("APK asset digest is missing");
-        listener.log("kmi " + kmi + ", module " + plan.module.getName());
+        listener.log(String.format(Locale.ROOT, "kmi %s, module %s", kmi, plan.module.getName()));
         check();
 
         var bound = Root.bindLoader(context, cancelled);
@@ -161,19 +172,20 @@ public final class BootRunner {
                 plan.kernel.getAbsolutePath(), plan.kernelSha256,
                 plan.initramfs == null ? null : plan.initramfs.getAbsolutePath(), plan.initramfsSha256,
                 plan.adbKeys ? LoaderService.ANDROID_ADB_KEYS : null,
+                Handover.now(context),
                 plan.cmdline,
                 plan.outTree == null ? null : plan.outTree.getAbsolutePath(),
                 plan.fullMem, false, sink);
-            if (result != NativeLoader.OK) throw new Failed("载入失败（" + result + "）");
+            if (result != NativeLoader.OK) throw new Failed(str(R.string.boot_load_failed, result));
             listener.step(STEP_ARM);
             check();
 
             listener.step(STEP_JUMP);
             if (plan.fullMem) freeMemory();
-            listener.log("reboot: framework reboot, " + TRIGGER);
+            listener.log(String.format(Locale.ROOT, "reboot: framework reboot, %s", TRIGGER));
             listener.beforeJump();
             var jump = Root.sh(JUMP);
-            if (!jump.ok()) throw new Failed("跳转失败：" + String.join(" ", jump.err()));
+            if (!jump.ok()) throw new Failed(str(R.string.boot_jump_failed, String.join(" ", jump.err())));
             jumped = true;
         } finally {
             // failed, cancelled or refused: never leave a plan armed behind
@@ -204,18 +216,18 @@ public final class BootRunner {
             "if [ -n \"$vms\" ]; then kill -TERM $vms; fi",
             WAIT_VMS,
             "sync",
-            "if [ -w " + RESERVE_POOL + " ]; then echo 0 > " + RESERVE_POOL + "; fi",
-            "if [ -w " + MI_RECLAIM + " ]; then echo 'efficiency 0' > " + MI_RECLAIM + "; echo cleanup > " + MI_RECLAIM + "; fi",
+            RESERVE_POOL,
+            MI_RECLAIM,
             DROP_TRACE,
             UNBIND_PCI,
             "echo 3 > /proc/sys/vm/drop_caches",
             "echo 1 > /proc/sys/vm/compact_memory");
-        listener.log("vm: qcrosvm VMMs stopped to reclaim guest-lent RAM; synced, vendor pools off, "
-            + "tracing dropped, non-storage PCI drivers unbound, caches dropped, memory compacted");
+        listener.log("vm: qcrosvm VMMs stopped to reclaim guest-lent RAM; synced, vendor pools off, tracing dropped");
+        listener.log("memory: non-storage PCI drivers unbound, caches dropped, memory compacted");
     }
 
     private static boolean moduleLoaded() {
-        return Root.sh("[ -d " + MODULE_DIR + " ]").ok();
+        return Root.sh(String.format(Locale.ROOT, "[ -d %s ]", MODULE_DIR)).ok();
     }
 
     /**
@@ -227,22 +239,21 @@ public final class BootRunner {
         // PMIC arbiter AuxOS needs; msm_drm's turns the panel off
         var want = plan.keepDisplay ? "qcom_scm,msm_drm" : "qcom_scm";
         if (moduleLoaded()) {
-            var parameters = MODULE_DIR + "/parameters";
-            var state = Root.sh("cat " + parameters + "/skip_shutdown " + parameters + "/trigger " + MODULE_DIR + "/srcversion");
+            var state = Root.sh(String.format(Locale.ROOT, "cat %1$s/parameters/skip_shutdown %1$s/parameters/trigger %1$s/srcversion", MODULE_DIR));
             // a module loaded for something else (another trigger) would ignore our reboot command
             if (state.ok() && trimmed(state.out()).equals(List.of(want, TRIGGER, String.valueOf(plan.moduleSrcversion)))) {
                 listener.log("kexec-into-auxos: already loaded");
                 return;
             }
-            listener.log("kexec-into-auxos: reloading (skip_shutdown=" + want + " trigger=" + TRIGGER + ")");
+            listener.log(String.format(Locale.ROOT, "kexec-into-auxos: reloading (skip_shutdown=%s trigger=%s)", want, TRIGGER));
             loader.disarm(sink);
-            var removed = Root.sh("rmmod " + MODULE_NAME);
-            if (!removed.ok()) throw new Failed("无法卸载旧的内核模块：" + String.join(" ", removed.err()));
+            var removed = Root.sh(String.format(Locale.ROOT, "rmmod %s", MODULE_NAME));
+            if (!removed.ok()) throw new Failed(str(R.string.boot_unload_failed, String.join(" ", removed.err())));
         }
-        int result = loader.insmod(String.valueOf(plan.module), "skip_shutdown=" + want, sink);
-        if (result != NativeLoader.OK) throw new Failed("内核模块载入失败（" + result + "）");
+        int result = loader.insmod(String.valueOf(plan.module), String.format(Locale.ROOT, "skip_shutdown=%s", want), sink);
+        if (result != NativeLoader.OK) throw new Failed(str(R.string.boot_module_failed, result));
         // init_module() returns once the netlink family is registered: no node to wait for
-        if (!moduleLoaded()) throw new Failed(MODULE_NAME + " 没有载入");
+        if (!moduleLoaded()) throw new Failed(str(R.string.boot_module_absent, MODULE_NAME));
     }
 
     @NonNull

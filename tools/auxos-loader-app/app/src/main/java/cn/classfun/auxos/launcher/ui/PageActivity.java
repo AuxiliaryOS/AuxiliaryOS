@@ -17,6 +17,7 @@ import com.google.android.material.progressindicator.LinearProgressIndicator;
 
 import java.util.UUID;
 
+import cn.classfun.auxos.launcher.R;
 import cn.classfun.auxos.launcher.windows.lib.daemon.DaemonMessages;
 
 /** A page of cards below a title, as wide as it is good to read. */
@@ -97,7 +98,7 @@ public abstract class PageActivity extends AppCompatActivity {
     protected void fail(@Nullable String message) {
         if (gone()) return;
         new MaterialAlertDialogBuilder(this)
-            .setTitle("操作失败")
+            .setTitle(R.string.c_failed)
             .setMessage(DaemonMessages.explain(this, String.valueOf(message)))
             .setPositiveButton(android.R.string.ok, null)
             .show();

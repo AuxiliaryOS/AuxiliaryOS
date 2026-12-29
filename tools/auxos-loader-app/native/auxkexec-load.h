@@ -36,6 +36,8 @@ typedef void (*akl_log_fn)(void *ctx, enum akl_level level, const char *msg);
 #define AKL_MAX_KEYS 16
 /* the largest /etc/adb/adb_keys AuxOS's adbd reads */
 #define AKL_ADB_KEYS_MAX 32768
+/* the longest document for confd handed over */
+#define AKL_SETTINGS_MAX 4096
 
 struct akl_options {
 	const char *cmdline;		/* the AuxOS command line (required) */
@@ -55,6 +57,8 @@ struct akl_options {
 	 * A missing file adds nothing.
 	 */
 	const char *adb_keys;
+	/* a JSON document that confd takes defaults from, in such a cpio too; NULL: none */
+	const char *settings;
 	const char *image_sha256;
 	const char *initramfs_sha256;
 	uint32_t file_owner;

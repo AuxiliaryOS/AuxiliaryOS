@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0
 package cn.classfun.auxos.launcher;
 
+import static cn.classfun.auxos.launcher.LauncherApp.str;
+
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
@@ -21,15 +23,15 @@ public final class Cmdline {
     public static String error(@NonNull String cmdline) {
         for (int i = 0; i < cmdline.length(); i++) {
             char c = cmdline.charAt(i);
-            if ((c < 0x20 || c > 0x7e) && c != '\n') return "只能使用 ASCII 字符";
+            if ((c < 0x20 || c > 0x7e) && c != '\n') return str(R.string.cmdline_ascii);
         }
-        if (cmdline.length() > MAX) return "超过 " + MAX + " 字节";
+        if (cmdline.length() > MAX) return str(R.string.cmdline_long, MAX);
         for (var token : cmdline.split("[\\t-\\r ]+")) {
             var key = token.regionMatches(true, 0, "no", 0, 2) ? token.substring(2) : token;
             if (key.equals("debug") || key.equals("verbose") || key.startsWith("debug=") || key.startsWith("verbose="))
-                return "不允许 debug 或 verbose 参数";
+                return str(R.string.cmdline_debug);
             // one digit, or several with zeros in front
-            if (token.startsWith("loglevel=") && !token.substring(9).matches("0*[0-6]")) return "loglevel 必须是 0–6";
+            if (token.startsWith("loglevel=") && !token.substring(9).matches("0*[0-6]")) return str(R.string.cmdline_loglevel);
         }
         return null;
     }

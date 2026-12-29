@@ -32,6 +32,7 @@
 #include <poll.h>
 #include <set>
 #include <signal.h>
+#include <strings.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
@@ -1697,6 +1698,34 @@ BuiltinDriverPack load_builtin_driver_pack(const std::string& data_dir) {
     return pack;
 }
 
+// What the INF of a driver says after DriverVer: "5486.912.0.0" of "12/28/2026,5486.912.0.0 ; ...". Empty without one.
+std::string inf_version(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    text.erase(std::remove(text.begin(), text.end(), '\0'), text.end()); // UTF-16: what is looked for is ASCII
+    for (size_t at = 0; at < text.size();) {
+        const auto end = std::min(text.find_first_of("\r\n", at), text.size());
+        auto line = text.substr(at, end - at);
+        at = end + 1;
+        line = line.substr(0, line.find(';'));
+        line.erase(std::remove_if(line.begin(), line.end(), [](unsigned char c) { return std::isspace(c); }), line.end());
+        const auto comma = line.find(',');
+        if (!strncasecmp(line.c_str(), "DriverVer=", 10) && comma != std::string::npos) return line.substr(comma + 1);
+    }
+    return {};
+}
+
+uint64_t folder_bytes(const std::string& path) {
+    uint64_t bytes = 0;
+    std::error_code ec;
+    for (std::filesystem::recursive_directory_iterator it(path, ec), end; !ec && it != end; it.increment(ec))
+        if (std::error_code none; it->is_regular_file(none)) {
+            const auto size = it->file_size(none);
+            if (!none) bytes += size;
+        }
+    return bytes;
+}
+
 Json::Value build_builtin_drivers_json(const BuiltinDriverPack& pack) {
     Json::Value out(Json::objectValue);
     out["available"] = pack.available;
@@ -1717,6 +1746,8 @@ Json::Value build_builtin_drivers_json(const BuiltinDriverPack& pack) {
         item["name"] = d.name;
         item["rootDevice"] = d.root_device;
         item["essential"] = d.essential;
+        item["version"] = d.inf.empty() ? std::string() : inf_version(path_join(d.path, d.inf));
+        item["size"] = Json::UInt64(folder_bytes(d.path));
         list.append(std::move(item));
     }
     out["drivers"] = std::move(list);
@@ -1782,7 +1813,7 @@ TaskCompletion WindowsOperationService::execute(
         const auto outcome = run_wintool(tool, {"image", "tweak-presets"}, false, control, *stopping_);
         if (outcome.cancelled) return TaskCompletion::cancelled();
         if (outcome.exit_code != 0) {
-            return TaskCompletion::failure(map_error_code(outcome), trim_error(outcome, "Failed to read tweak presets"));
+            return wintool_failure(outcome, "Failed to read tweak presets", action, request["diskId"].asString());
         }
         Json::Value parsed;
         if (!parse_json_object(outcome.stdout_text, parsed)) {
@@ -1834,7 +1865,7 @@ TaskCompletion WindowsOperationService::execute(
         const auto outcome = run_wintool(tool, args, false, control, *stopping_);
         if (outcome.cancelled) return TaskCompletion::cancelled();
         if (outcome.exit_code != 0) {
-            return TaskCompletion::failure(map_error_code(outcome), trim_error(outcome, "Failed to inspect driver signatures"));
+            return wintool_failure(outcome, "Failed to inspect driver signatures", action, request["diskId"].asString());
         }
         Json::Value parsed;
         if (!parse_json_object(outcome.stdout_text, parsed)) {
@@ -1994,7 +2025,7 @@ TaskCompletion WindowsOperationService::execute(
                     : trim_error(outcome, "Disk partition operation failed");
                 return TaskCompletion::failure(map_error_code(outcome), msg, std::move(err_payload));
             }
-            return TaskCompletion::failure(map_error_code(outcome), trim_error(outcome, "Disk partition operation failed"));
+            return wintool_failure(outcome, "Disk partition operation failed", action, request["diskId"].asString());
         }
         Json::Value parsed;
         if (!parse_json_object(outcome.stdout_text, parsed)) {
@@ -2015,7 +2046,7 @@ TaskCompletion WindowsOperationService::execute(
         const auto outcome = run_wintool(tool, {"inspect", opt_path(request["sourcePath"].asString())}, false, control, *stopping_);
         if (outcome.cancelled) return TaskCompletion::cancelled();
         if (outcome.exit_code != 0) {
-            return TaskCompletion::failure(map_error_code(outcome), trim_error(outcome, "Failed to inspect Windows source"));
+            return wintool_failure(outcome, "Failed to inspect Windows source", action, request["diskId"].asString());
         }
         Json::Value raw;
         if (!parse_json_object(outcome.stdout_text, raw)) {
@@ -2082,7 +2113,7 @@ TaskCompletion WindowsOperationService::execute(
         const auto outcome = run_wintool(tool, args, false, control, *stopping_);
         if (outcome.cancelled) return TaskCompletion::cancelled();
         if (outcome.exit_code != 0) {
-            return TaskCompletion::failure(map_error_code(outcome), trim_error(outcome, "Failed to query UUP updates"));
+            return wintool_failure(outcome, "Failed to query UUP updates", action, request["diskId"].asString());
         }
         Json::Value raw;
         if (!parse_json_object(outcome.stdout_text, raw)) {
@@ -2104,7 +2135,7 @@ TaskCompletion WindowsOperationService::execute(
         const auto outcome = run_wintool(tool, args, false, control, *stopping_);
         if (outcome.cancelled) return TaskCompletion::cancelled();
         if (outcome.exit_code != 0) {
-            return TaskCompletion::failure(map_error_code(outcome), trim_error(outcome, "Failed to query UUP variants"));
+            return wintool_failure(outcome, "Failed to query UUP variants", action, request["diskId"].asString());
         }
         Json::Value raw;
         if (!parse_json_object(outcome.stdout_text, raw)) {
@@ -2122,11 +2153,38 @@ TaskCompletion WindowsOperationService::execute(
         return "/data/local/tmp/droidvm-win-cache";
     };
 
+    // What becomes of the devices that Windows has already: with its next start they take the new driver, but one that
+    // is needed to start is only changed in Windows itself.
+    struct ExistingDevices {
+        std::set<std::string> next_start, in_windows;
+        bool unknown = false; // an answer could not be read
+        void read(const std::string& answer) {
+            Json::Value parsed;
+            if (!parse_json_object(answer, parsed) || !parsed["drivers"].isArray()) {
+                unknown = true;
+                return;
+            }
+            for (const auto& driver : parsed["drivers"]) {
+                for (const auto& device : driver["reinstall_marked"]) if (device.isString()) next_start.insert(device.asString());
+                if (driver["update_in_windows"].isArray() && !driver["update_in_windows"].empty())
+                    in_windows.insert(driver["original_file_name"].asString());
+            }
+        }
+        void write(Json::Value& payload) const {
+            payload["nextStart"] = static_cast<Json::UInt64>(next_start.size());
+            auto& names = payload["inWindows"] = Json::Value(Json::arrayValue);
+            for (const auto& name : in_windows) names.append(name);
+            payload["devicesUnknown"] = unknown;
+        }
+    };
+
     struct BuiltinInstallSummary {
         size_t installed_drivers = 0;
+        size_t already_there = 0;
         bool cert_installed = false;
         bool test_signing_enabled = false;
         size_t root_devices_registered = 0;
+        ExistingDevices devices;
     };
 
     const auto apply_builtin_drivers = [&](
@@ -2189,7 +2247,7 @@ TaskCompletion WindowsOperationService::execute(
                 const auto out = run_wintool(tool, args, false, control, *stopping_);
                 if (out.cancelled) return TaskCompletion::cancelled();
                 if (out.exit_code != 0) {
-                    return TaskCompletion::failure(map_error_code(out), trim_error(out, "Failed to import built-in driver certificate"));
+                    return wintool_failure(out, "Failed to import built-in driver certificate", action, request["diskId"].asString());
                 }
             }
             if (!certs_to_install.empty()) {
@@ -2204,15 +2262,16 @@ TaskCompletion WindowsOperationService::execute(
         };
         bool one_by_one = !select_all || pack.drivers_dir.empty();
         if (!one_by_one) {
-            control.progress({"add_builtin_drivers", "items", 0, static_cast<uint64_t>(selected.size())});
+            control.progress({"add_builtin_drivers", "items", 0, std::nullopt}); // all at once: wintool does not say how far it is
             const auto out = run_wintool(
                 tool, {"image", "add-driver", disk_path, pack.drivers_dir, "--recurse"},
                 false, control, *stopping_);
             if (out.cancelled) return TaskCompletion::cancelled();
             if (out.exit_code != 0 && !in_store(out)) {
-                return TaskCompletion::failure(map_error_code(out), trim_error(out, "Failed to inject built-in Windows drivers"));
+                return wintool_failure(out, "Failed to inject built-in Windows drivers", action, request["diskId"].asString());
             }
             one_by_one = out.exit_code != 0; // some of them are there
+            if (summary && !one_by_one) summary->devices.read(out.stdout_text);
             if (!one_by_one) control.progress({"add_builtin_drivers", "items", static_cast<uint64_t>(selected.size()), static_cast<uint64_t>(selected.size())});
         }
         if (one_by_one) {
@@ -2223,12 +2282,14 @@ TaskCompletion WindowsOperationService::execute(
                     false, control, *stopping_);
                 if (out.cancelled) return TaskCompletion::cancelled();
                 if (out.exit_code != 0 && !in_store(out)) {
-                    return TaskCompletion::failure(map_error_code(out), trim_error(out, "Failed to inject built-in driver " + selected[i].id));
+                    return wintool_failure(out, "Failed to inject built-in driver " + selected[i].id, action, request["diskId"].asString());
                 }
+                if (summary && out.exit_code == 0) summary->devices.read(out.stdout_text);
+                else if (summary) ++summary->already_there;
             }
             control.progress({"add_builtin_drivers", "items", static_cast<uint64_t>(selected.size()), static_cast<uint64_t>(selected.size())});
         }
-        if (summary) summary->installed_drivers = selected.size();
+        if (summary) summary->installed_drivers = selected.size() - summary->already_there;
 
         if (register_root_devices) {
             std::vector<std::string> hwids;
@@ -2247,7 +2308,7 @@ TaskCompletion WindowsOperationService::execute(
                 if (out.exit_code != 0) {
                     const std::string combined = out.stderr_text + "\n" + out.stdout_text;
                     if (!contains_ci(combined, "already has root\\")) {
-                        return TaskCompletion::failure(map_error_code(out), trim_error(out, "Failed to register root device " + hwids[i]));
+                        return wintool_failure(out, "Failed to register root device " + hwids[i], action, request["diskId"].asString());
                     }
                 } else if (summary) {
                     summary->root_devices_registered++;
@@ -2264,7 +2325,7 @@ TaskCompletion WindowsOperationService::execute(
                 false, control, *stopping_);
             if (out.cancelled) return TaskCompletion::cancelled();
             if (out.exit_code != 0) {
-                return TaskCompletion::failure(map_error_code(out), trim_error(out, "Failed to configure RealTimeIsUniversal"));
+                return wintool_failure(out, "Failed to configure RealTimeIsUniversal", action, request["diskId"].asString());
             }
         }
 
@@ -2284,7 +2345,7 @@ TaskCompletion WindowsOperationService::execute(
                 false, control, *stopping_);
             if (out.cancelled) return TaskCompletion::cancelled();
             if (out.exit_code != 0) {
-                return TaskCompletion::failure(map_error_code(out), trim_error(out, "Failed to configure PlatformAoAcOverride"));
+                return wintool_failure(out, "Failed to configure PlatformAoAcOverride", action, request["diskId"].asString());
             }
         }
 
@@ -2294,7 +2355,7 @@ TaskCompletion WindowsOperationService::execute(
                 false, control, *stopping_);
             if (out.cancelled) return TaskCompletion::cancelled();
             if (out.exit_code != 0) {
-                return TaskCompletion::failure(map_error_code(out), trim_error(out, "Failed to enable BCD testsigning"));
+                return wintool_failure(out, "Failed to enable BCD testsigning", action, request["diskId"].asString());
             }
             if (summary) summary->test_signing_enabled = true;
         }
@@ -2385,7 +2446,7 @@ TaskCompletion WindowsOperationService::execute(
             const auto out = run_wintool(tool, {"image", "set-unattend", disk_path, unattend_file}, false, control, *stopping_, -1, 4u << 20, ends);
             if (out.cancelled) return TaskCompletion::cancelled();
             if (out.exit_code != 0) {
-                return TaskCompletion::failure(map_error_code(out), trim_error(out, "Failed to apply unattend.xml"));
+                return wintool_failure(out, "Failed to apply unattend.xml", action, request["diskId"].asString());
             }
         }
         bool builtin_enabled_testsigning = false;
@@ -2467,7 +2528,7 @@ TaskCompletion WindowsOperationService::execute(
             const auto out = run_wintool(tool, {"image", "add-driver", disk_path, effective_drv, "--recurse"}, false, control, *stopping_, -1, 4u << 20, ends);
             if (out.cancelled) return TaskCompletion::cancelled();
             if (out.exit_code != 0) {
-                return TaskCompletion::failure(map_error_code(out), trim_error(out, "Failed to inject pre-installed drivers"));
+                return wintool_failure(out, "Failed to inject pre-installed drivers", action, request["diskId"].asString());
             }
         }
         if (request["certPaths"].isArray()) {
@@ -2488,7 +2549,7 @@ TaskCompletion WindowsOperationService::execute(
             const auto out = run_wintool(tool, {"bcd", "set", disk_path, obj, elem, val}, false, control, *stopping_, -1, 4u << 20, ends);
             if (out.cancelled) return TaskCompletion::cancelled();
             if (out.exit_code != 0) {
-                return TaskCompletion::failure(map_error_code(out), trim_error(out, "Failed to apply BCD option " + elem));
+                return wintool_failure(out, "Failed to apply BCD option " + elem, action, request["diskId"].asString());
             }
             return std::nullopt;
         };
@@ -2547,7 +2608,7 @@ TaskCompletion WindowsOperationService::execute(
             const auto out = run_wintool(tool, tweak_arguments(disk_path, request["tweaks"]), false, control, *stopping_, -1, 4u << 20, ends);
             if (out.cancelled) return TaskCompletion::cancelled();
             if (out.exit_code != 0) {
-                return TaskCompletion::failure(map_error_code(out), trim_error(out, "Failed to apply system tweaks"));
+                return wintool_failure(out, "Failed to apply system tweaks", action, request["diskId"].asString());
             }
         }
         return std::nullopt;
@@ -2563,7 +2624,7 @@ TaskCompletion WindowsOperationService::execute(
         const auto outcome = run_wintool(tool, args, false, control, *stopping_);
         if (outcome.cancelled) return TaskCompletion::cancelled();
         if (outcome.exit_code != 0) {
-            return TaskCompletion::failure(map_error_code(outcome), trim_error(outcome, "Failed to search Microsoft Update Catalog"));
+            return wintool_failure(outcome, "Failed to search Microsoft Update Catalog", action, request["diskId"].asString());
         }
         Json::Value raw;
         if (!parse_json_object(outcome.stdout_text, raw)) {
@@ -2580,7 +2641,7 @@ TaskCompletion WindowsOperationService::execute(
         const auto outcome = run_wintool(tool, {"catalog", "files", request["updateId"].asString()}, false, control, *stopping_);
         if (outcome.cancelled) return TaskCompletion::cancelled();
         if (outcome.exit_code != 0) {
-            return TaskCompletion::failure(map_error_code(outcome), trim_error(outcome, "Failed to list Update Catalog files"));
+            return wintool_failure(outcome, "Failed to list Update Catalog files", action, request["diskId"].asString());
         }
         Json::Value raw;
         if (!parse_json_object(outcome.stdout_text, raw)) {
@@ -2606,7 +2667,7 @@ TaskCompletion WindowsOperationService::execute(
         const auto outcome = run_wintool(tool, args, false, control, *stopping_);
         if (outcome.cancelled) return TaskCompletion::cancelled();
         if (outcome.exit_code != 0) {
-            return TaskCompletion::failure(map_error_code(outcome), trim_error(outcome, "Failed to download Update Catalog package"));
+            return wintool_failure(outcome, "Failed to download Update Catalog package", action, request["diskId"].asString());
         }
         Json::Value raw;
         if (!parse_json_object(outcome.stdout_text, raw)) {
@@ -2645,7 +2706,7 @@ TaskCompletion WindowsOperationService::execute(
         const auto outcome = run_wintool(tool, args, false, control, *stopping_);
         if (outcome.cancelled) return TaskCompletion::cancelled();
         if (outcome.exit_code != 0) {
-            return TaskCompletion::failure(map_error_code(outcome), trim_error(outcome, "Failed to plan Windows build"));
+            return wintool_failure(outcome, "Failed to plan Windows build", action, request["diskId"].asString());
         }
         Json::Value raw;
         if (!parse_json_object(outcome.stdout_text, raw)) {
@@ -2690,7 +2751,7 @@ TaskCompletion WindowsOperationService::execute(
         const auto outcome = run_wintool(tool, args, true, control, *stopping_);
         if (outcome.cancelled) return TaskCompletion::cancelled();
         if (outcome.exit_code != 0) {
-            return TaskCompletion::failure(map_error_code(outcome), trim_error(outcome, "Failed to list the apps of the update"));
+            return wintool_failure(outcome, "Failed to list the apps of the update", action, request["diskId"].asString());
         }
         Json::Value raw;
         if (!parse_json_object(outcome.stdout_text, raw) || !raw["apps"].isArray()) {
@@ -2741,7 +2802,7 @@ TaskCompletion WindowsOperationService::execute(
         const auto outcome = run_wintool(tool, args, true, control, *stopping_);
         if (outcome.cancelled) return TaskCompletion::cancelled();
         if (outcome.exit_code != 0) {
-            return TaskCompletion::failure(map_error_code(outcome), trim_error(outcome, "Failed to compute UUP servicing plan"));
+            return wintool_failure(outcome, "Failed to compute UUP servicing plan", action, request["diskId"].asString());
         }
         Json::Value raw;
         if (!parse_json_object(outcome.stdout_text, raw)) {
@@ -2995,7 +3056,7 @@ TaskCompletion WindowsOperationService::execute(
             const auto bcd_out = run_wintool(tool, {"bcd", "enum", target_path}, false, control, *stopping_);
             if (bcd_out.cancelled) return TaskCompletion::cancelled();
             if (bcd_out.exit_code != 0) {
-                return TaskCompletion::failure(map_error_code(bcd_out), trim_error(bcd_out, "Failed to read BCD store"));
+                return wintool_failure(bcd_out, "Failed to read BCD store", action, request["diskId"].asString());
             }
             Json::Value bcd_json;
             if (!parse_json_object(bcd_out.stdout_text, bcd_json)) {
@@ -3019,7 +3080,7 @@ TaskCompletion WindowsOperationService::execute(
             const auto enum_out = run_wintool(tool, {"bcd", "enum", target_path}, false, control, *stopping_);
             if (enum_out.cancelled) return TaskCompletion::cancelled();
             if (enum_out.exit_code != 0) {
-                return TaskCompletion::failure(map_error_code(enum_out), trim_error(enum_out, "Failed to inspect BCD store before adding entry"));
+                return wintool_failure(enum_out, "Failed to inspect BCD store before adding entry", action, request["diskId"].asString());
             }
             Json::Value enum_json;
             if (!parse_json_object(enum_out.stdout_text, enum_json)) {
@@ -3056,7 +3117,7 @@ TaskCompletion WindowsOperationService::execute(
             const auto copy_out = run_wintool(tool, {"bcd", "copy", target_path, source_obj, desc}, false, control, *stopping_, bcd_lock);
             if (copy_out.cancelled) return TaskCompletion::cancelled();
             if (copy_out.exit_code != 0) {
-                return TaskCompletion::failure(map_error_code(copy_out), trim_error(copy_out, "Failed to create BCD entry"));
+                return wintool_failure(copy_out, "Failed to create BCD entry", action, request["diskId"].asString());
             }
             Json::Value copy_json;
             std::string created_guid;
@@ -3070,7 +3131,7 @@ TaskCompletion WindowsOperationService::execute(
 
             auto rollback_and_fail = [&](const ProcessOutcome& failed, const std::string& fallback_msg) -> TaskCompletion {
                 (void)run_wintool(tool, {"bcd", "delete", target_path, created_guid}, false, control, *stopping_, bcd_lock);
-                return TaskCompletion::failure(map_error_code(failed), trim_error(failed, fallback_msg));
+                return wintool_failure(failed, fallback_msg, action, request["diskId"].asString());
             };
 
             auto set_elem = [&](const std::string& target_obj, const std::string& elem, const std::string& val) -> std::optional<TaskCompletion> {
@@ -3200,7 +3261,7 @@ TaskCompletion WindowsOperationService::execute(
         const auto outcome = run_wintool(tool, bcd_args, false, control, *stopping_, bcd_binding ? bcd_binding->write_lock.get() : -1);
         if (outcome.cancelled) return TaskCompletion::cancelled();
         if (outcome.exit_code != 0) {
-            return TaskCompletion::failure(map_error_code(outcome), trim_error(outcome, "wintool " + action + " failed"));
+            return wintool_failure(outcome, "wintool " + action + " failed", action, request["diskId"].asString());
         }
         Json::Value result(Json::objectValue);
         result["action"] = action;
@@ -3245,7 +3306,7 @@ TaskCompletion WindowsOperationService::execute(
         if (out.cancelled) return TaskCompletion::cancelled();
         Json::Value found;
         if (out.exit_code != 0 || !parse_json_object(out.stdout_text, found) || !found["layers"].isArray() || found["layers"].empty())
-            return TaskCompletion::failure(map_error_code(out), trim_error(out, "Cannot read the snapshots of the disk"));
+            return wintool_failure(out, "Cannot read the snapshots of the disk", action, request["diskId"].asString());
         layers = std::move(found["layers"]);
         return std::nullopt;
     };
@@ -3419,7 +3480,7 @@ TaskCompletion WindowsOperationService::execute(
         if (!command.empty()) {
             const auto out = run_wintool(tool, command, true, control, *stopping_, the_disk ? binding.write_lock.get() : -1, 4u << 20, Ends::by_itself);
             if (out.cancelled) return TaskCompletion::cancelled();
-            if (out.exit_code != 0) return TaskCompletion::failure(map_error_code(out), trim_error(out, "The snapshot operation failed"));
+            if (out.exit_code != 0) return wintool_failure(out, "The snapshot operation failed", action, request["diskId"].asString());
         }
         if (!made.empty()) result["payload"]["diskId"] = context_.configuration->add_disk(made);
         if (action == "disk-layers") {
@@ -3448,7 +3509,7 @@ TaskCompletion WindowsOperationService::execute(
         if (plan.cancelled) return TaskCompletion::cancelled();
         Json::Value sizes;
         if (plan.exit_code != 0 || !parse_json_object(plan.stdout_text, sizes) || !sizes["virtualSize"].isUInt64())
-            return TaskCompletion::failure(map_error_code(plan), trim_error(plan, "Cannot tell what is on the disk"));
+            return wintool_failure(plan, "Cannot tell what is on the disk", action, request["diskId"].asString());
         const uint64_t now = sizes["virtualSize"].asUInt64(), least = sizes["minDiskBytes"].asUInt64();
         // Marked for a check, as after every change of the size, or with changes in a journal that nothing here
         // replays: Windows has to start and shut down first.
@@ -3530,7 +3591,7 @@ TaskCompletion WindowsOperationService::execute(
                 Json::Value after;
                 if (left.exit_code == 0 && parse_json_object(left.stdout_text, after) &&
                     after["partitions"] == sizes["partitions"]) back();
-                return TaskCompletion::failure(map_error_code(out), trim_error(out, "Failed to change the Windows partition"));
+                return wintool_failure(out, "Failed to change the Windows partition", action, request["diskId"].asString());
             }
             if (!larger) {
                 control.progress({"disk_shrink", "items", 1, 2});
@@ -3587,7 +3648,7 @@ TaskCompletion WindowsOperationService::execute(
                 {"image", "set-registry", binding.path, boot_key, "Path", "REG_SZ", place.path},
                 {"image", "set-registry", binding.path, boot_key, "Format", "REG_SZ", "vhdx"},
                 {"image", "set-registry", binding.path, boot_key, "Writable", "REG_DWORD", "1"},
-                {"image", "set-registry", binding.path, device, "DeviceDesc", "REG_SZ", "winvdisks Virtual Disk Bus"},
+                {"image", "set-registry", binding.path, device, "DeviceDesc", "REG_SZ", "AuxiliaryOS Virtual Disk Bus"},
                 {"image", "set-registry", binding.path, device, "ClassGUID", "REG_SZ",
                  "{4d36e97d-e325-11ce-bfc1-08002be10318}"},
                 {"image", "set-registry", binding.path, device, "Service", "REG_SZ", "winvdisks"},
@@ -3603,7 +3664,7 @@ TaskCompletion WindowsOperationService::execute(
                     const auto out = run_wintool(tool, step, false, control, *stopping_, binding.write_lock.get());
                     if (out.cancelled) return TaskCompletion::cancelled();
                     if (out.exit_code != 0)
-                        return TaskCompletion::failure(map_error_code(out), trim_error(out, "Failed to set up winvdisks"));
+                        return wintool_failure(out, "Failed to set up winvdisks", action, request["diskId"].asString());
                 }
                 return std::nullopt;
             };
@@ -3612,7 +3673,7 @@ TaskCompletion WindowsOperationService::execute(
             if (written.cancelled) return TaskCompletion::cancelled();
             Json::Value known;
             if (written.exit_code != 0 || !parse_json_object(written.stdout_text, known))
-                return TaskCompletion::failure(map_error_code(written), trim_error(written, "Failed to read what winvdisks starts from"));
+                return wintool_failure(written, "Failed to read what winvdisks starts from", action, request["diskId"].asString());
             // FileSystem would hold the driver to another one than there is. With Disk, which wvdctl writes in Windows, it looks at
             // none of the others: that one goes when they are complete.
             std::vector<std::vector<std::string>> last;
@@ -3648,7 +3709,7 @@ TaskCompletion WindowsOperationService::execute(
             false, control, *stopping_);
         if (drv_out.cancelled) return TaskCompletion::cancelled();
         if (drv_out.exit_code != 0) {
-            return TaskCompletion::failure(map_error_code(drv_out), trim_error(drv_out, "Failed to inspect driver details"));
+            return wintool_failure(drv_out, "Failed to inspect driver details", action, request["diskId"].asString());
         }
         Json::Value raw;
         if (!parse_json_object(drv_out.stdout_text, raw)) {
@@ -3674,7 +3735,7 @@ TaskCompletion WindowsOperationService::execute(
             false, control, *stopping_);
         if (dl_out.cancelled) return TaskCompletion::cancelled();
         if (dl_out.exit_code != 0) {
-            return TaskCompletion::failure(map_error_code(dl_out), trim_error(dl_out, "Failed to download update package"));
+            return wintool_failure(dl_out, "Failed to download update package", action, request["diskId"].asString());
         }
         std::vector<std::string> pkg_files;
         std::error_code ec;
@@ -4048,7 +4109,7 @@ TaskCompletion WindowsOperationService::execute(
         const auto dl_out = run_wintool(tool, {"catalog", "download", update_id, dl_dir, "--extract"}, false, control, *stopping_);
         if (dl_out.cancelled) return TaskCompletion::cancelled();
         if (dl_out.exit_code != 0) {
-            return TaskCompletion::failure(map_error_code(dl_out), trim_error(dl_out, "Failed to download Update Catalog driver"));
+            return wintool_failure(dl_out, "Failed to download Update Catalog driver", action, request["diskId"].asString());
         }
         Json::Value raw;
         if (!parse_json_object(dl_out.stdout_text, raw)) {
@@ -4061,7 +4122,7 @@ TaskCompletion WindowsOperationService::execute(
         const auto drv_out = run_wintool(tool, drv_args, false, control, *stopping_, binding.write_lock.get());
         if (drv_out.cancelled) return TaskCompletion::cancelled();
         if (drv_out.exit_code != 0) {
-            return TaskCompletion::failure(map_error_code(drv_out), trim_error(drv_out, "Failed to install downloaded catalog driver"));
+            return wintool_failure(drv_out, "Failed to install downloaded catalog driver", action, request["diskId"].asString());
         }
         control.progress({"add_driver", "items", 2, 2});
         Json::Value result(Json::objectValue);
@@ -4078,7 +4139,7 @@ TaskCompletion WindowsOperationService::execute(
         const auto appx_out = run_wintool(tool, {"image", "appx", binding.path}, false, control, *stopping_);
         if (appx_out.cancelled) return TaskCompletion::cancelled();
         if (appx_out.exit_code != 0) {
-            return TaskCompletion::failure(map_error_code(appx_out), trim_error(appx_out, "Failed to list provisioned AppX packages"));
+            return wintool_failure(appx_out, "Failed to list provisioned AppX packages", action, request["diskId"].asString());
         }
         Json::Value payload(Json::objectValue);
         if (!parse_json_object(appx_out.stdout_text, payload)) {
@@ -4156,6 +4217,8 @@ TaskCompletion WindowsOperationService::execute(
         payload["certInstalled"] = summary.cert_installed;
         payload["testSigningEnabled"] = summary.test_signing_enabled;
         payload["rootDevicesRegistered"] = static_cast<Json::UInt64>(summary.root_devices_registered);
+        payload["alreadyThere"] = static_cast<Json::UInt64>(summary.already_there);
+        summary.devices.write(payload);
         result["payload"] = std::move(payload);
         return TaskCompletion::success(std::move(result));
     }
@@ -4460,6 +4523,12 @@ TaskCompletion WindowsOperationService::execute(
             parsed["features_truncated"] = true;
         }
         result["payload"] = std::move(parsed);
+    }
+    if (action == "add-driver" && !request.get("stageOnly", false).asBool()) { // only what is told to the user: the whole answer about a pack is long
+        ExistingDevices devices;
+        devices.read(outcome.stdout_text);
+        auto& payload = result["payload"] = Json::Value(Json::objectValue);
+        devices.write(payload);
     }
     if (context_.saf_exports && (action == "disk-fs-write" || action == "disk-fs-pwrite"
         || action == "disk-fs-truncate" || action == "disk-fs-delete" || action == "disk-fs-mkdir")) {

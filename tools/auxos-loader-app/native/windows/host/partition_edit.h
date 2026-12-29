@@ -27,10 +27,10 @@ struct PartitionPlaces {
 // Android has to keep room to run in.
 constexpr uint64_t userdata_reserve = 2ull << 30;
 
-// partition-rename {device, name}
+// partition-edit {device, name, type, flags: [boot, readonly, hidden]}: what is left out stays as it is
 // partition-delete {device}
 // partition-create {disk, start, partitions: [{name, size, fs, type, label}]}: in free room, one behind the other; whole
-//   MiB of it are taken. type is esp, msr, basic or linux, by default what the file system says; fs can be none.
+//   MiB of it are taken. type is esp, msr, basic, linux, swap or recovery, by default what the file system says; fs can be none.
 //   basic is the type of recovery partitions on a Y700, see windows_data(). spdaemon_off: true keeps spdaemon from starting.
 // partition-format {device, fs, label}
 // partition-resize {device, size}: with the file system in it

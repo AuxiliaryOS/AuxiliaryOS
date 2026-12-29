@@ -47,7 +47,7 @@ public final class DiskConfig {
 
     @NonNull
     public String getFullPath() {
-        return folder + "/" + name;
+        return String.join("/", folder, name);
     }
 
     @NonNull

@@ -50,6 +50,8 @@ public final class DaemonMessages {
         + "(\\d+) given, at most (\\d+) at once|(\\S+) given, (\\d+) to (\\d+) allowed|"
         + "too long: (\\d+) bytes, at most (\\d+)|(missing|empty|none given)|not allowed: (.*))", Pattern.DOTALL);
 
+    /** From trim_error() in windows_operation.cpp. */
+    private static final String NOT_SHUT_DOWN = "Windows did not shut down.";
     /** From saf_export.cpp. */
     private static final String EXPORTED = "This disk is open to the Files app";
     /** From disk_file_leases.cpp and configuration.cpp, with the program that has it if that is known; and from service.cpp. */
@@ -61,10 +63,14 @@ public final class DaemonMessages {
         if (message == null) return null;
         var error = KNOWN.get(message.trim());
         var known = error == null ? null : WintoolErrors.text(context, error);
-        if (known != null) return known + "\n\n" + message.trim();
+        if (known != null) return String.join("\n\n", known, message.trim());
+        if (message.startsWith(NOT_SHUT_DOWN)) return context.getString(R.string.windows_tools_err_ntfs_journal_open);
         if (message.contains(EXPORTED)) return context.getString(R.string.windows_disk_exported);
         if (message.contains(OVER_USB)) return context.getString(R.string.windows_disk_over_usb);
-        if (message.contains(IN_USE)) return context.getString(R.string.windows_disk_in_use) + (message.contains(IN_USE + ": ") ? "\n\n" + message.trim() : "");
+        if (message.contains(IN_USE)) {
+            var used = context.getString(R.string.windows_disk_in_use);
+            return message.contains("Disk file is in use: ") ? String.join("\n\n", used, message.trim()) : used;
+        }
         var m = REFUSED.matcher(message.trim());
         if (!m.matches()) return message;
         var what = field(context, m.group(2));
@@ -74,7 +80,7 @@ public final class DaemonMessages {
         else if (m.group(8) != null) text = context.getString(R.string.windows_refused_long, what, m.group(8), m.group(9));
         else if (m.group(10) != null) text = context.getString(R.string.windows_refused_missing, what);
         else text = context.getString(R.string.windows_refused_value, what, m.group(11));
-        return text + "\n\n" + message.trim();
+        return String.join("\n\n", text, message.trim());
     }
 
     @NonNull

@@ -1442,6 +1442,8 @@ public final class WindowsOperationClient {
         public final String name;
         public final String rootDevice;
         public final boolean essential;
+        public final String version;
+        public final long size;
 
         public BuiltinDriverEntry(JSONObject obj) {
             id = optStr(obj, "id");
@@ -1450,6 +1452,8 @@ public final class WindowsOperationClient {
             name = n.isEmpty() ? id : n;
             rootDevice = optStr(obj, "rootDevice");
             essential = !obj.has("essential") || obj.optBoolean("essential", true);
+            version = optStr(obj, "version");
+            size = obj.optLong("size", -1);
         }
     }
 

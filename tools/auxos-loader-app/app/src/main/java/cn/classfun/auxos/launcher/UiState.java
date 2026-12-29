@@ -9,6 +9,7 @@ import java.util.List;
 
 import cn.classfun.auxos.launcher.data.DeviceInfo;
 import cn.classfun.auxos.launcher.data.StoredImage;
+import cn.classfun.auxos.launcher.data.UpdateCheck;
 
 /** What the screens show. Only LauncherViewModel changes it, on the main thread. */
 public final class UiState {
@@ -52,6 +53,14 @@ public final class UiState {
     public Boot boot;
     @Nullable
     public String lastLogTime;
+    /** Ask for a newer app each time this one is opened. */
+    public boolean autoUpdate;
+    public boolean updateAsking;
+    /** A newer app, once the server told of one. */
+    @Nullable
+    public UpdateCheck.Release update;
+    /** To be shown once: the user asked for it. */
+    boolean updateFound;
     /** To be shown once. */
     @Nullable
     String message;
@@ -71,6 +80,6 @@ public final class UiState {
 
     @NonNull
     public String kernelName() {
-        return kernel == null ? "内置 AuxOS" : kernel;
+        return kernel == null ? LauncherApp.str(R.string.builtin_auxos) : kernel;
     }
 }

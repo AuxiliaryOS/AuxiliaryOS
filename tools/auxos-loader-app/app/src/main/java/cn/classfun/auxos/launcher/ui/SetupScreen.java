@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0
 package cn.classfun.auxos.launcher.ui;
 
+import static cn.classfun.auxos.launcher.LauncherApp.dots;
+import static cn.classfun.auxos.launcher.LauncherApp.str;
 import static cn.classfun.auxos.launcher.windows.lib.utils.ThreadUtils.runOnPool;
 
 import android.content.Context;
@@ -59,7 +61,7 @@ import cn.classfun.auxos.launcher.windows.ui.WindowsLocaleHelper;
 /** The way to a system: which one, where to, how it is set up, and its installation. */
 public final class SetupScreen implements Screen {
     private static final int WIDEST = 720;
-    private static final List<String> STEPS = List.of("安装位置", "系统设置", "确认", "安装");
+    private static final List<Integer> STEPS = List.of(R.string.setup_step_place, R.string.setup_step_system, R.string.setup_step_check, R.string.setup_step_work);
     private static final List<String> EDITIONS = List.of("professional", "core", "education", "enterprise");
 
     private final Ui ui;
@@ -103,12 +105,13 @@ public final class SetupScreen implements Screen {
     public void bind(@NonNull UiState s) {
         state = s;
         var plan = s.setup;
-        var wanted = plan.step + " " + s.root + " " + plan.fileName + (plan.step != Step.WORK ? "" : " " + plan.running + plan.stage);
+        boolean works = plan.step == Step.WORK;
+        var wanted = String.format(Locale.ROOT, "%s %s %s %s %s", plan.step, s.root, plan.fileName, works ? plan.running : "", works ? plan.stage : "");
         if (wanted.equals(drawn)) {
-            if (plan.step == Step.WORK) progress();
+            if (works) progress();
             return;
         }
-        boolean same = drawn.startsWith(plan.step + " ");
+        boolean same = drawn.split(" ")[0].equals(plan.step.name());
         drawn = wanted;
         if (!same) {
             page.removeAllViews();
@@ -192,7 +195,7 @@ public final class SetupScreen implements Screen {
         side.setBackgroundColor(Ui.PANE);
         ui.pad(side, 32, 28, 32, 32);
         side.addView(ui.logo());
-        var title = ui.title("安装 Windows", 24);
+        var title = ui.title(str(R.string.setup_windows), 24);
         ui.pad(title, 0, 36, 0, 16);
         side.addView(title);
         for (int i = 0; i < STEPS.size(); i++) {
@@ -201,7 +204,7 @@ public final class SetupScreen implements Screen {
             var mark = new BootScreen.MarkView(context, ui.dp(2));
             mark.set(i < now ? BootScreen.Mark.DONE : i == now ? BootScreen.Mark.ACTIVE : BootScreen.Mark.WAITING);
             row.addView(mark, ui.size(26, 26));
-            var name = ui.text(STEPS.get(i), i > now ? Ui.MUTED : Ui.TEXT, ui.body);
+            var name = ui.text(str(STEPS.get(i)), i > now ? Ui.MUTED : Ui.TEXT, ui.body);
             if (i == now) name.setTypeface(Typeface.DEFAULT_BOLD);
             row.addView(name);
             side.addView(row, Ui.fill());
@@ -219,11 +222,11 @@ public final class SetupScreen implements Screen {
     private static String titleOf(@NonNull Step step) {
         return switch (step) {
             case WELCOME -> "";
-            case PLACE -> "安装到哪里";
-            case SYSTEM -> "系统设置";
-            case CHECK -> "确认";
-            case WORK -> "正在安装";
-            case DONE -> "完成";
+            case PLACE -> str(R.string.setup_where);
+            case SYSTEM -> str(R.string.setup_system);
+            case CHECK -> str(R.string.setup_step_check);
+            case WORK -> str(R.string.setup_working);
+            case DONE -> str(R.string.c_done);
         };
     }
 
@@ -315,23 +318,23 @@ public final class SetupScreen implements Screen {
         var head = ui.column(6);
         head.setGravity(Gravity.CENTER_HORIZONTAL);
         head.addView(ui.logo(), new LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP));
-        var title = ui.title("欢迎", width.tablet() ? 34 : 28);
+        var title = ui.title(str(R.string.setup_welcome), width.tablet() ? 34 : 28);
         ui.pad(title, 0, 20, 0, 12);
         head.addView(title, new LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP));
         content.addView(head, Ui.fill());
         content.addView(pair(
-            system(R.drawable.auxos_logo, "只使用 AuxOS", true, vm::leaveSetup),
-            system(R.drawable.ic_key_windows, "安装 Windows", true, () -> vm.setupStep(Step.PLACE))), Ui.fill());
+            system(R.drawable.auxos_logo, str(R.string.setup_only_auxos), true, vm::leaveSetup),
+            system(R.drawable.ic_key_windows, str(R.string.setup_windows), true, () -> vm.setupStep(Step.PLACE))), Ui.fill());
         content.addView(pair(
-            system(R.drawable.ic_system_linux, "安装 Linux", false, () -> { }),
-            system(R.drawable.ic_system_xnu, "安装 XNU", false, () -> { })), Ui.fill());
+            system(R.drawable.ic_system_linux, str(R.string.setup_linux), false, () -> { }),
+            system(R.drawable.ic_system_xnu, str(R.string.setup_xnu), false, () -> { })), Ui.fill());
         if (state.root != UiState.Root.GRANTED) footer.addView(HomeScreen.root(ui, vm, state), new LinearLayout.LayoutParams(ui.dp(360), Ui.WRAP));
     }
 
     @NonNull
     private View system(@DrawableRes int icon, @NonNull String title, boolean there, @NonNull Runnable action) {
         var card = option(icon, title, null, false, there, action);
-        card.addView(there ? ui.icon(R.drawable.ic_line_chevron, Ui.MUTED, 20) : ui.pill("未实现", Ui.MUTED));
+        card.addView(there ? ui.icon(R.drawable.ic_line_chevron, Ui.MUTED, 20) : ui.pill(str(R.string.setup_not_there), Ui.MUTED));
         return card;
     }
 
@@ -365,14 +368,14 @@ public final class SetupScreen implements Screen {
     private void place() {
         var plan = state.setup;
         heading();
-        buttons("上一步", "下一步", plan.placed(), () -> vm.setupStep(Step.SYSTEM));
+        buttons(str(R.string.setup_previous), str(R.string.setup_next), plan.placed(), () -> vm.setupStep(Step.SYSTEM));
         if (state.root != UiState.Root.GRANTED) {
             content.addView(HomeScreen.root(ui, vm, state), Ui.fill());
             return;
         }
         if (plan.failed != null) {
             content.addView(ui.text(DaemonMessages.explain(context, plan.failed), Ui.RED, 14));
-            content.addView(ui.outlined("重试", Ui.ACCENT, true, this::read));
+            content.addView(ui.outlined(str(R.string.c_retry), Ui.ACCENT, true, this::read));
             return;
         }
         if (plan.places == null) {
@@ -382,12 +385,12 @@ public final class SetupScreen implements Screen {
             content.addView(bar, Ui.fill());
             return;
         }
-        var image = option(R.drawable.ic_line_file, "虚拟磁盘", "可用空间 " + size(plan.free), !plan.own, true, () -> choose(false, plan.place));
+        var image = option(R.drawable.ic_line_file, str(R.string.setup_disk), str(R.string.c_available, size(plan.free)), !plan.own, true, () -> choose(false, plan.place));
         var storage = plan.storage;
         boolean any = plan.places.stream().anyMatch(Place::enough);
-        var ufs = option(R.drawable.ic_line_disk, "直接安装到 UFS", storage == null ? null : storage.storage() + " · " + size(storage.size()), plan.own, any,
+        var ufs = option(R.drawable.ic_line_disk, str(R.string.setup_ufs), storage == null ? null : dots(storage.storage(), size(storage.size())), plan.own, any,
             () -> choose(true, plan.place));
-        if (!any) ufs.addView(ui.pill("空间不足", Ui.ORANGE));
+        if (!any) ufs.addView(ui.pill(str(R.string.setup_no_room), Ui.ORANGE));
         content.addView(pair(image, ufs), Ui.fill());
         if (plan.own) {
             var card = ui.card();
@@ -402,13 +405,13 @@ public final class SetupScreen implements Screen {
         if (at == null ? plan.own : at.kind() == Kind.REPLACE) return;
         long most = at == null ? plan.virtualMost() : at.most();
         if (most < SetupPlan.LEAST) {
-            content.addView(ui.text("固定大小至少需要 " + size(SetupPlan.LEAST) + "，还差 " + size(SetupPlan.LEAST - most), Ui.RED, 14));
+            content.addView(ui.text(str(R.string.setup_fixed_short, size(SetupPlan.LEAST), size(SetupPlan.LEAST - most)), Ui.RED, 14));
             return;
         }
-        var field = new SizeField(ui, "Windows 的大小", plan.size, SetupPlan.LEAST, most);
+        var field = new SizeField(ui, str(R.string.setup_windows_size), plan.size, SetupPlan.LEAST, most);
         field.listen(() -> {
             plan.size = field.bytes();
-            buttons("上一步", "下一步", plan.placed(), () -> vm.setupStep(Step.SYSTEM));
+            buttons(str(R.string.setup_previous), str(R.string.setup_next), plan.placed(), () -> vm.setupStep(Step.SYSTEM));
         });
         content.addView(field.view(), Ui.fill());
     }
@@ -418,18 +421,18 @@ public final class SetupScreen implements Screen {
         var plan = state.setup;
         var card = ui.card();
         var formats = List.of("vhdx", "qcow2", "raw");
-        var row = setting("格式", ui.dropdown(List.of("VHDX", "QCOW2", "RAW"), formats.indexOf(plan.format), i -> {
+        var row = setting(str(R.string.c_format), ui.dropdown(List.of("VHDX", "QCOW2", "RAW"), formats.indexOf(plan.format), i -> {
             plan.format = formats.get(i);
             // only a VHDX comes both ways
             if (i > 0) plan.fixed = i == 2;
             plan.settle();
             draw();
         }));
-        if (!plan.format.equals("vhdx")) row.addView(ui.pill("AuxOS 不能启动", Ui.ORANGE), 1);
+        if (!plan.format.equals("vhdx")) row.addView(ui.pill(str(R.string.setup_cannot_start), Ui.ORANGE), 1);
         card.addView(row);
         card.addView(ui.divider());
-        var kinds = List.of("动态扩展", "固定大小");
-        card.addView(setting("空间", plan.format.equals("vhdx") ? ui.dropdown(kinds, plan.fixed ? 1 : 0, i -> {
+        var kinds = List.of(str(R.string.setup_dynamic), str(R.string.setup_fixed));
+        card.addView(setting(str(R.string.setup_space), plan.format.equals("vhdx") ? ui.dropdown(kinds, plan.fixed ? 1 : 0, i -> {
             plan.fixed = i == 1;
             plan.settle();
             draw();
@@ -457,19 +460,19 @@ public final class SetupScreen implements Screen {
         row.addView(dot, ui.size(24, 24));
         var text = ui.column(2);
         var name = switch (place.kind()) {
-            case REPLACE -> "替换 " + part.title();
-            case ROOM -> "未使用的空间";
-            case CARVE -> "从安卓划出空间";
+            case REPLACE -> str(R.string.setup_replace, part.title());
+            case ROOM -> str(R.string.c_free_space);
+            case CARVE -> str(R.string.setup_carve);
         };
         text.addView(ui.text(name, enough ? Ui.TEXT : Ui.MUTED, 16));
         text.addView(ui.text(switch (place.kind()) {
-            case REPLACE -> part.typeName() + " · " + size(part.size()) + " · 分区 " + part.number();
+            case REPLACE -> dots(part.typeName(), size(part.size()), str(R.string.c_partition, part.number()));
             case ROOM -> size(part.size());
-            case CARVE -> "最多 " + size(place.most());
+            case CARVE -> str(R.string.setup_at_most, size(place.most()));
         }, Ui.MUTED, 13));
         row.addView(text, Ui.wide());
-        if (!enough) row.addView(ui.pill("至少需要 " + size(SetupPlan.LEAST), Ui.ORANGE));
-        else if (place.kind() == Kind.REPLACE) row.addView(ui.pill("清空", Ui.RED));
+        if (!enough) row.addView(ui.pill(str(R.string.setup_at_least, size(SetupPlan.LEAST)), Ui.ORANGE));
+        else if (place.kind() == Kind.REPLACE) row.addView(ui.pill(str(R.string.setup_erase), Ui.RED));
         return row;
     }
 
@@ -492,7 +495,7 @@ public final class SetupScreen implements Screen {
             var why = error;
             page.post(() -> {
                 if (found != null) plan.readVersions(found);
-                plan.versionsFailed = found == null ? String.valueOf(why) : plan.versions.isEmpty() ? "没有可以下载的版本" : null;
+                plan.versionsFailed = found == null ? String.valueOf(why) : plan.versions.isEmpty() ? str(R.string.setup_no_versions) : null;
                 if (state.setup == plan && plan.step == Step.SYSTEM) draw();
             });
         });
@@ -505,16 +508,16 @@ public final class SetupScreen implements Screen {
             var row = ui.entry(null);
             row.setMinimumHeight(ui.dp(60));
             row.addView(ui.text(DaemonMessages.explain(context, plan.versionsFailed).split("\n", 2)[0], Ui.RED, 14), Ui.wide());
-            row.addView(ui.action("重试", () -> {
+            row.addView(ui.action(str(R.string.c_retry), () -> {
                 readVersions();
                 draw();
             }));
             return row;
         }
-        if (plan.versions == null) return setting("版本", ui.text("正在读取…", Ui.MUTED, 15));
+        if (plan.versions == null) return setting(str(R.string.setup_version), ui.text(str(R.string.c_reading), Ui.MUTED, 15));
         var names = new ArrayList<String>();
-        for (var one : plan.versions) names.add(one.name() + " (" + one.build() + ")");
-        return setting("版本", ui.dropdown(names, plan.version, i -> {
+        for (var one : plan.versions) names.add(String.format(Locale.ROOT, "%s (%s)", one.name(), one.build()));
+        return setting(str(R.string.setup_version), ui.dropdown(names, plan.version, i -> {
             plan.version = i;
             draw();
         }));
@@ -546,7 +549,7 @@ public final class SetupScreen implements Screen {
                 if (plan.file != file) return;
                 plan.images = images;
                 plan.image = 0;
-                plan.imagesFailed = images == null ? why : images.isEmpty() ? "映像里没有 ARM64 的 Windows" : null;
+                plan.imagesFailed = images == null ? why : images.isEmpty() ? str(R.string.setup_no_arm) : null;
                 if (state.setup == plan && plan.step == Step.SYSTEM) draw();
             });
         });
@@ -555,10 +558,10 @@ public final class SetupScreen implements Screen {
     private void system() {
         var plan = state.setup;
         heading();
-        Runnable ready = () -> buttons("上一步", "下一步", plan.described(), () -> vm.setupStep(Step.CHECK));
+        Runnable ready = () -> buttons(str(R.string.setup_previous), str(R.string.setup_next), plan.described(), () -> vm.setupStep(Step.CHECK));
         ready.run();
         var image = ui.card();
-        image.addView(setting("来源", ui.dropdown(List.of("在线下载", "本地文件"), plan.local ? 1 : 0, i -> {
+        image.addView(setting(str(R.string.setup_source), ui.dropdown(List.of(str(R.string.setup_online), str(R.string.setup_local)), plan.local ? 1 : 0, i -> {
             plan.local = i == 1;
             draw();
         })));
@@ -567,14 +570,14 @@ public final class SetupScreen implements Screen {
             var row = ui.entry(null);
             row.setMinimumHeight(ui.dp(60));
             row.addView(Ui.oneLine(ui.text(plan.file == null ? "ISO / WIM / ESD" : plan.fileName, plan.file == null ? Ui.MUTED : Ui.TEXT, ui.body), TextUtils.TruncateAt.MIDDLE), Ui.wide());
-            row.addView(ui.action(plan.file == null ? "选择" : "更换", host::pickSystem));
+            row.addView(ui.action(str(plan.file == null ? R.string.c_choose : R.string.c_change), host::pickSystem));
             image.addView(row);
             if (plan.file != null) {
                 image.addView(ui.divider());
                 var names = new ArrayList<String>();
                 if (plan.images != null) for (var one : plan.images) names.add(one.name.isEmpty() ? one.edition : one.name);
-                image.addView(names.isEmpty() ? setting("版本类型", ui.text(plan.imagesFailed == null ? "正在读取…" : DaemonMessages.explain(context, plan.imagesFailed), plan.imagesFailed == null ? Ui.MUTED : Ui.RED, 15))
-                    : setting("版本类型", ui.dropdown(names, plan.image, i -> {
+                image.addView(names.isEmpty() ? setting(str(R.string.setup_edition), ui.text(plan.imagesFailed == null ? str(R.string.c_reading) : DaemonMessages.explain(context, plan.imagesFailed), plan.imagesFailed == null ? Ui.MUTED : Ui.RED, 15))
+                    : setting(str(R.string.setup_edition), ui.dropdown(names, plan.image, i -> {
                         plan.image = i;
                         draw();
                     })));
@@ -585,14 +588,14 @@ public final class SetupScreen implements Screen {
             image.addView(ui.divider());
             var names = new ArrayList<String>();
             for (var one : EDITIONS) names.add(WindowsLocaleHelper.formatEdition(context, one, one));
-            image.addView(setting("版本类型", ui.dropdown(names, Math.max(0, EDITIONS.indexOf(plan.edition)), i -> {
+            image.addView(setting(str(R.string.setup_edition), ui.dropdown(names, Math.max(0, EDITIONS.indexOf(plan.edition)), i -> {
                 plan.edition = EDITIONS.get(i);
                 draw();
             })));
             image.addView(ui.divider());
             var tongues = new ArrayList<String>();
             for (var one : SetupPlan.LANGUAGES) tongues.add(WindowsLocaleHelper.formatLocale(context, one));
-            image.addView(setting("语言", ui.dropdown(tongues, plan.languageAt(), i -> {
+            image.addView(setting(str(R.string.setup_language), ui.dropdown(tongues, plan.languageAt(), i -> {
                 plan.language = SetupPlan.LANGUAGES.get(i);
                 draw();
             })));
@@ -600,8 +603,8 @@ public final class SetupScreen implements Screen {
         content.addView(image, Ui.fill());
         var account = ui.card();
         ui.pad(account, 16, 4, 16, 8);
-        account.addView(ui.label("本地账户"));
-        account.addView(ui.toggle("跳过 OOBE", plan.skipOobe, () -> {
+        account.addView(ui.label(str(R.string.setup_account_title)));
+        account.addView(ui.toggle(str(R.string.setup_skip_oobe), plan.skipOobe, () -> {
             plan.skipOobe = !plan.skipOobe;
             draw();
         }));
@@ -609,13 +612,13 @@ public final class SetupScreen implements Screen {
         if (!plan.skipOobe) return; // Windows asks for the account then
         var fields = ui.column(10);
         ui.pad(fields, 0, 6, 0, 4);
-        fields.addView(input("用户名", plan.user, false, text -> {
+        fields.addView(input(str(R.string.setup_user), plan.user, false, text -> {
             plan.user = text;
             ready.run();
         }), Ui.fill());
-        fields.addView(input("密码（可留空）", plan.password, true, text -> plan.password = text), Ui.fill());
+        fields.addView(input(str(R.string.setup_password), plan.password, true, text -> plan.password = text), Ui.fill());
         account.addView(fields, Ui.fill());
-        account.addView(ui.toggle("自动登录", plan.signIn, () -> {
+        account.addView(ui.toggle(str(R.string.setup_sign_in), plan.signIn, () -> {
             plan.signIn = !plan.signIn;
             draw();
         }));
@@ -628,27 +631,28 @@ public final class SetupScreen implements Screen {
         var at = plan.chosen();
         heading();
         var card = ui.card();
-        line(card, "系统", !plan.local ? plan.system() + " " + WindowsLocaleHelper.formatEdition(context, plan.edition, plan.edition)
-            : plan.images == null || plan.images.isEmpty() ? plan.system() : plan.images.get(plan.image).name + " · " + plan.system());
-        if (!plan.local) line(card, "语言", WindowsLocaleHelper.formatLocale(context, plan.tag()));
-        line(card, "位置", at == null ? "虚拟磁盘 · " + plan.format.toUpperCase(java.util.Locale.ROOT) : switch (at.kind()) {
-            case REPLACE -> "替换 " + at.part().title() + "（分区 " + at.part().number() + "）";
-            case ROOM -> "UFS · 未使用的空间";
-            case CARVE -> "UFS · 从安卓划出空间";
+        line(card, str(R.string.setup_check_system), !plan.local ? String.join(" ", plan.system(), WindowsLocaleHelper.formatEdition(context, plan.edition, plan.edition))
+            : plan.images == null || plan.images.isEmpty() ? plan.system() : dots(plan.images.get(plan.image).name, plan.system()));
+        if (!plan.local) line(card, str(R.string.setup_language), WindowsLocaleHelper.formatLocale(context, plan.tag()));
+        line(card, str(R.string.setup_check_place), at == null ? dots(str(R.string.setup_disk), plan.format.toUpperCase(Locale.ROOT)) : switch (at.kind()) {
+            case REPLACE -> str(R.string.setup_replace_what, at.part().title(), at.part().number());
+            case ROOM -> dots("UFS", str(R.string.c_free_space));
+            case CARVE -> dots("UFS", str(R.string.setup_carve));
         });
-        line(card, "大小", size(plan.size) + (at != null ? "" : plan.fixed ? " · 固定大小" : " · 动态扩展"));
-        line(card, "账户", !plan.skipOobe ? "首次启动时设置" : plan.user + (plan.password.isEmpty() ? " · 无密码" : "") + (plan.signIn ? " · 自动登录" : ""));
+        line(card, str(R.string.c_size), dots(size(plan.size), at != null ? "" : str(plan.fixed ? R.string.setup_fixed : R.string.setup_dynamic)));
+        line(card, str(R.string.setup_check_account), !plan.skipOobe ? str(R.string.setup_at_first_start)
+            : dots(plan.user, plan.password.isEmpty() ? str(R.string.setup_no_password) : "", plan.signIn ? str(R.string.setup_sign_in) : ""));
         content.addView(card, Ui.fill());
         if (at != null && at.kind() != Kind.ROOM) content.addView(danger(at), Ui.fill());
-        Runnable ready = () -> buttons("上一步", at != null && at.kind() == Kind.REPLACE ? "清空并安装" : "安装", plan.agreed() && !plan.running, vm::install);
+        Runnable ready = () -> buttons(str(R.string.setup_previous), str(at != null && at.kind() == Kind.REPLACE ? R.string.setup_erase_install : R.string.setup_install), plan.agreed() && !plan.running, vm::install);
         ready.run();
         if (at == null || at.kind() != Kind.CARVE) return;
         var boxes = ui.column(0);
-        boxes.addView(box("我已知晓该功能可能损坏已有安卓系统内的用户数据", plan.known, on -> {
+        boxes.addView(box(str(R.string.userdata_known), plan.known, on -> {
             plan.known = on;
             ready.run();
         }), Ui.fill());
-        boxes.addView(box("我已经备份了安卓系统内的所有用户数据", plan.saved, on -> {
+        boxes.addView(box(str(R.string.userdata_saved), plan.saved, on -> {
             plan.saved = on;
             ready.run();
         }), Ui.fill());
@@ -674,9 +678,9 @@ public final class SetupScreen implements Screen {
         box.addView(ui.icon(R.drawable.ic_line_warning, Ui.RED, 28));
         var text = ui.column(4);
         boolean all = at.kind() == Kind.REPLACE;
-        text.addView(Ui.medium(ui.text(all ? at.part().title() + " 里的所有文件都会丢失" : "可能摧毁安卓系统内的所有用户数据", Ui.RED, 16)));
-        text.addView(ui.text(all ? "分区 " + at.part().number() + " · " + size(at.part().size()) + " · 无法恢复"
-            : "userdata  " + size(at.part().size()) + " → " + size(at.part().size() - state.setup.size - SetupPlan.BESIDE), Ui.SUB, 13));
+        text.addView(Ui.medium(ui.text(all ? str(R.string.setup_files_lost, at.part().title()) : str(R.string.setup_data_risk), Ui.RED, 16)));
+        text.addView(ui.text(all ? dots(str(R.string.c_partition, at.part().number()), size(at.part().size()), str(R.string.setup_no_return))
+            : str(R.string.part_userdata_from_to, size(at.part().size()), size(at.part().size() - state.setup.size - SetupPlan.BESIDE)), Ui.SUB, 13));
         box.addView(text, Ui.wide());
         return box;
     }
@@ -697,18 +701,18 @@ public final class SetupScreen implements Screen {
 
     @NonNull
     private static String nameOf(@NonNull SetupPlan.Stage stage, @NonNull SetupPlan plan) {
-        return switch (stage) {
-            case PARTITION -> plan.own ? "分区" : "创建虚拟磁盘";
-            case SOURCE -> plan.local ? "检查映像" : "下载";
-            case FILES -> "安装 Windows";
-            case DRIVERS -> "安装驱动";
-        };
+        return str(switch (stage) {
+            case PARTITION -> plan.own ? R.string.setup_phase_partition : R.string.disks_create;
+            case SOURCE -> plan.local ? R.string.setup_phase_check : R.string.update_download;
+            case FILES -> R.string.setup_windows;
+            case DRIVERS -> R.string.setup_phase_drivers;
+        });
     }
 
     private void work() {
         var plan = state.setup;
         boolean failed = !plan.running;
-        content.addView(ui.title(failed ? "安装失败" : "正在安装 Windows", 24), Ui.fill());
+        content.addView(ui.title(str(failed ? R.string.setup_failed : R.string.setup_working_windows), 24), Ui.fill());
         var stages = plan.stages();
         int at = plan.stage == null ? 0 : stages.indexOf(plan.stage);
         bar = new LinearProgressIndicator(context);
@@ -745,15 +749,15 @@ public final class SetupScreen implements Screen {
             card.addView(row, Ui.fill());
         }
         content.addView(card, Ui.fill());
-        if (failed) content.addView(ui.text(DaemonMessages.explain(context, String.valueOf(plan.error)) + touched(plan.touched), Ui.RED, 14), Ui.fill());
+        if (failed) content.addView(ui.text(String.join("", DaemonMessages.explain(context, String.valueOf(plan.error)), touched(plan.touched)), Ui.RED, 14), Ui.fill());
         content.addView(logCard(plan.log), Ui.fill());
         progress();
         if (failed) {
-            footer.addView(ui.outlined("返回", Ui.TEXT, true, () -> vm.setupStep(Step.CHECK)), Ui.wide());
-            footer.addView(ui.filled("重试", true, vm::install), Ui.wide());
+            footer.addView(ui.outlined(str(R.string.c_back), Ui.TEXT, true, () -> vm.setupStep(Step.CHECK)), Ui.wide());
+            footer.addView(ui.filled(str(R.string.c_retry), true, vm::install), Ui.wide());
             return;
         }
-        footer.addView(ui.outlined("取消", Ui.TEXT, true, this::cancel), Ui.wide());
+        footer.addView(ui.outlined(str(R.string.c_cancel), Ui.TEXT, true, this::cancel), Ui.wide());
         footer.addView(new Space(context), Ui.wide());
     }
 
@@ -761,7 +765,7 @@ public final class SetupScreen implements Screen {
     private View logCard(@NonNull SetupLog log) {
         var card = ui.card();
         ui.pad(card, 16, 12, 16, 12);
-        var head = Ui.medium(ui.text("安装日志", Ui.TEXT, 14));
+        var head = Ui.medium(ui.text(str(R.string.setup_log), Ui.TEXT, 14));
         ui.pad(head, 0, 0, 0, 8);
         card.addView(head, Ui.fill());
         // The same view for the whole installation, so that it stays where it was scrolled to and keeps what is selected.
@@ -804,13 +808,17 @@ public final class SetupScreen implements Screen {
             bar.setProgressCompat(Math.round(Math.max(0, plan.part) * 1000), false);
         }
         if (doing != null) {
-            var text = new StringBuilder(plan.phase.isEmpty() ? "" : WindowsLocaleHelper.formatOperationPhase(context, plan.phase));
             long now = SystemClock.elapsedRealtime();
-            if (log.waiting) text.append(" 已等待 ").append((now - log.since) / 1000).append(" 秒").append(log.attempt > 1 ? "（第 " + log.attempt + " 次尝试）" : "");
-            if (!log.figures.isEmpty()) text.append('\n').append(log.figures);
-            if (!log.file.isEmpty()) text.append('\n').append(log.file);
-            text.append(text.length() == 0 ? "" : "\n").append("总用时 ").append(SetupLog.time((now - log.began) / 1000));
-            if (!text.toString().contentEquals(doing.getText())) doing.setText(text);
+            var lines = new ArrayList<String>();
+            lines.add(dots(plan.phase.isEmpty() ? "" : WindowsLocaleHelper.formatOperationPhase(context, plan.phase),
+                log.waiting ? str(R.string.setup_waited, (now - log.since) / 1000) : "",
+                log.waiting && log.attempt > 1 ? str(R.string.setup_try, log.attempt) : ""));
+            lines.add(log.figures);
+            lines.add(log.file);
+            lines.add(str(R.string.setup_total_time, SetupLog.time((now - log.began) / 1000)));
+            lines.removeIf(String::isEmpty);
+            var text = String.join("\n", lines);
+            if (!text.contentEquals(doing.getText())) doing.setText(text);
             percent.setText(counted ? String.format(Locale.ROOT, "%.1f%%", plan.part * 100) : "");
         }
         fillLog();
@@ -837,17 +845,17 @@ public final class SetupScreen implements Screen {
     @NonNull
     private static String touched(@NonNull String what) {
         return switch (what) {
-            case "none" -> "\n\n原来的分区没有被改动。";
-            case "windows" -> "\n\nWindows 分区已被清空，EFI 系统分区没有改动。";
-            case "both" -> "\n\nWindows 分区和 EFI 系统分区都已被改动。";
+            case "none" -> String.format(Locale.ROOT, "\n\n%s", str(R.string.setup_untouched));
+            case "windows" -> String.format(Locale.ROOT, "\n\n%s", str(R.string.setup_touched_windows));
+            case "both" -> String.format(Locale.ROOT, "\n\n%s", str(R.string.setup_touched_both));
             default -> "";
         };
     }
 
     private void cancel() {
         new MaterialAlertDialogBuilder(context)
-            .setTitle("取消安装？")
-            .setMessage(state.setup.own ? "已经写入分区的内容不会恢复原样。" : "没有完成的虚拟磁盘会被删除。")
+            .setTitle(R.string.setup_cancel_ask)
+            .setMessage(state.setup.own ? R.string.setup_cancel_partition : R.string.setup_cancel_disk)
             .setPositiveButton(R.string.windows_build_cancel_action, (dialog, which) -> vm.cancelInstall())
             .setNegativeButton(android.R.string.cancel, null)
             .show();
@@ -860,14 +868,13 @@ public final class SetupScreen implements Screen {
         var mark = new BootScreen.MarkView(context, ui.dp(4));
         mark.set(BootScreen.Mark.DONE);
         head.addView(mark, ui.size(88, 88));
-        head.addView(ui.title("Windows 已安装", 26), new LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP));
-        head.addView(ui.text(plan.problem != null ? "当前的 AuxOS 不能从这个磁盘启动：" + plan.problem
-                : "首次启动时 Windows 会自动重启一次，平板随后回到安卓。再启动一次 AuxOS，Windows 就会完成设置并进入桌面。", Ui.MUTED, 15),
+        head.addView(ui.title(str(R.string.setup_installed), 26), new LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP));
+        head.addView(ui.text(plan.problem != null ? str(R.string.setup_not_startable, plan.problem) : str(R.string.setup_first_start), Ui.MUTED, 15),
             new LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP));
         content.addView(head, Ui.fill());
         if (plan.entry != null) {
             var card = ui.card();
-            card.addView(ui.toggle("设为默认启动", plan.start, () -> {
+            card.addView(ui.toggle(str(R.string.default_set), plan.start, () -> {
                 plan.start = !plan.start;
                 draw();
             }));
@@ -875,8 +882,8 @@ public final class SetupScreen implements Screen {
         }
         content.addView(logCard(plan.log), Ui.fill());
         fillLog();
-        footer.addView(ui.outlined("回到主页", Ui.TEXT, true, vm::leaveSetup), Ui.wide());
-        footer.addView(ui.filled("启动 AuxOS", state.canBoot(), () -> {
+        footer.addView(ui.outlined(str(R.string.setup_home), Ui.TEXT, true, vm::leaveSetup), Ui.wide());
+        footer.addView(ui.filled(str(R.string.home_start), state.canBoot(), () -> {
             vm.leaveSetup();
             host.confirmBoot();
         }), Ui.wide());

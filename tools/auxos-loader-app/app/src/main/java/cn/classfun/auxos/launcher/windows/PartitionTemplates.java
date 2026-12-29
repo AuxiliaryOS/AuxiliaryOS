@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package cn.classfun.auxos.launcher.windows;
 
+import static cn.classfun.auxos.launcher.LauncherApp.str;
+
 import android.app.Activity;
 import android.content.DialogInterface;
 import android.text.Editable;
@@ -27,6 +29,7 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.function.Consumer;
 
+import cn.classfun.auxos.launcher.R;
 import cn.classfun.auxos.launcher.ui.SizeField;
 import cn.classfun.auxos.launcher.ui.Ui;
 
@@ -102,8 +105,8 @@ public final class PartitionTemplates {
 
     public void show(@NonNull Runnable custom) {
         new MaterialAlertDialogBuilder(activity)
-            .setTitle("未使用的空间 · " + Formatter.formatFileSize(activity, room))
-            .setItems(new String[]{"从 Linux 分区模板创建", "从 Windows 分区模板创建", "创建自定义分区"}, (dialog, which) -> {
+            .setTitle(str(R.string.template_room, Formatter.formatFileSize(activity, room)))
+            .setItems(new String[]{str(R.string.template_linux), str(R.string.template_windows), str(R.string.template_own)}, (dialog, which) -> {
                 if (which == 0) linux();
                 else if (which == 1) windows();
                 else custom.run();
@@ -116,21 +119,21 @@ public final class PartitionTemplates {
         var form = form();
         var rows = new ArrayList<Row>();
         long esp = Math.min(512 * MIB, Math.max(leastEsp, room / 8));
-        rows.add(row(form, "EFI 系统分区 · FAT32", "esp", "esp", "fat32", "ESP", esp, leastEsp));
-        var root = row(form, "根文件系统", "rootfs", "linux", rootSystems.get(0), "rootfs", room - esp, 64 * MIB);
+        rows.add(row(form, str(R.string.template_esp), "esp", "esp", "fat32", "ESP", esp, leastEsp));
+        var root = row(form, str(R.string.template_root), "rootfs", "linux", rootSystems.get(0), "rootfs", room - esp, 64 * MIB);
         root.systems = systems(form);
         rows.add(root);
-        ask("从 Linux 分区模板创建", form, rows);
+        ask(str(R.string.template_linux), form, rows);
     }
 
     private void windows() {
         var form = form();
         var rows = new ArrayList<Row>();
         long esp = Math.min(512 * MIB, Math.max(leastEsp, room / 8)), msr = 16 * MIB;
-        rows.add(row(form, "EFI 系统分区 · FAT32", "esp", "esp", "fat32", "ESP", esp, leastEsp));
-        rows.add(row(form, "Microsoft 保留分区", "msr", "msr", "none", "", msr, msr));
-        rows.add(row(form, "Windows · NTFS", "win", "basic", "ntfs", "Windows", room - esp - msr, 1024 * MIB));
-        ask("从 Windows 分区模板创建", form, rows);
+        rows.add(row(form, str(R.string.template_esp), "esp", "esp", "fat32", "ESP", esp, leastEsp));
+        rows.add(row(form, str(R.string.type_msr), "msr", "msr", "none", "", msr, msr));
+        rows.add(row(form, str(R.string.template_ntfs), "win", "basic", "ntfs", "Windows", room - esp - msr, 1024 * MIB));
+        ask(str(R.string.template_windows), form, rows);
     }
 
     @NonNull
@@ -147,14 +150,14 @@ public final class PartitionTemplates {
     ) {
         form.addView(ui.label(title));
         var box = new TextInputLayout(activity);
-        box.setHint("分区名");
+        box.setHint(str(R.string.c_partition_name));
         var input = new TextInputEditText(box.getContext());
         input.setInputType(InputType.TYPE_CLASS_TEXT);
         input.setSingleLine(true);
         input.setText(free(name, taken));
         box.addView(input);
         form.addView(box, Ui.fill());
-        var field = new SizeField(ui, "大小", size, least, room);
+        var field = new SizeField(ui, str(R.string.c_size), size, least, room);
         form.addView(field.view(), Ui.fill());
         return new Row(type, fs, label, box, input, field);
     }
@@ -162,7 +165,7 @@ public final class PartitionTemplates {
     @NonNull
     private MaterialAutoCompleteTextView systems(@NonNull LinearLayout form) {
         var layout = new TextInputLayout(activity, null, com.google.android.material.R.attr.textInputOutlinedExposedDropdownMenuStyle);
-        layout.setHint("文件系统");
+        layout.setHint(str(R.string.c_file_system));
         var input = new MaterialAutoCompleteTextView(layout.getContext());
         input.setInputType(InputType.TYPE_NULL);
         input.setAdapter(new ArrayAdapter<>(activity, android.R.layout.simple_list_item_1, rootSystems));
@@ -180,7 +183,7 @@ public final class PartitionTemplates {
         var dialog = new MaterialAlertDialogBuilder(activity)
             .setTitle(title)
             .setView(scroll)
-            .setPositiveButton("创建", (d, which) -> {
+            .setPositiveButton(R.string.part_create, (d, which) -> {
                 var made = new ArrayList<Made>();
                 for (var row : rows) {
                     if (row.systems != null) row.fs = row.systems.getText().toString();
@@ -203,12 +206,12 @@ public final class PartitionTemplates {
             for (var row : rows) {
                 var name = row.text();
                 boolean twice = !names.add(name.toLowerCase(Locale.ROOT)), fits = !name.isEmpty() && name.length() <= NAME;
-                row.nameBox.setError(twice ? "已有同名分区" : !fits ? "1 到 " + NAME + " 个字符" : null);
+                row.nameBox.setError(twice ? str(R.string.c_name_taken) : !fits ? str(R.string.template_name_length, NAME) : null);
                 row.nameBox.setErrorEnabled(twice || !fits);
                 good &= !twice && fits && row.size.good();
             }
             long rest = room - others - Math.max(0, last.size.bytes());
-            state.setText(rest >= 0 ? "未分配 " + Formatter.formatFileSize(activity, rest) : "超出 " + Formatter.formatFileSize(activity, -rest));
+            state.setText(str(rest >= 0 ? R.string.template_left : R.string.template_over, Formatter.formatFileSize(activity, Math.abs(rest))));
             state.setTextColor(rest >= 0 ? Ui.MUTED : Ui.RED);
             go.setEnabled(good && rest >= 0);
         };

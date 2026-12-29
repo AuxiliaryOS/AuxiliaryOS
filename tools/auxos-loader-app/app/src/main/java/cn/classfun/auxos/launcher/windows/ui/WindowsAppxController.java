@@ -331,7 +331,7 @@ public final class WindowsAppxController {
         if (diskId == null) return;
         new MaterialAlertDialogBuilder(context)
             .setTitle(R.string.windows_appx_remove)
-            .setMessage(app.fullName + "\n\n" + context.getString(R.string.windows_appx_remove_existing_users_kept))
+            .setMessage(String.join("\n\n", app.fullName, context.getString(R.string.windows_appx_remove_existing_users_kept)))
             .setPositiveButton(R.string.windows_appx_remove, (d, w) -> {
                 try {
                     host.runOperation(

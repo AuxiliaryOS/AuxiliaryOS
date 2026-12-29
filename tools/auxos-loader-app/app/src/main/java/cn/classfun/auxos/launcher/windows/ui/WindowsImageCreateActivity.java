@@ -69,6 +69,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 
+import cn.classfun.auxos.launcher.LauncherApp;
 import cn.classfun.auxos.launcher.R;
 import cn.classfun.auxos.launcher.windows.common.ErrorDialogHelper;
 import cn.classfun.auxos.launcher.windows.lib.daemon.DaemonConnection;
@@ -386,7 +387,7 @@ public class WindowsImageCreateActivity extends AppCompatActivity {
         barPlanActions.setVisibility(GONE);
         if (swFormatEsp != null) return;
         swFormatEsp = new com.google.android.material.materialswitch.MaterialSwitch(this);
-        swFormatEsp.setText("格式化 EFI 系统分区");
+        swFormatEsp.setText(R.string.reinstall_format_esp);
         swFormatEsp.setMinHeight(dp(56));
         swFormatEsp.setPadding(dp(16), 0, dp(16), 0);
         View chips = findViewById(R.id.chips_disk_size);
@@ -399,12 +400,13 @@ public class WindowsImageCreateActivity extends AppCompatActivity {
         for (String name : new String[]{"outputPath", "outputKind", "format", "sizeMib", "sectorSize", "dataOnly"}) op.remove(name);
         boolean esp = swFormatEsp != null && swFormatEsp.isChecked();
         op.put("targetDiskId", target.id()).put("formatEsp", esp);
-        String place = target.name() + " \u00b7 " + formatSizeSummary(target.size());
+        String place = LauncherApp.dots(target.name(), formatSizeSummary(target.size()));
+        String lost = getString(R.string.reinstall_lost);
+        if (esp) lost = String.join("\n", lost, getString(R.string.reinstall_esp_lost));
         new MaterialAlertDialogBuilder(this)
-            .setTitle("重新安装 Windows")
-            .setMessage(source + "\n" + edition + "\n\n" + place + "\n\n这个分区里的所有文件都会丢失，无法恢复。"
-                + (esp ? "\nEFI 系统分区会被清空，其他系统可能无法启动。" : ""))
-            .setPositiveButton("清空并安装", (d, w) -> buildLauncher.launch(WindowsImageBuildActivity.createIntent(this, op, source, edition, "NTFS", place)))
+            .setTitle(R.string.windows_reinstall)
+            .setMessage(String.format(Locale.ROOT, "%s\n%s\n\n%s\n\n%s", source, edition, place, lost))
+            .setPositiveButton(R.string.setup_erase_install, (d, w) -> buildLauncher.launch(WindowsImageBuildActivity.createIntent(this, op, source, edition, "NTFS", place)))
             .setNegativeButton(android.R.string.cancel, null)
             .show();
     }
@@ -434,8 +436,8 @@ public class WindowsImageCreateActivity extends AppCompatActivity {
         appBar = findViewById(R.id.app_bar);
         scrollWizard = findViewById(R.id.scroll_wizard);
         com.google.android.material.appbar.MaterialToolbar collapsingToolbar = findViewById(R.id.toolbar);
-        collapsingToolbar.setTitle(target() != null ? "重新安装 Windows" : getString(
-            bootDiskMode ? R.string.windows_boot_create_title : R.string.windows_create_title));
+        collapsingToolbar.setTitle(target() != null ? R.string.windows_reinstall
+            : bootDiskMode ? R.string.windows_boot_create_title : R.string.windows_create_title);
         MaterialToolbar toolbar = findViewById(R.id.toolbar);
         toolbar.setNavigationOnClickListener(v -> onNavigateBack());
         setupSimpleProModeToggle(toolbar);
@@ -1169,13 +1171,14 @@ public class WindowsImageCreateActivity extends AppCompatActivity {
     private void setupSimpleProModeToggle(@NonNull MaterialToolbar toolbar) {
         var prefs = getSharedPreferences("windows_create_prefs", MODE_PRIVATE);
         boolean bootMode = isBootDiskMode();
-        simpleMode = prefs.getBoolean("simple_mode_" + (bootMode ? "boot" : "img"), bootMode);
+        String modeKey = bootMode ? "simple_mode_boot" : "simple_mode_img";
+        simpleMode = prefs.getBoolean(modeKey, bootMode);
         var item = toolbar.getMenu().add(0, 9001, 0,
             simpleMode ? R.string.windows_mode_pro : R.string.windows_mode_simple);
         item.setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_ALWAYS);
         item.setOnMenuItemClickListener(mi -> {
             simpleMode = !simpleMode;
-            prefs.edit().putBoolean("simple_mode_" + (bootMode ? "boot" : "img"), simpleMode).apply();
+            prefs.edit().putBoolean(modeKey, simpleMode).apply();
             mi.setTitle(simpleMode ? R.string.windows_mode_pro : R.string.windows_mode_simple);
             applySimpleModeState();
             return true;
@@ -1392,7 +1395,7 @@ public class WindowsImageCreateActivity extends AppCompatActivity {
         panelStep2Uup.setVisibility(isUup ? VISIBLE : GONE);
         applyStep4OutputFields();
         if (bootDiskMode) {
-            btnWizardFinish.setText(target() != null ? "重新安装" : getString(R.string.windows_boot_create_action));
+            btnWizardFinish.setText(target() != null ? R.string.reinstall_go : R.string.windows_boot_create_action);
         } else {
             btnWizardFinish.setText(isUup ? R.string.windows_create_uup_start : R.string.windows_tools_build_disk);
         }
@@ -1417,10 +1420,11 @@ public class WindowsImageCreateActivity extends AppCompatActivity {
         return fmt("8 GiB \u2013 %s", dynamic(format) ? "2 TiB" : "256 GiB");
     }
 
-    /** What goes behind the size. */
+    /** The size, and for a VHDX whether it is fixed. */
     @NonNull
-    private String spaceLabel(@NonNull String format) {
-        return !"vhdx".equals(format) ? "" : " \u00b7 " + getString(fixedSize ? R.string.windows_create_space_fixed : R.string.windows_create_space_dynamic);
+    private String sizeLabel(long bytes, @NonNull String format) {
+        return LauncherApp.dots(formatSizeSummary(bytes), !"vhdx".equals(format) ? ""
+            : getString(fixedSize ? R.string.windows_create_space_fixed : R.string.windows_create_space_dynamic));
     }
 
     private void applyStep4OutputFields() {
@@ -1564,7 +1568,7 @@ public class WindowsImageCreateActivity extends AppCompatActivity {
                 rowSummaryOutput.setSubtitle(fmt("%s\n%s", kindLabel, outPath));
             } else {
                 rowSummaryOutput.setSubtitle(fmt("%s \u00b7 %s\n%s",
-                    kindLabel, formatSizeSummary(readSizeBytes(inputUupSize)) + spaceLabel(uupOutputKind), outPath));
+                    kindLabel, sizeLabel(readSizeBytes(inputUupSize), uupOutputKind), outPath));
             }
         } else {
             rowSummarySource.setSubtitle(trimText(inputSourcePath));
@@ -1573,7 +1577,7 @@ public class WindowsImageCreateActivity extends AppCompatActivity {
             if (WindowsOperationClient.isDiskOutputFormat(diskFormat)) {
                 rowSummaryOutput.setSubtitle(fmt("%s \u00b7 %s\n%s",
                     formatOutputLabel(diskFormat),
-                    formatSizeSummary(readSizeBytes(inputSize)) + spaceLabel(diskFormat),
+                    sizeLabel(readSizeBytes(inputSize), diskFormat),
                     trimText(inputOutputPath)));
             } else {
                 rowSummaryOutput.setSubtitle(fmt("%s\n%s",
@@ -1582,7 +1586,7 @@ public class WindowsImageCreateActivity extends AppCompatActivity {
         }
 
         Target place = target();
-        if (place != null) rowSummaryOutput.setSubtitle(place.name() + " \u00b7 " + formatSizeSummary(place.size()));
+        if (place != null) rowSummaryOutput.setSubtitle(LauncherApp.dots(place.name(), formatSizeSummary(place.size())));
         boolean activeIsDisk = WindowsOperationClient.isDiskOutputFormat(isUup ? uupOutputKind : diskFormat);
         if (!activeIsDisk) {
             rowSummaryPersonalize.setSubtitle(getString(R.string.windows_personalize_summary_off));
@@ -1731,7 +1735,7 @@ public class WindowsImageCreateActivity extends AppCompatActivity {
 
     @NonNull
     private static String unusedDisk(@NonNull DiskStore store, @NonNull String name) {
-        String path = pathJoin(WindowsDisksService.DISKS, name + ".vhdx");
+        String path = pathJoin(WindowsDisksService.DISKS, String.format(Locale.ROOT, "%s.vhdx", name));
         for (int i = 2; store.findByPath(path) != null; i++)
             path = pathJoin(WindowsDisksService.DISKS, fmt("%s-%d.vhdx", name, i));
         return path;
@@ -1739,7 +1743,7 @@ public class WindowsImageCreateActivity extends AppCompatActivity {
 
     /** winvdisks and AuxOS want it there, see WindowsDisksService.DISKS. */
     private boolean isBootDiskPath(@NonNull String path) {
-        return path.startsWith(WindowsDisksService.DISKS + "/")
+        return path.startsWith(pathJoin(WindowsDisksService.DISKS, ""))
             && path.indexOf('/', WindowsDisksService.DISKS.length() + 1) < 0
             && checkFileName(path.substring(WindowsDisksService.DISKS.length() + 1))
             && path.toLowerCase(Locale.ROOT).endsWith(".vhdx");
@@ -2140,7 +2144,7 @@ public class WindowsImageCreateActivity extends AppCompatActivity {
             // The version of the build already chosen, "26100" of "26100.1", else all of them.
             defVerIdx = -1;
             for (int i = 0; i < versions.size() && defVerIdx < 0; i++)
-                if (selectedCatalogBuild.startsWith(versions.get(i).query + ".")) defVerIdx = i;
+                if (selectedCatalogBuild.startsWith(String.format(Locale.ROOT, "%s.", versions.get(i).query))) defVerIdx = i;
         }
         int initialPos = defVerIdx >= 0 ? (defVerIdx + 1) : 0;
         selectedUupVersion = defVerIdx >= 0 ? versions.get(defVerIdx) : null;
@@ -3073,7 +3077,7 @@ public class WindowsImageCreateActivity extends AppCompatActivity {
             return;
         }
         final String fmtLabel = formatOutputLabel(diskFormat);
-        final String sizeLabel = isDisk ? formatSizeSummary(sizeBytes) + spaceLabel(diskFormat) : "-";
+        final String sizeLabel = isDisk ? sizeLabel(sizeBytes, diskFormat) : "-";
         final String editionText = selectedSourceLabel.isEmpty()
             ? fmt("#%d", selectedSourceIndex)
             : selectedSourceLabel;
@@ -3309,7 +3313,7 @@ public class WindowsImageCreateActivity extends AppCompatActivity {
         final int appCount = uupApps == null ? 0 : uupApps.selected.size();
         final int finalSizeMib = sizeMib;
         final String kindLabel = formatOutputLabel(uupOutputKind);
-        final String sizeLabel = isDisk ? formatSizeSummary(sizeBytes) + spaceLabel(uupOutputKind) : "";
+        final String sizeLabel = isDisk ? sizeLabel(sizeBytes, uupOutputKind) : "";
         final String effectiveCatalogBuild = resolveEffectiveCatalogBuild();
         final String buildLabel = effectiveCatalogBuild != null ? effectiveCatalogBuild : "latest";
         final String langDisplay = WindowsLocaleHelper.formatLocale(this, languageTag);
@@ -3332,10 +3336,10 @@ public class WindowsImageCreateActivity extends AppCompatActivity {
         }
         new MaterialAlertDialogBuilder(this)
             .setTitle(bootDiskMode ? R.string.windows_boot_create_title : R.string.windows_create_uup_start)
-            .setMessage(getString(
+            .setMessage(String.format(Locale.ROOT, "%s\n\n%s: %s", getString(
                 R.string.windows_create_uup_confirm,
-                uupArch, buildLabel, langDisplay, editionDisplay, isDisk ? kindLabel + " \u00b7 " + sizeLabel : kindLabel, out
-            ) + fmt("\n\n%s: %s", getString(R.string.preop_change_appx),
+                uupArch, buildLabel, langDisplay, editionDisplay, LauncherApp.dots(kindLabel, sizeLabel), out
+            ), getString(R.string.preop_change_appx),
                 appCount == 0 ? getString(R.string.windows_uup_apps_none) : String.valueOf(appCount)))
             .setPositiveButton(bootDiskMode ? R.string.windows_boot_create_action : R.string.windows_create_uup_start, (d, w) -> {
                 try {

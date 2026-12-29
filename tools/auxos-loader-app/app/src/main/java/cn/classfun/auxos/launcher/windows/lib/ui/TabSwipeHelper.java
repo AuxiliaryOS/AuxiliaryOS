@@ -335,6 +335,7 @@ public final class TabSwipeHelper {
             v.animate().cancel();
             v.setTranslationX(0);
         }
+        settling = false; // what was to end it is cancelled
         if (direction == 0) {
             for (int i = 0; i < count; i++)
                 callback.getTabView(i).setVisibility(
@@ -358,6 +359,8 @@ public final class TabSwipeHelper {
         }
         for (int i = 0; i < count; i++)
             if (i != oldIdx) callback.getTabView(i).setVisibility(View.GONE);
+        // The caller counts from the tab that was chosen last. One before it may still be seen, on the other side of the new one.
+        direction = Integer.compare(newIndex, oldIdx);
         int steps = Math.abs(newIndex - oldIdx);
         if (steps == 1) {
             doAnimateStep(oldIdx, newIndex, direction, ANIM_DURATION, -1);

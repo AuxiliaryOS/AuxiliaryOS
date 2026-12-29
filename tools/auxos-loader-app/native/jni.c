@@ -93,13 +93,14 @@ static char *c_string(JNIEnv *env, jstring s)
 JNIEXPORT jint JNICALL
 Java_cn_classfun_auxos_launcher_kexec_NativeLoader_load(
 	JNIEnv *env, jclass cls, jstring image, jstring image_sha256,
-	jstring initramfs, jstring initramfs_sha256, jstring adb_keys, jstring cmdline,
+	jstring initramfs, jstring initramfs_sha256, jstring adb_keys, jstring settings,
+	jstring cmdline,
 	jstring out_tree, jboolean auto_place, jlong image_addr, jboolean full_mem, jlong ram_mb,
 	jint file_owner, jboolean dry_run, jobject log)
 {
 	char *s_image = c_string(env, image), *s_image_sha256 = c_string(env, image_sha256);
 	char *s_initramfs = c_string(env, initramfs), *s_initramfs_sha256 = c_string(env, initramfs_sha256);
-	char *s_keys = c_string(env, adb_keys), *s_cmdline = c_string(env, cmdline);
+	char *s_keys = c_string(env, adb_keys), *s_settings = c_string(env, settings), *s_cmdline = c_string(env, cmdline);
 	char *s_out = c_string(env, out_tree);
 	struct akl_options o;
 	struct sink k;
@@ -117,6 +118,7 @@ Java_cn_classfun_auxos_launcher_kexec_NativeLoader_load(
 	o.initramfs_sha256 = s_initramfs_sha256;
 	/* NULL: hand AuxOS no adb keys */
 	o.adb_keys = s_keys ? s_keys : "none";
+	o.settings = s_settings;
 	o.cmdline = s_cmdline;
 	o.out_tree = s_out;
 	o.file_owner = (uint32_t)file_owner;
@@ -133,6 +135,7 @@ out:
 	free(s_initramfs);
 	free(s_initramfs_sha256);
 	free(s_keys);
+	free(s_settings);
 	free(s_cmdline);
 	free(s_out);
 	return ret;

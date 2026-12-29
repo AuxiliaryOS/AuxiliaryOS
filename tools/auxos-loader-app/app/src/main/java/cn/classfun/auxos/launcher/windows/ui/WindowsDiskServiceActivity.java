@@ -68,6 +68,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
@@ -185,6 +187,7 @@ public final class WindowsDiskServiceActivity extends SwipeableTabActivity {
     private MaterialButton btnDriverSelectAll;
     private MaterialButton btnDriverRemove;
     private MaterialButton btnDriverAdd;
+    private MaterialButton btnDriverUpdate;
     private MaterialButton btnDriverInstallBuiltin;
     private MaterialButton btnDriverExport;
     private MaterialButton btnDriverRootDevice;
@@ -676,6 +679,7 @@ public final class WindowsDiskServiceActivity extends SwipeableTabActivity {
                 btnDriverSelectAll = v.findViewById(R.id.btn_driver_select_all);
                 btnDriverRemove = v.findViewById(R.id.btn_driver_remove);
                 btnDriverAdd = v.findViewById(R.id.btn_driver_add);
+                btnDriverUpdate = v.findViewById(R.id.btn_driver_update);
                 btnDriverInstallBuiltin = v.findViewById(R.id.btn_driver_install_builtin);
                 btnDriverExport = v.findViewById(R.id.btn_driver_export);
                 btnDriverRootDevice = v.findViewById(R.id.btn_driver_root_device);
@@ -945,6 +949,7 @@ public final class WindowsDiskServiceActivity extends SwipeableTabActivity {
             btnWinvdisks,
             btnDriverRemove,
             btnDriverAdd,
+            btnDriverUpdate,
             btnDriverInstallBuiltin,
             btnDriverExport,
             btnDriverRootDevice,
@@ -996,6 +1001,7 @@ public final class WindowsDiskServiceActivity extends SwipeableTabActivity {
         btnDriverSelectAll.setOnClickListener(v -> onToggleSelectAllDrivers());
         btnDriverRemove.setOnClickListener(v -> onRemoveSelectedDrivers());
         btnDriverAdd.setOnClickListener(v -> showAddDriverDialog());
+        btnDriverUpdate.setOnClickListener(v -> showUpdateDriversDialog());
         btnDriverInstallBuiltin.setOnClickListener(v -> showInstallBuiltinDriversDialog());
         btnDriverExport.setOnClickListener(v -> onExportDrivers());
         btnDriverRootDevice.setOnClickListener(v -> onAddRootDevice());
@@ -1339,6 +1345,7 @@ public final class WindowsDiskServiceActivity extends SwipeableTabActivity {
         fabAction.setEnabled(enabled);
         fabAction.setAlpha(enabled ? 1.0f : 0.45f);
         btnDriverRemove.setEnabled(enabled && !selectedOemDrivers.isEmpty());
+        btnDriverUpdate.setVisibility(newerDrivers().isEmpty() ? GONE : VISIBLE);
         if (btnDriverInstallBuiltin != null && builtinDriversInfo != null && !builtinDriversInfo.available) {
             btnDriverInstallBuiltin.setEnabled(false);
         }
@@ -1535,8 +1542,8 @@ public final class WindowsDiskServiceActivity extends SwipeableTabActivity {
         runningTask = null;
 
         String action = operation.optString("action", "");
-        boolean longRunning = LONG_RUNNING_ACTIONS.contains(action);
-        if (longRunning) {
+        // Whatever writes to the disk takes its time, and says how far it is.
+        if (LONG_RUNNING_ACTIONS.contains(action) || isMutatingDiskOperation(operation)) {
             showProgressDialog(WindowsLocaleHelper.formatOperationPhase(this, action));
         }
         updateControls();
@@ -2426,6 +2433,7 @@ public final class WindowsDiskServiceActivity extends SwipeableTabActivity {
     private void updateDriverButtons() {
         boolean enabled = toolAvailable && !busy;
         btnDriverRemove.setEnabled(enabled && !selectedOemDrivers.isEmpty());
+        btnDriverUpdate.setVisibility(newerDrivers().isEmpty() ? GONE : VISIBLE);
         if (btnDriverInstallBuiltin != null && builtinDriversInfo != null && !builtinDriversInfo.available) {
             btnDriverInstallBuiltin.setEnabled(false);
         }
@@ -2457,24 +2465,122 @@ public final class WindowsDiskServiceActivity extends SwipeableTabActivity {
     }
 
     private void onRemoveSelectedDrivers() {
-        if (!requireDiskSelected() || selectedOemDrivers.isEmpty()) return;
-        List<String> targets = new ArrayList<>(selectedOemDrivers);
-        new MaterialAlertDialogBuilder(this)
-            .setTitle(R.string.windows_driver_remove_selected)
-            .setMessage(getString(R.string.windows_driver_remove_confirm, targets.size(), String.join(", ", targets)))
-            .setPositiveButton(R.string.windows_driver_remove_selected, (d, w) -> {
+        if (!requireDiskSelected() || selectedOemDrivers.isEmpty() || currentInspection == null) return;
+        String disk = selectedDiskId;
+        List<DriverListDialog.Row> rows = new ArrayList<>();
+        List<String> stores = new ArrayList<>();
+        for (WindowsOperationClient.DriverInfo d : currentInspection.drivers) {
+            if (d.inbox || !selectedOemDrivers.contains(d.publishedName)) continue;
+            rows.add(new DriverListDialog.Row(d.publishedName, d.originalFileName.isEmpty() ? d.publishedName : d.originalFileName, d.version, -1));
+            stores.add(d.driverStoreName);
+        }
+        DriverListDialog dialog = new DriverListDialog(this, rows, false);
+        AtomicBoolean stop = new AtomicBoolean();
+        CountDownLatch read = new CountDownLatch(1);
+        dialog.show(getString(R.string.windows_driver_remove_selected), getString(R.string.windows_driver_remove_confirm, rows.size()),
+            getString(R.string.windows_driver_remove_selected), targets -> {
+                stop.set(true);
+                // The disk is free for it once no size is read any more.
+                runOnPool(() -> {
+                    try {
+                        read.await();
+                    } catch (InterruptedException e) {
+                        return;
+                    }
+                    runOnUiThread(() -> removeDrivers(disk, targets));
+                });
+            }, () -> stop.set(true));
+        runOnPool(() -> {
+            try {
+                for (int i = 0; i < rows.size() && !stop.get(); i++) {
+                    if (stores.get(i).isEmpty()) continue;
+                    rows.get(i).size = folderBytes(disk, fmt("\\Windows\\System32\\DriverStore\\FileRepository\\%s", stores.get(i)));
+                    runOnUiThread(() -> {
+                        if (!stop.get()) dialog.again();
+                    });
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "Failed to read the size of a driver", e);
+            } finally {
+                read.countDown();
+            }
+        });
+    }
+
+    /** Of all files below it. */
+    private long folderBytes(@NonNull String disk, @NonNull String path) throws Exception {
+        WindowsOperationClient.Status status = client.await(client.start(WindowsOperationClient.listDiskFilesOp(disk, "windows", path)), s -> {});
+        WindowsOperationClient.DiskFiles files = status.succeeded() ? status.diskFiles() : null;
+        if (files == null || files.truncated) throw new java.io.IOException(String.valueOf(status.message));
+        long bytes = 0;
+        for (WindowsOperationClient.DiskFileEntry one : files.entries)
+            bytes += one.isDir ? folderBytes(disk, one.path) : one.size.isEmpty() ? 0 : Long.parseLong(one.size);
+        return bytes;
+    }
+
+    private void removeDrivers(@NonNull String disk, @NonNull List<String> targets) {
+        if (isFinishing() || isDestroyed() || targets.isEmpty()) return;
+        try {
+            runOperation(WindowsOperationClient.removeDriverOp(disk, targets), s -> {
+                selectedOemDrivers.clear();
+                toast(getString(R.string.windows_tools_done));
+                onInspectDisk();
+            });
+        } catch (Exception e) {
+            showError(e);
+        }
+    }
+
+    /** The newest version of each driver that is there, by the name of its INF. */
+    @NonNull
+    private Map<String, String> installedDrivers() {
+        Map<String, String> there = new LinkedHashMap<>();
+        if (currentInspection == null) return there;
+        for (WindowsOperationClient.DriverInfo d : currentInspection.drivers) {
+            if (d.inbox || d.originalFileName.isEmpty()) continue;
+            there.merge(d.originalFileName.toLowerCase(Locale.ROOT), d.version, (a, b) -> WindowsDriverClasses.compareVersions(a, b) < 0 ? b : a);
+        }
+        return there;
+    }
+
+    /** Those of the pack that are there in an older version. */
+    @NonNull
+    private List<WindowsOperationClient.BuiltinDriverEntry> newerDrivers() {
+        List<WindowsOperationClient.BuiltinDriverEntry> newer = new ArrayList<>();
+        if (builtinDriversInfo == null || !builtinDriversInfo.available) return newer;
+        Map<String, String> there = installedDrivers();
+        for (WindowsOperationClient.BuiltinDriverEntry one : builtinDriversInfo.drivers) {
+            String now = there.get(one.inf.toLowerCase(Locale.ROOT));
+            if (now != null && WindowsDriverClasses.compareVersions(now, one.version) < 0) newer.add(one);
+        }
+        return newer;
+    }
+
+    private void showUpdateDriversDialog() {
+        if (!requireDiskSelected()) return;
+        String disk = selectedDiskId;
+        WindowsOperationClient.BuiltinDriversInfo pack = builtinDriversInfo;
+        Map<String, String> there = installedDrivers();
+        List<DriverListDialog.Row> rows = new ArrayList<>();
+        for (WindowsOperationClient.BuiltinDriverEntry one : newerDrivers())
+            rows.add(new DriverListDialog.Row(one.id, one.inf,
+                getString(R.string.windows_driver_version_change, there.get(one.inf.toLowerCase(Locale.ROOT)), one.version), one.size));
+        if (rows.isEmpty()) return;
+        new DriverListDialog(this, rows, true).show(getString(R.string.windows_driver_update), getString(R.string.windows_driver_update_which),
+            getString(R.string.windows_driver_update), chosen -> {
+                if (chosen.isEmpty()) return;
                 try {
-                    runOperation(WindowsOperationClient.removeDriverOp(selectedDiskId, targets), s -> {
-                        selectedOemDrivers.clear();
-                        toast(getString(R.string.windows_tools_done));
+                    // Only what is new, with what it is signed by: its devices are there already, and how Windows starts stays as it is.
+                    runOperation(WindowsOperationClient.installBuiltinDriversOp(disk, chosen, pack.hasCert, false, false, false), status -> {
+                        JSONObject p = status.payload();
+                        driversAdded(getString(R.string.windows_driver_updated, p == null ? chosen.size() : p.optInt("installedCount", chosen.size())), p);
                         onInspectDisk();
                     });
                 } catch (Exception e) {
                     showError(e);
                 }
-            })
-            .setNegativeButton(android.R.string.cancel, null)
-            .show();
+            }, () -> {
+            });
     }
 
     private void showAddDriverDialog() {
@@ -2502,7 +2608,7 @@ public final class WindowsDiskServiceActivity extends SwipeableTabActivity {
                             selectedDiskId, path, swRecurse.isChecked(), swStageOnly.isChecked()
                         ),
                         s -> {
-                            toast(getString(R.string.windows_tools_done));
+                            driversAdded(getString(R.string.windows_tools_done), s.payload());
                             onInspectDisk();
                         }
                     );
@@ -2819,97 +2925,56 @@ public final class WindowsDiskServiceActivity extends SwipeableTabActivity {
             return;
         }
         WindowsOperationClient.BuiltinDriversInfo info = builtinDriversInfo;
-        android.widget.ScrollView scroll = new android.widget.ScrollView(this);
-        LinearLayout content = new LinearLayout(this);
-        content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(20), dp(12), dp(20), dp(8));
+        String disk = selectedDiskId;
+        MaterialCheckBox cert = driverOption(R.string.windows_driver_install_builtin_cert, info.hasCert);
+        MaterialCheckBox testSigning = driverOption(R.string.windows_driver_install_builtin_testsigning, info.testSigning);
+        MaterialCheckBox rootDevices = driverOption(R.string.windows_driver_install_builtin_root_devices, true);
 
-        TextView tvDesc = new TextView(this);
-        tvDesc.setText(getString(
-            R.string.windows_driver_install_builtin_desc,
-            info.arch.toUpperCase(Locale.ROOT)
-        ));
-        tvDesc.setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodyMedium);
-        tvDesc.setPadding(0, 0, 0, dp(8));
-        content.addView(tvDesc);
-
-        com.google.android.material.checkbox.MaterialCheckBox cbCert =
-            new com.google.android.material.checkbox.MaterialCheckBox(this);
-        cbCert.setText(R.string.windows_driver_install_builtin_cert);
-        cbCert.setChecked(info.hasCert);
-        cbCert.setVisibility(info.hasCert ? VISIBLE : GONE);
-        content.addView(cbCert);
-
-        com.google.android.material.checkbox.MaterialCheckBox cbTestSigning =
-            new com.google.android.material.checkbox.MaterialCheckBox(this);
-        cbTestSigning.setText(R.string.windows_driver_install_builtin_testsigning);
-        cbTestSigning.setChecked(info.testSigning);
-        content.addView(cbTestSigning);
-
-        com.google.android.material.checkbox.MaterialCheckBox cbRootDevices =
-            new com.google.android.material.checkbox.MaterialCheckBox(this);
-        cbRootDevices.setText(R.string.windows_driver_install_builtin_root_devices);
-        cbRootDevices.setChecked(true);
-        content.addView(cbRootDevices);
-
-        View divider = new View(this);
-        divider.setBackgroundColor(resolveAttrColor(com.google.android.material.R.attr.colorOutlineVariant));
-        LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(MATCH_PARENT, dp(1));
-        divLp.topMargin = dp(8);
-        divLp.bottomMargin = dp(8);
-        content.addView(divider, divLp);
-
-        List<com.google.android.material.checkbox.MaterialCheckBox> driverBoxes = new ArrayList<>();
-        for (WindowsOperationClient.BuiltinDriverEntry entry : info.drivers) {
-            com.google.android.material.checkbox.MaterialCheckBox cb =
-                new com.google.android.material.checkbox.MaterialCheckBox(this);
-            String label = entry.inf.isEmpty() ? entry.name : fmt("%s (%s)", entry.name, entry.inf);
-            if (!entry.rootDevice.isEmpty()) {
-                label = fmt("%s \u00b7 %s", label, entry.rootDevice);
-            }
-            cb.setText(label);
-            cb.setChecked(true);
-            content.addView(cb);
-            driverBoxes.add(cb);
+        Map<String, String> there = installedDrivers();
+        List<DriverListDialog.Row> rows = new ArrayList<>();
+        for (WindowsOperationClient.BuiltinDriverEntry one : info.drivers) {
+            String now = there.get(one.inf.toLowerCase(Locale.ROOT));
+            String version = now == null ? one.version
+                : WindowsDriverClasses.compareVersions(now, one.version) == 0 ? getString(R.string.windows_driver_there, one.version)
+                : getString(R.string.windows_driver_version_change, now, one.version);
+            rows.add(new DriverListDialog.Row(one.id, one.inf.isEmpty() ? one.name : one.inf, version, one.size));
         }
-        scroll.addView(content);
-
-        new MaterialAlertDialogBuilder(this)
-            .setTitle(R.string.windows_driver_install_builtin_title)
-            .setView(scroll)
-            .setPositiveButton(R.string.windows_driver_install_builtin, (d, w) -> {
-                List<String> chosen = new ArrayList<>();
-                for (int i = 0; i < info.drivers.size(); i++) {
-                    if (driverBoxes.get(i).isChecked()) {
-                        chosen.add(info.drivers.get(i).id);
-                    }
-                }
-                if (chosen.isEmpty()) {
-                    toast(getString(R.string.windows_driver_install_builtin_select_none));
-                    return;
-                }
-                List<String> subset = chosen.size() == info.drivers.size() ? null : chosen;
+        DriverListDialog dialog = new DriverListDialog(this, rows, true);
+        if (info.hasCert) dialog.option(cert);
+        dialog.option(testSigning);
+        dialog.option(rootDevices);
+        dialog.show(getString(R.string.windows_driver_install_builtin_title),
+            getString(R.string.windows_driver_install_builtin_desc, info.arch.toUpperCase(Locale.ROOT)),
+            getString(R.string.windows_driver_install_builtin), chosen -> {
+                if (chosen.isEmpty()) return;
                 try {
                     JSONObject op = WindowsOperationClient.installBuiltinDriversOp(
-                        selectedDiskId,
-                        subset,
-                        info.hasCert && cbCert.isChecked(),
-                        cbTestSigning.isChecked(),
-                        cbRootDevices.isChecked(),
+                        disk,
+                        chosen.size() == info.drivers.size() ? null : chosen,
+                        info.hasCert && cert.isChecked(),
+                        testSigning.isChecked(),
+                        rootDevices.isChecked(),
                         info.realTimeIsUniversal
                     );
                     runOperation(op, status -> {
                         JSONObject p = status.payload();
                         int count = p == null ? chosen.size() : p.optInt("installedCount", chosen.size());
-                        toast(getString(R.string.windows_driver_install_builtin_done, count));
+                        driversAdded(getString(R.string.windows_driver_install_builtin_done, count), p);
                         onInspectDisk();
                     });
                 } catch (Exception e) {
                     showError(e);
                 }
-            })
-            .setNegativeButton(android.R.string.cancel, null)
-            .show();
+            }, () -> {
+            });
+    }
+
+    @NonNull
+    private MaterialCheckBox driverOption(int text, boolean on) {
+        MaterialCheckBox box = new MaterialCheckBox(this);
+        box.setText(text);
+        box.setChecked(on);
+        return box;
     }
 
     private void onExportDrivers() {
@@ -3555,5 +3620,26 @@ public final class WindowsDiskServiceActivity extends SwipeableTabActivity {
     private void toast(@Nullable String msg) {
         if (msg == null || msg.isEmpty()) return;
         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+    }
+
+    /** Of drivers that were added: and what becomes of the devices that this Windows has already. */
+    private void driversAdded(@NonNull String done, @Nullable JSONObject payload) {
+        int next = payload == null ? 0 : payload.optInt("nextStart");
+        var names = payload == null ? null : payload.optJSONArray("inWindows");
+        int there = payload == null ? 0 : payload.optInt("alreadyThere");
+        boolean unknown = payload != null && payload.optBoolean("devicesUnknown");
+        if (next == 0 && there == 0 && !unknown && (names == null || names.length() == 0)) {
+            toast(done);
+            return;
+        }
+        var text = new StringBuilder(done);
+        if (there > 0) text.append("\n\n").append(getString(R.string.windows_driver_already_there, there));
+        if (unknown) text.append("\n\n").append(getString(R.string.windows_driver_devices_unknown));
+        if (next > 0) text.append("\n\n").append(getString(R.string.windows_driver_next_start, next));
+        if (names != null && names.length() > 0) {
+            text.append("\n\n").append(getString(R.string.windows_driver_in_windows));
+            for (int i = 0; i < names.length(); i++) text.append('\n').append(names.optString(i));
+        }
+        new MaterialAlertDialogBuilder(this).setMessage(text).setPositiveButton(android.R.string.ok, null).show();
     }
 }

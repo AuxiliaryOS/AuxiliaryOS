@@ -226,6 +226,8 @@ int akl_load(const struct akl_options *o, akl_log_fn log, void *ctx)
 	if (o->adb_keys && strcmp(o->adb_keys, "none") &&
 	    append_adb_keys(a, &initrd, o->adb_keys))
 		goto out;
+	if (append_settings(a, &initrd, o->settings))
+		goto out;
 
 	cmdline = calloc(1, 4096);
 	if (!cmdline || build_cmdline(a, cmdline, 4096))

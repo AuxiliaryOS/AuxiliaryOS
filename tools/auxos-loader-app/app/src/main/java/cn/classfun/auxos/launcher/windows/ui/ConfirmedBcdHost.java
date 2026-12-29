@@ -64,7 +64,7 @@ final class ConfirmedBcdHost implements WindowsBcdEditorController.Host {
         }
         new MaterialAlertDialogBuilder(context)
             .setTitle(R.string.windows_confirm_bcd_title)
-            .setMessage(target(context, host) + "\n" + changes)
+            .setMessage(String.join("\n", target(context, host), changes))
             .setPositiveButton(R.string.windows_confirm_change, (dialog, which) -> then.run())
             .setNegativeButton(android.R.string.cancel, null)
             .show();

@@ -17,6 +17,7 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map;
 
 import cn.classfun.auxos.launcher.data.DeviceInfo;
@@ -49,7 +50,7 @@ public final class LoaderService extends RootService {
                 var path = inside(module, "modules");
                 var kmi = DeviceInfo.current().kmi();
                 if (kmi == null) throw new SecurityException("running kernel has no module KMI");
-                var expected = "modules/" + kmi + "/kexec-into-auxos.ko";
+                var expected = String.format(Locale.ROOT, "modules/%s/kexec-into-auxos.ko", kmi);
                 if (!path.equals(canonical(expected))) throw new SecurityException("module does not match the running kernel");
                 return NativeLoader.insmod(path, params == null ? "" : params, assetDigest(expected), getApplicationInfo().uid, forward(sink));
             }
@@ -57,12 +58,12 @@ public final class LoaderService extends RootService {
             @Override
             public int load(
                 String image, String imageSha256, String initramfs, String initramfsSha256,
-                String adbKeys, String cmdline, String outTree, boolean fullMem, boolean dryRun, ILogSink sink
+                String adbKeys, String settings, String cmdline, String outTree, boolean fullMem, boolean dryRun, ILogSink sink
             ) {
                 checkCaller();
                 checkRootService();
                 if (adbKeys != null && !adbKeys.equals(ANDROID_ADB_KEYS))
-                    throw new SecurityException("adb keys come only from " + ANDROID_ADB_KEYS);
+                    throw new SecurityException(String.format(Locale.ROOT, "adb keys come only from %s", ANDROID_ADB_KEYS));
                 var imagePath = inside(image, "builtin", "images");
                 boolean builtin = imagePath.equals(canonical(BUILTIN));
                 if (!builtin) inside(image, "images"); // nothing else there is an image
@@ -71,7 +72,7 @@ public final class LoaderService extends RootService {
                 if (digest == null || (initramfsPath != null && initramfsSha256 == null))
                     throw new SecurityException("payload digest metadata is missing");
                 var treePath = outTree == null ? null : inside(outTree, "logs");
-                return NativeLoader.load(imagePath, digest, initramfsPath, initramfsSha256, adbKeys, cmdline, treePath,
+                return NativeLoader.load(imagePath, digest, initramfsPath, initramfsSha256, adbKeys, settings, cmdline, treePath,
                     true, 0, fullMem, 0, getApplicationInfo().uid, dryRun, forward(sink));
             }
 
@@ -86,7 +87,7 @@ public final class LoaderService extends RootService {
     /** Only this app, the one libsu started the service for, may call it. */
     private void checkCaller() {
         int caller = Binder.getCallingUid();
-        if (caller != getApplicationInfo().uid) throw new SecurityException("uid " + caller + " may not use the loader");
+        if (caller != getApplicationInfo().uid) throw new SecurityException(String.format(Locale.ROOT, "uid %d may not use the loader", caller));
     }
 
     private static void checkRootService() {
@@ -98,7 +99,7 @@ public final class LoaderService extends RootService {
         try {
             return new File(getFilesDir(), path).getCanonicalPath();
         } catch (IOException e) {
-            throw new SecurityException(path + " cannot be resolved", e);
+            throw new SecurityException(String.format(Locale.ROOT, "%s cannot be resolved", path), e);
         }
     }
 
@@ -106,7 +107,7 @@ public final class LoaderService extends RootService {
     private synchronized String assetDigest(@NonNull String path) {
         if (assetDigests == null) assetDigests = readAssetDigests();
         var digest = assetDigests.get(path);
-        if (digest == null) throw new SecurityException("no signed APK digest for " + path);
+        if (digest == null) throw new SecurityException(String.format(Locale.ROOT, "no signed APK digest for %s", path));
         return digest;
     }
 

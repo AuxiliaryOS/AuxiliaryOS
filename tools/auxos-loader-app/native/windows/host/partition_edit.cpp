@@ -641,8 +641,23 @@ const Gpt::Guid& type_of(const Json::Value& wanted) {
     if (type == "esp") return Gpt::efi_system;
     if (type == "msr") return Gpt::microsoft_reserved;
     if (type == "linux") return Gpt::linux_data;
+    if (type == "swap") return Gpt::linux_swap;
+    if (type == "recovery") return Gpt::microsoft_recovery;
     if (type == "basic") return windows_data();
     throw PartitionError("argument_invalid", "Unknown type " + type, with({{"name", "type"}, {"value", type}}));
+}
+
+// What has no name here stays as it is in `now`.
+uint64_t attributes_of(const Json::Value& flags, uint64_t now) {
+    if (!flags.isArray()) throw PartitionError("argument_missing", "Missing flags", with({{"name", "flags"}}));
+    for (const auto& name : Gpt::flags(now)) now &= ~Gpt::flag(name);
+    for (const auto& one : flags) {
+        const auto name = one.isString() ? one.asString() : std::string();
+        const auto bit = Gpt::flag(name);
+        if (!bit) throw PartitionError("argument_invalid", "Unknown flag " + name, with({{"name", "flags"}, {"value", name}}));
+        now |= bit;
+    }
+    return now;
 }
 
 // Only on request: a Y700 whose keys lie in the secure processor cannot open Android's data without spdaemon. KernelSU
@@ -814,9 +829,15 @@ Json::Value edit_partition(const Json::Value& operation, const PartitionPlaces& 
             }
         }
         result["size"] = Json::UInt64(disk.table->at(target.number).size);
-    } else if (action == "partition-rename") {
+    } else if (action == "partition-edit") {
         const auto held = claim(target);
-        disk.table->rename(target.number, text(operation, "name"));
+        if (operation.isMember("name")) disk.table->rename(target.number, text(operation, "name"));
+        if (operation.isMember("type")) {
+            (void)text(operation, "type");
+            disk.table->set_type(target.number, type_of(operation));
+        }
+        if (operation.isMember("flags"))
+            disk.table->set_attributes(target.number, attributes_of(operation["flags"], disk.table->at(target.number).attributes));
         disk.table->write(disk.file.get());
     } else if (action == "partition-delete") {
         (void)claim(target);

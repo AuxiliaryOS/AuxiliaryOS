@@ -1275,7 +1275,7 @@ public final class WindowsBcdEditorController {
         String label = WindowsDriverClasses.bcdObjectLabel(selectedSimpleBcd);
         new MaterialAlertDialogBuilder(context)
             .setTitle(R.string.windows_bcd_delete_entry)
-            .setMessage(ConfirmedBcdHost.target(context, host) + "\n\n" + context.getString(R.string.windows_bcd_delete_confirm, label))
+            .setMessage(String.join("\n\n", ConfirmedBcdHost.target(context, host), context.getString(R.string.windows_bcd_delete_confirm, label)))
             .setPositiveButton(R.string.windows_bcd_delete_entry, (d, w) -> {
                 try {
                     ConfirmedBcdHost.confirmed(host).runOperation(
@@ -1655,8 +1655,8 @@ public final class WindowsBcdEditorController {
         String displayObj = WindowsBcdLabels.formatObjectTitle(context, obj, bcdReadableNames);
         new MaterialAlertDialogBuilder(context)
             .setTitle(R.string.windows_bcd_delete_element)
-            .setMessage(ConfirmedBcdHost.target(context, host) + "\n\n"
-                + context.getString(R.string.windows_bcd_delete_element_confirm, displayElem, displayObj))
+            .setMessage(String.join("\n\n", ConfirmedBcdHost.target(context, host),
+                context.getString(R.string.windows_bcd_delete_element_confirm, displayElem, displayObj)))
             .setPositiveButton(R.string.windows_bcd_action_delete, (d, w) -> {
                 try {
                     ConfirmedBcdHost.confirmed(host).runOperation(

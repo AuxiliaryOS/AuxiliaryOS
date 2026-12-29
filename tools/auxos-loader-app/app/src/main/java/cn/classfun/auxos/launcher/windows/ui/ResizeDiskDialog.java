@@ -18,6 +18,7 @@ import org.json.JSONObject;
 
 import java.util.function.IntConsumer;
 
+import cn.classfun.auxos.launcher.LauncherApp;
 import cn.classfun.auxos.launcher.R;
 import cn.classfun.auxos.launcher.windows.lib.store.disk.DiskConfig;
 
@@ -80,7 +81,7 @@ final class ResizeDiskDialog {
                 boolean good = gib >= least && gib <= MOST_GIB && (gib != now || (least < now && disk.diskSize > (long) gib << 30));
                 ok.setEnabled(good);
                 field.setError(good || text.length() == 0 ? null
-                    : activity.getString(R.string.windows_resize_invalid) + " · " + field.getHelperText());
+                    : LauncherApp.dots(activity.getString(R.string.windows_resize_invalid), String.valueOf(field.getHelperText())));
             }
         });
     }

@@ -11,7 +11,6 @@ import cn.classfun.auxos.launcher.Cmdline;
 
 /** What the start menu of AuxOS starts unless somebody chooses otherwise, as its kernel parameter has it. */
 public final class BootDefault {
-    private static final String KEY = "bootmenu.default";
     private static final String DATA = "/data/";
     /**
      * For a disk image in Android's data: AuxOS opens that data, looks for images there, and hands the wrapped keys on,
@@ -40,34 +39,34 @@ public final class BootDefault {
     /** `guid`: of the partition with what starts the system. */
     @NonNull
     public static String partition(@NonNull String guid) {
-        return "partuuid:" + guid;
+        return String.format(Locale.ROOT, "partuuid:%s", guid);
     }
 
     /** What the user wrote there goes first. */
     @NonNull
     public static String addTo(@NonNull String cmdline, @Nullable String chosen) {
-        var text = chosen == null ? cmdline : with(cmdline, KEY + "=" + chosen);
+        var text = chosen == null ? cmdline : with(cmdline, String.format(Locale.ROOT, "bootmenu.default=%s", chosen));
         if (startsFile(text)) for (var one : FOR_FILES) text = with(text, one);
         return text;
     }
 
     /** Whether AuxOS is to start a disk image, which needs addKeys() too. */
     public static boolean startsFile(@NonNull String cmdline) {
-        for (var token : Cmdline.tokens(cmdline)) if (token.startsWith(KEY + "=file:")) return true;
+        for (var token : Cmdline.tokens(cmdline)) if (token.startsWith("bootmenu.default=file:")) return true;
         return false;
     }
 
     /** AuxOS opens Android's data only for these two partitions, by their ids in the partition table in small letters. */
     @NonNull
     public static String addKeys(@NonNull String cmdline, @NonNull String userdata, @NonNull String metadata) {
-        var text = with(cmdline, "qcom_ufs.userdata_partuuid=" + userdata.toLowerCase(Locale.ROOT));
-        return with(text, "qcom_ufs.metadata_partuuid=" + metadata.toLowerCase(Locale.ROOT));
+        var text = with(cmdline, String.format(Locale.ROOT, "qcom_ufs.userdata_partuuid=%s", userdata.toLowerCase(Locale.ROOT)));
+        return with(text, String.format(Locale.ROOT, "qcom_ufs.metadata_partuuid=%s", metadata.toLowerCase(Locale.ROOT)));
     }
 
     @NonNull
     private static String with(@NonNull String cmdline, @NonNull String parameter) {
         var key = parameter.substring(0, parameter.indexOf('=') + 1);
         for (var token : Cmdline.tokens(cmdline)) if (token.startsWith(key)) return cmdline;
-        return (cmdline + " " + parameter).trim();
+        return String.join(" ", cmdline, parameter).trim();
     }
 }

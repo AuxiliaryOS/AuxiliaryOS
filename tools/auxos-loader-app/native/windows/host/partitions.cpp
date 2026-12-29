@@ -241,6 +241,7 @@ Json::Value list_disks() {
             for (std::string line; std::getline(about, line);)
                 if (line.starts_with("PARTNAME=")) row["name"] = line.substr(9);
             if (!row.isMember("name")) row["name"] = "";
+            row["flags"] = Json::Value(Json::arrayValue);
             const auto number = number_of(entry.path() / "partition");
             uint64_t room = 0;
             if (table) try {
@@ -249,6 +250,7 @@ Json::Value list_disks() {
                 row["guid"] = Gpt::text(known.id);
                 row["esp"] = known.type == Gpt::efi_system;
                 row["kind"] = Gpt::text(known.type);
+                for (const auto& flag : Gpt::flags(known.attributes)) row["flags"].append(flag);
                 room = table->room_at(start + size);
             } catch (const std::exception&) {}
             row["device"] = device;

@@ -2,7 +2,7 @@
 /*
  * Shared between the parts of libauxkexec-load; not exported.
  *   auxkexec-load.c  the log, the options and akl_load()'s steps
- *   adb-keys.c       Android's adb_keys appended to the initramfs
+ *   adb-keys.c       Android's adb_keys and settings appended to the initramfs
  *   regions.c        the tree's memory and reservations, and where Android's
  *                    reality differs: dynamic placements, gaps, lent buffers
  *   tree.c           the tree AuxOS gets: command line, /chosen, /memory and
@@ -69,6 +69,7 @@ extern void akl_logf(akl_log_fn log, void *ctx, enum akl_level level, const char
 
 /* adb-keys.c */
 extern int append_adb_keys(struct akl *a, struct blob *initrd, const char *path);
+extern int append_settings(struct akl *a, struct blob *initrd, const char *settings);
 
 /* regions.c */
 extern int collect_regions(struct akl *a, const void *fdt);

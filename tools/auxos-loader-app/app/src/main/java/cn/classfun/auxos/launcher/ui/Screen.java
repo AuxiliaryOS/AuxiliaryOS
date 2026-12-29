@@ -33,6 +33,9 @@ public interface Screen {
         void exportLog();
 
         void openTools();
+
+        /** What is known of the newer app. */
+        void showUpdate();
     }
 
     @NonNull

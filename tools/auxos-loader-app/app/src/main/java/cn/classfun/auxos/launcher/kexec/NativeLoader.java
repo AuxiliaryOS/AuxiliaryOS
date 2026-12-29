@@ -31,6 +31,7 @@ public final class NativeLoader {
         @Nullable String initramfs,
         @Nullable String initramfsSha256,
         @Nullable String adbKeys,
+        @Nullable String settings,
         @NonNull String cmdline,
         @Nullable String outTree,
         boolean autoPlace,

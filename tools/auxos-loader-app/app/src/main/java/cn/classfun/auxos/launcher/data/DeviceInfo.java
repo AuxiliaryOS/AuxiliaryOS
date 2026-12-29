@@ -7,6 +7,7 @@ import android.system.Os;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import java.util.Locale;
 import java.util.regex.Pattern;
 
 /**
@@ -28,7 +29,7 @@ public record DeviceInfo(@NonNull String model, @NonNull String kernelRelease, @
     @Nullable
     public static String kmiOf(@NonNull String release) {
         var match = KMI.matcher(release);
-        return match.find() ? match.group(3) + "-" + match.group(1) + "." + match.group(2) : null;
+        return match.find() ? String.format(Locale.ROOT, "%s-%s.%s", match.group(3), match.group(1), match.group(2)) : null;
     }
 
     @NonNull
@@ -36,6 +37,6 @@ public record DeviceInfo(@NonNull String model, @NonNull String kernelRelease, @
         var release = Os.uname().release;
         var maker = Build.MANUFACTURER.trim();
         var model = Build.MODEL.trim();
-        return new DeviceInfo(maker.isEmpty() || maker.equals(model) ? model : (maker + " " + model).trim(), release, kmiOf(release));
+        return new DeviceInfo(maker.isEmpty() || maker.equals(model) ? model : String.join(" ", maker, model).trim(), release, kmiOf(release));
     }
 }

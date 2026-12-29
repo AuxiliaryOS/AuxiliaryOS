@@ -59,7 +59,7 @@ public final class WinvdisksDialog {
         var problem = problem(context, payload);
         var text = problem == null ? context.getString(R.string.windows_boot_ready) : problem;
         return payload == null ? text
-            : text + "\n\n" + context.getString(R.string.windows_boot_where, payload.optString("partition"), payload.optString("path"));
+            : String.join("\n\n", text, context.getString(R.string.windows_boot_where, payload.optString("partition"), payload.optString("path")));
     }
 
     @StringRes

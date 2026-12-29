@@ -16,6 +16,7 @@ import androidx.annotation.Nullable;
 
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
+import cn.classfun.auxos.launcher.R;
 import cn.classfun.auxos.launcher.ui.PageActivity;
 import cn.classfun.auxos.launcher.windows.lib.store.disk.DiskStore;
 import cn.classfun.auxos.launcher.windows.lib.utils.StringUtils;
@@ -55,7 +56,7 @@ public final class DiskToolsActivity extends PageActivity {
     }
 
     private void addDisk(@NonNull Uri uri) {
-        String said = "磁盘已加入列表";
+        String said = getString(R.string.tools_added);
         try {
             DiskStore.add(StringUtils.resolveUriPath(this, uri));
         } catch (Exception e) {
@@ -72,20 +73,20 @@ public final class DiskToolsActivity extends PageActivity {
     }
 
     private void show() {
-        clear("更多工具");
+        clear(getString(R.string.disks_more));
         var images = ui.card();
-        images.addView(ui.label("镜像"));
-        images.addView(ui.link("添加已有的镜像", null, () -> files.launch(new String[]{"*/*"})));
+        images.addView(ui.label(getString(R.string.tools_images)));
+        images.addView(ui.link(getString(R.string.tools_add_image), null, () -> files.launch(new String[]{"*/*"})));
         images.addView(ui.divider());
-        images.addView(ui.link("创建其他格式的镜像", null, () -> open(WindowsImageCreateActivity.class)));
+        images.addView(ui.link(getString(R.string.tools_other_formats), null, () -> open(WindowsImageCreateActivity.class)));
         add(images);
         var boot = ui.card();
-        boot.addView(ui.label("启动"));
-        boot.addView(ui.link("BCD 编辑器", null, () -> open(WindowsBcdEditorActivity.class)));
+        boot.addView(ui.label(getString(R.string.tools_boot)));
+        boot.addView(ui.link(getString(R.string.tools_bcd), null, () -> open(WindowsBcdEditorActivity.class)));
         add(boot);
         var updates = ui.card();
-        updates.addView(ui.label("更新缓存"));
-        updates.addView(ui.link("清除更新缓存", cache, () -> UupCacheDialog.show(this)));
+        updates.addView(ui.label(getString(R.string.tools_cache)));
+        updates.addView(ui.link(getString(R.string.tools_clear_cache), cache, () -> UupCacheDialog.show(this)));
         add(updates);
     }
 }

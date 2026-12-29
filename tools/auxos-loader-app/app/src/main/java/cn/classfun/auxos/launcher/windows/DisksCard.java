@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package cn.classfun.auxos.launcher.windows;
 
+import static cn.classfun.auxos.launcher.LauncherApp.dots;
+import static cn.classfun.auxos.launcher.LauncherApp.str;
 import static cn.classfun.auxos.launcher.windows.lib.utils.ThreadUtils.runOnPool;
 
 import android.content.Context;
@@ -20,6 +22,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 import cn.classfun.auxos.launcher.R;
 import cn.classfun.auxos.launcher.UiState;
@@ -88,10 +91,10 @@ public final class DisksCard {
                 error = String.valueOf(e.getMessage());
             }
             var found = new ArrayList<DiskConfig>();
-            var said = new StringBuilder(error + " " + store.freeBytes);
+            var said = new StringBuilder(String.format(Locale.ROOT, "%s %d", error, store.freeBytes));
             for (int i = 0; i < store.size(); i++) {
                 found.add(store.get(i));
-                said.append(store.get(i).getFullPath()).append(store.get(i).diskSize).append(store.get(i).differencing);
+                said.append(store.get(i).getFullPath()).append(store.get(i).diskSize).append(store.get(i).differencing).append(binary(store.get(i).allocated));
             }
             String why = error;
             main.post(() -> {
@@ -111,31 +114,31 @@ public final class DisksCard {
     private void show() {
         card.removeAllViews();
         var top = ui.row(12);
-        top.addView(ui.label("虚拟磁盘管理"), Ui.wide());
-        top.addView(ui.action("创建虚拟磁盘", () -> context.startActivity(new Intent(context, CreateWindowsBootDiskActivity.class))));
+        top.addView(ui.label(str(R.string.disks_title)), Ui.wide());
+        top.addView(ui.action(str(R.string.disks_create), () -> context.startActivity(new Intent(context, CreateWindowsBootDiskActivity.class))));
         card.addView(top, Ui.fill());
         if (root == UiState.Root.NONE || root == UiState.Root.DENIED) {
-            card.addView(ui.note("未授权"));
+            card.addView(ui.note(str(R.string.c_not_granted)));
         } else if (failed != null) {
             var row = ui.entry(null);
             row.addView(ui.note(DaemonMessages.explain(context, failed)), Ui.wide());
-            row.addView(ui.action("重试", this::load));
+            row.addView(ui.action(str(R.string.c_retry), this::load));
             card.addView(row);
         } else if (disks == null) {
-            card.addView(ui.note("正在读取…"));
+            card.addView(ui.note(str(R.string.c_reading)));
         } else {
-            if (disks.isEmpty()) card.addView(ui.note("没有磁盘"));
+            if (disks.isEmpty()) card.addView(ui.note(str(R.string.disks_none)));
             for (int i = 0; i < disks.size(); i++) {
                 if (i > 0) card.addView(ui.divider());
                 card.addView(row(disks.get(i)));
             }
             if (free >= 0) {
                 card.addView(ui.divider());
-                card.addView(ui.note("可用空间 " + Formatter.formatFileSize(context, free)));
+                card.addView(ui.note(str(R.string.c_available, Formatter.formatFileSize(context, free))));
             }
         }
         card.addView(ui.divider());
-        card.addView(ui.link("更多工具", null, () -> context.startActivity(new Intent(context, DiskToolsActivity.class))));
+        card.addView(ui.link(str(R.string.disks_more), null, () -> context.startActivity(new Intent(context, DiskToolsActivity.class))));
     }
 
     /** All of it opens the disk, but for the button at its end. */
@@ -147,20 +150,32 @@ public final class DisksCard {
         var text = ui.column(2);
         ui.pad(text, 0, 8, 0, 8);
         text.addView(Ui.oneLine(ui.text(disk.getName(), Ui.TEXT, 15), TextUtils.TruncateAt.MIDDLE));
-        text.addView(Ui.mono(ui.text(Formatter.formatFileSize(context, disk.diskSize) + (disk.differencing ? " · 基于快照" : "")
-            + " · " + disk.getFullPath(), Ui.MUTED, 12)));
+        text.addView(Ui.mono(ui.text(dots(str(R.string.disks_size, Formatter.formatFileSize(context, disk.diskSize), binary(disk.allocated)),
+            disk.differencing ? str(R.string.disks_on_snapshot) : "", disk.getFullPath().startsWith("/data/auxos/disks/") ? "" : disk.getFullPath()), Ui.MUTED, 12)));
         row.addView(text, Ui.wide());
         var start = startOf(disk);
         if (start != null) PhysicalDisksCard.addDefault(ui, prefs, row, start);
-        row.addView(ui.iconButton(R.drawable.ic_line_trash, "移除 " + disk.getName(), Ui.MUTED, () -> askRemove(disk)));
+        row.addView(ui.iconButton(R.drawable.ic_line_trash, str(R.string.c_remove_what, disk.getName()), Ui.MUTED, () -> askRemove(disk)));
         return row;
+    }
+
+    /** "50 GiB": what a disk takes on the storage. */
+    @NonNull
+    private static String binary(long bytes) {
+        double value = bytes;
+        int unit = 0;
+        while (value >= 1024 && unit < 4) {
+            value /= 1024;
+            unit++;
+        }
+        return String.format(Locale.ROOT, value < 10 && unit > 0 ? "%.1f %s" : "%.0f %s", value, new String[]{"B", "KiB", "MiB", "GiB", "TiB"}[unit]);
     }
 
     /** What AuxOS starts for it; null for one that it does not look for. */
     @Nullable
     private static String startOf(@NonNull DiskConfig disk) {
         var path = disk.getFullPath();
-        return path.startsWith(WindowsDisksService.DISKS + "/") && path.endsWith(".vhdx") ? BootDefault.file(path) : null;
+        return path.startsWith("/data/auxos/disks/") && path.endsWith(".vhdx") ? BootDefault.file(path) : null;
     }
 
     /** What is in the service's folder is on the list for as long as it is there, so only others can just leave it. */
@@ -168,11 +183,11 @@ public final class DisksCard {
         var path = disk.getFullPath();
         var dialog = new MaterialAlertDialogBuilder(context)
             .setTitle(disk.getName())
-            .setMessage(path + "\n\n磁盘里的所有文件都会丢失，无法恢复。")
-            .setPositiveButton("删除文件", (d, which) -> remove(disk, true))
+            .setMessage(String.join("\n\n", path, str(R.string.c_files_of_disk_lost)))
+            .setPositiveButton(R.string.disks_delete_file, (d, which) -> remove(disk, true))
             .setNegativeButton(android.R.string.cancel, null);
         if (!path.substring(0, path.lastIndexOf('/')).equals(WindowsDisksService.DISKS))
-            dialog.setNeutralButton("只移出列表", (d, which) -> remove(disk, false));
+            dialog.setNeutralButton(R.string.disks_only_list, (d, which) -> remove(disk, false));
         dialog.show();
     }
 

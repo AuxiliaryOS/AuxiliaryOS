@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0
 package cn.classfun.auxos.launcher;
 
+import static cn.classfun.auxos.launcher.LauncherApp.str;
+
 import android.content.Context;
 
 import androidx.annotation.NonNull;
@@ -80,7 +82,8 @@ final class SetupInstall {
             main.accept(() -> {
                 plan.running = false;
                 plan.error = why;
-                plan.log.add(ended ? "已取消" : why == null ? "安装完成" : "安装失败：" + DaemonMessages.explain(context, why));
+                plan.log.add(ended ? str(R.string.setup_cancelled) : why == null ? str(R.string.setup_complete)
+                    : str(R.string.setup_failed_why, DaemonMessages.explain(context, why)));
                 if (ended) plan.step = SetupPlan.Step.CHECK;
                 else if (why == null) plan.step = SetupPlan.Step.DONE;
             });
@@ -115,7 +118,7 @@ final class SetupInstall {
             var esp = disk.esp(part);
             if (esp != null) return BootDefault.partition(esp.guid());
         }
-        throw new IOException("找不到装好的 Windows 分区");
+        throw new IOException(str(R.string.setup_no_windows_partition));
     }
 
     /** Makes the partitions, and says which one is for Windows. */
@@ -142,16 +145,16 @@ final class SetupInstall {
             .put(partition(PartitionTemplates.free("esp", names), "esp", "fat32", "ESP", ESP))
             .put(partition(PartitionTemplates.free("msr", names), "msr", "none", "", RESERVED))
             .put(partition(PartitionTemplates.free("win", names), "basic", "ntfs", "Windows", Math.min(size, room - ESP - RESERVED)));
-        var devices = run(operation("partition-create").put("disk", "/dev/block/" + place.disk().block()).put("start", start).put("partitions", parts)).getJSONArray("devices");
+        var devices = run(operation("partition-create").put("disk", place.disk().device()).put("start", start).put("partitions", parts)).getJSONArray("devices");
         var device = devices.getString(devices.length() - 1);
         for (var disk : DiskStore.physicalDisks()) for (var part : disk.parts()) if (part.device().equals(device)) return part.guid();
-        throw new IOException("找不到新建的分区 " + device);
+        throw new IOException(str(R.string.setup_no_new_partition, device));
     }
 
     @NonNull
     private static Partition userdata() throws IOException, JSONException {
         for (var disk : DiskStore.physicalDisks()) for (var part : disk.parts()) if (part.userdata()) return part;
-        throw new IOException("找不到 userdata");
+        throw new IOException(str(R.string.setup_no_userdata));
     }
 
     @NonNull
@@ -165,8 +168,8 @@ final class SetupInstall {
     private String disk(long size) throws Exception {
         var store = new DiskStore();
         store.load(context);
-        var path = WindowsDisksService.DISKS + "/windows11." + plan.format;
-        for (int i = 2; store.findByPath(path) != null; i++) path = WindowsDisksService.DISKS + "/windows11-" + i + "." + plan.format;
+        var path = String.format(Locale.ROOT, "%s/windows11.%s", WindowsDisksService.DISKS, plan.format);
+        for (int i = 2; store.findByPath(path) != null; i++) path = String.format(Locale.ROOT, "%s/windows11-%d.%s", WindowsDisksService.DISKS, i, plan.format);
         // The sectors have to be those of the storage below it, or AuxOS finds no partitions on it.
         var target = new JSONObject().put("outputPath", path).put(plan.local ? "format" : "outputKind", plan.format).put("sizeMib", size / MIB).put("sectorSize", 4096);
         if (plan.format.equals("vhdx") && !plan.fixed) target.put("dynamic", true);
@@ -189,11 +192,11 @@ final class SetupInstall {
         if (plan.local) {
             var file = plan.file;
             var path = file == null ? null : StringUtils.resolveUriPath(context, file);
-            if (path == null) throw new IOException("无法读取 " + plan.fileName);
+            if (path == null) throw new IOException(str(R.string.setup_unreadable, plan.fileName));
             op = operation("build-disk").put("sourcePath", path).put("index", plan.images == null ? 1 : plan.images.get(plan.image).index);
         } else {
             var versions = plan.versions;
-            if (versions == null || versions.isEmpty()) throw new IOException("没有选择系统版本");
+            if (versions == null || versions.isEmpty()) throw new IOException(str(R.string.setup_no_version));
             op = operation("uup-build").put("architecture", "arm64").put("catalogBuild", versions.get(plan.version).build())
                 .put("language", plan.tag().toLowerCase(Locale.ROOT)).put("edition", plan.edition).put("integrateUpdates", true);
         }
@@ -253,7 +256,7 @@ final class SetupInstall {
         var touched = end.result == null ? "" : end.result.optString("touched");
         main.accept(() -> plan.touched = touched);
         if (end.state.equals("cancelled")) throw new Cancelled();
-        throw new IOException(end.message == null || end.message.isEmpty() ? "安装失败" : end.message);
+        throw new IOException(end.message == null || end.message.isEmpty() ? str(R.string.setup_failed) : end.message);
     }
 
     private void show(@NonNull Status status) {

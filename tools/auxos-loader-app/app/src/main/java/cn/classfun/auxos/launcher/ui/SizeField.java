@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0
 package cn.classfun.auxos.launcher.ui;
 
+import static cn.classfun.auxos.launcher.LauncherApp.str;
+
 import android.content.Context;
 import android.text.Editable;
 import android.text.InputType;
@@ -19,6 +21,8 @@ import com.google.android.material.textfield.TextInputLayout;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.List;
+
+import cn.classfun.auxos.launcher.R;
 
 /** Asks for a size, in the unit that is chosen next to it. Another unit converts what is there. */
 public final class SizeField {
@@ -77,7 +81,7 @@ public final class SizeField {
     @NonNull
     private View units(@NonNull Ui ui, @NonNull Context context) {
         var layout = new TextInputLayout(context, null, com.google.android.material.R.attr.textInputOutlinedExposedDropdownMenuStyle);
-        layout.setHint("单位");
+        layout.setHint(str(R.string.c_unit));
         var choice = new MaterialAutoCompleteTextView(layout.getContext());
         choice.setInputType(InputType.TYPE_NULL);
         choice.setAdapter(new ArrayAdapter<>(context, android.R.layout.simple_list_item_1, UNITS));
@@ -128,7 +132,7 @@ public final class SizeField {
     }
 
     private void check() {
-        box.setHelperText(text(least) + " – " + text(most) + " " + UNITS.get(unit));
+        box.setHelperText(String.join(" ", str(R.string.c_range, text(least), text(most)), UNITS.get(unit)));
         boolean error = !good() && input.length() > 0;
         box.setError(error ? box.getHelperText() : null);
         box.setErrorEnabled(error);

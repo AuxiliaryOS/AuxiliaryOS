@@ -18,7 +18,7 @@ public final class ReinstallWindowsActivity extends WindowsImageCreateActivity {
     public static Intent createIntent(@NonNull Context context, @NonNull Partition windows) {
         return new Intent(context, ReinstallWindowsActivity.class)
             .putExtra(EXTRA_ID, windows.guid())
-            .putExtra(EXTRA_NAME, "#" + windows.number() + "  " + windows.title())
+            .putExtra(EXTRA_NAME, windows.numbered())
             .putExtra(EXTRA_SIZE, windows.size());
     }
 

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0
 package cn.classfun.auxos.launcher.ui;
 
+import static cn.classfun.auxos.launcher.LauncherApp.str;
+
 import android.graphics.Color;
 import android.text.TextUtils;
 import android.view.View;
@@ -69,25 +71,25 @@ public final class SettingsScreen implements Screen {
 
     @NonNull
     private static String title(@NonNull Section section) {
-        return switch (section) {
-            case OPTIONS -> "默认启动选项";
-            case CMDLINE -> "内核命令行";
-            case IMAGES -> "镜像";
-            case LOGS -> "日志";
-            case ABOUT -> "关于";
-        };
+        return str(switch (section) {
+            case OPTIONS -> R.string.set_options;
+            case CMDLINE -> R.string.cmdline_title;
+            case IMAGES -> R.string.set_images;
+            case LOGS -> R.string.set_logs;
+            case ABOUT -> R.string.set_about;
+        });
     }
 
     @Override
     public void bind(@NonNull UiState s) {
         content.removeAllViews();
         if (cmdline == null || sections == null || detail == null) {
-            content.addView(ui.header("设置", vm::back));
+            content.addView(ui.header(str(R.string.settings), vm::back));
             for (var section : Section.values()) if (section != Section.CMDLINE) content.addView(card(s, section, true), Ui.fill());
             return;
         }
         sections.removeAllViews();
-        sections.addView(ui.header("设置", vm::back));
+        sections.addView(ui.header(str(R.string.settings), vm::back));
         for (var section : Section.values()) {
             boolean here = section == s.section;
             var row = ui.text(title(section), here ? Ui.ACCENT : Ui.TEXT, 15);
@@ -119,27 +121,33 @@ public final class SettingsScreen implements Screen {
         if (titled) card.addView(ui.label(title(section)));
         switch (section) {
             case OPTIONS -> {
-                card.addView(ui.toggle("保持显示", s.keepDisplay, vm::toggleKeepDisplay));
+                card.addView(ui.toggle(str(R.string.keep_display), s.keepDisplay, vm::toggleKeepDisplay));
                 card.addView(ui.divider());
-                card.addView(ui.toggle("带入 adb 授权", s.adbKeys, vm::toggleAdbKeys));
+                card.addView(ui.toggle(str(R.string.hand_adb_over), s.adbKeys, vm::toggleAdbKeys));
                 if (titled) {
                     card.addView(ui.divider());
-                    card.addView(ui.link("内核命令行", null, () -> vm.openCmdline(false)));
+                    card.addView(ui.link(str(R.string.cmdline_title), null, () -> vm.openCmdline(false)));
                 }
             }
             case IMAGES -> images(card, s);
             case LOGS -> {
-                card.addView(ui.link("上次启动日志", s.lastLogTime == null ? "无" : s.lastLogTime, vm::openLog));
+                card.addView(ui.link(str(R.string.set_last_log), s.lastLogTime == null ? str(R.string.c_none) : s.lastLogTime, vm::openLog));
                 card.addView(ui.divider());
-                card.addView(ui.link("导出日志", null, host::exportLog));
+                card.addView(ui.link(str(R.string.set_export_log), null, host::exportLog));
             }
             case ABOUT -> {
-                card.addView(ui.info("App 版本", BuildConfig.VERSION_NAME));
-                card.addView(ui.info("内置 AuxOS", s.builtinVersion == null ? "无" : s.builtinVersion));
-                card.addView(ui.info("内核模块", s.device.kmi() == null ? "非 GKI 内核" : s.device.kmi()));
-                card.addView(ui.info("内核版本", s.device.shortRelease()));
-                var device = ui.info("设备", s.device.model());
-                device.addView(s.supported() ? ui.pill("支持", Ui.GREEN) : ui.pill("不支持", Ui.ORANGE));
+                card.addView(ui.info(str(R.string.set_app_version), BuildConfig.VERSION_NAME));
+                card.addView(ui.link(str(R.string.update_check), s.updateAsking ? str(R.string.update_checking)
+                        : s.update == null ? null : str(R.string.update_there_what, s.update.version()),
+                    s.update == null ? () -> vm.askUpdate(true) : host::showUpdate));
+                card.addView(ui.divider());
+                card.addView(ui.toggle(str(R.string.update_auto), s.autoUpdate, vm::toggleAutoUpdate));
+                card.addView(ui.divider());
+                card.addView(ui.info(str(R.string.builtin_auxos), s.builtinVersion == null ? str(R.string.c_none) : s.builtinVersion));
+                card.addView(ui.info(str(R.string.set_module), s.device.kmi() == null ? str(R.string.set_not_gki) : s.device.kmi()));
+                card.addView(ui.info(str(R.string.set_kernel_version), s.device.shortRelease()));
+                var device = ui.info(str(R.string.set_device), s.device.model());
+                device.addView(s.supported() ? ui.pill(str(R.string.set_supported), Ui.GREEN) : ui.pill(str(R.string.set_unsupported), Ui.ORANGE));
                 card.addView(device);
             }
             case CMDLINE -> {
@@ -150,27 +158,27 @@ public final class SettingsScreen implements Screen {
 
     private void images(@NonNull LinearLayout card, @NonNull UiState s) {
         var builtin = ui.entry(null);
-        builtin.addView(ui.text(ImageKind.KERNEL.label, Ui.MUTED, 13), ui.size(76, Ui.WRAP));
-        builtin.addView(ui.text("内置 AuxOS", Ui.TEXT, ui.body), Ui.wide());
-        builtin.addView(ui.pill("默认", Ui.ACCENT));
+        builtin.addView(ui.text(ImageKind.KERNEL.label(), Ui.MUTED, 13), ui.size(76, Ui.WRAP));
+        builtin.addView(ui.text(str(R.string.builtin_auxos), Ui.TEXT, ui.body), Ui.wide());
+        builtin.addView(ui.pill(str(R.string.set_default), Ui.ACCENT));
         card.addView(builtin);
         var all = new ArrayList<>(s.kernels);
         all.addAll(s.initramfses);
         for (var image : all) {
             card.addView(ui.divider());
             var row = ui.entry(null);
-            row.addView(ui.text(image.kind().label, Ui.MUTED, 13), ui.size(76, Ui.WRAP));
+            row.addView(ui.text(image.kind().label(), Ui.MUTED, 13), ui.size(76, Ui.WRAP));
             row.addView(Ui.oneLine(Ui.mono(ui.text(image.name(), Ui.TEXT, 15)), TextUtils.TruncateAt.MIDDLE), Ui.wide());
-            row.addView(ui.iconButton(R.drawable.ic_line_trash, "删除 " + image.name(), Ui.MUTED, () -> vm.delete(image)));
+            row.addView(ui.iconButton(R.drawable.ic_line_trash, str(R.string.c_delete_what, image.name()), Ui.MUTED, () -> vm.delete(image)));
             card.addView(row);
         }
         card.addView(ui.divider());
         var add = ui.entry(null);
         add.addView(ui.icon(R.drawable.ic_line_plus, Ui.ACCENT, 18));
-        add.addView(Ui.medium(ui.text("导入", Ui.ACCENT, ui.body)), Ui.wide());
-        for (var kind : ImageKind.values()) add.addView(ui.action(kind.label, () -> host.pickImage(kind, false)));
+        add.addView(Ui.medium(ui.text(str(R.string.set_import), Ui.ACCENT, ui.body)), Ui.wide());
+        for (var kind : ImageKind.values()) add.addView(ui.action(kind.label(), () -> host.pickImage(kind, false)));
         card.addView(add);
         card.addView(ui.divider());
-        card.addView(ui.link("更新缓存与其他工具", null, host::openTools));
+        card.addView(ui.link(str(R.string.set_tools), null, host::openTools));
     }
 }

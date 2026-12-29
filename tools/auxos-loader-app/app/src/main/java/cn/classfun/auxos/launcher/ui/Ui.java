@@ -270,7 +270,7 @@ public final class Ui {
         button.setFocusable(false);
         button.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         row.addView(button);
-        ViewCompat.setStateDescription(row, on ? "开" : "关");
+        ViewCompat.setStateDescription(row, context.getString(on ? R.string.c_on : R.string.c_off));
         return row;
     }
 
@@ -345,7 +345,7 @@ public final class Ui {
     public LinearLayout header(@NonNull String title, @NonNull Runnable back) {
         var row = row(4);
         row.setMinimumHeight(dp(56));
-        var button = iconButton(R.drawable.ic_line_back, "返回", TEXT, back);
+        var button = iconButton(R.drawable.ic_line_back, context.getString(R.string.c_back), TEXT, back);
         ((LinearLayout.LayoutParams) button.getLayoutParams()).setMarginStart(-dp(12));
         row.addView(button);
         row.addView(oneLine(title(title, 20), TextUtils.TruncateAt.MIDDLE), wide());
