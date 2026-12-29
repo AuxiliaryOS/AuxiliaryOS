@@ -233,6 +233,11 @@ static int bootmenu_volume_source(bootmenu_volume*volume,const char*disk){
 	snprintf(path,sizeof(path),"%s/%s",BOOTMENU_VHDMAP_DIR,disk);
 	if(bootmenu_read_file(path,&data,&length)<0)return 0;
 	r=bootmenu_vhdmap_parse(data,volume->image,sizeof(volume->image),volume->source,sizeof(volume->source));
+	if(r<0){
+		int saved=errno;
+		fprintf(stderr,"bootmenu: skipping %s: %s\n",disk,strerror(saved));
+		errno=saved;
+	}
 	free(data);
 	return r;
 }
@@ -285,7 +290,7 @@ int bootmenu_path_image_at(const char*vhdmap_dir,const char*path,char*image,size
 		errno=ENAMETOOLONG;
 		return -1;
 	}
-	if(bootmenu_read_file(record,&data,&length)<0)return -1;
+	if(bootmenu_read_file(record,&data,&length)<0)return errno==ENOENT?0:-1;
 	r=bootmenu_vhdmap_parse(data,image,image_size,NULL,0);
 	free(data);
 	return r;

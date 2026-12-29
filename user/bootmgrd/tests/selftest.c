@@ -1547,9 +1547,8 @@ static void test_boot_image(void){
 				"a saved EFI boot-item rejects an oversize backing image path");
 			strlcpy(item.extra.efi.path,"fat://[block:kernel:dm-9p1]/EFI/Microsoft/Boot/bootmgfw.efi",
 				sizeof(item.extra.efi.path));
-			errno=0;
-			check(bootmgrd_item_efi_entry_at(dir,&item,&efi)<0&&errno==ENOENT,
-				"a saved EFI boot-item on an unrecorded dm-N refuses to launch without image info");
+			check(bootmgrd_item_efi_entry_at(dir,&item,&efi)==0&&!efi.image[0],
+				"a saved EFI boot-item on an unrecorded dm-N is treated as non-image");
 			strlcpy(item.extra.efi.path,"fat://[block:kernel:sda1]/EFI/Microsoft/Boot/bootmgfw.efi",
 				sizeof(item.extra.efi.path));
 			check(bootmgrd_item_efi_entry_at(dir,&item,&efi)==0&&!efi.image[0],
