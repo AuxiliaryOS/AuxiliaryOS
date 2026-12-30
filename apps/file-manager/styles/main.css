@@ -44,3 +44,17 @@
 .selected {
   border-width: 2px;
 }
+
+.panes {
+  padding: 0px;
+  padding-column: 16px;
+  border-width: 0px;
+  background-opacity: 0%;
+}
+
+.pane {
+  padding: 0px;
+  padding-row: 4px;
+  border-width: 0px;
+  background-opacity: 0%;
+}

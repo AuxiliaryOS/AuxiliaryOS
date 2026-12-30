@@ -6,7 +6,7 @@
 	.global aux_lv_font_cjk_ttf
 	.type aux_lv_font_cjk_ttf, %object
 aux_lv_font_cjk_ttf:
-	.incbin "user/gui/fonts/aux_cjk_ui.ttf"
+	.incbin "user/gui/fonts/wqy-mono-microhei.ttf"
 	.global aux_lv_font_cjk_ttf_end
 	.type aux_lv_font_cjk_ttf_end, %object
 aux_lv_font_cjk_ttf_end:

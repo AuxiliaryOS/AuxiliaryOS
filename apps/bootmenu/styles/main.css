@@ -1,6 +1,27 @@
-.panel {
-  padding: 12px;
+.bare {
+  padding: 0px;
+  border-width: 0px;
+  background-opacity: 0%;
+}
+
+.column {
+  max-width: 440px;
+  padding: 0px;
   padding-row: 8px;
+  border-width: 0px;
+  background-opacity: 0%;
+}
+
+.entries {
+  padding: 0px;
+  padding-row: 4px;
+  border-width: 0px;
+  background-opacity: 0%;
+}
+
+.status {
+  max-height: 48px;
+  font-size: 13px;
 }
 
 .btn-row {
@@ -8,4 +29,35 @@
   padding-column: 8px;
   border-width: 0px;
   background-opacity: 0%;
+}
+
+.primary {
+  font-size: 16px;
+  border-width: 0px;
+  radius: 24px;
+}
+.primary-light {
+  background-color: #111111;
+  color: #ffffff;
+}
+.primary-dark {
+  background-color: #f5f5f7;
+  color: #000000;
+}
+.primary:pressed {
+  opacity: 75%;
+}
+.primary:disabled {
+  opacity: 40%;
+}
+.secondary {
+  border-width: 0px;
+}
+.secondary-light {
+  background-color: #f3f3f4;
+  color: #111111;
+}
+.secondary-dark {
+  background-color: #1c1c1e;
+  color: #f5f5f7;
 }

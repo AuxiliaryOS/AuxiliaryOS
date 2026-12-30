@@ -94,8 +94,25 @@ static void x86_pci_init(void){
 			.sysdata=ecam,.domain={.number=segment},.bus_start=start,.bus_end=end,
 			.cfg_size=4096,.ecam=base+((uint64_t)start<<20),.of_node=-1,.preserve_config=true,
 		};
-		ecam->base=(void*)mm_map_kernel_phy_mem(ecam->host.ecam,ecam->size,MEM_MMIO,(memory_map_flags){.num=MEM_FLAG_RW});
-		if(!ecam->base){free(ecam);continue;}
+		/* OVMF may already describe the MCFG aperture as reserved UC.
+		 * Preserve that mapping's cache type for this exact aperture. */
+		mem_type type=MEM_MMIO;
+		memory_map_flags flags={.num=MEM_FLAG_RW};
+		memory_map item;
+		for(size_t i=0;mm_get_phy_map_item(&item,MEM_UNKNOWN,i);i++){
+			if(item.type!=MEM_RESERVED||item.base!=ecam->host.ecam||
+				item.size!=ecam->size||!item.flags.bits.uncached||
+				item.flags.bits.nomap||!item.flags.bits.readable||!item.flags.bits.writable)continue;
+			type=MEM_RESERVED;
+			flags.bits.uncached=true;
+			break;
+		}
+		ecam->base=(void*)mm_map_kernel_phy_mem(ecam->host.ecam,ecam->size,type,flags);
+		if(!ecam->base){
+			log_warn("cannot map PCI ECAM: %d",errno);
+			free(ecam);
+			continue;
+		}
 		extern const struct pci_msi_ops x86_msi_ops;
 		int error=pci_msi_host_register(&ecam->host,&x86_msi_ops,NULL);
 		if(!error)error=pci_register_host_bridge(&ecam->host);

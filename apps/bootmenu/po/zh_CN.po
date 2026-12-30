@@ -107,3 +107,6 @@ msgstr "%s；%s"
 
 msgid "boot entry is unusable"
 msgstr "启动项不可用"
+
+msgid "Open"
+msgstr "打开"

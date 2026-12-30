@@ -25,7 +25,7 @@ target-libs-lvgl += $(O)/user/gui/fonts/freetype_fallback_fonts.S.o
 target-libs-lvgl += $(target-libs-freetype2)
 
 $(O)/user/gui/fonts/freetype_fallback_fonts.S.o: \
-	$(TOPDIR)/user/gui/fonts/aux_cjk_ui.ttf \
+	$(TOPDIR)/user/gui/fonts/wqy-mono-microhei.ttf \
 	$(TOPDIR)/user/gui/fonts/aux_lvgl_icons.ttf
 
 target-flags-libs-lvgl += \

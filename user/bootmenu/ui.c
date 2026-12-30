@@ -9,6 +9,7 @@
 #include<gui/lvgl-material.h>
 #include<gui/theme-pack.h>
 #include<gui/session.h>
+#include<gui/simple-ui.h>
 #include<gui/window-client.h>
 #include<gui/wm-client.h>
 #include<errno.h>
@@ -19,14 +20,8 @@
 #include<string.h>
 #include<unistd.h>
 
-/* Entries are cards side by side, as many as fit at this width, up to this many. */
-#define BOOTMENU_ENTRY_MIN_DP 360
-#define BOOTMENU_ENTRY_COLUMNS_MAX 3
-#define BOOTMENU_ENTRY_GAP_DP 12
-/* What an entry starts, pictured at the head of its card. */
-#define BOOTMENU_ENTRY_ICON_DP 40
-#define BOOTMENU_LOGO_DP 64
-/* The menu fading in around the kernel's logo: this many steps, this far apart. */
+#define BOOTMENU_COLUMN_DP 440
+#define BOOTMENU_ENTRY_GAP_DP 4
 #define BOOTMENU_FADE_STEPS 5U
 #define BOOTMENU_FADE_STEP_MS 30
 /* Give the chosen desktop ten seconds to publish a shown shell. */
@@ -102,8 +97,6 @@ static void bootmenu_ui_animate_card(bootmenu_ui*ui,lv_obj_t*card,size_t offset)
 static void bootmenu_ui_set_status(bootmenu_ui*ui,const char*text){
 	if(!ui->status)return;
 	lv_label_set_text(ui->status,text?text:"");
-	if(text&&text[0])lv_obj_remove_flag(ui->status,LV_OBJ_FLAG_HIDDEN);
-	else lv_obj_add_flag(ui->status,LV_OBJ_FLAG_HIDDEN);
 }
 
 /* Any touch or key means someone is choosing: stop counting down. */
@@ -115,6 +108,10 @@ static void bootmenu_ui_cancel_countdown(bootmenu_ui*ui){
 		cancelled=true;
 	}
 	if(ui->countdown){
+		if(ui->window){
+			lv_obj_set_style_opa(ui->progress,LV_OPA_TRANSP,0);
+			lv_obj_add_flag(ui->seconds,LV_OBJ_FLAG_HIDDEN);
+		}
 		lv_timer_delete(ui->countdown);
 		ui->countdown=NULL;
 		cancelled=true;
@@ -198,12 +195,22 @@ void bootmenu_ui_policy_copy(bootmenu_view_policy*target,
 
 /* Nothing is selected when selected is no entry, and nothing can be booted until somebody selects one. */
 static void bootmenu_ui_mark_state(bootmenu_ui*ui,size_t selected){
-	for(size_t index=0;index<ui->card_count;index++)
-		aux_m3_list_item_set_selected(ui->cards[index],index==selected);
+	simple_palette colors=simple_colors(ui->theme);
+	bool folder=selected<ui->list.count&&ui->list.entries[selected].action==BOOTMENU_ACTION_FOLDER;
+	for(size_t index=0;index<ui->card_count;index++){
+		lv_obj_t*card=ui->cards[index];
+		aux_m3_list_item_set_selected(card,index==selected);
+		lv_obj_set_style_text_color(lv_obj_get_child(card,0),index==selected?colors.ink:colors.muted,0);
+		if(ui->list.entries[index].action!=BOOTMENU_ACTION_FOLDER){
+			lv_obj_t*mark=lv_obj_get_child(aux_m3_list_item_trailing(card),-1);
+			lv_obj_set_style_opa(mark,index==selected?LV_OPA_COVER:LV_OPA_TRANSP,0);
+		}
+	}
+	if(ui->boot_button)lv_label_set_text(aux_m3_button_label(ui->boot_button),folder?_("Open"):_("Boot"));
 	ui->selected=selected<ui->list.count?selected:ui->list.count;
 	if(ui->boot_button&&(ui->booting||selected>=ui->list.count))lv_obj_add_state(ui->boot_button,LV_STATE_DISABLED);
 	else if(ui->boot_button)lv_obj_remove_state(ui->boot_button,LV_STATE_DISABLED);
-	if(selected<ui->card_count)lv_obj_scroll_to_view(ui->cards[selected],LV_ANIM_OFF);
+	if(selected<ui->card_count)lv_obj_scroll_to_view_recursive(ui->cards[selected],LV_ANIM_OFF);
 	if(ui->boot_error[0]){
 		bootmenu_ui_set_status(ui,ui->boot_error);
 		return;
@@ -211,7 +218,13 @@ static void bootmenu_ui_mark_state(bootmenu_ui*ui,size_t selected){
 	if(selected<ui->list.count){
 		char text[BOOTMENU_TEXT_MAX*2U+64U];
 		const bootmenu_entry*entry=&ui->list.entries[selected];
-		snprintf(text,sizeof(text),"%s%s%s",entry->title,entry->detail[0]?" — ":"",entry->detail);
+		bool builtin=entry->action==BOOTMENU_ACTION_CONTINUE;
+		snprintf(text,sizeof(text),"%s%s%s",builtin?_(entry->title):entry->title,
+			entry->detail[0]?" — ":"",builtin?_(entry->detail):entry->detail);
+		if(!builtin&&entry->badge[0]){
+			strlcat(text," · ",sizeof(text));
+			strlcat(text,entry->badge,sizeof(text));
+		}
 		bootmenu_ui_set_status(ui,text);
 	}
 }
@@ -343,9 +356,22 @@ static void bootmenu_ui_select_error(bootmenu_ui*ui,const char*title){
 	bootmenu_ui_set_status(ui,text);
 }
 
+static size_t bootmenu_ui_folder(bootmenu_ui*ui,const char*preferred,bool focus);
+
+static void bootmenu_ui_open_folder(bootmenu_ui*ui,const bootmenu_entry*entry){
+	strlcpy(ui->folder,entry->id,sizeof(ui->folder));
+	(void)bootmenu_ui_folder(ui,NULL,true);
+}
+
 static void bootmenu_ui_card_clicked(lv_event_t*event){
 	bootmenu_ui*ui=lv_event_get_user_data(event);
-	if(ui&&!ui->booting)bootmenu_ui_select_target(ui,lv_event_get_current_target(event));
+	if(!ui||ui->booting)return;
+	bootmenu_ui_select_target(ui,lv_event_get_current_target(event));
+	/* Enter already queues the action. A tap also opens folders, never a system. */
+	if(!ui->boot_requested&&ui->selected<ui->list.count&&
+	   ui->cards[ui->selected]==lv_event_get_current_target(event)&&
+	   ui->list.entries[ui->selected].action==BOOTMENU_ACTION_FOLDER)
+		bootmenu_ui_open_folder(ui,&ui->list.entries[ui->selected]);
 }
 
 static void bootmenu_ui_boot_clicked(lv_event_t*event){
@@ -360,80 +386,43 @@ static void bootmenu_ui_manage_clicked(lv_event_t*event){
 		bootmenu_ui_set_status(ui,_("Cannot open boot item manager"));
 }
 
-static const char*bootmenu_ui_badge(const bootmenu_entry*entry){
-	if(entry->badge[0])return entry->badge;
-	return entry->backend[0]?entry->backend:"EFI";
+static const char*bootmenu_ui_glyph(const bootmenu_entry*entry){
+	if(entry->action==BOOTMENU_ACTION_FOLDER)return LV_SYMBOL_DIRECTORY;
+	if(entry->action==BOOTMENU_ACTION_CONTINUE)return "\uf00a";
+	if(strstr(entry->icon,"linux")||!strcmp(entry->backend,"bls"))return "\xef\x84\xa0"; /* terminal */
+	if(strstr(entry->icon,"windows"))return "\xef\x80\x8a"; /* th */
+	return LV_SYMBOL_PLAY;
 }
 
-/* The cards the same width, as many to a row as the width holds. */
-static void bootmenu_ui_layout_entries(bootmenu_ui*ui){
-	int32_t gap=aux_m3_dp(BOOTMENU_ENTRY_GAP_DP),width,columns,card;
-	if(!ui->entries||!ui->cards)return;
-	width=lv_obj_get_content_width(ui->entries);
-	if(width<=0)return;
-	columns=(width+gap)/(aux_m3_dp(BOOTMENU_ENTRY_MIN_DP)+gap);
-	if(columns<1)columns=1;
-	if(columns>BOOTMENU_ENTRY_COLUMNS_MAX)columns=BOOTMENU_ENTRY_COLUMNS_MAX;
-	card=(width-gap*(columns-1))/columns;
-	for(size_t index=0;index<ui->card_count;index++)
-		if(lv_obj_get_width(ui->cards[index])!=card)lv_obj_set_width(ui->cards[index],card);
-}
-
-static void bootmenu_ui_entries_resized(lv_event_t*event){
-	bootmenu_ui*ui=lv_event_get_user_data(event);
-	if(ui)bootmenu_ui_layout_entries(ui);
-}
-
-/* The theme's icon for an entry, shared by the cards that show it; NULL when it cannot be read. */
-static const lv_image_dsc_t*bootmenu_ui_icon_source(bootmenu_ui*ui,const char*name){
-	bootmenu_ui_icon*icon;
-	gui_image*image;
-	for(size_t index=0;index<ui->icon_count;index++)
-		if(!strcmp(ui->icons[index].name,name))
-			return ui->icons[index].image?&ui->icons[index].source:NULL;
-	if(ui->icon_count>=BOOTMENU_UI_ICONS)return NULL;
-	icon=&ui->icons[ui->icon_count++];
-	*icon=(bootmenu_ui_icon){0};
-	strlcpy(icon->name,name,sizeof(icon->name));
-	if(!(image=gui_icon_get(name,(uint32_t)aux_m3_dp(BOOTMENU_ENTRY_ICON_DP))))return NULL;
-	icon->image=image;
-	icon->source=(lv_image_dsc_t){
-		.header={
-			.magic=LV_IMAGE_HEADER_MAGIC,.cf=LV_COLOR_FORMAT_ARGB8888,
-			.w=image->width,.h=image->height,.stride=(uint32_t)image->stride,
-		},
-		.data_size=(uint32_t)image->size,
-		.data=(const uint8_t*)image->pixels,
-	};
-	return &icon->source;
-}
-
-/*
- * An entry leads with the icon of what it starts, AuxiliaryOS with its own
- * logo; the glyphs stand in when the theme cannot be read. A disk entry
- * names where it came from at the end.
- */
 static lv_obj_t*bootmenu_ui_add_card(bootmenu_ui*ui,const bootmenu_entry*entry){
 	bool builtin=entry->action==BOOTMENU_ACTION_CONTINUE;
-	const char*detail=builtin?_(entry->detail):entry->detail;
-	const lv_image_dsc_t*icon=bootmenu_ui_icon_source(
-		ui,builtin?"auxiliaryos-logo":entry->icon[0]?entry->icon:"uefi"
-	);
-	lv_obj_t*card=aux_m3_list_item(
-		ui->entries,icon?NULL:builtin?LV_SYMBOL_HOME:LV_SYMBOL_DRIVE,
-		builtin?_(entry->title):entry->title,detail[0]?detail:NULL
-	);
-	if(icon){
-		lv_obj_t*image=lv_image_create(card);
-		lv_image_set_src(image,icon);
-		lv_obj_remove_flag(image,LV_OBJ_FLAG_CLICKABLE);
-		lv_obj_move_to_index(image,0);
-	}
-	/* A card of its own: the selected one still takes the theme's selected colour. */
-	lv_obj_set_style_bg_color(card,aux_m3_scheme_current()->surface_container,0);
-	lv_obj_set_style_bg_opa(card,LV_OPA_COVER,0);
-	lv_obj_set_style_radius(card,aux_m3_dp(16),0);
-	if(!builtin)(void)aux_m3_list_item_value(card,bootmenu_ui_badge(entry));
+	bool folder=entry->action==BOOTMENU_ACTION_FOLDER;
+	simple_palette colors=simple_colors(ui->theme);
+	lv_obj_t*card=aux_m3_list_item(ui->entries,bootmenu_ui_glyph(entry),
+		builtin?_(entry->title):entry->title,NULL);
+	lv_obj_t*icon=lv_obj_get_child(card,0);
+	lv_obj_t*headline=lv_obj_get_child(lv_obj_get_child(card,-2),0);
+	lv_obj_t*mark=folder?aux_m3_list_item_chevron(card):aux_m3_list_item_value(card,LV_SYMBOL_OK);
+	lv_obj_set_height(card,aux_m3_dp(52));
+	lv_obj_set_style_pad_hor(card,aux_m3_dp(16),0);
+	lv_obj_set_style_pad_column(card,aux_m3_dp(12),0);
+	lv_obj_set_style_radius(card,aux_m3_dp(12),0);
+	lv_obj_set_style_bg_opa(card,LV_OPA_TRANSP,0);
+	lv_obj_set_style_bg_color(card,colors.fill,LV_STATE_CHECKED);
+	lv_obj_set_style_bg_opa(card,LV_OPA_COVER,LV_STATE_CHECKED);
+	lv_obj_set_style_bg_color(card,colors.rule,LV_STATE_PRESSED);
+	lv_obj_set_style_bg_opa(card,LV_OPA_COVER,LV_STATE_PRESSED);
+	lv_obj_set_style_outline_color(card,colors.muted,LV_STATE_FOCUS_KEY);
+	lv_obj_set_style_text_color(icon,colors.muted,0);
+	lv_obj_set_style_text_font(icon,aux_lv_font_px(17),0);
+	lv_obj_set_style_text_color(headline,colors.ink,0);
+	lv_obj_set_style_text_font(headline,aux_lv_font_px(17),0);
+	simple_tracking(headline,17);
+	lv_label_set_long_mode(headline,LV_LABEL_LONG_DOT);
+	lv_obj_set_height(headline,lv_font_get_line_height(aux_lv_font_px(17)));
+	lv_obj_set_style_text_color(mark,folder?colors.muted:colors.ink,0);
+	lv_obj_set_style_text_font(mark,aux_lv_font_px(13),0);
+	if(!folder)lv_obj_set_style_opa(mark,LV_OPA_TRANSP,0);
 	lv_obj_add_flag(card,LV_OBJ_FLAG_SCROLL_ON_FOCUS);
 	lv_obj_add_event_cb(card,bootmenu_ui_card_clicked,LV_EVENT_CLICKED,ui);
 	lv_obj_add_event_cb(card,bootmenu_ui_interaction,LV_EVENT_PRESSED,ui);
@@ -459,7 +448,6 @@ static int bootmenu_ui_add_cards(bootmenu_ui*ui,size_t first){
 	if(ui->group)lv_group_add_obj(ui->group,ui->boot_button);
 	ui->focus_programmatic=false;
 	lv_obj_update_layout(ui->screen);
-	bootmenu_ui_layout_entries(ui);
 	return 0;
 }
 
@@ -512,6 +500,7 @@ static size_t bootmenu_ui_folder(bootmenu_ui*ui,const char*preferred,bool focus)
 	if(selected==ui->list.count)selected=desktop;
 	if(selected==ui->list.count&&(!preferred||!ui->chosen))selected=first;
 	bootmenu_ui_mark(ui,selected,focus);
+	if(first==ui->list.count&&!ui->boot_error[0])bootmenu_ui_set_status(ui,NULL);
 	if(selected==ui->list.count&&first<ui->list.count&&!ui->boot_error[0])
 		bootmenu_ui_set_status(ui,_("The selected entry is gone. Select another one."));
 	return selected;
@@ -576,11 +565,16 @@ static void bootmenu_ui_update_countdown(bootmenu_ui*ui){
 	char text[BOOTMENU_TEXT_MAX*2U+256U];
 	const bootmenu_entry*entry=ui->selected<ui->list.count?&ui->list.entries[ui->selected]:NULL;
 	if(!entry)return;
-	if(ui->entries_error[0])snprintf(text,sizeof(text),_("Auto boot in %d seconds: %s; %s"),
-		ui->remaining,entry->action==BOOTMENU_ACTION_CONTINUE?_(entry->title):entry->title,
-		ui->entries_error);
-	else snprintf(text,sizeof(text),_("Auto boot in %d seconds: %s"),ui->remaining,
-		entry->action==BOOTMENU_ACTION_CONTINUE?_(entry->title):entry->title);
+	if(ui->countdown){
+		lv_bar_set_value(ui->progress,lv_bar_get_max_value(ui->progress)-ui->remaining,LV_ANIM_OFF);
+		lv_obj_set_style_opa(ui->progress,LV_OPA_COVER,0);
+	}
+	const char*title=entry->action==BOOTMENU_ACTION_CONTINUE?_(entry->title):entry->title;
+	if(ui->countdown){
+		lv_label_set_text_fmt(ui->seconds,"%d s",ui->remaining);
+		lv_obj_remove_flag(ui->seconds,LV_OBJ_FLAG_HIDDEN);
+	}
+	snprintf(text,sizeof(text),"%s%s%s",title,ui->entries_error[0]?" · ":"",ui->entries_error);
 	bootmenu_ui_set_status(ui,text);
 }
 
@@ -613,6 +607,7 @@ static void bootmenu_ui_start_countdown(bootmenu_ui*ui,int seconds){
 		return;
 	}
 	ui->remaining=seconds;
+	lv_bar_set_range(ui->progress,0,seconds);
 	ui->countdown=lv_timer_create(bootmenu_ui_tick,1000,ui);
 	bootmenu_ui_update_countdown(ui);
 }
@@ -654,27 +649,6 @@ static void bootmenu_ui_add_builtin(bootmenu_list*list){
 	entry->action=BOOTMENU_ACTION_CONTINUE;
 }
 
-/* The logo from the same SVG the kernel's boot screen draws, so one can become the other. */
-static void bootmenu_ui_add_logo(bootmenu_ui*ui,lv_obj_t*parent){
-	int32_t side=aux_m3_dp(BOOTMENU_LOGO_DP);
-	gui_image*image;
-	if(side<=0||!(image=gui_icon_get("auxiliaryos-logo",(uint32_t)side)))return;
-	ui->logo_image=image;
-	ui->logo_source=(lv_image_dsc_t){
-		.header={
-			.magic=LV_IMAGE_HEADER_MAGIC,.cf=LV_COLOR_FORMAT_ARGB8888,
-			.w=image->width,.h=image->height,.stride=(uint32_t)image->stride,
-		},
-		.data_size=(uint32_t)image->size,
-		.data=(const uint8_t*)image->pixels,
-	};
-	ui->logo=lv_image_create(parent);
-	lv_image_set_src(ui->logo,&ui->logo_source);
-	/* A margin, not padding: the image is centred in the whole object, padding included. */
-	lv_obj_set_style_margin_bottom(ui->logo,aux_m3_dp(16),0);
-	lv_obj_remove_flag(ui->logo,LV_OBJ_FLAG_CLICKABLE);
-}
-
 static lv_obj_t*bootmenu_ui_column(lv_obj_t*parent){
 	lv_obj_t*column=lv_obj_create(parent);
 	lv_obj_remove_flag(column,LV_OBJ_FLAG_SCROLLABLE);
@@ -682,14 +656,9 @@ static lv_obj_t*bootmenu_ui_column(lv_obj_t*parent){
 	return column;
 }
 
-/*
- * At boot the menu is the whole screen: a headline over the entries, laid out
- * across its width. As an app it is a window with an app bar. Both end in the
- * status line and the button that boots the selected entry.
- */
 static void bootmenu_ui_build(bootmenu_ui*ui){
-	lv_obj_t*screen=ui->screen,*column,*footer,*text;
-	int32_t edge;
+	lv_obj_t*screen=ui->screen,*column,*footer,*actions;
+	simple_palette colors=simple_colors(ui->theme);
 	lv_display_t*display=lv_obj_get_display(screen);
 	if(display){
 		const char*id=ui->theme_pack[0]?ui->theme_pack:
@@ -704,77 +673,114 @@ static void bootmenu_ui_build(bootmenu_ui*ui){
 	}
 	/* The screen took its styles when it was made; give it the theme's. */
 	lv_theme_apply(screen);
+	lv_obj_set_style_bg_color(screen,colors.surface,0);
 	lv_obj_remove_flag(screen,LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_add_event_cb(screen,bootmenu_ui_interaction,LV_EVENT_PRESSED,ui);
 
+	lv_obj_set_flex_flow(screen,LV_FLEX_FLOW_COLUMN);
 	if(ui->app){
-		lv_obj_set_flex_flow(screen,LV_FLEX_FLOW_COLUMN);
 		(void)aux_m3_app_bar(screen,NULL,_("Boot Manager"));
 		column=screen;
 	}else{
+		int32_t width=lv_display_get_horizontal_resolution(display);
+		int32_t height=lv_display_get_vertical_resolution(display);
+		bool compact=height<aux_m3_dp(480);
+		bool bottom=width<aux_m3_dp(600)&&height>width;
+		lv_obj_set_flex_align(screen,bottom?LV_FLEX_ALIGN_END:LV_FLEX_ALIGN_CENTER,
+			LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
+		lv_obj_set_style_pad_hor(screen,aux_m3_dp(compact?16:24),0);
+		lv_obj_set_style_pad_ver(screen,aux_m3_dp(compact?8:32),0);
 		column=bootmenu_ui_column(screen);
-		lv_obj_set_size(column,LV_PCT(100),LV_PCT(100));
-		/* The whole width, with a margin that grows with the screen. */
-		edge=(int32_t)ui->width/20;
-		if(edge<aux_m3_dp(24))edge=aux_m3_dp(24);
-		lv_obj_set_style_pad_hor(column,edge,0);
-		lv_obj_set_style_pad_top(column,aux_m3_dp(48),0);
-		lv_obj_set_style_pad_row(column,aux_m3_dp(8),0);
+		lv_obj_set_size(column,LV_PCT(100),LV_SIZE_CONTENT);
+		lv_obj_set_style_max_width(column,aux_m3_dp(BOOTMENU_COLUMN_DP),0);
+		lv_obj_set_style_pad_row(column,aux_m3_dp(compact?8:16),0);
 		lv_obj_remove_flag(column,LV_OBJ_FLAG_CLICKABLE);
-		bootmenu_ui_add_logo(ui,column);
-		(void)aux_m3_text(column,AUX_M3_TEXT_HEADLINE,_("Boot Menu"));
-		text=aux_m3_text(column,AUX_M3_TEXT_BODY,_("Choose what to start"));
-		aux_m3_text_set_variant(text);
-		lv_obj_set_style_pad_bottom(text,aux_m3_dp(8),0);
+		lv_obj_t*title=aux_m3_text(column,AUX_M3_TEXT_HEADLINE,_("Boot Menu"));
+		lv_obj_set_style_text_font(title,aux_lv_font_bold(compact?17:24),0);
+		simple_tracking(title,compact?17:24);
+		lv_obj_set_style_text_color(title,colors.ink,0);
+		lv_obj_set_style_pad_left(title,aux_m3_dp(12),0);
+		lv_obj_set_style_pad_bottom(title,aux_m3_dp(compact?0:8),0);
 	}
 
 	ui->page=aux_m3_page(column);
-	if(ui->app)lv_obj_set_style_pad_top(ui->page,aux_m3_dp(12),0);
-	else lv_obj_set_style_pad_hor(ui->page,0,0);
+	if(!ui->app){
+		lv_obj_set_flex_grow(ui->page,0);
+		lv_obj_set_height(ui->page,LV_SIZE_CONTENT);
+		lv_obj_set_style_pad_all(ui->page,0,0);
+	}
 	lv_obj_add_event_cb(ui->page,bootmenu_ui_interaction,LV_EVENT_PRESSED,ui);
 	ui->entries=lv_obj_create(ui->page);
 	lv_obj_set_size(ui->entries,LV_PCT(100),LV_SIZE_CONTENT);
-	lv_obj_set_flex_flow(ui->entries,LV_FLEX_FLOW_ROW_WRAP);
+	lv_obj_set_flex_flow(ui->entries,LV_FLEX_FLOW_COLUMN);
 	lv_obj_set_style_pad_all(ui->entries,0,0);
 	lv_obj_set_style_pad_gap(ui->entries,aux_m3_dp(BOOTMENU_ENTRY_GAP_DP),0);
 	lv_obj_remove_flag(ui->entries,LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_remove_flag(ui->entries,LV_OBJ_FLAG_CLICKABLE);
-	lv_obj_add_event_cb(ui->entries,bootmenu_ui_entries_resized,LV_EVENT_SIZE_CHANGED,ui);
 
-	footer = bootmenu_ui_column(column);
-	lv_obj_set_size(footer, LV_PCT(100), LV_SIZE_CONTENT);
-	lv_obj_set_flex_flow(footer, LV_FLEX_FLOW_ROW);
-	lv_obj_set_flex_align(footer, LV_FLEX_ALIGN_END,
-			      LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-	if (ui->app) {
-		const aux_m3_scheme *scheme = aux_m3_scheme_current();
+	footer=bootmenu_ui_column(column);
+	lv_obj_set_size(footer,LV_PCT(100),LV_SIZE_CONTENT);
+	lv_obj_set_style_pad_hor(footer,aux_m3_dp(ui->app?16:4),0);
+	lv_obj_set_style_pad_bottom(footer,aux_m3_dp(ui->app?12:0),0);
+	lv_obj_set_style_pad_row(footer,aux_m3_dp(10),0);
+	if(lv_display_get_vertical_resolution(display)>=aux_m3_dp(480))
+		lv_obj_set_style_pad_top(footer,aux_m3_dp(16),0);
+	lv_obj_remove_flag(footer,LV_OBJ_FLAG_CLICKABLE);
 
-		lv_obj_set_style_bg_color(footer, scheme->surface_container_low, 0);
-		lv_obj_set_style_bg_opa(footer, LV_OPA_COVER, 0);
-		lv_obj_set_style_border_color(footer, scheme->outline_variant, 0);
-		lv_obj_set_style_border_width(footer, aux_m3_dp(1), 0);
-		lv_obj_set_style_border_side(footer, LV_BORDER_SIDE_TOP, 0);
-	}
-	lv_obj_set_style_pad_hor(footer, aux_m3_dp(ui->app ? 16 : 0), 0);
-	lv_obj_set_style_pad_ver(footer, aux_m3_dp(ui->app ? 10 : 16), 0);
-	lv_obj_set_style_pad_column(footer, aux_m3_dp(12), 0);
-	lv_obj_remove_flag(footer, LV_OBJ_FLAG_CLICKABLE);
-
-	ui->status=aux_m3_text(footer,AUX_M3_TEXT_BODY_SMALL,"");
-	aux_m3_text_set_variant(ui->status);
+	lv_obj_t*line=bootmenu_ui_column(footer);
+	lv_obj_set_size(line,LV_PCT(100),LV_SIZE_CONTENT);
+	lv_obj_set_flex_flow(line,LV_FLEX_FLOW_ROW);
+	lv_obj_set_style_pad_column(line,aux_m3_dp(8),0);
+	ui->status=aux_m3_text(line,AUX_M3_TEXT_BODY_SMALL,"");
+	ui->seconds=aux_m3_text(line,AUX_M3_TEXT_BODY_SMALL,"");
+	lv_obj_set_style_text_font(ui->status,aux_lv_font_px(13),0);
+	lv_obj_set_style_text_font(ui->seconds,aux_lv_font_bold(13),0);
+	lv_obj_set_style_text_color(ui->status,colors.muted,0);
+	lv_obj_set_style_text_color(ui->seconds,colors.muted,0);
+	lv_obj_add_flag(ui->seconds,LV_OBJ_FLAG_HIDDEN);
 	lv_obj_set_flex_grow(ui->status,1);
+	lv_obj_set_height(ui->status,lv_font_get_line_height(aux_lv_font_px(13)));
 	lv_label_set_long_mode(ui->status,LV_LABEL_LONG_DOT);
-	lv_obj_add_flag(ui->status,LV_OBJ_FLAG_HIDDEN);
+	ui->progress=aux_m3_progress_linear(footer,0,1);
+	lv_obj_set_height(ui->progress,aux_m3_dp(2));
+	lv_obj_set_style_bg_color(ui->progress,colors.rule,0);
+	lv_obj_set_style_bg_opa(ui->progress,LV_OPA_COVER,0);
+	lv_obj_set_style_bg_color(ui->progress,colors.ink,LV_PART_INDICATOR);
+	lv_obj_set_style_opa(ui->progress,LV_OPA_TRANSP,0);
 
-	ui->back_button=aux_m3_button(footer,AUX_M3_BUTTON_OUTLINED,NULL,_("Back"));
+	actions=bootmenu_ui_column(footer);
+	lv_obj_set_size(actions,LV_PCT(100),LV_SIZE_CONTENT);
+	lv_obj_set_flex_flow(actions,LV_FLEX_FLOW_ROW);
+	lv_obj_set_style_pad_column(actions,aux_m3_dp(8),0);
+	ui->back_button=aux_m3_button(actions,AUX_M3_BUTTON_OUTLINED,NULL,_("Back"));
 	lv_obj_add_flag(ui->back_button,LV_OBJ_FLAG_HIDDEN);
 	lv_obj_add_event_cb(ui->back_button,bootmenu_ui_back,LV_EVENT_CLICKED,ui);
 	lv_obj_add_event_cb(ui->back_button,bootmenu_ui_interaction,LV_EVENT_FOCUSED,ui);
 	if(ui->group)lv_group_add_obj(ui->group,ui->back_button);
-	ui->boot_button=aux_m3_button(footer,AUX_M3_BUTTON_FILLED,LV_SYMBOL_POWER,_("Boot"));
+	ui->boot_button=aux_m3_button(actions,AUX_M3_BUTTON_FILLED,NULL,_("Boot"));
+	lv_obj_set_flex_grow(ui->boot_button,1);
+	lv_obj_set_height(ui->boot_button,aux_m3_dp(48));
+	lv_obj_set_height(ui->back_button,aux_m3_dp(48));
+	lv_obj_set_style_bg_color(ui->boot_button,colors.ink,0);
+	lv_obj_set_style_bg_color(ui->boot_button,colors.muted,LV_STATE_PRESSED);
+	lv_obj_set_style_outline_color(ui->boot_button,colors.muted,LV_STATE_FOCUS_KEY);
+	lv_obj_set_style_outline_color(ui->back_button,colors.muted,LV_STATE_FOCUS_KEY);
+	lv_obj_set_style_text_color(ui->boot_button,colors.surface,0);
+	lv_obj_set_style_text_font(ui->boot_button,aux_lv_font_bold(16),0);
+	simple_tracking(ui->boot_button,16);
+	lv_obj_set_style_radius(ui->boot_button,LV_RADIUS_CIRCLE,0);
+	lv_obj_set_style_text_color(ui->back_button,colors.ink,0);
+	lv_obj_set_style_border_color(ui->back_button,colors.rule,0);
 	if(ui->app){
-		lv_obj_t*manage=aux_m3_button(footer,AUX_M3_BUTTON_OUTLINED,NULL,_("Manage"));
+		lv_obj_t*manage=aux_m3_button(actions,AUX_M3_BUTTON_OUTLINED,NULL,_("Manage"));
 		lv_obj_add_event_cb(manage,bootmenu_ui_manage_clicked,LV_EVENT_CLICKED,ui);
+	}
+	if(!ui->app){
+		/* Measure the translated heading and controls with an empty list. */
+		lv_obj_update_layout(screen);
+		int32_t available=lv_obj_get_content_height(screen)-lv_obj_get_height(column)
+			+lv_obj_get_height(ui->page);
+		lv_obj_set_style_max_height(ui->page,LV_MAX(1,available),0);
 	}
 	lv_obj_add_event_cb(ui->boot_button,bootmenu_ui_boot_clicked,LV_EVENT_CLICKED,ui);
 	lv_obj_add_event_cb(ui->boot_button,bootmenu_ui_interaction,LV_EVENT_FOCUSED,ui);
@@ -1139,8 +1145,7 @@ static void bootmenu_ui_boot(bootmenu_ui*ui){
 	   (ui->cards[ui->selected]&&lv_obj_has_flag(ui->cards[ui->selected],LV_OBJ_FLAG_HIDDEN)))
 		return;
 	if(entry->action==BOOTMENU_ACTION_FOLDER){
-		strlcpy(ui->folder,entry->id,sizeof(ui->folder));
-		(void)bootmenu_ui_folder(ui,NULL,true);
+		bootmenu_ui_open_folder(ui,entry);
 		return;
 	}
 	ui->one_shot_error[0]=0;
@@ -1165,22 +1170,12 @@ static void bootmenu_ui_fallback(bootmenu_ui*ui){
 		bootmenu_ui_select_error(ui,ui->list.entries[ui->selected].title);
 }
 
-/* Everything but the logo, from hidden (0) to shown (255), over a screen going from black to the theme's surface. */
-static void bootmenu_ui_reveal(bootmenu_ui*ui,lv_obj_t*column,lv_color_t surface,uint8_t amount){
-	uint32_t count=lv_obj_get_child_count(column);
-	lv_obj_set_style_bg_color(ui->screen,lv_color_mix(surface,lv_color_black(),amount),0);
-	for(uint32_t index=0;index<count;index++){
-		lv_obj_t*child=lv_obj_get_child(column,(int32_t)index);
-		if(child!=ui->logo)lv_obj_set_style_opa(child,amount,0);
-	}
+/* Fade in the column after the kernel releases its splash. */
+static void bootmenu_ui_reveal(bootmenu_ui*ui,uint8_t amount){
+	lv_obj_set_style_bg_color(ui->screen,lv_color_mix(ui->surface,lv_color_black(),amount),0);
+	lv_obj_set_style_opa(lv_obj_get_parent(ui->page),amount,0);
 }
 
-/*
- * The kernel's logo comes to rest where this menu draws its own; the menu's
- * first frame is that very picture, black but for the logo, and the rest of
- * the menu fades in around it. The window stays opaque: fading the window
- * itself makes the compositor blend the whole screen for every step.
- */
 /* The app, painted, is shown by the manager with its frame; without one it shows itself. */
 static void bootmenu_ui_show_app(bootmenu_ui*ui){
 	char path[GUI_WINDOW_PATH_MAX];
@@ -1189,31 +1184,18 @@ static void bootmenu_ui_show_app(bootmenu_ui*ui){
 	(void)gui_window_client_set_visible(aux_lv_window_client(ui->window),true,1);
 }
 
-/* Before the window's first frame: everything but the logo hidden, so that frame is the kernel's picture. */
 static void bootmenu_ui_hide_for_reveal(bootmenu_ui*ui){
-	lv_obj_t*column=ui->logo?lv_obj_get_parent(ui->logo):NULL;
 	ui->surface=lv_obj_get_style_bg_color(ui->screen,0);
-	if(column)bootmenu_ui_reveal(ui,column,ui->surface,LV_OPA_TRANSP);
+	bootmenu_ui_reveal(ui,LV_OPA_TRANSP);
 }
 
 static void bootmenu_ui_take_screen(bootmenu_ui*ui){
 	gui_window_client*client=aux_lv_window_client(ui->window);
-	lv_obj_t*column=ui->logo?lv_obj_get_parent(ui->logo):NULL;
-	lv_color_t surface=ui->surface;
-	int64_t x=0,y=0;
-	uint32_t size=0;
-	if(column){
-		lv_area_t at;
-		lv_obj_update_layout(ui->screen);
-		lv_obj_get_coords(ui->logo,&at);
-		x=at.x1,y=at.y1,size=(uint32_t)lv_area_get_width(&at);
-		(void)aux_lv_window_poll(ui->window,0);
-	}
-	(void)gui_window_client_boot_logo(client,WINDOW_BOOT_LOGO_EXIT,x,y,size);
+	(void)gui_window_client_boot_logo(client,WINDOW_BOOT_LOGO_EXIT,0,0,0);
 	(void)gui_window_client_set_visible(client,true,1);
-	for(unsigned step=1;column&&step<=BOOTMENU_FADE_STEPS;step++){
+	for(unsigned step=1;step<=BOOTMENU_FADE_STEPS;step++){
 		if(aux_lv_window_poll(ui->window,BOOTMENU_FADE_STEP_MS)<0)break;
-		bootmenu_ui_reveal(ui,column,surface,(uint8_t)(255U*step/BOOTMENU_FADE_STEPS));
+		bootmenu_ui_reveal(ui,(uint8_t)(255U*step/BOOTMENU_FADE_STEPS));
 	}
 	(void)aux_lv_window_poll(ui->window,0);
 	(void)gui_window_client_boot_logo(client,WINDOW_BOOT_LOGO_DONE,0,0,0);
@@ -1326,9 +1308,6 @@ void bootmenu_ui_destroy(bootmenu_ui*ui){
 	if(ui->entries_watch>=0)(void)ipcbus_close(ui->entries_watch);
 	if(ui->shown_watch>=0)(void)ipcbus_close(ui->shown_watch);
 	free(ui->cards);
-	if(ui->logo_image)gui_image_put(ui->logo_image);
-	for(size_t index=0;index<ui->icon_count;index++)
-		if(ui->icons[index].image)gui_image_put(ui->icons[index].image);
 	bootmenu_list_clear(&ui->list);
 	memset(ui,0,sizeof(*ui));
 }

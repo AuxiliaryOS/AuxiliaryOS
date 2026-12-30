@@ -38,6 +38,11 @@ let loading = false;
 let notice = '';
 let grid = false;
 let wide = false;
+let split = false;
+let sideList = null;
+let sidePath = '';
+let sideOpening = null;
+let sideCount = 0;
 let columnCount = 3;
 let lastClick = { path: '', time: 0 };
 let crumbTargets = [];
@@ -172,7 +177,72 @@ function bindTiles(row, index) {
     ui.enabled(row.find('t' + at), !!item);
   }
 }
+/* The second pane can browse independently. Mutations stay in the primary
+ * pane, so changing the destination never changes the source selection. */
+function sideLoad(path) {
+  if (!split) return;
+  try {
+    sideOpening = { id: native('fm.side', path, showHidden), path: path };
+    ui.text(find('side_status'), T('Loading'));
+    ui.enabled(find('side_swap'), false);
+  } catch (error) { ui.text(find('side_status'), failText(error)); }
+}
+function sideStep(id, found) {
+  if (!split) return;
+  let moved = false;
+  if (sideOpening && id === sideOpening.id) {
+    const next = sideOpening.path;
+    sideOpening = null;
+    if (!found.failed) {
+      moved = sidePath !== next;
+      sidePath = next;
+      ui.text(find('side_path'), sidePath);
+    }
+    ui.enabled(find('side_swap'), !!sidePath);
+    ui.enabled(find('side_up'), !!sidePath && sidePath !== '/');
+    if (found.failed) { ui.text(find('side_status'), found.error || T('Cannot read directory')); return; }
+  }
+  sideCount = found.count;
+  sideList.setCount(sideCount);
+  sideList.refresh();
+  if (moved && sideCount) sideList.scrollTo(0);
+  ui.text(find('side_status'), found.error || sideCount + ' ' + T('items'));
+}
+function setSplit(enabled) {
+  if (split === enabled) return;
+  split = enabled;
+  ui.visible(find('side'), split);
+  if (!split) {
+    sideOpening = null;
+    sideCount = 0;
+    if (sideList) sideList.setCount(0);
+    native('fm.side', '', false);
+    return;
+  }
+  ui.enabled(find('side_up'), false);
+  ui.enabled(find('side_swap'), false);
+  if (!sideList) sideList = ui.vlist(find('side_list'), {
+    count: 0, rowHeight: 56,
+    key: index => native('fm.key', 2, index, 1),
+    bind: row => {
+      const item = native('fm.item', 2, row.index);
+      return { label: icon(item) + '  ' + item.name, detail: details(item) };
+    },
+    activate: event => {
+      if (!split || sideOpening || typeof event.key !== 'string') return;
+      const index = native('fm.locate', 2, event.key, 0);
+      if (index < 0) return;
+      const item = native('fm.item', 2, index);
+      if (item.type === 'directory') sideLoad(item.path);
+      else activate(item);
+    },
+  });
+  sideLoad(sidePath || cwd);
+}
 function resized(view) {
+  /* Both panes share the remaining width equally, separated by 16 dp. */
+  const available = (split ? view.width * 2 + 16 : view.width) + 16;
+  if (split ? available < 832 : available >= 840) setSplit(!split);
   const nextWide = view.width >= 560;
   const nextCount = Math.max(2, Math.min(TILES, Math.floor(view.width / 110)));
   const changed = nextWide !== wide || (grid && nextCount !== columnCount);
@@ -182,7 +252,7 @@ function resized(view) {
   ui.visible(sorts, !wide || grid);
   if (!changed || !list) return;
   list.setColumns(columns());
-  if (!grid) list.setRowHeight(wide ? 40 : 56);
+  if (!grid) list.setRowHeight(wide ? 48 : 56);
   list.setCount(listCount());
   list.refresh();
 }
@@ -199,7 +269,7 @@ function installList() {
   ui.visible(head, wide && !grid);
   ui.visible(sorts, !wide || grid);
   const options = {
-    count: listCount(), multiple: true, rowHeight: grid ? 96 : wide ? 40 : 56,
+    count: listCount(), multiple: true, rowHeight: grid ? 96 : wide ? 48 : 56,
     template: grid ? 'tiles' : 'entry',
     columns: columns(), bind: grid ? bindTiles : bindEntry, resize: resized,
     key: rowKey,
@@ -292,7 +362,10 @@ function loadDirectory(path, commit) {
   return true;
 }
 /* After an operation: read the folder again, unless another one is coming. */
-function reload() { if (!opening || opening.path === cwd) loadDirectory(cwd); }
+function reload() {
+  if (!opening || opening.path === cwd) loadDirectory(cwd);
+  if (split && !sideOpening) sideLoad(sidePath || cwd);
+}
 function openFailed(message) {
   const failed = opening;
   opening = null;
@@ -322,6 +395,7 @@ function viewStep(event) {
   try { found = native('fm.view_take', id); }
   catch (error) { report(cwd, error); return; }
   if (!found) return;
+  if (found.view === 2) { sideStep(id, found); return; }
   if (found.view === 1) { chooserStep(id, found); return; }
   let moved = false;
   if (opening && id === opening.id) {
@@ -527,7 +601,7 @@ function askDestination(move) {
   const paths = selectedPaths();
   if (!paths.length) { setStatus(T('Select items')); return; }
   ui.dialog({ title: T(move ? 'Move' : 'Copy'), fields: [{
-    name: 'destination', label: T('Destination'), value: cwd,
+    name: 'destination', label: T('Destination'), value: split && sidePath && !sideOpening ? sidePath : cwd,
     validate: text => isDirectory(text) ? '' : T('Enter an existing folder'),
   }], actions: [{ id: 'confirm', label: T('Confirm'), kind: 'filled' },
     { id: 'browse', label: T('Browse'), kind: 'secondary' },
@@ -643,7 +717,7 @@ function onClearSearch() {
   ui.visible(searchRow, false);
   loadDirectory(cwd);
 }
-function onHidden() { showHidden = !showHidden; loadDirectory(cwd); }
+function onHidden() { showHidden = !showHidden; reload(); }
 function onView() {
   grid = !grid;
   installList();
@@ -671,7 +745,10 @@ function onForward() {
   });
 }
 function onUp() { if (cwd !== '/') navigate(parent(cwd)); }
-function onRefresh() { searching ? onSearch() : loadDirectory(cwd); }
+function onRefresh() {
+  if (searching) onSearch(); else loadDirectory(cwd);
+  if (!sideOpening) sideLoad(sidePath || cwd);
+}
 function showBookmarks() {
   ui.sheet({ title: T('Bookmarks'),
     items: bookmarks.map((path, at) => ({ id: String(at), label: path, enabled: true })) },
@@ -859,6 +936,16 @@ app.on('back', () => {
   if (onBack()) opening.drop = true;
   else { backStack.pop(); updateActions(); }
   return true;
+});
+ui.on('on_side_up', () => { if (sidePath && !sideOpening) sideLoad(parent(sidePath)); });
+ui.on('on_side_swap', () => {
+  if (!settled() || !split || !sidePath || sideOpening) return;
+  const from = cwd;
+  loadDirectory(sidePath, () => {
+    backStack.push(from);
+    forwardStack = [];
+    sideLoad(from);
+  });
 });
 ui.on('on_back', onBack);
 ui.on('on_forward', onForward);

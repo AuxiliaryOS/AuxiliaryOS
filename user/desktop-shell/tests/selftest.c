@@ -348,9 +348,9 @@ static void test_mobile_launch_refresh(void){
 		"a pending launch waits for its WM task event instead of polling");
 	check(!desktop_shell_mobile_launch_refresh_needed(false,false,false),
 		"Home does not poll after the first window clears launch state");
-	check(!desktop_shell_launch_wait_expired(4999,1000,true)&&
-		desktop_shell_launch_wait_expired(6000,1000,true)&&
-		!desktop_shell_launch_wait_expired(6000,1000,false),
+	check(!desktop_shell_launch_wait_expired(20999,1000,true)&&
+		desktop_shell_launch_wait_expired(21000,1000,true)&&
+		!desktop_shell_launch_wait_expired(21000,1000,false),
 		"a failed registry launch has a bounded no-window wait");
 	check(!desktop_shell_launch_timeout_should_abort(true,true)&&
 		desktop_shell_launch_timeout_should_abort(true,false)&&

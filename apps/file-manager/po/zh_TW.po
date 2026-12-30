@@ -233,3 +233,6 @@ msgstr "個資料夾無法讀取"
 
 msgid "Too many results, showing the first"
 msgstr "結果過多，僅顯示前面的項目"
+
+msgid "Swap panes"
+msgstr "交換窗格"

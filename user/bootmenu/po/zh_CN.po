@@ -74,3 +74,6 @@ msgstr "所选的启动项已不存在，请重新选择。"
 #, c-format
 msgid "Starting %s..."
 msgstr "正在启动 %s..."
+
+msgid "Open"
+msgstr "打开"

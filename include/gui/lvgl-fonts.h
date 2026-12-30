@@ -33,6 +33,7 @@ extern const lv_font_t*aux_lv_font_normal(void);
 extern const lv_font_t*aux_lv_font_large(void);
 /* The UI face at base_px, a size at SHELL_PREFS_DPI_DEFAULT; made on first use. */
 extern const lv_font_t*aux_lv_font_px(uint32_t base_px);
+extern const lv_font_t*aux_lv_font_bold(uint32_t base_px);
 /*
  * The same for a size that comes and goes, as a zoom: NULL with ENOSPC when all
  * sizes are in use. Give it back with aux_lv_font_px_put once no widget has it.
