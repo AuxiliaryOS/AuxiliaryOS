@@ -33,7 +33,8 @@
 #define FM_ITEMS_MAX 1000000U
 #define FM_VIEW_MAIN 0U
 #define FM_VIEW_CHOOSER 1U
-#define FM_VIEWS 2U
+#define FM_VIEW_SIDE 2U
+#define FM_VIEWS 3U
 /* With this many replaced views still running, no other folder is opened. */
 #define FM_RETIRED 16U
 
@@ -438,6 +439,29 @@ static int fm_search_start(struct script *script, script_value *args,
 	return fm_view_open(fm_get_context(script), FM_VIEW_MAIN,
 			    ipcbus_value_as_string(args[0].value, NULL), query,
 			    FILE_MANAGER_LISTING_HIDDEN, false, result);
+}
+
+/* A separate listing keeps the second pane stable while the chooser is open. */
+static int fm_side(struct script *script, script_value *args, size_t count,
+	script_value *result)
+{
+	fm_context *context = fm_get_context(script);
+	const char *path = ipcbus_value_as_string(args[0].value, NULL);
+	bool hidden;
+
+	(void)count;
+	if (!path || !ipcbus_value_as_bool(args[1].value, &hidden)) {
+		errno = EINVAL;
+		return -1;
+	}
+	if (!*path) {
+		fm_view_retire(context, &context->pending[FM_VIEW_SIDE]);
+		fm_view_retire(context, &context->views[FM_VIEW_SIDE]);
+		result->value = ipcbus_value_int(0);
+		return result->value ? 0 : -1;
+	}
+	return fm_view_open(context, FM_VIEW_SIDE, path, NULL,
+			    hidden ? FILE_MANAGER_LISTING_HIDDEN : 0U, false, result);
 }
 
 static int fm_choose(struct script *script, script_value *args, size_t count,
@@ -1969,6 +1993,7 @@ static void fm_stop(void *opaque)
 
 static const script_api fm_apis[] = {
 	{"fm.load", "sbb", 'v', fm_load},
+	{"fm.side", "sb", 'v', fm_side},
 	{"fm.choose", "s", 'v', fm_choose},
 	{"fm.choose_close", "", '-', fm_choose_close},
 	{"fm.view_take", "i", 'v', fm_view_take},
