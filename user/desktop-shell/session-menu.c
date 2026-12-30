@@ -4,6 +4,7 @@
 #include<gui/i18n.h>
 #include<gui/lvgl-fonts.h>
 #include<gui/lvgl-material.h>
+#include<gui/simple-ui.h>
 #include<errno.h>
 #include<linux/input-event-codes.h>
 #include<lvgl.h>
@@ -109,7 +110,7 @@ static int shell_session_accessibility_publish(shell_session_menu*menu){
 	)<0)return -1;
 	if(shell_session_accessibility_add(
 		menu,SHELL_SESSION_ACCESSIBILITY_CANCEL_ID,SHELL_SESSION_ACCESSIBILITY_DIALOG_ID,
-		GUI_ACCESSIBILITY_ROLE_BUTTON,shell_session_object_rect(menu->cancel_button),
+		GUI_ACCESSIBILITY_ROLE_BUTTON,shell_session_object_rect(menu->pending==SHELL_SESSION_ACTION_NONE?menu->close_button:menu->cancel_button),
 		menu->pending==SHELL_SESSION_ACTION_NONE?_("Cancel"):_("Back"),activate
 	)<0)return -1;
 	menu->accessibility.focused_id=menu->focused_id;
@@ -158,22 +159,26 @@ static void shell_session_menu_update(shell_session_menu*menu){
 		menu->title,confirming?shell_session_action_name(menu->pending):_("Session")
 	);
 	lv_label_set_text(menu->message,shell_session_action_prompt(menu->pending));
-	if(confirming)lv_obj_add_flag(menu->options,LV_OBJ_FLAG_HIDDEN);
-	else lv_obj_remove_flag(menu->options,LV_OBJ_FLAG_HIDDEN);
+	lv_obj_t*actions=lv_obj_get_parent(menu->confirm_button);
 	if(confirming){
-		aux_m3_scheme scheme;
+		simple_palette colors=simple_colors(menu->theme);
 		bool power=menu->pending==SHELL_SESSION_ACTION_POWER_OFF;
-		aux_m3_scheme_for(&scheme,menu->theme);
-		lv_obj_remove_flag(menu->confirm_button,LV_OBJ_FLAG_HIDDEN);
-		/* Turning the machine off is the destructive one. */
-		lv_obj_set_style_bg_color(menu->confirm_button,power?scheme.error:scheme.primary,0);
-		lv_obj_set_style_text_color(menu->confirm_button,power?scheme.on_error:scheme.on_primary,0);
+		lv_obj_add_flag(menu->options,LV_OBJ_FLAG_HIDDEN);
+		lv_obj_add_flag(menu->close_button,LV_OBJ_FLAG_HIDDEN);
+		lv_obj_remove_flag(menu->title,LV_OBJ_FLAG_HIDDEN);
+		lv_obj_remove_flag(actions,LV_OBJ_FLAG_HIDDEN);
+		lv_obj_set_style_bg_color(menu->confirm_button,power?colors.danger:colors.ink,0);
+		lv_obj_set_style_text_color(menu->confirm_button,colors.surface,0);
 		lv_label_set_text(lv_obj_get_child(menu->confirm_button,0),shell_session_action_name(menu->pending));
-	}else lv_obj_add_flag(menu->confirm_button,LV_OBJ_FLAG_HIDDEN);
-	{
-		lv_obj_t*label=lv_obj_get_child(menu->cancel_button,0);
-		if(label)lv_label_set_text(label,confirming?_("Back"):_("Cancel"));
+		lv_label_set_text(lv_obj_get_child(menu->cancel_button,0),_("Back"));
+	}else{
+		lv_obj_add_flag(menu->title,LV_OBJ_FLAG_HIDDEN);
+		lv_obj_add_flag(actions,LV_OBJ_FLAG_HIDDEN);
+		lv_obj_remove_flag(menu->close_button,LV_OBJ_FLAG_HIDDEN);
+		lv_obj_remove_flag(menu->options,LV_OBJ_FLAG_HIDDEN);
 	}
+	lv_obj_set_style_pad_ver(menu->message,shell_prefs_scale(confirming?20:8,menu->dpi),0);
+	lv_obj_scroll_to_y(menu->panel,0,LV_ANIM_OFF);
 }
 
 int shell_session_menu_select(shell_session_menu*menu,shell_session_action action){
@@ -206,10 +211,11 @@ int shell_session_menu_confirm(shell_session_menu*menu){
 void shell_session_menu_cancel(shell_session_menu*menu){
 	if(!menu||!menu->active)return;
 	if(menu->pending!=SHELL_SESSION_ACTION_NONE){
+		shell_session_action previous=menu->pending;
 		menu->pending=SHELL_SESSION_ACTION_NONE;
-		menu->focused_id=SHELL_SESSION_ACCESSIBILITY_ACTION_BASE+SHELL_SESSION_ACTION_LOCK;
+		menu->focused_id=SHELL_SESSION_ACCESSIBILITY_ACTION_BASE+previous;
 		shell_session_menu_update(menu);
-		lv_group_focus_obj(menu->option_buttons[0]);
+		lv_group_focus_obj(menu->option_buttons[previous-1]);
 		(void)shell_session_menu_present(menu);
 		return;
 	}
@@ -249,17 +255,6 @@ static int32_t shell_session_px(const shell_session_menu*menu,uint32_t length){
 	return (int32_t)shell_prefs_scale(length,menu->dpi);
 }
 
-static const char*shell_session_action_icon(shell_session_action action){
-	switch(action){
-	case SHELL_SESSION_ACTION_LOCK:return "\xEF\x80\xA3";
-	case SHELL_SESSION_ACTION_BOOT_MENU:return LV_SYMBOL_LIST;
-	case SHELL_SESSION_ACTION_LOGOUT:return "\xEF\x8B\xB5";
-	case SHELL_SESSION_ACTION_RESTART:return LV_SYMBOL_REFRESH;
-	case SHELL_SESSION_ACTION_POWER_OFF:return LV_SYMBOL_POWER;
-	default:return "";
-	}
-}
-
 /* Drops the theme's own looks, so the menu's local styles are all there is. */
 static lv_obj_t*shell_session_plain(lv_obj_t*object){
 	lv_obj_remove_style_all(object);
@@ -267,42 +262,33 @@ static lv_obj_t*shell_session_plain(lv_obj_t*object){
 	return object;
 }
 
-/* An action: a round icon over its name, the whole tile one button. */
-static lv_obj_t*shell_session_tile(
-	shell_session_menu*menu,const aux_m3_scheme*scheme,shell_session_action action
-){
-	bool power=action==SHELL_SESSION_ACTION_POWER_OFF;
-	lv_obj_t*tile=shell_session_plain(lv_button_create(menu->options));
-	lv_obj_t*disc=shell_session_plain(lv_obj_create(tile));
-	lv_obj_t*icon=lv_label_create(disc),*name=lv_label_create(tile);
-	int32_t size=shell_session_px(menu,64);
-	lv_obj_set_size(tile,shell_session_px(menu,88),LV_SIZE_CONTENT);
-	lv_obj_set_flex_flow(tile,LV_FLEX_FLOW_COLUMN);
-	lv_obj_set_flex_align(tile,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
-	lv_obj_set_style_pad_row(tile,shell_session_px(menu,8),0);
-	lv_obj_set_style_pad_ver(tile,shell_session_px(menu,6),0);
-	lv_obj_set_style_radius(tile,shell_session_px(menu,16),0);
-	lv_obj_set_style_bg_color(tile,scheme->on_surface,LV_STATE_PRESSED);
-	lv_obj_set_style_bg_opa(tile,LV_OPA_10,LV_STATE_PRESSED);
-	lv_obj_set_style_outline_width(tile,shell_session_px(menu,3),LV_STATE_FOCUS_KEY);
-	lv_obj_set_style_outline_color(tile,scheme->secondary,LV_STATE_FOCUS_KEY);
-	lv_obj_set_size(disc,size,size);
-	lv_obj_remove_flag(disc,LV_OBJ_FLAG_CLICKABLE);
-	lv_obj_set_style_radius(disc,LV_RADIUS_CIRCLE,0);
-	lv_obj_set_style_bg_opa(disc,LV_OPA_COVER,0);
-	lv_obj_set_style_bg_color(disc,power?scheme->error_container:scheme->secondary_container,0);
-	lv_label_set_text(icon,shell_session_action_icon(action));
-	lv_obj_set_style_text_font(icon,aux_lv_font_px(24),0);
-	lv_obj_set_style_text_color(icon,power?scheme->on_error_container:scheme->on_secondary_container,0);
-	lv_obj_center(icon);
-	lv_label_set_text(name,shell_session_action_name(action));
-	lv_obj_set_style_text_font(name,aux_lv_font_px(14),0);
-	lv_obj_set_style_text_color(name,scheme->on_surface,0);
-	lv_obj_set_style_text_align(name,LV_TEXT_ALIGN_CENTER,0);
+static lv_obj_t*shell_session_option(shell_session_menu*menu,shell_session_action action){
+	simple_palette colors=simple_colors(menu->theme);
+	lv_obj_t*row=shell_session_plain(lv_button_create(menu->options));
+	lv_obj_t*name=lv_label_create(row);
+	lv_obj_set_size(row,LV_PCT(100),LV_SIZE_CONTENT);
+	lv_obj_set_style_min_height(row,shell_session_px(menu,52),0);
+	lv_obj_set_style_pad_ver(row,shell_session_px(menu,14),0);
+	lv_obj_set_style_pad_hor(row,shell_session_px(menu,24),0);
+	lv_obj_set_style_bg_color(row,colors.fill,LV_STATE_PRESSED);
+	lv_obj_set_style_bg_opa(row,LV_OPA_COVER,LV_STATE_PRESSED);
+	lv_obj_set_style_bg_color(row,colors.fill,LV_STATE_FOCUS_KEY);
+	lv_obj_set_style_bg_opa(row,LV_OPA_COVER,LV_STATE_FOCUS_KEY);
+	lv_obj_add_flag(row,LV_OBJ_FLAG_SCROLL_ON_FOCUS);
+	if(action!=SHELL_SESSION_ACTION_LOCK){
+		lv_obj_set_style_border_width(row,1,0);
+		lv_obj_set_style_border_side(row,LV_BORDER_SIDE_TOP,0);
+		lv_obj_set_style_border_color(row,colors.rule,0);
+	}
 	lv_obj_set_width(name,LV_PCT(100));
-	lv_obj_set_user_data(tile,(void*)(uintptr_t)action);
-	lv_obj_add_event_cb(tile,shell_session_option_clicked,LV_EVENT_CLICKED,menu);
-	return tile;
+	lv_label_set_text(name,shell_session_action_name(action));
+	lv_obj_set_style_text_font(name,aux_lv_font_px(17),0);
+	simple_tracking(name,17);
+	lv_obj_set_style_text_color(name,action==SHELL_SESSION_ACTION_POWER_OFF?colors.danger:colors.ink,0);
+	lv_obj_align(name,LV_ALIGN_LEFT_MID,0,0);
+	lv_obj_set_user_data(row,(void*)(uintptr_t)action);
+	lv_obj_add_event_cb(row,shell_session_option_clicked,LV_EVENT_CLICKED,menu);
+	return row;
 }
 
 /* A dialog button: text by default, filled when it confirms. */
@@ -312,14 +298,14 @@ static lv_obj_t*shell_session_button(
 ){
 	lv_obj_t*button=shell_session_plain(lv_button_create(parent));
 	lv_obj_t*label=lv_label_create(button);
-	lv_obj_set_size(button,LV_SIZE_CONTENT,shell_session_px(menu,40));
+	lv_obj_set_size(button,LV_SIZE_CONTENT,shell_session_px(menu,48));
 	lv_obj_set_style_pad_hor(button,shell_session_px(menu,20),0);
 	lv_obj_set_style_radius(button,LV_RADIUS_CIRCLE,0);
-	lv_obj_set_style_bg_color(button,scheme->primary,LV_STATE_PRESSED);
+	lv_obj_set_style_bg_color(button,simple_colors(menu->theme).muted,LV_STATE_PRESSED);
 	lv_obj_set_style_bg_opa(button,LV_OPA_20,LV_STATE_PRESSED);
 	lv_obj_set_style_outline_width(button,shell_session_px(menu,3),LV_STATE_FOCUS_KEY);
 	lv_obj_set_style_outline_color(button,scheme->secondary,LV_STATE_FOCUS_KEY);
-	lv_obj_set_style_text_color(button,scheme->primary,0);
+	lv_obj_set_style_text_color(button,simple_colors(menu->theme).ink,0);
 	lv_obj_set_style_text_font(label,aux_lv_font_px(14),0);
 	lv_label_set_text(label,text);
 	lv_obj_center(label);
@@ -331,6 +317,11 @@ static void shell_session_menu_build(shell_session_menu*menu){
 	lv_obj_t*screen=(lv_obj_t*)aux_lv_window_screen(menu->window);
 	aux_m3_scheme scheme;
 	lv_obj_t*actions;
+	lv_display_t*display=lv_obj_get_display(screen);
+	int32_t width=lv_display_get_horizontal_resolution(display);
+	int32_t height=lv_display_get_vertical_resolution(display);
+	bool sheet=width<shell_session_px(menu,600)&&height>width;
+	simple_palette colors=simple_colors(menu->theme);
 	aux_m3_scheme_for(&scheme,menu->theme);
 	menu->root=screen;
 	lv_obj_clean(screen);
@@ -338,55 +329,71 @@ static void shell_session_menu_build(shell_session_menu*menu){
 		lv_display_get_layer_bottom(lv_obj_get_display(screen)),LV_OPA_TRANSP,0
 	);
 	/* The desktop shows dimmed through a scrim, and a tap on it closes the menu. */
-	lv_obj_set_style_bg_color(screen,scheme.scrim,0);
-	lv_obj_set_style_bg_opa(screen,LV_OPA_50,0);
+	lv_obj_set_style_bg_color(screen,lv_color_black(),0);
+	lv_obj_set_style_bg_opa(screen,LV_OPA_30,0);
 	lv_obj_add_flag(screen,LV_OBJ_FLAG_CLICKABLE);
 	lv_obj_remove_event_cb(screen,shell_session_scrim_clicked);
 	lv_obj_add_event_cb(screen,shell_session_scrim_clicked,LV_EVENT_CLICKED,menu);
 	menu->panel=shell_session_plain(lv_obj_create(screen));
 	/* Taps on the panel itself stay there instead of reaching the scrim. */
 	lv_obj_add_flag(menu->panel,LV_OBJ_FLAG_CLICKABLE);
-	/* Room for the five tiles in a row; a narrow screen wraps them. */
-	lv_obj_set_size(menu->panel,shell_session_px(menu,520),LV_SIZE_CONTENT);
-	lv_obj_set_style_max_width(menu->panel,LV_PCT(92),0);
-	lv_obj_set_style_bg_color(menu->panel,scheme.surface_container_high,0);
+	lv_obj_set_size(menu->panel,sheet?LV_PCT(100):shell_session_px(menu,360),LV_SIZE_CONTENT);
+	if(!sheet)lv_obj_set_style_max_width(menu->panel,LV_PCT(92),0);
+	lv_obj_set_style_max_height(menu->panel,LV_PCT(94),0);
+	lv_obj_add_flag(menu->panel,LV_OBJ_FLAG_SCROLLABLE);
+	lv_obj_set_scroll_dir(menu->panel,LV_DIR_VER);
+	lv_obj_set_scrollbar_mode(menu->panel,LV_SCROLLBAR_MODE_ACTIVE);
+	lv_obj_set_style_bg_color(menu->panel,colors.surface,0);
 	lv_obj_set_style_bg_opa(menu->panel,LV_OPA_COVER,0);
-	lv_obj_set_style_radius(menu->panel,shell_session_px(menu,28),0);
-	lv_obj_set_style_pad_all(menu->panel,shell_session_px(menu,24),0);
-	lv_obj_set_style_pad_row(menu->panel,shell_session_px(menu,16),0);
-	/* Use a crisp border instead of a multi-megabyte full-dialog blur shadow. */
-	lv_obj_set_style_shadow_width(menu->panel, 0, 0);
-	lv_obj_set_style_border_width(menu->panel, shell_session_px(menu, 1),
-				      0);
-	lv_obj_set_style_border_color(menu->panel, scheme.outline_variant, 0);
-	lv_obj_set_style_border_opa(menu->panel, LV_OPA_60, 0);
+	lv_obj_set_style_radius(menu->panel,shell_session_px(menu,sheet?24:16),0);
+	lv_obj_set_style_pad_bottom(menu->panel,shell_session_px(menu,sheet?16:8),0);
+	lv_obj_set_style_pad_top(menu->panel,shell_session_px(menu,8),0);
 	lv_obj_set_flex_flow(menu->panel,LV_FLEX_FLOW_COLUMN);
-	lv_obj_center(menu->panel);
+	if(sheet){
+		lv_obj_align(menu->panel,LV_ALIGN_BOTTOM_MID,0,0);
+		lv_obj_t*handle=shell_session_plain(lv_obj_create(menu->panel));
+		lv_obj_set_size(handle,shell_session_px(menu,32),shell_session_px(menu,4));
+		lv_obj_set_style_radius(handle,LV_RADIUS_CIRCLE,0);
+		lv_obj_set_style_bg_color(handle,colors.muted,0);
+		lv_obj_set_style_bg_opa(handle,LV_OPA_40,0);
+		lv_obj_remove_flag(handle,LV_OBJ_FLAG_CLICKABLE);
+	}else lv_obj_center(menu->panel);
+	lv_obj_set_flex_align(menu->panel,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
 	menu->title=lv_label_create(menu->panel);
-	lv_label_set_text(menu->title,_("Session"));
-	lv_obj_set_style_text_font(menu->title,aux_lv_font_px(24),0);
-	lv_obj_set_style_text_color(menu->title,scheme.on_surface,0);
-	menu->message=lv_label_create(menu->panel);
-	lv_label_set_text(menu->message,_("Choose an action"));
-	lv_label_set_long_mode(menu->message,LV_LABEL_LONG_WRAP);
-	lv_obj_set_width(menu->message,LV_PCT(100));
-	lv_obj_set_style_text_font(menu->message,aux_lv_font_px(14),0);
-	lv_obj_set_style_text_color(menu->message,scheme.on_surface_variant,0);
+	lv_obj_set_width(menu->title,LV_PCT(100));
+	lv_obj_set_style_pad_hor(menu->title,shell_session_px(menu,24),0);
+	lv_obj_set_style_pad_top(menu->title,shell_session_px(menu,16),0);
+	lv_obj_set_style_text_font(menu->title,aux_lv_font_bold(24),0);
+	simple_tracking(menu->title,24);
+	lv_obj_set_style_text_color(menu->title,colors.ink,0);
+	lv_obj_t*header=shell_session_plain(lv_obj_create(menu->panel));
+	lv_obj_set_size(header,LV_PCT(100),LV_SIZE_CONTENT);
+	lv_obj_set_flex_flow(header,LV_FLEX_FLOW_ROW);
+	lv_obj_set_flex_align(header,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
+	lv_obj_set_style_pad_left(header,shell_session_px(menu,24),0);
+	lv_obj_set_style_pad_right(header,shell_session_px(menu,8),0);
+	menu->message=lv_label_create(header);
+	lv_obj_set_flex_grow(menu->message,1);
+	lv_obj_set_style_text_font(menu->message,aux_lv_font_px(13),0);
+	lv_obj_set_style_text_color(menu->message,colors.muted,0);
+	menu->close_button=shell_session_button(menu,header,&scheme,LV_SYMBOL_CLOSE,shell_session_cancel_clicked);
+	lv_obj_set_size(menu->close_button,shell_session_px(menu,48),shell_session_px(menu,48));
+	lv_obj_set_style_pad_all(menu->close_button,0,0);
+	lv_obj_set_style_text_color(menu->close_button,colors.muted,0);
 	menu->options=shell_session_plain(lv_obj_create(menu->panel));
 	lv_obj_remove_flag(menu->options,LV_OBJ_FLAG_CLICKABLE);
 	lv_obj_set_size(menu->options,LV_PCT(100),LV_SIZE_CONTENT);
-	lv_obj_set_flex_flow(menu->options,LV_FLEX_FLOW_ROW_WRAP);
-	lv_obj_set_flex_align(menu->options,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_START);
-	lv_obj_set_style_pad_gap(menu->options,shell_session_px(menu,8),0);
+	lv_obj_set_flex_flow(menu->options,LV_FLEX_FLOW_COLUMN);
 	for(shell_session_action action=SHELL_SESSION_ACTION_LOCK;
 		action<SHELL_SESSION_ACTION_COUNT;action++)
-		menu->option_buttons[action-1]=shell_session_tile(menu,&scheme,action);
+		menu->option_buttons[action-1]=shell_session_option(menu,action);
 	actions=shell_session_plain(lv_obj_create(menu->panel));
 	lv_obj_remove_flag(actions,LV_OBJ_FLAG_CLICKABLE);
 	lv_obj_set_size(actions,LV_PCT(100),LV_SIZE_CONTENT);
-	lv_obj_set_flex_flow(actions,LV_FLEX_FLOW_ROW);
+	lv_obj_set_flex_flow(actions,LV_FLEX_FLOW_ROW_WRAP);
 	lv_obj_set_flex_align(actions,LV_FLEX_ALIGN_END,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
 	lv_obj_set_style_pad_column(actions,shell_session_px(menu,8),0);
+	lv_obj_set_style_pad_hor(actions,shell_session_px(menu,16),0);
 	menu->cancel_button=shell_session_button(
 		menu,actions,&scheme,_("Cancel"),shell_session_cancel_clicked
 	);
@@ -495,7 +502,7 @@ int shell_session_menu_show(shell_session_menu*menu){
 		int32_t offset_y = shell_session_px(menu, 48);
 		lv_anim_delete(menu->root,NULL);
 		lv_anim_delete(menu->panel,NULL);
-		lv_obj_set_style_bg_opa(menu->root, LV_OPA_50, 0);
+		lv_obj_set_style_bg_opa(menu->root, LV_OPA_30, 0);
 		lv_obj_set_style_opa(menu->panel, LV_OPA_COVER, 0);
 		lv_obj_set_style_translate_y(menu->panel,offset_y,0);
 		shell_session_start_anim(
@@ -529,7 +536,7 @@ void shell_session_menu_hide(shell_session_menu*menu){
 	menu->active=false,menu->pending=SHELL_SESSION_ACTION_NONE;
 	if(menu->root){
 		lv_anim_delete(menu->root,NULL);
-		lv_obj_set_style_bg_opa(menu->root,LV_OPA_50,0);
+		lv_obj_set_style_bg_opa(menu->root,LV_OPA_30,0);
 	}
 	if(menu->panel){
 		lv_anim_delete(menu->panel,NULL);
@@ -558,7 +565,7 @@ void shell_session_menu_refresh_i18n(shell_session_menu*menu){
 	if(!menu||!menu->window)return;
 	for(shell_session_action action=SHELL_SESSION_ACTION_LOCK;
 		action<SHELL_SESSION_ACTION_COUNT;action++){
-		lv_obj_t*label=lv_obj_get_child(menu->option_buttons[action-1],1);
+		lv_obj_t*label=lv_obj_get_child(menu->option_buttons[action-1],0);
 		if(label)lv_label_set_text(label,shell_session_action_name(action));
 	}
 	{

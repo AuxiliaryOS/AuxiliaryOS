@@ -15,6 +15,7 @@
 #include"launcher-apps.h"
 #include"launch-state.h"
 #include"launcher-page.h"
+#include"home-grid.h"
 #include"lock.h"
 #include"mobile-history.h"
 #include"mobile-navigation.h"
@@ -91,6 +92,8 @@
 #define SHELL_PANEL_CLOCK_WIDTH shell_prefs_px(176U)
 #define SHELL_WALLPAPER_POWER_POLL_MS 1000U
 #define SHELL_TASKBAR_PENDING_TIMEOUT_MS 5000U
+/* A cold XML app may still be loading after its taskbar indicator expires. */
+#define SHELL_FIRST_FRAME_TIMEOUT_MS 20000U
 #define SHELL_LEFT_LAUNCH_MAX 4U
 #define SHELL_LEFT_LAUNCH_MS 30000U
 #define SHELL_PANEL_COMPACT_RIGHT_RESERVE shell_prefs_px(80U)
@@ -5848,7 +5851,7 @@ bool desktop_shell_launch_wait_expired(
 	uint64_t now,uint64_t started,bool launch_waiting
 ){
 	return launch_waiting&&now>=started&&
-		now-started>=SHELL_TASKBAR_PENDING_TIMEOUT_MS;
+		now-started>=SHELL_FIRST_FRAME_TIMEOUT_MS;
 }
 
 bool desktop_shell_launch_timeout_should_abort(
@@ -9924,6 +9927,28 @@ static void shell_search_defocus(lv_event_t*event){
 	(void)gui_wm_client_ime_hide(shell_main.wm_path,0);
 }
 
+/* User-selected wallpapers and specialized shells keep their own launcher. */
+static bool shell_plain_home(const shell_state*state){
+	return state->ui_mode==SHELL_MODE_MOBILE&&!state->tv&&!state->car_mode&&
+		!state->watch_mode&&!shell_is_handheld(state)&&
+		state->prefs.wallpaper==SHELL_PREFS_WALLPAPER_AUTO;
+}
+
+static bool shell_home_rail(const shell_state*state){
+	return shell_plain_home(state)&&state->prefs.nav!=SHELL_PREFS_NAV_GESTURES&&
+		state->width>state->height&&state->height<shell_prefs_scale(480,state->prefs.dpi);
+}
+
+static bool shell_home_power(const shell_state*state){
+	return shell_plain_home(state)&&state->mobile_view==SHELL_MOBILE_HOME&&
+		!state->mobile_foreground_app&&state->prefs.nav!=SHELL_PREFS_NAV_GESTURES;
+}
+
+static void shell_nav_action(lv_event_t*event){
+	if(shell_home_power(&shell_main))shell_show_session_menu_event(NULL);
+	else shell_nav_tasks(event);
+}
+
 typedef enum shell_nav_glyph{
 	SHELL_NAV_GLYPH_BACK,
 	SHELL_NAV_GLYPH_HOME,
@@ -9948,7 +9973,11 @@ static lv_obj_t*shell_create_nav_button(lv_obj_t*parent,shell_nav_glyph glyph,lv
 	lv_obj_set_style_bg_color(btn,lv_color_white(),LV_STATE_PRESSED);
 	lv_obj_set_style_bg_opa(btn,LV_OPA_20,LV_STATE_PRESSED);
 	shell_harden_chrome(btn);
-	if(glyph==SHELL_NAV_GLYPH_BACK){
+	if(shell_plain_home(&shell_main)){
+		mark=lv_label_create(btn);
+		aux_lv_label_setup_ttf(mark,aux_lv_font_px(18),0,glyph==SHELL_NAV_GLYPH_BACK?
+			LV_SYMBOL_LEFT:glyph==SHELL_NAV_GLYPH_HOME?LV_SYMBOL_HOME:LV_SYMBOL_LIST);
+	}else if(glyph==SHELL_NAV_GLYPH_BACK){
 		mark=lv_label_create(btn);
 		aux_lv_label_setup_ttf(mark,aux_lv_font_large(),0,LV_SYMBOL_LEFT);
 	}else{
@@ -9964,7 +9993,10 @@ static lv_obj_t*shell_create_nav_button(lv_obj_t*parent,shell_nav_glyph glyph,lv
 		lv_obj_clear_flag(mark,LV_OBJ_FLAG_CLICKABLE);
 	}
 	lv_obj_center(mark);
-	lv_obj_add_event_cb(btn,cb,LV_EVENT_CLICKED,NULL);
+	if(glyph==SHELL_NAV_GLYPH_TASKS&&shell_plain_home(&shell_main)){
+		lv_obj_add_event_cb(btn,shell_nav_action,LV_EVENT_SHORT_CLICKED,NULL);
+		lv_obj_add_event_cb(btn,shell_nav_tasks,LV_EVENT_LONG_PRESSED,NULL);
+	}else lv_obj_add_event_cb(btn,cb,LV_EVENT_CLICKED,NULL);
 	return btn;
 }
 
@@ -12056,6 +12088,13 @@ static lv_obj_t*shell_create_mobile_app(
 	int32_t inset=(int32_t)shell_prefs_scale(4U,dpi);
 	uint32_t icon_size=shell_prefs_scale(SHELL_MOBILE_ICON_SIZE,dpi);
 	uint32_t image_size=shell_prefs_scale(SHELL_MOBILE_ICON_IMAGE_SIZE,dpi);
+	bool plain=shell_plain_home(state);
+	if(plain&&caption){
+		bool small=state->width<shell_prefs_scale(360,dpi)||state->height<shell_prefs_scale(620,dpi);
+		icon_size=shell_prefs_scale(small?48:state->width<shell_prefs_scale(600,dpi)?56:64,dpi);
+		uint32_t label_h=2U*LV_MAX(lv_font_get_line_height(aux_lv_font_px(12)),(int32_t)shell_prefs_scale(16,dpi))+shell_prefs_scale(12,dpi);
+		if(height>label_h)icon_size=MIN(icon_size,height-label_h);
+	}
 	lv_obj_t*button=lv_button_create(parent),*tile;
 	if(width>inset*2U&&height>inset*2U){
 		uint32_t max_icon=MIN(width,height)-(uint32_t)inset*2U;
@@ -12078,7 +12117,7 @@ static lv_obj_t*shell_create_mobile_app(
 	lv_obj_set_style_border_width(button,0,0);
 	lv_obj_set_style_shadow_width(button,0,0);
 	lv_obj_set_style_pad_all(button,inset,0);
-	lv_obj_set_style_pad_row(button,(int32_t)shell_prefs_scale(caption?4U:6U,dpi),0);
+	lv_obj_set_style_pad_row(button,(int32_t)shell_prefs_scale(plain?8U:caption?4U:6U,dpi),0);
 	lv_obj_set_flex_flow(button,LV_FLEX_FLOW_COLUMN);
 	lv_obj_set_flex_align(
 		button,caption?LV_FLEX_ALIGN_START:LV_FLEX_ALIGN_CENTER,
@@ -12088,20 +12127,27 @@ static lv_obj_t*shell_create_mobile_app(
 	/* A swipe that starts on an icon still turns the page. */
 	lv_obj_add_flag(button,LV_OBJ_FLAG_EVENT_BUBBLE);
 	shell_harden_chrome(button);
-	tile=shell_create_icon_tile(
-		state,button,app->program,icon_size,image_size
-	);
+	if(plain){
+		const char*name=app->icon?:app->program;
+		if(app->id&&strstr(app->id,"registry-editor"))name="registry-editor";
+		if(app->id&&strstr(app->id,"boot-config"))name="boot-config";
+		tile=home_icon(button,name,icon_size,dpi,simple_colors(state->prefs.theme));
+		lv_obj_set_style_bg_color(button,simple_colors(state->prefs.theme).muted,LV_STATE_PRESSED);
+		lv_obj_set_style_outline_color(button,simple_colors(state->prefs.theme).ink,LV_STATE_FOCUS_KEY);
+	}else tile=shell_create_icon_tile(state,button,app->program,icon_size,image_size);
 	if(tile){
-		lv_obj_set_style_radius(tile,(int32_t)shell_prefs_scale(SHELL_MOBILE_ICON_RADIUS,dpi),0);
+		if(!plain)lv_obj_set_style_radius(tile,(int32_t)shell_prefs_scale(SHELL_MOBILE_ICON_RADIUS,dpi),0);
 		lv_obj_set_style_border_width(tile,0,0);
 	}
 	if(caption){
 		const lv_font_t*font=aux_lv_font_px(12);
 		lv_obj_t*label=lv_label_create(button);
-		aux_lv_label_setup_ttf(label,font,(int32_t)width-inset*2,desktop_shell_launcher_app_title(app));
+		aux_lv_label_setup_ttf(label,font,(int32_t)width-inset*(plain?4:2),desktop_shell_launcher_app_title(app));
 		/* Up to two centered lines; top-aligned flex keeps every icon on the same row. */
-		lv_obj_set_height(label,lv_font_get_line_height(font)*2);
-		lv_obj_set_style_text_line_space(label,0,0);
+		int32_t line=lv_font_get_line_height(font);
+		int32_t gap=plain?LV_MAX(0,(int32_t)shell_prefs_scale(16,dpi)-line):0;
+		lv_obj_set_height(label,line*2+gap);
+		lv_obj_set_style_text_line_space(label,gap,0);
 		lv_label_set_long_mode(label,LV_LABEL_LONG_DOT);
 		lv_obj_set_style_text_align(label,LV_TEXT_ALIGN_CENTER,0);
 		lv_obj_set_style_text_color(label,shell_mobile_overlay_color(state),0);
@@ -12407,6 +12453,7 @@ static uint64_t shell_mobile_home_signature(const shell_state*state){
 	MIX(state->nav_h);
 	MIX(state->prefs.dpi);
 	MIX(state->prefs.theme);
+	MIX(state->prefs.wallpaper);
 	MIX(state->launcher_page);
 	MIX(state->launcher_selection);
 	MIX(state->mobile_keyboard_focus_visible);
@@ -12419,11 +12466,6 @@ static uint64_t shell_mobile_home_signature(const shell_state*state){
 	return h;
 }
 
-/*
- * The home screen as Android and iOS draw it: a search pill, a page of icons
- * straight on the wallpaper, and a frosted dock of favourites at the bottom.
- * A search shows every match in the grid and puts the dock away.
- */
 static void shell_invalidate_mobile_home_snapshot(shell_state*state){
 	if(!state)return;
 	state->mobile_home_snapshot_valid=false;
@@ -12471,12 +12513,21 @@ static void shell_build_mobile_home(shell_state*state){
 	uint32_t edge=shell_prefs_scale(SHELL_MOBILE_EDGE,dpi);
 	uint32_t search_h=shell_prefs_scale(SHELL_MOBILE_SEARCH_HEIGHT,dpi);
 	uint32_t pager_h=shell_prefs_scale(SHELL_MOBILE_PAGER_HEIGHT,dpi);
-	uint32_t cell_h=shell_prefs_scale(SHELL_MOBILE_CELL_HEIGHT,dpi);
+	bool plain=shell_plain_home(state),rail=shell_home_rail(state);
+	bool compact=rail||state->height<shell_prefs_scale(620,dpi);
+	uint32_t cell_h=shell_prefs_scale(plain?(compact?96:112):SHELL_MOBILE_CELL_HEIGHT,dpi);
 	uint32_t workspace_h=state->height>state->status_h+state->nav_h?
 		state->height-state->status_h-state->nav_h:1U;
 	uint32_t workspace_w=state->tv?state->tv_rect.width:state->width;
 	if(state->tv)workspace_h=state->tv_rect.height;
+	if(rail&&workspace_w>state->nav_h){
+		workspace_w-=state->nav_h;
+		workspace_h=state->height>state->status_h?state->height-state->status_h:1;
+	}
 	uint32_t avail=workspace_w>edge*2U?workspace_w-edge*2U:workspace_w;
+	/* Keep the grid together on tablets. The strip and its swipe distance
+	 * use the same width, including on the last page. */
+	if(plain)avail=MIN(avail,shell_prefs_scale(rail?832U:1120U,dpi));
 	uint32_t columns=avail/shell_prefs_scale(SHELL_MOBILE_CELL_WIDTH,dpi);
 	uint32_t cell_w,dock_h=0,grid_top,grid_bottom,grid_space;
 	bool searching=state->search_query_length>0;
@@ -12544,8 +12595,8 @@ static void shell_build_mobile_home(shell_state*state){
 	state->mobile_app_previous=NULL;
 	state->mobile_app_page=NULL;
 	state->mobile_app_next=NULL;
-	if(columns<3U)columns=3U;
-	if(columns>6U)columns=6U;
+	if(plain)columns=home_columns(workspace_w,dpi,state->height<shell_prefs_scale(480,dpi));
+	else columns=MAX(3U,MIN(columns,6U));
 	cell_w=avail/columns?:1U;
 	shell_set_recents_scrim(state,LV_OPA_TRANSP);
 	home=shell_create_mobile_layer(state->mobile_workspace);
@@ -12553,6 +12604,11 @@ static void shell_build_mobile_home(shell_state*state){
 	lv_obj_align(home,LV_ALIGN_TOP_LEFT,0,0);
 	shell_track_owned_object(state,home);
 	state->mobile_home_layer=home;
+	if(plain){
+		lv_obj_set_style_bg_color(home,simple_colors(state->prefs.theme).surface,0);
+		lv_obj_set_style_bg_opa(home,LV_OPA_COVER,0);
+		search_h=shell_prefs_scale(48,dpi);
+	}
 	search=lv_textarea_create(home);
 	lv_obj_set_size(search,(int32_t)MIN(avail,shell_prefs_scale(SHELL_MOBILE_SEARCH_MAX_WIDTH,dpi)),(int32_t)search_h);
 	lv_obj_align(search,LV_ALIGN_TOP_MID,0,(int32_t)(edge/2U));
@@ -12592,7 +12648,18 @@ static void shell_build_mobile_home(shell_state*state){
 	lv_obj_add_event_cb(search, shell_search_focus, LV_EVENT_CLICKED, NULL);
 	lv_obj_add_event_cb(search,shell_search_defocus,LV_EVENT_DEFOCUSED,NULL);
 	state->search_field=search;
-	dock_count=searching?0:MIN(MIN((size_t)SHELL_MOBILE_DOCK_SLOTS,(size_t)columns),state->apps.filtered_count);
+	if(plain){
+		lv_obj_set_style_bg_opa(search,LV_OPA_TRANSP,0);
+		lv_obj_set_style_bg_opa(search,LV_OPA_COVER,LV_STATE_FOCUSED);
+		lv_obj_set_style_bg_color(search,simple_colors(state->prefs.theme).fill,LV_STATE_FOCUSED);
+		lv_textarea_set_placeholder_text(search,"\uf002");
+		lv_obj_set_style_text_font(search,aux_lv_font_px(16),LV_PART_TEXTAREA_PLACEHOLDER);
+		lv_obj_set_style_text_align(search,LV_TEXT_ALIGN_CENTER,LV_PART_TEXTAREA_PLACEHOLDER);
+		lv_obj_set_style_text_color(search,simple_colors(state->prefs.theme).muted,LV_PART_TEXTAREA_PLACEHOLDER);
+		aux_lv_set_accessible_name(search,_("Search applications"));
+		lv_obj_align(search,LV_ALIGN_TOP_MID,0,0);
+	}
+	dock_count=plain||searching?0:MIN(MIN((size_t)SHELL_MOBILE_DOCK_SLOTS,(size_t)columns),state->apps.filtered_count);
 	if(dock_count){
 		lv_obj_t*dock=shell_create_mobile_layer(home);
 		uint32_t slot_w=MIN(avail/SHELL_MOBILE_DOCK_SLOTS,shell_prefs_scale(SHELL_MOBILE_DOCK_SLOT_WIDTH,dpi));
@@ -12615,7 +12682,7 @@ static void shell_build_mobile_home(shell_state*state){
 	grid_apps=calloc(state->apps.filtered_count?:1U,sizeof(*grid_apps));
 	for(size_t index=dock_count;grid_apps&&index<state->apps.filtered_count;index++)
 		grid_apps[grid_count++]=state->apps.filtered[index];
-	grid_top=edge/2U+search_h+edge;
+	grid_top=plain?search_h:edge/2U+search_h+edge;
 	grid_bottom=workspace_h>dock_h+edge?workspace_h-dock_h-edge:workspace_h;
 	grid_space=grid_bottom>grid_top?grid_bottom-grid_top:0;
 	page=shell_launcher_paginate(grid_count,state->launcher_page,columns,grid_space,0,cell_h,pager_h,&rows);
@@ -12631,6 +12698,12 @@ static void shell_build_mobile_home(shell_state*state){
 		state->search_query,&state->search_query_length,&state->launcher_selection
 	);
 	{
+		/* Centre a short grid on wide screens without shifting individual pages. */
+		if(plain&&workspace_w>=shell_prefs_scale(600U,dpi)&&grid_count){
+			uint32_t room=page.paged&&grid_space>pager_h?grid_space-pager_h:grid_space;
+			rows=MIN(rows,(grid_count+columns-1U)/columns);
+			if(room>rows*cell_h)grid_top+=(room-rows*cell_h)/2U;
+		}
 		int32_t grid_h = (int32_t)MIN((uint64_t)rows * cell_h, (uint64_t)INT32_MAX);
 		size_t total_pages = page.page_count ? page.page_count : 1U;
 		lv_obj_t *viewport = shell_create_mobile_layer(home);
@@ -13704,6 +13777,8 @@ static void shell_show_launch_overlay(shell_state*state){
 /* Text and marks drawn straight on the wallpaper: dark on light wallpapers, white elsewhere. */
 static lv_color_t shell_mobile_overlay_color(const shell_state *state)
 {
+	if(shell_plain_home(state)&&state->mobile_view==SHELL_MOBILE_HOME)
+		return simple_colors(state->prefs.theme).ink;
 	if (state->prefs.theme == SHELL_PREFS_THEME_HIGH_CONTRAST)
 		return state->theme.foreground;
 	if (shell_wallpaper_is_light(state->prefs.wallpaper, state->prefs.theme))
@@ -13729,6 +13804,10 @@ static void shell_refresh_mobile_nav_opts(shell_state *state, bool animate)
 	lv_opa_t bar_opa=solid?LV_OPA_COVER:
 		((recents&&!state->wallpaper_object)?(anim_scrim?LV_OPA_TRANSP:LV_OPA_50):LV_OPA_TRANSP);
 	lv_obj_t*bars[]={state->mobile_status,state->mobile_nav};
+	if(shell_plain_home(state)&&!solid&&!recents){
+		bar_bg=simple_colors(state->prefs.theme).surface;
+		bar_opa=LV_OPA_COVER;
+	}
 	state->mobile_tasks_scrim_anim=false;
 	if(!scrim_running)lv_anim_delete(state,shell_anim_recents_scrim);
 	lv_anim_delete(state, shell_anim_mobile_bars_opa);
@@ -13738,7 +13817,7 @@ static void shell_refresh_mobile_nav_opts(shell_state *state, bool animate)
 		lv_obj_set_style_bg_color(bars[bar], bar_bg, 0);
 	}
 	if (!scrim_running) {
-		if (animate && shell_motion_enabled(state) &&
+		if (animate && !shell_home_power(state) && shell_motion_enabled(state) &&
 		    bar_opa != state->mobile_bars_opa) {
 			lv_anim_t anim;
 
@@ -13774,7 +13853,11 @@ static void shell_refresh_mobile_nav_opts(shell_state *state, bool animate)
 			if(child)lv_obj_set_style_bg_color(child,ink,0);
 			continue;
 		}
-		lv_obj_set_style_text_color(mark,ink,0);
+		if(index==2&&shell_plain_home(state)&&lv_obj_check_type(mark,&lv_label_class)){
+			const char*symbol=shell_home_power(state)?LV_SYMBOL_POWER:LV_SYMBOL_LIST;
+			if(strcmp(lv_label_get_text(mark),symbol))lv_label_set_text(mark,symbol);
+		}
+		lv_obj_set_style_text_color(mark,shell_home_power(state)?simple_colors(state->prefs.theme).muted:ink,0);
 		lv_obj_set_style_border_color(mark,ink,0);
 	}
 	shell_refresh_gesture_chrome(state);
@@ -13839,6 +13922,27 @@ static void shell_refresh_watch_workspace(shell_state*state){
 	shell_refresh_status_bar(state);
 }
 
+/* Only the launcher owns the side rail. Restore the window manager's
+ * bottom inset when switching to an application or the task switcher. */
+static void shell_place_home_nav(shell_state*state){
+	if(!shell_plain_home(state)||!state->mobile_nav||!state->mobile_workspace||
+	   state->prefs.nav==SHELL_PREFS_NAV_GESTURES)return;
+	bool rail=shell_home_rail(state)&&shell_home_power(state);
+	int32_t w=state->width,h=state->height,nav=state->nav_h,top=state->status_h;
+	int32_t span=rail?h-top:w;
+	int32_t slot=MIN((int32_t)shell_prefs_scale(96,state->prefs.dpi),span/3);
+	lv_obj_set_size(state->mobile_workspace,MAX(1,w-(rail?nav:0)),MAX(1,h-top-(rail?0:nav)));
+	lv_obj_set_size(state->mobile_nav,rail?nav:w,rail?h-top:nav);
+	lv_obj_align(state->mobile_nav,rail?LV_ALIGN_BOTTOM_RIGHT:LV_ALIGN_BOTTOM_LEFT,0,0);
+	lv_obj_set_flex_flow(state->mobile_nav,rail?LV_FLEX_FLOW_COLUMN:LV_FLEX_FLOW_ROW);
+	lv_obj_set_flex_align(state->mobile_nav,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
+	lv_obj_set_style_pad_gap(state->mobile_nav,0,0);
+	for(int i=0;i<3;i++){
+		lv_obj_t*button=lv_obj_get_child(state->mobile_nav,i);
+		if(button)lv_obj_set_size(button,rail?nav:slot,rail?slot:nav);
+	}
+}
+
 static void shell_refresh_mobile_workspace(shell_state*state){
 	if(state->watch_mode){
 		shell_refresh_watch_workspace(state);
@@ -13846,6 +13950,7 @@ static void shell_refresh_mobile_workspace(shell_state*state){
 	}
 	if(state->mobile_view==SHELL_MOBILE_TASKS&&state->mobile_tasks_exiting)return;
 	if(state->mobile_workspace)shell_cancel_animation(state->mobile_workspace);
+	shell_place_home_nav(state);
 	if(state->mobile_view!=SHELL_MOBILE_HOME)shell_cancel_home_drag(state,false);
 	if(state->mobile_view!=SHELL_MOBILE_TASKS){
 		lv_anim_delete(state,shell_anim_recents_scrim);
@@ -14328,7 +14433,7 @@ static void shell_build_status_chrome(shell_state*state){
 	state->clock_label=lv_label_create(bar);
 	aux_lv_label_setup_ttf(
 		state->clock_label,
-		state->car_mode?aux_lv_font_px(28U):aux_lv_font_normal(),0,"--:--"
+		state->car_mode?aux_lv_font_px(28U):aux_lv_font_bold(13),0,"--:--"
 	);
 	lv_obj_clear_flag(state->clock_label,LV_OBJ_FLAG_CLICKABLE);
 	lv_obj_add_flag(state->clock_label,LV_OBJ_FLAG_EVENT_BUBBLE);
@@ -14365,7 +14470,7 @@ static void shell_build_mobile_nav_buttons(shell_state*state){
 		state->mobile_nav,LV_FLEX_ALIGN_SPACE_EVENLY,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER
 	);
 	lv_obj_set_style_pad_all(state->mobile_nav,0,0);
-	/* Back, home, recents: the order accessibility reads the bar in. */
+	/* The final button opens the power menu on home. Hold it for recents. */
 	shell_create_nav_button(state->mobile_nav,SHELL_NAV_GLYPH_BACK,shell_nav_back);
 	shell_create_nav_button(state->mobile_nav,SHELL_NAV_GLYPH_HOME,shell_nav_home);
 	shell_create_nav_button(state->mobile_nav,SHELL_NAV_GLYPH_TASKS,shell_nav_tasks);
@@ -15755,8 +15860,9 @@ static int shell_publish_mobile_accessibility(shell_state*state){
 		if(shell_accessibility_control(
 			state,surface,nav_ids[index],DESKTOP_SHELL_PRODUCTION_MOBILE_NAV_ID,
 			GUI_ACCESSIBILITY_ROLE_BUTTON,shell_mobile_nav_rect(state,index),
-			nav_names[index],NULL,NULL,node_state,focus_activate,
-			GUI_ACCESSIBILITY_ACTION_ACTIVATE,nav_commands[index],0
+			index==2&&shell_home_power(state)?"Power menu":nav_names[index],NULL,NULL,node_state,focus_activate,
+			GUI_ACCESSIBILITY_ACTION_ACTIVATE,index==2&&shell_home_power(state)?
+				DESKTOP_SHELL_PRODUCTION_COMMAND_SHOW_SESSION_MENU:nav_commands[index],0
 		)<0)return -1;
 	}
 	return desktop_shell_production_accessibility_publish(
@@ -16832,7 +16938,8 @@ static int shell_run_launcher_exercise(shell_state*state){
 			state->launcher_layout.columns,dock_count,grid_count);
 		errno=EPROTO;return -1;
 	}
-	row_target=dock_count+row_start;
+	size_t second_row=dock_count?dock_count:state->launcher_layout.columns;
+	row_target=second_row+row_start;
 	if(shell_launcher_test_key(state,KEY_DOWN)<0||
 		state->launcher_selection!=row_target){
 		fprintf(stderr,"DESKTOP_SHELL_INPUT_FAIL gate=down selection=%zu expected=%zu\n",
@@ -16841,9 +16948,9 @@ static int shell_run_launcher_exercise(shell_state*state){
 	}
 	if(shell_check_mobile_selection(state,"down-selection")<0)return -1;
 	if(shell_launcher_test_key(state,KEY_LEFT)<0||
-		state->launcher_selection!=dock_count){
+		state->launcher_selection!=second_row){
 		fprintf(stderr,"DESKTOP_SHELL_INPUT_FAIL gate=grid-left selection=%zu expected=%zu\n",
-			state->launcher_selection,dock_count);
+			state->launcher_selection,second_row);
 		errno=EPROTO;return -1;
 	}
 	if(shell_check_mobile_selection(state,"grid-left-selection")<0)return -1;
@@ -16854,13 +16961,14 @@ static int shell_run_launcher_exercise(shell_state*state){
 		errno=EPROTO;return -1;
 	}
 	if(shell_launcher_test_key(state,KEY_DOWN)<0||
-		state->launcher_selection!=dock_count){
+		state->launcher_selection!=second_row){
 		fprintf(stderr,"DESKTOP_SHELL_INPUT_FAIL gate=dock-down selection=%zu expected=%zu\n",
-			state->launcher_selection,dock_count);
+			state->launcher_selection,second_row);
 		errno=EPROTO;return -1;
 	}
 	if(shell_check_mobile_selection(state,"dock-down-selection")<0)return -1;
-	row_target=dock_count+grid_count-1U;
+		if(!dock_count&&shell_launcher_test_key(state,KEY_UP)<0)return -1;
+row_target=dock_count+grid_count-1U;
 	if(shell_launcher_test_key(state,KEY_LEFT)<0||
 		state->launcher_selection!=row_target){
 		fprintf(stderr,"DESKTOP_SHELL_INPUT_FAIL gate=grid-edge-left selection=%zu expected=%zu\n",
@@ -17168,7 +17276,7 @@ static int shell_wait(shell_state*state,uint64_t clock_due){
 			shell_limit_wait(&timeout,now,state->taskbar_launches.entries[i].deadline_ms);
 		if(state->launch_waiting)
 			shell_limit_wait(&timeout,now,
-				state->launch_started_ms+SHELL_TASKBAR_PENDING_TIMEOUT_MS);
+				state->launch_started_ms+SHELL_FIRST_FRAME_TIMEOUT_MS);
 		if((state->wm_watch_pending&watched)||state->prefs_due||state->wallpaper_due||
 			state->notifications_due||state->battery_due)return 0;
 	}

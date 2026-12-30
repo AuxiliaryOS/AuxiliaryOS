@@ -34,7 +34,7 @@ struct shell_session_menu{
 	lv_obj_t*panel;
 	lv_obj_t*title;
 	lv_obj_t*message;
-	/* The actions as round tiles; hidden while one waits for confirmation. */
+	lv_obj_t*close_button;
 	lv_obj_t*options;
 	lv_obj_t*option_buttons[SHELL_SESSION_ACTION_COUNT-1];
 	lv_obj_t*confirm_button;
