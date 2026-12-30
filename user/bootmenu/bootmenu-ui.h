@@ -10,15 +10,6 @@
 #include<lvgl.h>
 #include<sys/types.h>
 
-#define BOOTMENU_UI_ICONS 16U
-
-/* An icon the cards share, rasterized once at the cards' size. */
-typedef struct bootmenu_ui_icon{
-	char name[BOOTMENU_ICON_MAX];
-	gui_image*image;
-	lv_image_dsc_t source;
-}bootmenu_ui_icon;
-
 typedef struct bootmenu_ui{
 	unsigned output;
 	int64_t x;
@@ -54,6 +45,7 @@ typedef struct bootmenu_ui{
 	lv_obj_t*page;
 	lv_obj_t*entries;
 	lv_obj_t*status;
+	lv_obj_t*progress;
 	lv_obj_t*boot_button;
 	lv_obj_t*back_button;
 	char folder[BOOTMENU_ID_MAX];
@@ -65,14 +57,8 @@ typedef struct bootmenu_ui{
 	/* bootmgrd's entries, watched; the generation last shown. */
 	int entries_watch;
 	uint64_t generation;
-	/* The boot-time menu's logo, where the kernel's comes to rest. */
-	lv_obj_t*logo;
-	/* The theme's surface the boot-time menu fades in to, from black. */
+	lv_obj_t*seconds;
 	lv_color_t surface;
-	gui_image*logo_image;
-	lv_image_dsc_t logo_source;
-	bootmenu_ui_icon icons[BOOTMENU_UI_ICONS];
-	size_t icon_count;
 	lv_timer_t*countdown;
 	/* The countdown begins with the first entries, or once this has passed. */
 	lv_timer_t*entries_wait;

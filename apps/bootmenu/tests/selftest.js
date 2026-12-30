@@ -38,6 +38,31 @@ check(selectedId === 'selftest-a', 'volume up moves to the previous entry');
 pressKey(volumeUp);
 await turn();
 check(hasFocus('btn_rescan'), 'volume up leaves the first entry for the buttons');
+const tools = row('tools');
+tools.action = actionFolder;
+const nested = row('nested');
+nested.parent = tools.id;
+entries = [tools, nested];
+folder = '';
+chosen = false;
+selectedId = chooseVisible();
+bindEntryList();
+check(sys.call('ui.text', bootBtn) === tr('Open'), 'folders offer Open');
+bootSelected();
+check(folder === tools.id && selectedId === nested.id && !booting &&
+  sys.call('ui.text', statusLbl) === nested.title, 'opening a folder updates the selection');
+backFolder();
+check(!folder && selectedId === tools.id && hasFocus('entry_list'), 'back restores the folder');
+entries = [row('replacement')];
+selectedId = chooseVisible();
+bindEntryList();
+showSelection();
+check(!selectedId && sys.call('ui.text', statusLbl) ===
+  tr('The selected entry is gone. Select another one.'), 'a replacement needs a new choice');
+openFolder('empty');
+check(!selectedId && sys.call('ui.text', statusLbl) === tr('No boot entries found') &&
+  hasFocus('back_btn'), 'empty folders offer a way back');
+backFolder();
 refreshEntries = refresh;
 
 /* A row bootmgrd does not have: nothing can start, and its answer comes back. */

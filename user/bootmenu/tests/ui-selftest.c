@@ -365,6 +365,14 @@ unsigned bootmenu_ui_selftest(void){
 		bootmenu_ui_mark(ui,0,true);
 		ui->timeout=3;
 		bootmenu_ui_start_countdown(ui,ui->timeout);
+		lv_obj_update_layout(ui->screen);
+		if(lv_obj_get_width(ui->page)>aux_m3_dp(BOOTMENU_COLUMN_DP)||
+		   lv_obj_get_width(ui->boot_button)!=lv_obj_get_content_width(lv_obj_get_parent(ui->boot_button))||
+		   lv_bar_get_value(ui->progress)!=0||lv_bar_get_max_value(ui->progress)!=ui->timeout||
+		   lv_obj_get_style_opa(ui->progress,0)!=LV_OPA_COVER){
+			printf("FAIL: boot menu column, primary action or countdown bar\n");
+			failures++;
+		}
 		if(!ui->countdown||ui->list.count!=1){
 			fprintf(stderr,"bootmenu UI no-entry countdown: timer=%p entries=%zu\n",
 				(void*)ui->countdown,ui->list.count);
@@ -554,6 +562,8 @@ unsigned bootmenu_ui_selftest(void){
 		bootmenu_ui_test_key(ui,KEY_VOLUMEDOWN);
 		before=failures;
 		if(ui->selected!=1||ui->countdown||
+		   lv_obj_get_style_opa(ui->progress,0)!=LV_OPA_TRANSP||
+		   strcmp(lv_label_get_text(aux_m3_button_label(ui->boot_button)),_("Open"))||
 		   !strstr(lv_label_get_text(ui->status),ui->list.entries[1].title))failures++;
 		if(failures==before)printf("bootmenu UI test E: card focus cancels then preserves selection status\n");
 		else printf("FAIL: card focus clears the selection status\n");

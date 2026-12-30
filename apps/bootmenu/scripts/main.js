@@ -25,6 +25,8 @@ let booting = null;
 /* Entries that failed to start, until bootmgrd publishes them changed. */
 const badEntries = {};
 
+ui.class(bootBtn, 'primary primary-' + ui.theme());
+ui.class(rescanBtn, 'secondary secondary-' + ui.theme());
 ui.a11y(entryList, { label: tr('Boot entries'), role: 'list', state: 'enabled' });
 ui.a11y(statusLbl, { label: tr('Boot status'), role: 'status', state: 'enabled' });
 
@@ -69,7 +71,11 @@ function title(item) {
 }
 
 function syncBoot() {
-  sys.call('ui.enabled', bootBtn, !booting && visibleEntries().length > 0);
+  const item = entryById(selectedId);
+  sys.call('ui.text', bootBtn, item && item.action === actionFolder ? tr('Open') : tr('Boot'));
+  sys.call('ui.enabled', bootBtn, !booting && !!item);
+  sys.call('ui.enabled', backBtn, !booting);
+  sys.call('ui.enabled', rescanBtn, !booting);
 }
 
 function bindEntryList() {
@@ -77,16 +83,17 @@ function bindEntryList() {
   if (!entryView) {
     entryView = ui.vlist(entryList, {
       count: rows.length,
-      rowHeight: 64,
+      rowHeight: 56,
       bind: function (row) {
         const item = visibleEntries()[row.index];
         if (!item) return {};
         const builtin = item.action === actionContinue;
-        const detail = builtin ? tr(item.detail) : item.detail;
+        const directory = item.action === actionFolder;
         return {
           label: (item.bad ? '! ' : '') + title(item),
-          detail: builtin || !item.badge ? detail : (detail ? detail + ' · ' + item.badge : item.badge),
-          icon: builtin ? 'home' : 'drive',
+          icon: directory ? 'folder' : builtin ? 'home' : 'drive',
+          chevron: directory,
+          value: !directory && item.id === selectedId ? '\uf00c' : '',
           selected: item.id === selectedId
         };
       },
@@ -96,7 +103,9 @@ function bindEntryList() {
       },
       select: function (event) {
         const item = entryById(event.key);
-        if (item) selectEntry(item);
+        if (!item || booting) return;
+        if (item.action === actionFolder) openFolder(item.id);
+        else selectEntry(item);
       }
     });
   } else {
@@ -106,25 +115,41 @@ function bindEntryList() {
   syncBoot();
 }
 
+function showSelection() {
+  const item = entryById(selectedId);
+  if (!item) {
+    status(visibleEntries().length ? tr('The selected entry is gone. Select another one.') :
+      tr('No boot entries found'));
+    return;
+  }
+  const detail = item.action === actionContinue ? tr(item.detail) : item.detail;
+  status(title(item) + (detail ? ' — ' + detail : '') + (item.badge ? ' · ' + item.badge : ''));
+}
+
 function selectEntry(item) {
   if (booting) return;
   selectedId = item.id;
   chosen = true;
-  status(title(item) + (item.detail ? ' — ' + item.detail : ''));
+  showSelection();
   bindEntryList();
 }
 
 /* The picked entry, else BootNext, the default and the first usable one. */
 function chooseVisible() {
   const rows = visibleEntries();
-  if (chosen && entryById(selectedId)) return selectedId;
+  if (chosen) return entryById(selectedId) ? selectedId : '';
   const usable = rows.filter((item) => !item.bad);
   const found = usable.find((item) => item.id === nextId) ||
     usable.find((item) => item.id === cli.defaultId) || usable[0] || rows[0];
   return found ? found.id : '';
 }
 
-function refreshEntries() {
+function revealSelection() {
+  const index = visibleEntries().findIndex((item) => item.id === selectedId);
+  if (index >= 0) entryView.scrollTo(index);
+}
+
+function refreshEntries(keepStatus) {
   let reply;
   try { reply = sys.call('bootm.list', cli.order, cli.hidden, cli.nextId); }
   catch (e) {
@@ -132,6 +157,7 @@ function refreshEntries() {
     syncBoot();
     return false;
   }
+  const previousIndex = visibleEntries().findIndex((item) => item.id === selectedId);
   nextId = nextConsumed ? '' : reply.next_id;
   entries = reply.entries;
   entries.forEach((item) => {
@@ -145,11 +171,9 @@ function refreshEntries() {
   sys.call('ui.visible', backBtn, !!folder);
   selectedId = chooseVisible();
   bindEntryList();
+  if (!booting && !keepStatus) showSelection();
+  if (previousIndex < 0 || visibleEntries()[previousIndex]?.id !== selectedId) revealSelection();
   return true;
-}
-
-function showEntries() {
-  if (refreshEntries() && !booting && !visibleEntries().length) status(tr('No boot entries found'));
 }
 
 function openFolder(id, selected) {
@@ -159,6 +183,9 @@ function openFolder(id, selected) {
   selectedId = chooseVisible();
   sys.call('ui.visible', backBtn, !!folder);
   bindEntryList();
+  showSelection();
+  revealSelection();
+  sys.call('ui.focus', selectedId ? entryList : backBtn);
 }
 
 function bootSelected() {
@@ -207,6 +234,7 @@ function fallback() {
     chosen = true;
     bindEntryList();
     entryView.scrollTo((at + step) % rows.length);
+    showSelection();
     return;
   }
   if (rows[at].bad) status(format('Cannot start %s: %s', title(rows[at]), tr('boot entry is unusable')));
@@ -235,6 +263,7 @@ function booted(state) {
 }
 
 function backFolder() {
+  if (booting) return true;
   if (!folder) return false;
   const current = entries.find((item) => item.id === folder);
   openFolder(current ? current.parent : '', folder);
@@ -244,12 +273,13 @@ function backFolder() {
 const subs = [];
 subs.push(sys.call('ui.on', 'on_boot', bootSelected));
 subs.push(sys.call('ui.on', 'on_rescan', function () {
+  if (booting) return;
   try { sys.call('bootm.rescan'); }
   catch (e) {
     status(format('Cannot read boot entries: %s', errorText(e)));
     return;
   }
-  showEntries();
+  refreshEntries();
 }));
 subs.push(sys.call('ui.on', 'on_back', backFolder));
 subs.push(sys.call('ui.on', 'bootm.bus_ready', function () {
@@ -257,14 +287,15 @@ subs.push(sys.call('ui.on', 'bootm.bus_ready', function () {
   try { state = sys.call('bootm.poll'); }
   catch (e) { status(errorText(e)); return; }
   if (state.boot_done) booted(state);
-  if (state.entries_changed) refreshEntries();
+  if (state.entries_changed) refreshEntries(state.boot_done);
 }));
 
 /* Only keys of the list: buttons and the item manager keep theirs. */
 ui.keys(entryList, function (event) {
-  if (!event || event.value === 0) return;
+  if (!event || event.value === 0 || booting) return;
+  if (event.code === 'Backspace' && folder) { backFolder(); return; }
   if (event.code === 'Tab') {
-    sys.call('ui.focus', bootBtn);
+    sys.call('ui.focus', selectedId ? bootBtn : folder ? backBtn : rescanBtn);
     return;
   }
   const rows = visibleEntries();
@@ -275,7 +306,7 @@ ui.keys(entryList, function (event) {
     return;
   }
   if (event.code === 'AudioVolumeDown' && index === rows.length - 1) {
-    sys.call('ui.focus', folder ? backBtn : rows.length && !booting ? bootBtn : rescanBtn);
+    sys.call('ui.focus', folder ? backBtn : selectedId ? bootBtn : rescanBtn);
     return;
   }
   if (!rows.length) return;
@@ -295,10 +326,16 @@ ui.keys(entryList, function (event) {
 }, { capture: true });
 
 app.on('back', backFolder);
-app.on('newargs', function () { parseArgs(); nextConsumed = false; showEntries(); });
+app.on('newargs', function () {
+  parseArgs();
+  nextConsumed = false;
+  chosen = false;
+  folder = '';
+  refreshEntries();
+});
 app.on('close', function () { return true; });
 
 parseArgs();
 sys.call('ui.visible', backBtn, false);
-showEntries();
-try { sys.call('ui.focus', entryList); } catch (e) {}
+refreshEntries();
+try { sys.call('ui.focus', selectedId ? entryList : rescanBtn); } catch (e) {}

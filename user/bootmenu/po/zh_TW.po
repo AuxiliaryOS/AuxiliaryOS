@@ -74,3 +74,6 @@ msgstr "選取的開機項目已不存在，請選取其他項目。"
 #, c-format
 msgid "Starting %s..."
 msgstr "正在啟動 %s..."
+
+msgid "Open"
+msgstr "開啟"
