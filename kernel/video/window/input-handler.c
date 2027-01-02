@@ -344,9 +344,17 @@ static window_device*window_input_acquire_identity(window_input_output output){
 /* A device on a panel, such as its touchscreen, belongs to the output showing that panel. */
 static bool window_input_on_output(input_dev*device,window_device*target){
 	of_node panel;
-	return device&&device->panel_fdt&&target&&target->display&&
-		display_get_panel(target->display,&panel)==0&&
-		(const void*)of_node_get_fdt(&panel)==device->panel_fdt&&panel.node==device->panel_node;
+	if(!device||!device->panel_fdt||!target||!target->display||
+		display_get_panel(target->display,&panel)!=0)return false;
+	const void*pfdt=(const void*)of_node_get_fdt(&panel);
+	if(pfdt==device->panel_fdt&&panel.node==device->panel_node)return true;
+	if(device->dev&&device->dev->of.fdt){
+		of_phandle_args cand;
+		for(int i=0;of_parse_phandle_with_fixed_args(&device->dev->of,"panel",0,i,&cand)==0;i++)
+			if((const void*)of_node_get_fdt(&cand.node)==pfdt&&cand.node.node==panel.node)
+				return true;
+	}
+	return false;
 }
 
 static uint8_t window_input_kind_locked(const window_input_source*source){
