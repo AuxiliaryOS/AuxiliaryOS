@@ -91,6 +91,21 @@ static void display_panel_follower_prepare_callback(display_panel_follower *foll
 static bool display_panel_follower_callback_hold_locked(display_panel_follower *follower);
 static void display_panel_follower_callback_drop(display_panel_follower *follower);
 
+static bool display_panel_follower_matches_node(display_panel_follower*follower,const of_node*panel_node){
+	of_phandle_args cand;
+	if(!follower||!panel_node)return false;
+	if(follower->panel_node.fdt==panel_node->fdt&&follower->panel_node.node==panel_node->node)
+		return true;
+	if(!follower->dev)return false;
+	for(int i=0;of_parse_phandle_with_fixed_args(&follower->dev->of,"panel",0,i,&cand)==0;i++){
+		if(cand.node.fdt==panel_node->fdt&&cand.node.node==panel_node->node){
+			follower->panel_node=cand.node;
+			return true;
+		}
+	}
+	return false;
+}
+
 static void display_panel_follower_notify_drain(of_node*panel_node,bool prepared,uint64_t epoch){
 	display_panel_follower*follower,*it;
 	for(;;){
@@ -98,7 +113,7 @@ static void display_panel_follower_notify_drain(of_node*panel_node,bool prepared
 		spinlock_lock(&panel_registry_lock);
 		for(it=panel_followers;it;it=it->registry_next){
 			if(!it->registered||it->removing||it->panel)continue;
-			if(it->panel_node.fdt!=panel_node->fdt||it->panel_node.node!=panel_node->node)continue;
+			if(!display_panel_follower_matches_node(it,panel_node))continue;
 			if(it->notify_epoch==epoch)continue;
 			if(!display_panel_follower_callback_hold_locked(it))continue;
 			it->notify_epoch=epoch;
@@ -233,7 +248,7 @@ static void display_panel_attach_pending(display_panel*panel){
 		spinlock_lock(&panel_registry_lock);
 		for(follower=panel_followers;follower;follower=follower->registry_next)
 			if(follower->registered&&!follower->removing&&!follower->panel&&
-			   follower->panel_node.fdt==panel->dev->of.fdt&&follower->panel_node.node==panel->dev->of.node)break;
+			   display_panel_follower_matches_node(follower,&panel->dev->of))break;
 		spinlock_unlock(&panel_registry_lock);
 		if(!follower)break;
 		if(display_panel_follower_try_attach(follower))break;
@@ -549,6 +564,17 @@ int display_panel_follower_register(display_panel_follower*follower){
 	for(it=panel_followers;it&&it!=follower;it=it->registry_next);
 	if(it||follower->registered||follower->removing)r=EEXIST;
 	else{
+		of_phandle_args cand;
+		for(int i=0;of_parse_phandle_with_fixed_args(&follower->dev->of,"panel",0,i,&cand)==0;i++){
+			display_panel*p;
+			for(p=panels;p;p=p->next)
+				if(p->registered&&p->dev&&p->dev->of.fdt==cand.node.fdt&&p->dev->of.node==cand.node.node)
+					break;
+			if(p||display_panel_notify_state_find_locked(&cand.node)){
+				args=cand;
+				break;
+			}
+		}
 		follower->panel_node=args.node;
 		follower->registry_next=panel_followers;
 		follower->prepare_error = follower->cleanup_error = 0;
